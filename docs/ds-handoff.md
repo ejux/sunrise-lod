@@ -125,8 +125,8 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
      about twice the uploads per second. Meshers peak at 37 % busy, so no thread change
      (`DS_MESH_THREADS` stays for later tests). Win the P99 back with fix 2, then if needed a
      per-frame upload budget.
-   - Cancel: staged as `tools/ds_apply_cancel.py` (run from the mod dir; adds `evict_limit` per
-     dim and a `keep` closure at pop), not applied yet. Fix 2: ancestors already early-exit (`same_voxels`); the neighbour part
+   - Cancel: **kept** (run `cancel`): same coverage, P99 out 14.47 / back 9.53 / hold 5.53 ms.
+   - Fix 2: staged as `tools/ds_apply_fix2.py` (run from the mod dir), being benched next. Fix 2: ancestors already early-exit (`same_voxels`); the neighbour part
      is a per-face border hash compared in `Pipeline::queue`.
 4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
    checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.

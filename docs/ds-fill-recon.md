@@ -387,3 +387,24 @@ Side effect to watch: with the mesher queue capped at 4 per thread (12), the bri
 - The order of the mesh queue is approximate after camera moves (an entry whose ring shrank can
   be served up to movement/64 rings late, see `mesh_queue.rs`). The queue now drains in seconds,
   so this doesn't matter in practice.
+
+### Cancel and dedup
+
+| Operation | Before | After |
+|---|---|---|
+| Re-queue of a queued section | O(1), coalesced by the `queued` set (old `VecDeque` + `HashSet`) | O(1), same coalescing, now inside `MeshQueue` (fix 1 brought it over) |
+| A queued section leaves the desired set (evicted, or beyond its detail's eviction distance) | stays queued; at pop an evicted section sends a second empty retire | O(1) lazy cancel at pop: `keep` checks the store (hash lookup) and the last eviction distances; rejected entries are dropped and counted (`mesh_cancelled`) |
+| Eviction pass | O(evicted) | O(evicted) + O(1) to record the camera and distances per dimension; no queue scan |
+
+**Result (run `cancel` vs `fix1`): kept.** Coverage is unchanged (far end 64,512 / 1,144; full
+detail in flight 19.9/s). 20 stale entries/s are dropped out and 104/s back. The dirty queue max
+falls (13.4k -> 12.2k out, 12.9k -> 10.8k back), and P99 improves a little: out 14.92 -> 14.47,
+back 10.08 -> 9.53, hold 6.03 -> 5.53 ms.
+
+### Fix 2: neighbour re-mesh only when the shared border changed
+
+| Operation | Before | After |
+|---|---|---|
+| Section queued: neighbours | all 6 meshed neighbours re-queued, each a full O(N^3) re-mesh (N = 32) | per face, an O(N^2) hash of the border layer the neighbour reads, compared with the hash from the section's last queue; re-queue only on change |
+| Memory | none | 48 bytes per stored section (6 x u64), dropped on eviction |
+| Parent re-mesh | dirty flags; a parent rebuilt identical (`same_voxels`) is skipped and propagation stops there: O(d) worst case, usually O(1) | unchanged: it already meets the target (`octree_ingest.rs:839-899`) |

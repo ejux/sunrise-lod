@@ -528,6 +528,9 @@ struct Pipeline {
     models_dirty: bool,
     /// Sections waiting to mesh, per dimension (bucket queue, deduplicated).
     dirty: HashMap<String, crate::mesh_queue::MeshQueue>,
+    /// Latest eviction camera and per-detail eviction distances per dimension: a queued mesh
+    /// entry beyond them has left the desired set and is dropped at pop.
+    evict_limit: HashMap<String, ([f64; 3], [f64; 5])>,
     /// Monotonic epoch per `(dim, pos)` so stale off-thread mesh results are dropped before upload.
     next_epoch: u64,
     section_epoch: HashMap<(String, OctreeSectionPos), u64>,
@@ -1513,6 +1516,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             && is_epoch_current(&dim, req.epoch)
         {
             let evict_dists = evict_radii_from_active(req.active_radii);
+            p.evict_limit.insert(dim.clone(), (req.cam, evict_dists));
             let mut retire_gpu = Vec::new();
             let mut added_back = Vec::new();
             let evicted = if let Some(store) = p.stores.get_mut(&dim) {
@@ -1840,6 +1844,7 @@ impl Pipeline {
 
     fn forget_gpu_residency(&mut self, dim: &str) {
         self.dirty.remove(dim);
+        self.evict_limit.remove(dim);
         self.meshed.remove(dim);
         // Keep next_epoch so a job already popped by the worker cannot match on return.
         self.section_epoch.retain(|(d, _), _| d != dim);
@@ -2052,11 +2057,26 @@ impl Pipeline {
             queue.set_camera(camera);
         }
         let mut dropped = 0usize;
+        // Lazy cancel, O(1) per entry at pop: drop a section that is gone from the store and
+        // from the GPU (nothing to mesh or retire), or that lies beyond its detail's eviction
+        // distance (eviction retires it anyway).
+        let limit = self.evict_limit.get(dim).copied();
         while dispatched.jobs.len() < free {
+            let (stores, meshed) = (&self.stores, &self.meshed);
+            let keep = |pos: OctreeSectionPos| {
+                let stored = stores.get(dim).is_some_and(|s| s.section(pos).is_some());
+                if !stored {
+                    return meshed.get(dim).is_some_and(|m| m.contains(&pos));
+                }
+                limit.is_none_or(|(cam, dists)| {
+                    let r = dists[pos.detail.min(4) as usize];
+                    crate::kept::horizontal_min_dist_sq(pos, cam[0], cam[2]) <= r * r
+                })
+            };
             let Some(pos) = self
                 .dirty
                 .get_mut(dim)
-                .and_then(|q| q.pop(|_| true, &mut dropped))
+                .and_then(|q| q.pop(keep, &mut dropped))
             else {
                 break;
             };

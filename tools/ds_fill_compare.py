@@ -73,6 +73,8 @@ def main():
                 f"  meshes/s {rate(sel, 'meshes_done', d):5.0f}"
                 f"  mesher busy s/s {rate(sel, 'mesher_busy_us', d) / 1e6:4.2f}"
                 f"  cancelled/s {rate(sel, 'mesh_cancelled', d):5.0f}"
+                f"  nb skipped/s {rate(sel, 'neighbour_skipped', d):5.0f}"
+                f"  uploads/s {rate(sel, 'up_d0', d) + rate(sel, 'up_coarse', d):5.0f}"
             )
 
 
