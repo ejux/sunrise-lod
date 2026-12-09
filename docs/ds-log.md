@@ -182,3 +182,14 @@ map to:
   frames). Candidates on the client side, where the frame waits: per-frame uploads into the GPU arena
   (`try_upload_pending` takes every pending section in one call, with no byte budget) and arena growth
   copies. Next diagnostic: a per-frame upload byte budget, measured.
+
+## Upload budget and node tree (2026-12-09)
+
+- Every upload makes the next flush rebuild the whole GPU node tree and rewrite the nodes buffer, a
+  suspect for the flight stalls. Measured with client timers: 2.5 ms per tick on average, 6.1 ms max.
+  Not the cause. A 1 MiB per-tick upload budget changed nothing measurable, so it was dropped.
+- The flight P99 stays open, now narrowed to the engine side: DS's client work is ~3 ms per tick,
+  its server work ~28 ms per tick but on the server thread, and making that faster made the stalls
+  worse (more terrain per second). What the render thread waits on in `pr_frame` / `r_draw_lists`
+  needs an engine-side look (a span split, or the Linux sampler). Out-flight P99 is 34-36 ms now
+  against 42.7 ms for the PR head and 16.1 ms for the old far terrain.

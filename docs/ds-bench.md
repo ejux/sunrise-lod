@@ -25,6 +25,7 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `srvfix-r2` | 0.1 / 124 / 496 / >600 s | 6.13 / 45.83 | 6.03 / 22.99 | 4.83 / 11.72 | 3.66 / 2.88 | 3,107 MB |
 | `mesh` | 0.4 / 95 / 184 / >600 s | 5.77 / 35.71 | 5.50 / 19.91 | 4.22 / 12.64 | 3.70 / 2.84 | 3,234 MB |
 | `n2f` | 0.2 / 91 / 199 / >600 s | 5.67 / 35.94 | 5.54 / 24.61 | 4.38 / 12.89 | 3.49 / 2.69 | 3,167 MB |
+| `budget` | 0.1 / 98 / 193 / >600 s | 5.96 / 34.20 | 5.89 / 23.54 | 4.79 / 13.97 | 3.57 / 2.83 | 3,172 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -35,6 +36,7 @@ Rows:
 - `srvfix`, `srvfix-r2`: + cheaper chunk premap and palette-only disk remap (f083959), **reverted** (9382150).
 - `mesh`: `count` + palette mesher with uniform fast path (0ed9ebc) + mip early exit (06cdc58), kept.
 - `n2f`: `mesh` + near-to-far compact opaque order (551604e), kept (marginal).
+- `budget`: `n2f` + 1 MiB per-tick arena upload budget, **not kept** (never committed; its timers were).
 - `trace`: `base` plus the fill-trace counters (14585b0); diagnostic, not an optimization.
 
 ## Notes per row
@@ -64,3 +66,6 @@ Rows:
 - `n2f` vs `mesh`: GPU P50 3.70 -> 3.49 ms flying and 2.84 -> 2.69 ms holding (-5 to -6 %, both
   phases, against +-0.1 ms GPU noise); frame P99s within noise (back P99 +4.7 ms, inside its swing
   between identical runs). Kept as a marginal GPU win.
+- `budget` vs `n2f`: all within noise (out P99 34.2 vs 35.9, hold P99 14.0 vs 12.9, P50 +0.3 ms).
+  Dropped. Its client timers show the arena upload at 0.3 ms and the node-tree/metadata flush at
+  2.5 ms per tick (max 6.1 ms): not the flight stalls.
