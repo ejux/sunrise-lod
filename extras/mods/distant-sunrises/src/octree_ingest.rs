@@ -832,6 +832,10 @@ impl OctreeIngestStore {
     /// Rebuild ancestors of dirty detail-0 sections, and return every touched position once.
     /// Direct coarse samples are already at the target detail: do not create new coarse-only
     /// fallback meshes above them, which could hide them while unrelated octants are missing.
+    ///
+    /// Early exit: a parent whose rebuilt voxels and completeness proof are both unchanged is
+    /// neither touched (remeshed) nor propagated further, so a block change that doesn't alter a
+    /// mip stops at the first level it doesn't alter.
     pub fn propagate_dirty(&mut self, opacity: &dyn Fn(u32) -> u8) -> Vec<OctreeSectionPos> {
         let mut touched: BTreeSet<_> = self.dirty.drain().collect();
         let mut dirty: BTreeSet<_> = touched.iter().copied().filter(|p| p.detail == 0).collect();
@@ -857,6 +861,9 @@ impl OctreeIngestStore {
                     continue; // No complete dirty child can replace any of the fallback bytes.
                 }
                 let rebuild_all = (0..8).all(|i| outside[i] || (use_child[i] && complete[i]));
+                let was_complete = self.complete_sections.get(&parent).copied();
+                // Touched as before unless the rebuild below proves an existing section unchanged.
+                let mut content_changed = true;
                 let existing = self.sections.get(&parent);
                 let air = existing.map(|_| OctreeSection::new(parent));
                 let refs = std::array::from_fn(|i| {
@@ -876,7 +883,12 @@ impl OctreeIngestStore {
                         .zip(complete)
                         .any(|(child, complete)| child.is_some() && !complete);
                     let merged = downsample_2x2x2_onto(parent, existing, &refs, opacity);
-                    if !merged.is_empty() || existing.is_some() {
+                    // Only an existing section rebuilt identical is skipped: a first build is
+                    // always touched (its mesh and the arena's empty-region marks follow from it).
+                    content_changed = existing.is_none_or(|e| !e.same_voxels(&merged));
+                    // An identical rebuild keeps the stored section and its revision (the
+                    // revision is also the section's sync timestamp for remote clients).
+                    if content_changed && (!merged.is_empty() || existing.is_some()) {
                         self.sections.insert(parent, merged);
                     }
                     if overwrites_sampled_columns {
@@ -891,7 +903,10 @@ impl OctreeIngestStore {
                 } else if !preserve {
                     self.complete_sections.remove(&parent);
                 }
-                updated.insert(parent);
+                if content_changed || self.complete_sections.get(&parent).copied() != was_complete
+                {
+                    updated.insert(parent);
+                }
             }
             touched.extend(updated.iter().copied());
             dirty = updated;
@@ -1817,6 +1832,23 @@ mod tests {
         }
         // A second propagation has nothing left to do.
         assert!(store.propagate_dirty(&|_| 15).is_empty());
+    }
+
+    #[test]
+    fn an_unchanged_child_rebuilds_no_ancestor() {
+        let mut c = MockChunk::new();
+        c.put(1, 1, 1, STONE);
+        let mut store = OctreeIngestStore::new();
+        ingest(&mut store, [0, 0], &c, IngestSource::Loaded);
+        let touched = store.propagate_dirty(&|_| 15);
+        let child = *touched.iter().find(|p| p.detail == 0).expect("a detail-0 section");
+        let parent = child.parent().unwrap();
+        let revision = store.section(parent).unwrap().revision;
+        // Marked dirty again without a voxel changing: the parents' mips are the same.
+        store.dirty.insert(child);
+        let again = store.propagate_dirty(&|_| 15);
+        assert_eq!(again, vec![child]);
+        assert_eq!(store.section(parent).unwrap().revision, revision);
     }
 
     #[test]
