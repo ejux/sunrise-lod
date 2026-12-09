@@ -338,6 +338,23 @@ type MeshDone = (String, OctreeSectionPos, u64, BuiltSection);
 impl MeshJob {
     fn build(self) -> MeshDone {
         let quads = mesh_octree_section(&self.section, &self.borders, &*self.metas);
+        if mesh_oracle_on() {
+            let reference = crate::mesh::mesh_octree_section_reference(
+                &self.section,
+                &self.borders,
+                &*self.metas,
+            );
+            if reference.opaque != quads.opaque || reference.translucent != quads.translucent {
+                log::warn!(
+                    "ds-mesh-oracle mismatch at {:?}: opaque {} vs reference {}, translucent {} vs {}",
+                    self.section.pos,
+                    quads.opaque.len(),
+                    reference.opaque.len(),
+                    quads.translucent.len(),
+                    reference.translucent.len(),
+                );
+            }
+        }
         (
             self.dim,
             self.pos,
@@ -2563,6 +2580,12 @@ pub(crate) enum DistantCoverage {
     /// At least one column has no surface sample or usable authoritative reduction.
     Unavailable,
     Incomplete,
+}
+
+/// `DS_MESH_ORACLE=1`: run the reference mesher beside the palette mesher on every section.
+fn mesh_oracle_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DS_MESH_ORACLE").is_some())
 }
 
 pub(crate) fn pick_distant_target(

@@ -479,7 +479,8 @@ pub fn mesh_octree_section(
 
 /// The mesher as it was before the palette table and slice skips: the oracle
 /// `mesh_octree_section` must match quad for quad.
-#[cfg(test)]
+/// The previous per-voxel mesher, kept as the oracle for [`mesh_octree_section`] (tests, and
+/// `DS_MESH_ORACLE=1` in a running game, which compares both on every section and logs mismatches).
 pub(crate) fn mesh_octree_section_reference(
     section: &crate::octree::OctreeSection,
     borders: &crate::octree::NeighborBorders,
