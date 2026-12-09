@@ -69,7 +69,7 @@ hold_max_us,hold_site,hold_thread,\
 grow_events,grow_copy_bytes,upload_sections,upload_quad_bytes,table_bytes,flush_bytes,\
 meshes_done,mesh_quads,legacy_backlog,legacy_backlog_max,\
 chunks_resident,chunks_resident_full,chunks_loaded_total,\
-upload_us,flush_us,upload_left";
+upload_us,flush_us";
 
 thread_local! {
     static IS_RENDER: Cell<bool> = const { Cell::new(false) };
@@ -188,7 +188,7 @@ pub fn mark_frame(camera: [f64; 3]) {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros());
     let row = format!(
-        "{t_unix_us},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        "{t_unix_us},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
         (now - prev.at).as_micros(),
         camera[0],
         camera[1],
@@ -214,7 +214,6 @@ pub fn mark_frame(camera: [f64; 3]) {
         CHUNKS_LOADED_TOTAL.load(Relaxed),
         c[9] / 1000,
         c[10] / 1000,
-        UPLOAD_LEFT.load(Relaxed),
     );
     let _ = tx.send(row);
 }
@@ -237,14 +236,10 @@ fn take_counters() -> [u64; 11] {
 
 static UPLOAD_NS: AtomicU64 = AtomicU64::new(0);
 static FLUSH_NS: AtomicU64 = AtomicU64::new(0);
-/// Sections left queued by the last upload pass (`upload_budget` in `render_bridge.rs`): a gauge.
-static UPLOAD_LEFT: AtomicU64 = AtomicU64::new(0);
-
-/// One client-tick upload pass: section uploads, the metadata/node flush, and what was left queued.
-pub fn upload_timed(upload: Duration, flush: Duration, left: u64) {
+/// One client-tick upload pass: section uploads and the metadata/node flush.
+pub fn upload_timed(upload: Duration, flush: Duration) {
     UPLOAD_NS.fetch_add(ns(upload), Relaxed);
     FLUSH_NS.fetch_add(ns(flush), Relaxed);
-    UPLOAD_LEFT.store(left, Relaxed);
 }
 
 pub fn arena_grown(copied_bytes: u64) {

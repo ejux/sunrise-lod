@@ -767,23 +767,6 @@ fn write_atlas(host: &mut dyn mod_api::ClientHost, atlas: &[u8]) -> bool {
 /// exceeds the initial section, geometry, node, or model budget.
 static ARENA_CONFIG: LazyLock<Mutex<ArenaConfig>> = LazyLock::new(Default::default);
 
-/// Section upload time per client tick (the uploads run in `client_tick_pre`, on the render
-/// thread; the per-frame render hook can't write buffers). The rest waits for the next tick.
-/// `DS_UPLOAD_BUDGET_US` overrides it for A/B runs (0 = no cap).
-fn upload_budget() -> std::time::Duration {
-    static BUDGET: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        match std::env::var("DS_UPLOAD_BUDGET_US")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            Some(0) => std::time::Duration::MAX,
-            Some(us) => std::time::Duration::from_micros(us),
-            None => std::time::Duration::from_micros(1500),
-        }
-    })
-}
-
 // `ARENA` is never held across a call into `crate::pipeline`.
 fn try_upload_pending(
     host: &mut dyn mod_api::ClientHost,
@@ -861,13 +844,7 @@ fn try_upload_pending(
     // Taken in its own statement: a guard in the `for` head would live until the loop ends and
     // block the ingest actor's `submit_built_section` for the whole upload batch.
     let pending = std::mem::take(&mut *crate::frame_log::lock(&PENDING_SECTIONS));
-    // Sections past `upload_budget()` wait for the next client tick, ahead of newer arrivals.
-    let mut leftover = Vec::new();
     for (key, section) in pending {
-        if upload_at.elapsed() >= upload_budget() {
-            leftover.push((key, section));
-            continue;
-        }
         if active_dim != Some(key.0.as_str()) {
             continue;
         }
@@ -914,12 +891,6 @@ fn try_upload_pending(
         }
     }
     let upload_time = upload_at.elapsed();
-    let left = leftover.len() as u64;
-    if !leftover.is_empty() {
-        let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
-        let newer = std::mem::replace(&mut *queue, leftover);
-        queue.extend(newer);
-    }
     // Only the active dimension owns arena section slots. Grow on `NodesFull` in place and retry
     // in the same frame.
     crate::fill_trace::record_server_phase(11, upload_time);
@@ -942,7 +913,7 @@ fn try_upload_pending(
         }
     }
     crate::fill_trace::record_server_phase(12, flush_at.elapsed());
-    crate::frame_log::upload_timed(upload_time, flush_at.elapsed(), left);
+    crate::frame_log::upload_timed(upload_time, flush_at.elapsed());
     drop(guard);
     if created {
         crate::pipeline::mark_models_dirty();
