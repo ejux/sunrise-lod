@@ -130,8 +130,19 @@ pub fn format_rebuild(r: &Rebuild) -> String {
 /// Also the client tick's arena work: `c_upload` (section uploads) and `c_flush` (node tree and
 /// metadata), timed per `upload_pending` call.
 pub const SERVER_PHASES: [&str; 13] = [
-    "loaded", "gen_drain", "reload_plan", "adopt", "distant", "propagate", "saves", "sync",
-    "loaded_read", "loaded_octree", "loaded_legacy", "c_upload", "c_flush",
+    "loaded",
+    "gen_drain",
+    "reload_plan",
+    "adopt",
+    "distant",
+    "propagate",
+    "saves",
+    "sync",
+    "loaded_read",
+    "loaded_octree",
+    "loaded_legacy",
+    "c_upload",
+    "c_flush",
 ];
 static SERVER_NS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 static SERVER_NS_MAX: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
@@ -161,7 +172,11 @@ pub fn server_line() -> String {
             )
         })
         .collect();
-    format!("server_ticks={} server_us={}", SERVER_TICKS.load(Relaxed), phases.join(","))
+    format!(
+        "server_ticks={} server_us={}",
+        SERVER_TICKS.load(Relaxed),
+        phases.join(",")
+    )
 }
 
 pub fn totals_line() -> String {

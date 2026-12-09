@@ -243,24 +243,24 @@ pub fn mesh_octree_section(
         has_model = [[!m.is_empty(); N]; 3];
         occluders = [[if full { (N * N) as u16 } else { 0 }; N]; 3];
     } else {
-    for y in 0..N {
-        for z in 0..N {
-            for x in 0..N {
-                let pi = pidx(voxel_index(x, y, z));
-                let m = pmeta[pi];
-                if !m.is_empty() {
-                    has_model[0][x] = true;
-                    has_model[1][y] = true;
-                    has_model[2][z] = true;
-                }
-                if !palette[pi].is_air() && m.face_occludes & 0x3F == 0x3F {
-                    occluders[0][x] += 1;
-                    occluders[1][y] += 1;
-                    occluders[2][z] += 1;
+        for y in 0..N {
+            for z in 0..N {
+                for x in 0..N {
+                    let pi = pidx(voxel_index(x, y, z));
+                    let m = pmeta[pi];
+                    if !m.is_empty() {
+                        has_model[0][x] = true;
+                        has_model[1][y] = true;
+                        has_model[2][z] = true;
+                    }
+                    if !palette[pi].is_air() && m.face_occludes & 0x3F == 0x3F {
+                        occluders[0][x] += 1;
+                        occluders[1][y] += 1;
+                        occluders[2][z] += 1;
+                    }
                 }
             }
         }
-    }
     }
     let full_occluder = |axis: usize, layer: i32| {
         (0..N as i32).contains(&layer) && usize::from(occluders[axis][layer as usize]) == N * N
@@ -427,7 +427,10 @@ pub fn mesh_octree_section(
                     let a = rows[b].trailing_zeros() as usize;
                     let key = mask[b * N + a];
                     let mut w = 1;
-                    while a + w < N && w < 16 && rows[b] & (1 << (a + w)) != 0 && mask[b * N + a + w] == key
+                    while a + w < N
+                        && w < 16
+                        && rows[b] & (1 << (a + w)) != 0
+                        && mask[b * N + a + w] == key
                     {
                         w += 1;
                     }
@@ -436,7 +439,9 @@ pub fn mesh_octree_section(
                     while b + h < N
                         && h < 16
                         && rows[b + h] & run == run
-                        && mask[(b + h) * N + a..(b + h) * N + a + w].iter().all(|&k| k == key)
+                        && mask[(b + h) * N + a..(b + h) * N + a + w]
+                            .iter()
+                            .all(|&k| k == key)
                     {
                         h += 1;
                     }
@@ -1173,7 +1178,8 @@ mod octree_mesh_tests {
     fn terrain_section(seed: u32, base_y: i32, detail: u8) -> OctreeSection {
         const KELP: u32 = 5;
         let hash = |x: i32, z: i32| -> u32 {
-            let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B) ^ seed;
+            let mut h =
+                (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B) ^ seed;
             h ^= h >> 15;
             h = h.wrapping_mul(0x2C1B_3C6D);
             h ^ (h >> 12)
@@ -1187,14 +1193,23 @@ mod octree_mesh_tests {
                     let id = if wy < h {
                         STONE
                     } else if wy < 24 {
-                        if hash(x as i32, z as i32) % 7 == 0 && wy == h { KELP } else { WATER }
+                        if hash(x as i32, z as i32) % 7 == 0 && wy == h {
+                            KELP
+                        } else {
+                            WATER
+                        }
                     } else if wy < h + 4 && hash(x as i32 + 99, z as i32) % 13 == 0 {
                         LEAVES
                     } else {
                         continue;
                     };
                     let sky = if wy >= h { 15 } else { 0 };
-                    s.set(x, y, z, Voxel::new(id, (hash(x as i32, 7) % 3) as u16, sky, 0));
+                    s.set(
+                        x,
+                        y,
+                        z,
+                        Voxel::new(id, (hash(x as i32, 7) % 3) as u16, sky, 0),
+                    );
                 }
             }
         }
@@ -1259,7 +1274,11 @@ mod octree_mesh_tests {
             let new = mesh_octree_section(s, b, &models);
             let old = mesh_octree_section_reference(s, b, &models);
             assert_eq!(new.opaque, old.opaque, "opaque quads at {:?}", s.pos);
-            assert_eq!(new.translucent, old.translucent, "translucent quads at {:?}", s.pos);
+            assert_eq!(
+                new.translucent, old.translucent,
+                "translucent quads at {:?}",
+                s.pos
+            );
             assert_eq!((new.aabb_min, new.aabb_max), (old.aabb_min, old.aabb_max));
         }
     }
@@ -1288,6 +1307,9 @@ mod octree_mesh_tests {
         };
         let new = time(&|s| mesh_octree_section(s, &borders, &models));
         let old = time(&|s| mesh_octree_section_reference(s, &borders, &models));
-        println!("mesher_timing: reference {old:.1} us/section, current {new:.1} us/section ({} sections)", cases.len());
+        println!(
+            "mesher_timing: reference {old:.1} us/section, current {new:.1} us/section ({} sections)",
+            cases.len()
+        );
     }
 }
