@@ -86,7 +86,13 @@ void main() {
         return;
     }
 
-    uint sid = render_queue.section_ids[gid];
+    // The traversal emits coarse (far) cut nodes in its early iterations and fine (near) ones
+    // last, so the queue runs roughly far to near. Compact mode appends commands in about
+    // invocation order: reading the queue back to front draws near sections first, letting
+    // early depth testing reject the far terrain they hide.
+    uint queued = min(render_queue.count, sections_count);
+    uint slot = compact ? queued - 1u - gid : gid;
+    uint sid = render_queue.section_ids[slot];
     SectionMeta meta = sections[sid];
     if ((meta.b.x | meta.b.y | meta.b.z | meta.b.w) == 0u) {
         if (!compact) {
