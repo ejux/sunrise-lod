@@ -2798,7 +2798,10 @@ pub fn request_stored_sections_for_leaves(
     {
         let mut req_map = REQUESTED_DISK.lock().unwrap_or_else(|e| e.into_inner());
         let requested = req_map.entry(dim.to_owned()).or_default();
+        let mut resident_leaves = 0u64;
         while let Some(leaf) = leaves.get(*cursor) {
+            // Every candidate of the leaf already present: a re-scan of resident data.
+            let mut resident = true;
             let level = leaf.detail.min(crate::octree::MAX_OCTREE_DETAIL);
             let span = 2i32 << (leaf.detail - level);
             let (sx0, sz0) = (leaf.x * span, leaf.z * span);
@@ -2810,6 +2813,7 @@ pub fn request_stored_sections_for_leaves(
                             if present.as_deref().is_some_and(|p| p.contains(&candidate)) {
                                 break;
                             }
+                            resident = false;
                             if !requested.contains(&candidate) {
                                 let path =
                                     crate::storage::octree_region_path(world_dir, dim, candidate);
@@ -2823,6 +2827,7 @@ pub fn request_stored_sections_for_leaves(
                                 }
                                 if positions.len() >= budget {
                                     drop(req_map);
+                                    crate::fill_trace::record_disk_resident(resident_leaves);
                                     let count = positions.len();
                                     for pos in positions {
                                         io.load_octree_section(
@@ -2841,8 +2846,10 @@ pub fn request_stored_sections_for_leaves(
                     }
                 }
             }
+            resident_leaves += u64::from(resident);
             *cursor += 1;
         }
+        crate::fill_trace::record_disk_resident(resident_leaves);
     }
     let count = positions.len();
     for pos in positions {

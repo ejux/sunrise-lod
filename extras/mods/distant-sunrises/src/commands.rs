@@ -125,6 +125,8 @@ pub fn register_client_commands(commands: &mut Vec<ClientCommandRegistration>) {
         " threads <preset:word>",
         " clear",
         " remesh",
+        " fill-trace",
+        " fill-trace <after:integer>",
         " help",
     ];
     for prefix in ["ds", "distantsunrises"] {
@@ -153,6 +155,23 @@ fn dispatch_client_command(host: &mut dyn ClientHost, sub: &str, arg: Option<&st
     match sub.to_ascii_lowercase().as_str() {
         "status" | "stats" => {
             send_status(host);
+        }
+        "fill-trace" => {
+            // One line per planner rebuild after `after` (default all kept), then the open epoch.
+            let after = arg.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            for r in crate::fill_trace::rebuilds_after(after) {
+                let line = format!("ds-fill-trace {}", crate::fill_trace::format_rebuild(&r));
+                let _ = host.chat_line(Text::literal(line));
+            }
+            let e = crate::fill_trace::open_epoch();
+            let _ = host.chat_line(Text::literal(format!(
+                "ds-fill-trace open covered_evals={} cursor_skipped={} disk_resident={} scan_us={} {}",
+                e.covered_evals,
+                e.cursor_skipped,
+                e.disk_resident,
+                e.scan_us,
+                crate::fill_trace::totals_line(),
+            )));
         }
         "toggle" => {
             let enabled = toggle_enabled(host);
@@ -502,8 +521,9 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " {detail_stats} disk_cursor={disk_cursor_str} pending_octree_disk={pending_octree_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow}",
-        s.compute_dispatches
+        " {detail_stats} disk_cursor={disk_cursor_str} pending_octree_disk={pending_octree_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow} {}",
+        s.compute_dispatches,
+        crate::fill_trace::totals_line(),
     )));
     let _ = host.chat_line(status);
 }
@@ -540,6 +560,6 @@ mod tests {
     fn client_command_list_covers_ds_and_distantsunrises_aliases() {
         let mut cmds = Vec::new();
         register_client_commands(&mut cmds);
-        assert_eq!(cmds.len(), 30);
+        assert_eq!(cmds.len(), 34);
     }
 }

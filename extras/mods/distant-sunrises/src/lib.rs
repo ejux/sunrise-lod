@@ -20,6 +20,7 @@ pub mod colors;
 pub mod commands;
 pub mod config;
 pub mod dh_v2;
+pub mod fill_trace;
 pub mod gen_worker;
 pub mod gpu_arena;
 pub mod kept;
@@ -1085,7 +1086,8 @@ fn ensure_desired_cache_tracked(
     let zoom = (cache_key.0 == st.active_dimension)
         .then(|| active_camera_zoom(st))
         .flatten();
-    let build = |prev_splits: &HashSet<SectionPos>| {
+    let build = |prev_splits: &HashSet<SectionPos>, initial: bool| {
+        let started = std::time::Instant::now();
         let plan = DimensionLodStore::plan_desired_sections(
             cam[0],
             cam[2],
@@ -1094,6 +1096,7 @@ fn ensure_desired_cache_tracked(
             prev_splits,
             zoom,
         );
+        fill_trace::record_rebuild(started.elapsed(), plan.leaves.len(), initial);
         DesiredCache {
             center: [cam[0].floor() as i32, cam[2].floor() as i32],
             config: cfg,
@@ -1112,11 +1115,11 @@ fn ensure_desired_cache_tracked(
         .entry(cache_key)
         .and_modify(|cache| {
             if !desired_cache_matches(cache, cam, cfg, vanilla_rd, zoom) {
-                *cache = build(&cache.split);
+                *cache = build(&cache.split, false);
                 recentered = true;
             }
         })
-        .or_insert_with(|| build(&HashSet::new()));
+        .or_insert_with(|| build(&HashSet::new(), true));
     (cache, recentered)
 }
 
@@ -1160,6 +1163,35 @@ fn pick_distant_target_within<C: octree_ingest::CoverageSource>(
     octree: Option<&C>,
     disk_probed_limit: usize,
 ) -> Option<(SectionPos, DistantTarget)> {
+    let started = std::time::Instant::now();
+    let (mut covered, mut skipped) = (0u64, 0u64);
+    let picked = pick_distant_target_scan(
+        cache,
+        legacy,
+        custom,
+        in_flight,
+        octree,
+        disk_probed_limit,
+        &mut covered,
+        &mut skipped,
+    );
+    fill_trace::record_scan(covered, skipped, started.elapsed());
+    picked
+}
+
+/// The scan of [`pick_distant_target_within`], counting covered leaves it examined (`covered`)
+/// and those the sample cursor stepped over (`skipped`) for [`fill_trace`].
+#[allow(clippy::too_many_arguments)]
+fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
+    cache: &mut DesiredCache,
+    legacy: &DimensionLodStore,
+    custom: Option<(&Arc<dyn LodWorldGenerator>, RangeInclusive<u8>)>,
+    in_flight: &HashSet<SectionPos>,
+    octree: Option<&C>,
+    disk_probed_limit: usize,
+    covered: &mut u64,
+    skipped: &mut u64,
+) -> Option<(SectionPos, DistantTarget)> {
     let limit = cache.list.len().min(disk_probed_limit);
     for scan in cache.sample_cursor..limit {
         let pos = cache.list[scan];
@@ -1190,8 +1222,10 @@ fn pick_distant_target_within<C: octree_ingest::CoverageSource>(
                 return Some((pos, DistantTarget::Builtin(missing)));
             }
         }
+        *covered += 1;
         if scan == cache.sample_cursor {
             cache.sample_cursor += 1;
+            *skipped += 1;
         }
     }
     None
