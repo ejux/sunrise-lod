@@ -131,6 +131,15 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
      the count.
    - Compare runs with `python tools/ds_fill_compare.py <labels>`. Runs are recon, fix4, fix1,
      cancel and fix2, all 4K.
+   - **Limits recon** (run `limit`, `tools/ds_fill_limits.py`; docs/ds-fill-recon.md, last
+     section):
+     - Fill is bound by generation CPU: 5 workers at 100 %, only 9 generated + 25 saved
+       chunks/s out.
+     - The return P99 frames are the 20 Hz upload passes, costing about 2 ms of flush each
+       whatever the size.
+     - Suggested order: b (more workers via an extended `thread_preset`, designed not built),
+       then c (look-ahead), then an incremental flush followed by e, then d, then a. Waiting
+       for Daniel.
 4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
    checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.
 5. Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file on

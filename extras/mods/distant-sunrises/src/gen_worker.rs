@@ -740,6 +740,10 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         if shared.near_loading.load(Ordering::Relaxed) && is_small_machine() {
             ratio = ratio.min(ThreadPreset::MinimalImpact.run_time_ratio());
         }
+        crate::frame_log::count(
+            crate::frame_log::Ctr::GenBusyUs,
+            busy_start.elapsed().as_micros() as u64,
+        );
         if ratio < 1.0 {
             thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
         }

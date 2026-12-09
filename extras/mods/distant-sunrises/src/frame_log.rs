@@ -291,9 +291,17 @@ pub enum Ctr {
     MeshCancelled,
     /// Neighbour re-meshes skipped because the shared border didn't change.
     NeighbourSkipped,
+    /// Microseconds generation workers spent on jobs (excluding the preset's throttle sleep).
+    GenBusyUs,
+    /// Server ticks (DS's per-dimension server tick entry).
+    ServerTicks,
+    /// Microseconds of the legacy ingest budget used, and passes forced past the budget because
+    /// the backlog was over its cap.
+    LegacySpentUs,
+    LegacyOverCap,
 }
 
-const CTR_NAMES: [&str; 24] = [
+const CTR_NAMES: [&str; 28] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -318,8 +326,12 @@ const CTR_NAMES: [&str; 24] = [
     "mesher_busy_us",
     "mesh_cancelled",
     "neighbour_skipped",
+    "gen_busy_us",
+    "server_ticks",
+    "legacy_spent_us",
+    "legacy_over_cap",
 ];
-static CTRS: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
+static CTRS: [AtomicU64; 28] = [const { AtomicU64::new(0) }; 28];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
@@ -328,16 +340,18 @@ pub enum Gauge {
     MeshDirty,
     KeptSections,
     IngestQueue,
+    GenWorkers,
 }
 
-const GAUGE_NAMES: [&str; 5] = [
+const GAUGE_NAMES: [&str; 6] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
     "g_kept",
     "g_ingest_q",
+    "g_gen_workers",
 ];
-static GAUGES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static GAUGES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {

@@ -445,3 +445,113 @@ back 10.08 -> 9.53, hold 6.03 -> 5.53 ms.
     run at 341/s in the return phase.
   - Or spread the uploads across frames instead of draining them in the 20 Hz client tick.
 - Single 4K runs; P99 noise between identical runs has been about 0.2-0.3 ms.
+
+## What limits full detail in flight at ~26/s, and the return-flight stutter (2026-12-09, late)
+
+**Method.** I added count-only counters (`gen_busy_us`, `server_ticks`, `legacy_spent_us`,
+`legacy_over_cap`, gauge `g_gen_workers`) and ran one bench (`limit`, the fix2 build plus the
+counters, 4K). The analysis is `python tools/ds_fill_limits.py limit`. The run matches fix2:
+full detail out 28.5/s, back 46.6/s; far end 65,024 / 1,504.
+
+### Measured, outbound flight (16 blocks/s)
+
+| What | Value |
+|---|---|
+| Generation workers | 5, **100 % busy in every phase** (even the hold: coarse jobs keep them full) |
+| Generation jobs done per s | detail 0: 2.8 (16-chunk jobs); coarse: 12.8, which share the same 5 workers |
+| Full-detail chunks into the octree per s | loaded (vanilla, incl. re-sends) 76, saved 25, **generated 9** |
+| Legacy ingest budget | 3,595 of 4,000 µs per server tick (90 %); passes over budget 11.7/s |
+| Legacy backlog at its 512 cap | 0 % of frames (it no longer fills) |
+| Ticks where distant dispatch is skipped (`!server_has_time()`) | 12 % out, 8 % back, 0 % hold |
+| Generation jobs in flight | 56 mean, cap 100: the queue is never empty |
+
+The ring needs about 48 new full-detail chunk columns/s. Vanilla's leading edge supplies about
+25 of them (render distance 12, 1 chunk/s). The rest, out to 384 blocks, must come from disk or
+the generator, and only 34/s did (25 saved + 9 generated).
+
+Caveat on "saved": the bench world has been flown many times, so chunks along the path are
+saved. **In a fresh world the 25 saved/s would become generation work.** Measured here, that is
+a generator doing about 9/s.
+
+**The bottleneck is generation CPU.** All 5 workers are pinned, and detail-0 jobs
+(`generate_chunk(Features)` for 16 chunks each) queue behind coarse jobs on the same workers.
+- Dispatch is not the limit: the job queue is never empty.
+- The skipped ticks don't matter while the queue is full.
+- Ingest, meshing and upload all have headroom: meshers are at 37 % busy, the mesh queue mean
+  on the return is 156, and the legacy backlog is no longer at its cap.
+
+### The return-flight stutter
+
+| Frames (return flight) | ≥ P99 (9.76 ms, n = 430) | the rest |
+|---|---|---|
+| Frames with any upload | **80 %** | 3 % |
+| Sections uploaded (mean) | 22 | 1 |
+| Quad bytes uploaded | 293 KB | 10 KB |
+| Node/metadata flush bytes | 284 KB | 12 KB |
+| `upload_us` (mean) | 310 | 9 |
+| **`flush_us`** (mean) | **2,104** | 81 |
+
+The hold shows the same, at lower volume: 97 % of P99 frames are upload frames, with flush at
+1,954 µs for only 4 sections.
+- So the P99 frames are the 20 Hz upload passes, and the cost is the **flush**: about 2 ms per
+  pass, almost independent of how much changed.
+- The earlier partial-upload test cut flush bytes 98 % without cutting flush time. The time is
+  CPU work over the whole node tree (`resolved_children_of`, see `ds-stutter.md`), not bytes.
+- Fix 1 made meshing keep up, so more ticks carry an upload. Each one pays the ~2 ms flush, and
+  that's why the return-flight P99 rose.
+
+### Options ranked (expected gain, then cost)
+
+| Rank | Option | Full-detail fill gain | Cost | Stutter effect |
+|---|---|---|---|---|
+| 1 | **b. More generation workers** | High. Workers are the bottleneck and the gate scales with W. 5 -> 8 (`Aggressive` on 16 threads) should give about +50-60 % detail-0 throughput, roughly 28 -> 40-45/s here, less in a fresh world. | Very low: the `thread_preset` setting already exists. Needs one bench. | Can worsen it: 13 far-terrain threads on 8 cores / 16 threads compete with the render and server threads. Prevent it: generation threads at below-normal OS priority, and at least 3 logical threads always left for the game (see the design below). |
+| 2 | **c. Velocity look-ahead** | Moderate. With the workers saturated, order matters: generating ahead of the flight direction first turns the work that's possible into ring the player will see, not sides that are about to be evicted. Shift the planner's priority centre by about velocity x 8 s. | Low: planner sort key only. | None. |
+| 3 | **d. Surface-only full detail for the outer ring** | Highest ceiling. This is how the old LOD reaches 56/s: a noise lattice with no features costs a small fraction of `generate_chunk(Features)`. With it the outer ring (192-384 blocks) is cheap, and 48/s is easily reached even in a fresh world. | High: a new path from surface columns to 3D voxels. Trees and structures would only appear when a decorated pass replaces it later (the old LOD does that at idle priority). Visible pop-in of trees in the outer ring. | Indirect: more sections/s means more upload passes, which matters only while flush is a fixed ~2 ms. |
+| 4 | **a. Ingest scan outside `rt.inner`** | Low for fill. It frees server-tick time (90 % of the 4 ms legacy budget in flight) and would remove most of the 12 % skipped dispatch ticks, but the worker queue is already full. | Medium: split scan and insert, keep the store consistent. | Helps: shorter `rt.inner` holds mean fewer lock waits on the render side (they were 8-12 % of P99 frame excess). |
+| 5 | **e. Spreading uploads across frames** | None. | Low to medium. | **Makes it worse as things stand.** The flush costs about 2 ms per pass whatever the size, so spreading one 20 Hz pass over several frames multiplies the flushes. Do it only after the flush is incremental. |
+
+**What actually fixes the stutter** (not on the list): make the node-table flush incremental, so
+it touches only the ancestors of changed sections, O(changed x depth) instead of O(tree). After
+that, (e) helps and (b)/(d) stop costing P99.
+
+**Order I'd suggest:**
+1. b: a setting change and one bench.
+2. c.
+3. The incremental flush, with e after it.
+4. d, if a fresh world still falls short of 48/s.
+5. a, mainly for lock waits.
+
+**Which changes worsen stutter, and the guard for each:**
+- b, through CPU contention. Guard: below-normal thread priority and a reserved game share.
+- d, and anything else that raises sections/s, while flush is a fixed cost per pass. Guard: the
+  incremental flush first, or coalesce upload passes to at most N per second.
+- e, before the flush is incremental. Guard: don't do it first.
+
+### Design: an aggressiveness preset (not built)
+
+Extend the existing `thread_preset` setting (`config.rs:29-104`, DH's five levels, default
+`Balanced`) rather than adding a second one. Each level picks a profile:
+
+- **Far-terrain threads** T = `ceil(L x pct)`, where L = logical CPUs and pct is MinimalImpact
+  0.10, Low 0.25, Balanced 0.50, Aggressive 0.75, Whole CPU 1.0. Clamp T to `2..=L-3`, so the
+  render, server and main threads always keep 3 logical CPUs.
+- **Meshers** M = `clamp(round(0.35 x T), 1, 4)`.
+- **Generation workers** W = `max(1, T - M)`. Meshers peaked at 37 % busy with 3, so they need
+  a smaller share than generation.
+- **Legacy ingest budget per server tick:** 2 / 3 / 4 / 6 / 8 ms.
+- **Upload budget per frame** (once the flush is incremental): 0.5 / 0.75 / 1 / 2 / 3 ms.
+- **Generation thread priority:** below normal up to Balanced; normal above it.
+- **Run-time ratio:** 0.5 for MinimalImpact, as today.
+
+| Logical CPUs | Low (T: W + M) | Balanced (T: W + M) | Aggressive (T: W + M) |
+|---|---|---|---|
+| 4 | 1 (W 1; meshing shares it) | 1 (same) | 1 (same) |
+| 8 | 2: 1 + 1 | 4: 3 + 1 (as today) | 5: 3 + 2 |
+| 16 (i9-11900K) | 4: 3 + 1 | 8: 5 + 3 (as today) | **12: 8 + 4** |
+| 32 | 8: 5 + 3 | 16: 12 + 4 | 24: 20 + 4 |
+
+- On 4 threads the clamp leaves one far-terrain thread. Generation and meshing then share it
+  (meshing jobs first): small machines are already throttled (`is_small_machine`).
+- The default stays Balanced, which keeps today's numbers on 8 and 16 threads.
+- The first test is Aggressive on this machine (W 8): one bench, with fill rate and P99 compared
+  against `limit`.

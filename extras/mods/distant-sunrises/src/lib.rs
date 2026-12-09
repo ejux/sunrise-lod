@@ -646,6 +646,11 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         frame_log::Gauge::GenInFlight,
         rt.gen_pool.pool_status().0 as u64,
     );
+    frame_log::gauge(
+        frame_log::Gauge::GenWorkers,
+        rt.gen_pool.worker_count() as u64,
+    );
+    frame_log::count(frame_log::Ctr::ServerTicks, 1);
     let mut lap = std::time::Instant::now();
     let mut phase = |i: usize| {
         let now = std::time::Instant::now();
@@ -995,7 +1000,11 @@ fn ingest_chunk_snapshots(
             }
         }
         let spent = u64::try_from(batch_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        LEGACY_SPENT_NS.fetch_add(spent, Ordering::Relaxed);
+        let before = LEGACY_SPENT_NS.fetch_add(spent, Ordering::Relaxed);
+        frame_log::count(frame_log::Ctr::LegacySpentUs, spent / 1000);
+        if before + spent > budget_ns {
+            frame_log::count(frame_log::Ctr::LegacyOverCap, 1);
+        }
     }
     if queue.is_empty() {
         backlog.remove(dim);
