@@ -278,8 +278,12 @@ pub fn mesh_octree_section(
     let water_model_id = models.water_model_id();
     let mut bmin = [N as u8; 3];
     let mut bmax = [0u8; 3];
+    // Per slice: `mask` holds each visible face's merge key, `rows[b]` has bit `a` set while the
+    // face at (a, b) is visible and not yet merged into a quad. Only cells whose bit is set are
+    // read, so `mask` is never cleared.
     let mut mask = vec![0u64; N * N];
-    let mut used = vec![false; N * N];
+    let mut rows = [0u32; N];
+    const { assert!(N == 32) };
 
     for face in Face::ALL {
         let (dx, dy, dz) = face.offset();
@@ -289,8 +293,7 @@ pub fn mesh_octree_section(
             if !has_model[axis][s] || full_occluder(axis, s as i32 + step) {
                 continue;
             }
-            mask.iter_mut().for_each(|m| *m = 0);
-            used.iter_mut().for_each(|u| *u = false);
+            rows = [0u32; N];
             let mut any = false;
             for b in 0..N {
                 for a in 0..N {
@@ -410,36 +413,35 @@ pub fn mesh_octree_section(
                         | (u64::from(biome) << 20)
                         | (u64::from(light) << 29)
                         | (u64::from(meta.translucent()) << 37);
+                    rows[b] |= 1 << a;
                     any = true;
                 }
             }
             if !any {
                 continue;
             }
+            // Bitmask greedy merge, in the same order as the per-cell scan it replaced: the
+            // lowest unmerged face of each row starts a quad, grown right then down.
             for b in 0..N {
-                for a in 0..N {
+                while rows[b] != 0 {
+                    let a = rows[b].trailing_zeros() as usize;
                     let key = mask[b * N + a];
-                    if key == 0 || used[b * N + a] {
-                        continue;
-                    }
                     let mut w = 1;
-                    while a + w < N && w < 16 && mask[b * N + a + w] == key && !used[b * N + a + w]
+                    while a + w < N && w < 16 && rows[b] & (1 << (a + w)) != 0 && mask[b * N + a + w] == key
                     {
                         w += 1;
                     }
+                    let run = (((1u64 << w) - 1) << a) as u32;
                     let mut h = 1;
-                    'grow: while b + h < N && h < 16 {
-                        for aa in a..a + w {
-                            if mask[(b + h) * N + aa] != key || used[(b + h) * N + aa] {
-                                break 'grow;
-                            }
-                        }
+                    while b + h < N
+                        && h < 16
+                        && rows[b + h] & run == run
+                        && mask[(b + h) * N + a..(b + h) * N + a + w].iter().all(|&k| k == key)
+                    {
                         h += 1;
                     }
-                    for bb in b..b + h {
-                        for aa in a..a + w {
-                            used[bb * N + aa] = true;
-                        }
+                    for row in &mut rows[b..b + h] {
+                        *row &= !run;
                     }
                     let [x, y, z] = slice_voxel(face, s, a, b);
                     let q = PackedQuad::new(
