@@ -97,3 +97,24 @@ map to:
   frustum, `ShaderPackShadowView` model-view x projection, side planes only) feeding its own compact
   commands. Cascades are not applicable under a pack: the pack owns its single shadow map. Without a
   pack DS draws no shadows at all, so there is nothing to cascade there either. Logged, not built.
+
+## Baseline results and the flight P99 (2026-12-09)
+
+- `base` (PR head) beats the old far terrain on frame P50 (-24 %), GPU P50 (-33 %), peak RSS (-1.05 GB)
+  and t90 (161 s vs 290 s), but its out-flight P99 is 42.7 ms vs 16.1 ms: 215 frames over 30 ms vs 9.
+  In those frames the GPU is idle (13.9 ms max) and CPU work is ~8 ms; the `prepare` phase averages
+  24.6 ms. Server tick averages 40 ms vs 18 ms for the old LOD. So the frame waits on a lock.
+- `trace` answers the fill-trace question: per planner reset the re-scan is small (4 rebuilds over the
+  whole route, at most 4.5 ms of re-scan each). The cost is *between* resets: the open epoch evaluated
+  2,394,182 already-covered leaves for 11.2 s of scan time while the cursor advanced only 132 times.
+  An early leaf that stays in flight pins `sample_cursor`, and every pick re-walks every covered leaf
+  behind it, inside `lock_current_world_generator(&rt.inner)`, the same lock `begin_render_frame`
+  takes each frame. This is the PR's PIPELINE.lock() contention in a new place.
+- Decision (the user's "keep fill progress across moves" request, widened): a covered-leaf memo per
+  desired list, `CoveredMemo`, keyed on a process-wide coverage-loss count copied into each published
+  `CoverageSnapshot`. Every site that can take coverage away (lost proof, replaced or evicted section,
+  dropped terminal target, mip parent proof lost, build-height change) bumps the count, which drops the
+  memo. On a planner rebuild the memo is carried to the new list by position, so only newly exposed
+  leaves are evaluated. Tests: `covered_leaves_are_evaluated_once_until_coverage_is_lost`,
+  `covered_leaves_survive_a_planner_rebuild`.
+- Build note: the count-draw commit and the memo are measured as separate rows (`count`, `memo`).
