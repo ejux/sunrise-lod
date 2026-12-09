@@ -289,9 +289,11 @@ pub enum Ctr {
     MesherBusyUs,
     /// Queued mesh entries dropped at pop because their section left the desired set.
     MeshCancelled,
+    /// Neighbour re-meshes skipped because the shared border didn't change.
+    NeighbourSkipped,
 }
 
-const CTR_NAMES: [&str; 23] = [
+const CTR_NAMES: [&str; 24] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -315,8 +317,9 @@ const CTR_NAMES: [&str; 23] = [
     "terminal_marked",
     "mesher_busy_us",
     "mesh_cancelled",
+    "neighbour_skipped",
 ];
-static CTRS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
+static CTRS: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

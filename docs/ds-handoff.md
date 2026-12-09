@@ -8,7 +8,7 @@ summary and the to-do list.
 
 - Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't
   compare with it; everything below the "Laptop" heading in ds-bench.md is laptop-only.
-- All 215 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
+- All 216 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
 - Flight stutter: cause found and half fixed. The server thread held DS's `rt.inner` mutex for up to
   42 ms in `ingest_chunk_snapshots` while the render thread needed it every frame. Legacy ingest is
   now budgeted and locked per batch: out-flight P99 14.78 -> 12.58 ms at 1080p, fill unchanged. The
@@ -114,20 +114,23 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
    (`flush_mod_storage` per write, the laps around DS's hooks), which is engine work: ask Daniel
    first. On DS's side, the flush's CPU (`resolved_children_of` walks every resident section on
    every flush) is the one cost left to cut.
-3. **Flight coverage: fixes in progress** (docs/ds-fill-recon.md has the recon, the complexity
-   tables and every result). Daniel picked, in order: fix 4 (generation dispatch per class),
-   fix 1 (bucket mesh queue + worker feeding), cancel/dedup (drop queued meshes that left the
-   desired set), fix 2 (neighbour re-mesh only when the shared border changed). Fix 3 only if
-   the far horizon still fills late. Bench each with `tools/ds_fill_compare.py <labels>`.
-   - Fix 4: **kept** (run `fix4`): full detail in flight 3.8 -> 11.1 chunk columns/s.
-   - Fix 1: **kept** (run `fix1`): full detail in flight 11.1 -> 20.3/s, far end 31k -> 64k
-     chunk columns, recovers at once. But P99 rose (out 13.99 -> 14.92, back 7.51 -> 10.08 ms):
-     about twice the uploads per second. Meshers peak at 37 % busy, so no thread change
-     (`DS_MESH_THREADS` stays for later tests). Win the P99 back with fix 2, then if needed a
-     per-frame upload budget.
-   - Cancel: **kept** (run `cancel`): same coverage, P99 out 14.47 / back 9.53 / hold 5.53 ms.
-   - Fix 2: staged as `tools/ds_apply_fix2.py` (run from the mod dir), being benched next. Fix 2: ancestors already early-exit (`same_voxels`); the neighbour part
-     is a per-face border hash compared in `Pipeline::queue`.
+3. **Flight coverage: done**; next, win back the return-flight P99. The fixes Daniel picked are in
+   and kept, one commit each (docs/ds-fill-recon.md has the complexity tables and every run):
+   - fix 4: generation per class;
+   - fix 1: bucket mesh queue (`mesh_queue.rs`) and feeding the meshers on every completion;
+   - cancel: lazy cancel at pop;
+   - fix 2: border-hash neighbour re-mesh.
+
+   Results:
+   - Full detail in flight 3.8 -> 26.4 chunk columns/s.
+   - Far end 28k -> 65k chunk columns (all of it covered).
+   - The backlog is gone: the mesh queue averages 156 on the return.
+   - P99 out and hold are at baseline, but the **return is 9.41 vs 7.77 ms**, from more
+     uploads. Next: a per-frame upload budget, or spreading uploads across frames.
+   - Fix 3 isn't needed. The meshers peak at 37 % busy (3 threads); `DS_MESH_THREADS` overrides
+     the count.
+   - Compare runs with `python tools/ds_fill_compare.py <labels>`. Runs are recon, fix4, fix1,
+     cancel and fix2, all 4K.
 4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
    checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.
 5. Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file on

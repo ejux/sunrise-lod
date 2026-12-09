@@ -226,6 +226,13 @@ impl OctreeIngestStore {
         Self::default()
     }
 
+    #[cfg(test)]
+    pub(crate) fn sections_mut_for_test(
+        &mut self,
+    ) -> &mut HashMap<OctreeSectionPos, OctreeSection> {
+        &mut self.sections
+    }
+
     pub fn section(&self, pos: OctreeSectionPos) -> Option<&OctreeSection> {
         self.sections.get(&pos)
     }
@@ -903,8 +910,7 @@ impl OctreeIngestStore {
                 } else if !preserve {
                     self.complete_sections.remove(&parent);
                 }
-                if content_changed || self.complete_sections.get(&parent).copied() != was_complete
-                {
+                if content_changed || self.complete_sections.get(&parent).copied() != was_complete {
                     updated.insert(parent);
                 }
             }
@@ -1841,7 +1847,10 @@ mod tests {
         let mut store = OctreeIngestStore::new();
         ingest(&mut store, [0, 0], &c, IngestSource::Loaded);
         let touched = store.propagate_dirty(&|_| 15);
-        let child = *touched.iter().find(|p| p.detail == 0).expect("a detail-0 section");
+        let child = *touched
+            .iter()
+            .find(|p| p.detail == 0)
+            .expect("a detail-0 section");
         let parent = child.parent().unwrap();
         let revision = store.section(parent).unwrap().revision;
         // Marked dirty again without a voxel changing: the parents' mips are the same.

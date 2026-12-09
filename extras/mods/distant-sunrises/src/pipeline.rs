@@ -528,6 +528,9 @@ struct Pipeline {
     models_dirty: bool,
     /// Sections waiting to mesh, per dimension (bucket queue, deduplicated).
     dirty: HashMap<String, crate::mesh_queue::MeshQueue>,
+    /// Per section, a hash of each face's border layer as of its last `queue` (fix 2): a
+    /// neighbour is re-meshed only when the face it touches changed.
+    face_sigs: HashMap<String, HashMap<OctreeSectionPos, [u64; 6]>>,
     /// Latest eviction camera and per-detail eviction distances per dimension: a queued mesh
     /// entry beyond them has left the desired set and is dropped at pop.
     evict_limit: HashMap<String, ([f64; 3], [f64; 5])>,
@@ -1190,6 +1193,24 @@ fn drain_actor_saves(p: &mut Pipeline, limit: usize) {
     }
 }
 
+/// Face signature of a section that isn't stored.
+const ABSENT_FACE: u64 = u64::MAX;
+
+/// Hash of each face's border layer: for `face`, the layer the neighbour across `face` reads
+/// (`NeighborBorders::extract_slab(section, face.opposite())`). O(6 N^2).
+fn face_signatures(section: &crate::octree::OctreeSection) -> [u64; 6] {
+    let mut out = [0u64; 6];
+    for face in Face::ALL {
+        let slab = crate::octree::NeighborBorders::extract_slab(section, face.opposite());
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for v in slab.iter() {
+            h = (h.rotate_left(5) ^ v.0).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        out[face as usize] = if h == ABSENT_FACE { h - 1 } else { h };
+    }
+    out
+}
+
 fn propagate_with_opacities(
     p: &mut Pipeline,
     dim: &str,
@@ -1551,6 +1572,9 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     if let Some(m) = p.meshed.get_mut(&dim) {
                         m.remove(&pos);
                     }
+                    if let Some(s) = p.face_sigs.get_mut(&dim) {
+                        s.remove(&pos);
+                    }
                     p.next_epoch = p.next_epoch.wrapping_add(1);
                     p.section_epoch.insert((dim.clone(), pos), p.next_epoch);
                     retire_gpu.push(pos);
@@ -1844,6 +1868,7 @@ impl Pipeline {
 
     fn forget_gpu_residency(&mut self, dim: &str) {
         self.dirty.remove(dim);
+        self.face_sigs.remove(dim);
         self.evict_limit.remove(dim);
         self.meshed.remove(dim);
         // Keep next_epoch so a job already popped by the worker cannot match on return.
@@ -1853,6 +1878,7 @@ impl Pipeline {
     fn clear_all(&mut self) {
         self.stores.clear();
         self.dirty.clear();
+        self.face_sigs.clear();
         self.section_epoch.clear();
         self.meshed.clear();
         self.unsaved.clear();
@@ -2020,19 +2046,33 @@ impl Pipeline {
 
     fn queue(&mut self, dim: &str, positions: impl IntoIterator<Item = OctreeSectionPos>) {
         let meshed = self.meshed.get(dim);
+        let store = self.stores.get(dim);
+        let sigs = self.face_sigs.entry(dim.to_owned()).or_default();
         let queue = self.dirty.entry(dim.to_owned()).or_default();
-        let mut push = |pos: OctreeSectionPos| {
-            queue.push(pos);
-        };
         for pos in positions {
-            push(pos);
-            // Re-mesh same-detail neighbours so touching border walls are culled or exposed.
+            queue.push(pos);
+            // Re-mesh a same-detail neighbour only when the border layer it reads changed, so
+            // touching walls are culled or exposed without re-meshing unchanged neighbours.
+            let new = store
+                .and_then(|s| s.section(pos))
+                .map_or([ABSENT_FACE; 6], face_signatures);
+            let old = if new == [ABSENT_FACE; 6] {
+                sigs.remove(&pos)
+            } else {
+                sigs.insert(pos, new)
+            }
+            .unwrap_or([ABSENT_FACE; 6]);
             if let Some(live) = meshed {
                 for face in Face::ALL {
                     let nb = pos.neighbor(face);
-                    if live.contains(&nb) {
-                        push(nb);
+                    if !live.contains(&nb) {
+                        continue;
                     }
+                    if new[face as usize] == old[face as usize] {
+                        crate::frame_log::count(crate::frame_log::Ctr::NeighbourSkipped, 1);
+                        continue;
+                    }
+                    queue.push(nb);
                 }
             }
         }
@@ -3268,6 +3308,38 @@ mod tests {
             .iter()
             .find(|n| unpack_section_pos([n.pos0, n.pos1]) == (pos.detail, [pos.x, pos.y, pos.z]))
             .unwrap()
+    }
+
+    #[test]
+    fn neighbour_is_requeued_only_when_the_shared_border_changes() {
+        let dim = "test:nb";
+        let pos = OctreeSectionPos::new(0, 0, 0, 0);
+        let east = pos.neighbor(Face::PosX);
+        let mut section = OctreeSection::new(pos);
+        section.set(5, 5, 5, Voxel::new(1, 0, 15, 0)); // interior: no border changes
+        let mut store = OctreeIngestStore::default();
+        assert!(store.adopt_section(section.clone(), true));
+        let mut p = Pipeline::default();
+        p.stores.insert(dim.into(), store);
+        p.meshed.insert(dim.into(), HashSet::from([east]));
+        // First queue: every face goes from absent to present, so the neighbour re-meshes.
+        p.queue(dim, [pos]);
+        assert!(p.dirty[dim].contains(&east));
+        p.dirty.clear();
+        // Queued again with the same border: the neighbour is left alone.
+        p.queue(dim, [pos]);
+        assert!(!p.dirty[dim].contains(&east));
+        // A voxel on the +X border layer changes what `east` reads.
+        let mut edited = section;
+        edited.set(31, 5, 5, Voxel::new(1, 0, 15, 0));
+        p.stores
+            .get_mut(dim)
+            .unwrap()
+            .sections_mut_for_test()
+            .insert(pos, edited);
+        p.dirty.clear();
+        p.queue(dim, [pos]);
+        assert!(p.dirty[dim].contains(&east));
     }
 
     #[test]

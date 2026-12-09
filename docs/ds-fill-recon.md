@@ -408,3 +408,40 @@ back 10.08 -> 9.53, hold 6.03 -> 5.53 ms.
 | Section queued: neighbours | all 6 meshed neighbours re-queued, each a full O(N^3) re-mesh (N = 32) | per face, an O(N^2) hash of the border layer the neighbour reads, compared with the hash from the section's last queue; re-queue only on change |
 | Memory | none | 48 bytes per stored section (6 x u64), dropped on eviction |
 | Parent re-mesh | dirty flags; a parent rebuilt identical (`same_voxels`) is skipped and propagation stops there: O(d) worst case, usually O(1) | unchanged: it already meets the target (`octree_ingest.rs:839-899`) |
+
+**Result (run `fix2` vs `cancel`): kept.**
+
+| | cancel | fix2 |
+|---|---|---|
+| Full detail in flight (out), chunk columns/s | 19.9 | **26.4** |
+| Far end, any detail / full detail | 64,512 / 1,144 | 65,024 / **1,492** |
+| Neighbour re-meshes skipped per s, out / back | n/a | 482 / 487 |
+| Mesh dirty queue mean, out / back | 7,022 / 449 | **4,332 / 156** |
+| Uploads per s, out / back | 223 / 581 | 191 / **341** |
+| Mesher busy, back (thread-s/s) | 1.13 | 0.66 |
+| Flight P99 out / back / hold, ms | 14.47 / 9.53 / 5.53 | 14.70 / 9.41 / 5.32 |
+
+## Where the fixes leave it (2026-12-09)
+
+| | recon | fix4 | fix1 | cancel | fix2 |
+|---|---|---|---|---|---|
+| Full detail in flight, chunk columns/s | 3.8 | 11.1 | 20.3 | 19.9 | **26.4** |
+| Far end, any detail | 28,288 | 31,232 | 64,448 | 64,512 | **65,024** |
+| Far end, full detail | 220 | 656 | 1,140 | 1,144 | **1,492** |
+| Recovery to 95 % of post-fill coverage | never | never | 0 s | 0 s | **0 s** |
+| Mesh queue mean, back | 16,131 | 17,132 | 529 | 449 | **156** |
+| P99 out, ms | 14.47 | 13.99 | 14.92 | 14.47 | 14.70 |
+| P99 back, ms | 7.77 | 7.51 | 10.08 | 9.53 | 9.41 |
+| P99 hold, ms | 5.24 | 5.55 | 6.03 | 5.53 | 5.32 |
+
+- Full detail in flight is up 7x (3.8 -> 26.4/s; the old LOD measured 56/s, with churn, and its
+  geometry predicts 32-40/s).
+- The far end is now fully covered: any-detail coverage there exceeds the post-fill level.
+- The backlog is gone, so there is nothing left to recover from.
+- Fix 3 is not needed: the far horizon no longer fills late.
+- **Stutter:** P99 out and hold match the recon baseline. **The return flight is 1.6 ms
+  worse** (9.41 vs 7.77), because more is uploaded per second now that meshing keeps up.
+  - Next step: a per-frame upload budget. It didn't bind in the earlier test, but uploads now
+    run at 341/s in the return phase.
+  - Or spread the uploads across frames instead of draining them in the 20 Hz client tick.
+- Single 4K runs; P99 noise between identical runs has been about 0.2-0.3 ms.
