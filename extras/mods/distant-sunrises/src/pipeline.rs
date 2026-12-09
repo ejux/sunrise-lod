@@ -199,24 +199,22 @@ fn remap_section_via_mapper(
         }
         (block_ids, biome_ids)
     };
-    let remap = |v: Voxel| {
-        let block = match v.block_id() {
-            0 => 0,
-            id => block_ids.get(&id).copied().unwrap_or(0),
-        };
-        let biome = biome_ids.get(&v.biome_id()).copied().unwrap_or(0);
-        if block == 0 {
-            Voxel::air_with_light(v.sky_light(), v.block_light())
-        } else {
-            Voxel::new(block, biome, v.sky_light(), v.block_light())
-        }
-    };
-    // Per palette entry when the mapping keeps entries distinct (the usual case); a merge of two
-    // saved ids into one voxel takes the per-voxel path.
-    if let Some(out) = section.map_palette(remap) {
-        return out;
-    }
-    let dense: Vec<Voxel> = section.to_dense().into_iter().map(remap).collect();
+    let dense: Vec<Voxel> = section
+        .to_dense()
+        .into_iter()
+        .map(|v| {
+            let block = match v.block_id() {
+                0 => 0,
+                id => block_ids.get(&id).copied().unwrap_or(0),
+            };
+            let biome = biome_ids.get(&v.biome_id()).copied().unwrap_or(0);
+            if block == 0 {
+                Voxel::air_with_light(v.sky_light(), v.block_light())
+            } else {
+                Voxel::new(block, biome, v.sky_light(), v.block_light())
+            }
+        })
+        .collect();
     let mut out = OctreeSection::from_dense(section.pos, &dense);
     out.revision = section.revision;
     out
@@ -1690,27 +1688,20 @@ fn premap_chunk(
     host: &dyn ServerHost,
     snapshot: &ChunkSnapshot,
 ) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
-    // Runs of one state (or biome) are the common case: compare with the previous voxel before
-    // hashing, and keep biome names borrowed until the unique ones are known.
     let mut unique_states = HashSet::<BlockState>::new();
-    let mut unique_biomes = HashSet::<&str>::new();
+    let mut unique_biomes = HashSet::<String>::new();
     for s_idx in 0..snapshot.section_count() {
         let Some(sec) = snapshot.section(s_idx) else {
             continue;
         };
         if let Some(key) = sec.uniform_biome() {
-            unique_biomes.insert(key.identifier().as_str());
+            unique_biomes.insert(key.identifier().as_str().to_owned());
         } else {
-            let mut last: Option<&str> = None;
             for qy in 0..4u8 {
                 for qz in 0..4u8 {
                     for qx in 0..4u8 {
                         if let Some(key) = sec.biome_quart(qx, qy, qz) {
-                            let name = key.identifier().as_str();
-                            if last != Some(name) {
-                                unique_biomes.insert(name);
-                                last = Some(name);
-                            }
+                            unique_biomes.insert(key.identifier().as_str().to_owned());
                         }
                     }
                 }
@@ -1722,16 +1713,11 @@ fn premap_chunk(
         if let Some(state) = sec.uniform_block() {
             unique_states.insert(state);
         } else {
-            let mut last: Option<BlockState> = None;
             for ly in 0..16u8 {
                 for lz in 0..16u8 {
                     for lx in 0..16u8 {
-                        let state = sec.block_state(lx, ly, lz);
-                        if state != last {
-                            if let Some(state) = state {
-                                unique_states.insert(state);
-                            }
-                            last = state;
+                        if let Some(state) = sec.block_state(lx, ly, lz) {
+                            unique_states.insert(state);
                         }
                     }
                 }
@@ -1744,8 +1730,8 @@ fn premap_chunk(
         unique_biomes
             .into_iter()
             .map(|b| {
-                let id = mapper.biome(b);
-                (b.to_owned(), id)
+                let id = mapper.biome(&b);
+                (b, id)
             })
             .collect()
     };
