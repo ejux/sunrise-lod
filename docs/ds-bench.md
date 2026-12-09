@@ -111,3 +111,12 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
 - `nods-fluxy`: Fluxy with DS off (vanilla terrain only). GPU 41.9 ms P50 flying. DS under Fluxy
   (`rev-fluxy`) adds ~25 ms of GPU per frame, against ~2 ms without a pack. Being broken down per
   pass (`gpud-fluxy`).
+
+### GPU per pass (`gpud`, `gpud-fluxy`: `bitmask` build, gpu-passes detail, diagnostic only)
+
+- No pack: world pass 2.11 ms (solid terrain 2.03), **0.8 fragments per pixel** over the whole world
+  pass (vanilla + DS); the engine's own phase-2 pass 0.62 ms at 0.09 frag/px.
+- Fluxy: DS's passes are `dh_terrain` 4.77 ms (p95 9.6), `dh_shadow` 0.80, `dh_water` 0.51, about
+  6 ms. The rest of the ~25 ms that DS adds under Fluxy is in the pack's composite passes
+  (composite1 12.1, composite2 8.5, composite3 5.3, ...), which do more work where far terrain now
+  covers former sky. Not changeable from DS without drawing less terrain.

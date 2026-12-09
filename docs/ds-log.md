@@ -246,3 +246,12 @@ map to:
   CPU per section by 30% with identical output. "Keep only what measurably helps": the measured win
   is in mesh CPU time, not frame time. Kept, and flagged in DS_DONE as a one-commit revert (1302d60)
   if frame-time-only is the bar.
+
+## Hi-Z ceiling (2026-12-09, ~08:20)
+
+- Measured before building: 0.8 frag/px for the whole world pass without a pack, so overdraw is
+  already near 1 and two-phase Hi-Z could save well under 1 ms there. Under Fluxy its ceiling is part
+  of the 4.8 ms `dh_terrain` pass; the pack's composites (~19 ms of DS's extra cost) don't depend on
+  overdraw. Hi-Z is effort L / risk high in lod-design.md.
+- Decision: not built; recorded as "attempted to the ceiling measurement, not worth it". Daniel is
+  awake now and can overrule.
