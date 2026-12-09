@@ -28,6 +28,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -52,6 +53,7 @@ class Game:
         self.ctl = str(Path(args.ctl).resolve())
         self.proc: subprocess.Popen | None = None
         self.log = (home / "replies.jsonl").open("a", encoding="utf-8")
+        self.log_lock = threading.Lock()
 
     def call(self, *cmd: str, timeout: float = 60.0) -> dict:
         t = time.time()
@@ -66,8 +68,9 @@ class Game:
             reply = json.loads(line)
         except json.JSONDecodeError:
             reply = {"error": f"unparsed: {r.stdout[-400:]} {r.stderr[-400:]}"}
-        self.log.write(json.dumps({"t": t, "cmd": cmd, "reply": reply}) + "\n")
-        self.log.flush()
+        with self.log_lock:
+            self.log.write(json.dumps({"t": t, "cmd": cmd, "reply": reply}) + "\n")
+            self.log.flush()
         return reply
 
     def start(self) -> None:
@@ -76,6 +79,9 @@ class Game:
         if getattr(a, "frame_log", False):
             # DS's per-frame diagnostic rows (extras/mods/distant-sunrises/src/frame_log.rs).
             env["DS_FRAME_LOG"] = str(self.home / "ds-frames.csv")
+        for kv in getattr(a, "env", None) or []:
+            k, _, v = kv.partition("=")
+            env[k] = v
         argv = [
             str(Path(a.exe).resolve()),
             "--resources", str(Path(a.resources).resolve()),
@@ -159,6 +165,64 @@ def fill_counter(g: Game, mode: str) -> tuple[int | None, bool]:
     return int(f["arena_bytes"]), f.get("ingest_q") == "0" and f.get("gen_pool") == "0"
 
 
+CHUNK_COLS = ("chunks_resident", "chunks_resident_full", "chunks_loaded_total")
+
+
+class ChunkPoller(threading.Thread):
+    """Old LOD only (DS writes these columns into its frame log): samples `status.lod.chunks_*`
+    once a second into <label>/chunks.csv, in the same unit and definitions as DS's columns."""
+
+    def __init__(self, g: Game, path: Path) -> None:
+        super().__init__(daemon=True)
+        self.g, self.path, self.stop_ev = g, path, threading.Event()
+
+    def run(self) -> None:
+        with self.path.open("w", encoding="utf-8") as f:
+            f.write("t_unix_us," + ",".join(CHUNK_COLS) + "\n")
+            while not self.stop_ev.wait(1.0):
+                lod = self.g.call("status").get("lod") or {}
+                if all(k in lod for k in CHUNK_COLS):
+                    f.write(f"{int(time.time() * 1e6)}," + ",".join(str(lod[k]) for k in CHUNK_COLS) + "\n")
+                    f.flush()
+
+
+def chunk_summary(home: Path, mode: str, phases: dict) -> dict | None:
+    """Per phase: chunk columns resident (any detail, full detail) at the phase's end, and chunk
+    columns that became resident at full detail per second over the phase."""
+    import csv
+    src = home / ("ds-frames.csv" if mode == "ds" else "chunks.csv")
+    if not src.exists():
+        return None
+    rows = []
+    with src.open(encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            try:
+                rows.append((int(r["t_unix_us"]) / 1e6, *(int(r[k]) for k in CHUNK_COLS)))
+            except (KeyError, ValueError, TypeError):
+                pass
+    if not rows:
+        return None
+    out = {}
+    for name, wall in phases.items():
+        if len(wall) != 2:
+            continue
+        t0, t1 = wall
+        inside = [r for r in rows if t0 <= r[0] <= t1]
+        before = [r for r in rows if r[0] < t0]
+        if not inside:
+            continue
+        start = before[-1] if before else inside[0]
+        end = inside[-1]
+        out[name] = {
+            "resident_end": end[1],
+            "resident_full_end": end[2],
+            "resident_max": max(r[1] for r in inside),
+            "loaded_full_per_s": round((end[3] - start[3]) / max(t1 - t0, 1e-9), 1),
+            "loaded_full": end[3] - start[3],
+        }
+    return out
+
+
 TRACE_KV = re.compile(r"(\w+)=(\d+)")
 
 
@@ -227,6 +291,8 @@ def run(a: argparse.Namespace) -> dict:
     summary: dict = {"label": a.label, "mode": a.mode, "exe": a.exe, "pack": a.pack}
     g.start()
     trace = FillTrace(g, a.mode)
+    poller = None
+    phases = summary["phase_wall"] = {}
     try:
         # The control endpoint is written once the game is up; sunrise-ctl doesn't wait for it.
         deadline = time.time() + 300
@@ -249,6 +315,9 @@ def run(a: argparse.Namespace) -> dict:
         # flight there, so the spawn fill is watched from the same height as the flights.
         g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + 1), "1", "0", timeout=60)
 
+        if a.frame_log and a.mode == "old":
+            poller = ChunkPoller(g, home / "chunks.csv")
+            poller.start()
         # 1. spawn fill
         t0 = time.time()
         samples: list[tuple[float, int]] = []
@@ -266,6 +335,7 @@ def run(a: argparse.Namespace) -> dict:
                 if v and now - last_change >= SETTLE_QUIET:
                     break
             time.sleep(max(0.0, 1.0 - (time.time() - t0 - now)))
+        phases["fill"] = [t0, time.time()]
         final = samples[-1][1] if samples else 0
         capped = time.time() - t0 >= a.fill_cap
 
@@ -294,7 +364,6 @@ def run(a: argparse.Namespace) -> dict:
             # Diagnostic only: the capture perturbs the timings it records.
             extra = ["--gpu", "detail"] if a.gpu_detail else ["--wall", "--hz", "500"]
             summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5), *extra)
-        phases = summary["phase_wall"] = {}
         phases["out"] = [time.time()]
         out = g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + a.flight), str(secs), "0", "raw",
                      timeout=secs + 120)
@@ -320,7 +389,11 @@ def run(a: argparse.Namespace) -> dict:
         summary["renderer_end"] = (g.call("status").get("renderer") or {})
         summary["peak_rss_mb"] = g.peak_rss_mb()
     finally:
+        if poller:
+            poller.stop_ev.set()
+            poller.join(timeout=5)
         g.stop()
+    summary["chunks"] = chunk_summary(home, a.mode, phases)
     # A refused pipeline or no compute dispatches means the far terrain wasn't really drawn.
     log = (home / "stdout.log").read_text(encoding="utf-8", errors="replace")
     summary["refused"] = [l for l in log.splitlines() if "refused" in l][:10]
@@ -351,7 +424,10 @@ def main() -> int:
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--frame-log", action="store_true",
-                   help="DS per-frame rows (lock waits, arena growth, uploads, meshes) to <label>/ds-frames.csv")
+                   help="DS per-frame rows (lock waits, arena growth, uploads, meshes, chunk coverage) to "
+                        "<label>/ds-frames.csv; with --mode old, chunk coverage at 1 Hz to <label>/chunks.csv")
+    p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment variable for the game (A/B switches such as DS_UPLOAD_BUDGET_US)")
     p.add_argument("--fullscreen", action="store_true",
                    help="borderless fullscreen (pass the monitor's size as --width/--height)")
     p.add_argument("--fly-y", type=int, default=160)
@@ -361,7 +437,7 @@ def main() -> int:
     p.add_argument("--fill-cap", type=int, default=600)
     a = p.parse_args()
     s = run(a)
-    brief = {k: s.get(k) for k in ("label", "out", "back", "hold", "peak_rss_mb")}
+    brief = {k: s.get(k) for k in ("label", "out", "back", "hold", "peak_rss_mb", "chunks")}
     for phase in ("out", "back", "hold"):
         ft = (brief.get(phase) or {}).get("fill_trace")
         if ft:

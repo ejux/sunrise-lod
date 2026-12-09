@@ -76,6 +76,24 @@ def describe(name: str, rows: list[dict], spike_ms: float) -> dict:
                 "meshes_done", "upload_sections"]:
         out[f"{key}_mean_spike"] = round(mean(spikes, key), 1)
         out[f"{key}_mean_rest"] = round(mean(rest, key), 1)
+    # Newer columns (absent in older logs): DS's upload/flush time on the client tick, sections the
+    # upload budget left queued, and the legacy ingest backlog.
+    for key in ["upload_us", "flush_us"]:
+        if rows and key in rows[0]:
+            out[f"{key}_mean_spike"] = round(mean(spikes, key), 1)
+            out[f"{key}_mean_rest"] = round(mean(rest, key), 1)
+            out[f"{key}_max"] = round(max(r[key] for r in rows), 1)
+            p50_us = pct([r["frame_us"] for r in rows], 50)
+            ex = sum(max(0.0, r["frame_us"] - p50_us) for r in spikes)
+            out[f"spike_excess_explained_by_{key}"] = round(sum(r[key] for r in spikes) / ex, 3) if ex else None
+    if rows and "upload_left" in rows[0]:
+        out["upload_left_max"] = int(max(r["upload_left"] for r in rows))
+        out["upload_left_end"] = int(rows[-1]["upload_left"])
+    if rows and "legacy_backlog_max" in rows[0]:
+        out["legacy_backlog_max"] = int(max(r["legacy_backlog_max"] for r in rows))
+        out["legacy_backlog_end"] = int(rows[-1]["legacy_backlog"])
+        zero = next((r["t_unix_us"] for r in rows if r["legacy_backlog"] == 0 and r["legacy_backlog_max"] == 0), None)
+        out["legacy_backlog_first_zero_s"] = round((zero - rows[0]["t_unix_us"]) / 1e6, 1) if zero is not None else None
     # How much of the spike frames' excess over the median the render-thread waits explain.
     p50_us = pct([r["frame_us"] for r in rows], 50)
     excess = sum(max(0.0, r["frame_us"] - p50_us) for r in spikes)
@@ -107,8 +125,8 @@ def main() -> int:
     rows, summary = load(a.run)
     phases = summary.get("phase_wall") or {}
     result = []
-    for name in ("out", "back", "hold"):
-        if name not in phases:
+    for name in ("fill", "out", "back", "hold"):
+        if name not in phases or len(phases[name]) != 2:
             continue
         t0, t1 = (t * 1e6 for t in phases[name])
         sel = [r for r in rows if t0 <= r["t_unix_us"] <= t1]

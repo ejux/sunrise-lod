@@ -206,7 +206,7 @@ P99): out-flight 291 spike frames over 14.7 ms, back-flight 365 over 8.8 ms.
 | spike frames with a hold over 5 ms (out) | 34 % | 0 % |
 | mean render wait on spike frames (out) | 5.3 ms | 2.4 ms |
 
-Kept. The old LOD's out-flight P99 at 1080p is 7.1 ms, so about half the gap is closed. What's left
+Kept. The old LOD's out-flight P99 at 1080p is 7.1 ms, so about a quarter to a third of the excess over the old LOD is gone (14.5-14.8 -> 12.6 vs 7.1 ms). What's left
 on spike frames: render-thread lock waits now explain only 14-16 % of the excess; the spike frames
 carry 5-10x the upload bytes of other frames, so the client tick's upload and node-tree flush on the
 render thread is the next thing to cut. The backlog length is now in the frame log

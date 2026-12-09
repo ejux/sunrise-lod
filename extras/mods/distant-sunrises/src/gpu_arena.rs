@@ -537,6 +537,18 @@ fn build_node_tree(
     known_empty: Option<&HashSet<OctreeSectionPos>>,
     y_bounds: Option<(i32, i32)>,
 ) -> NodeTree {
+    let resolved_children = resolved_children_of(live_meta, known_empty, y_bounds);
+    let (mut nodes, roots) = link_node_tree(live_meta);
+    withdraw_unresolved(&mut nodes, &resolved_children, y_bounds);
+    (nodes, roots)
+}
+
+/// Per parent position, the child octants resolved by complete uploaded or known-empty meshes.
+fn resolved_children_of(
+    live_meta: &HashMap<u32, LiveSectionMeta>,
+    known_empty: Option<&HashSet<OctreeSectionPos>>,
+    y_bounds: Option<(i32, i32)>,
+) -> HashMap<OctreeSectionPos, u8> {
     let mut resolved_children = HashMap::<OctreeSectionPos, u8>::new();
     let uploaded = live_meta
         .values()
@@ -562,7 +574,12 @@ fn build_node_tree(
             pos = parent;
         }
     }
+    resolved_children
+}
 
+/// Links every live section into a fresh node table (from-scratch layout; the reference for
+/// [`NodePool`]).
+fn link_node_tree(live_meta: &HashMap<u32, LiveSectionMeta>) -> NodeTree {
     let mut nodes: Vec<GpuNode> = Vec::new();
     let mut root_index: HashMap<[i32; 3], usize> = HashMap::new();
     let mut roots: Vec<u32> = Vec::new();
@@ -638,10 +655,17 @@ fn build_node_tree(
         }
         nodes[cur_idx].section_id = section_id;
     }
+    (nodes, roots)
+}
 
-    // Publish only after the whole residency snapshot has been linked. Rebuilding from
-    // scratch also withdraws a child block when a retirement leaves an unresolved octant.
-    for node in &mut nodes {
+/// Publish only after the whole residency snapshot has been linked: withdraws a meshed parent's
+/// child block while its children don't resolve its whole volume.
+fn withdraw_unresolved(
+    nodes: &mut [GpuNode],
+    resolved_children: &HashMap<OctreeSectionPos, u8>,
+    y_bounds: Option<(i32, i32)>,
+) {
+    for node in nodes {
         if node.child_mask == 0 || node.section_id == GpuNode::NONE {
             continue;
         }
@@ -656,8 +680,265 @@ fn build_node_tree(
             node.child_mask = 0;
         }
     }
+}
 
-    (nodes, roots)
+/// The GPU node table kept across flushes, so a flush rewrites only the nodes that changed
+/// instead of the whole table (docs/ds-stutter.md, "upload and flush"). Node indices are stable:
+/// a section keeps its node while it's resident, a new child block takes a freed block or goes
+/// at the end, and a block whose octants all emptied is freed. Synced from `live_meta` at flush
+/// time, so every other path (tests included) keeps editing `live_meta` only.
+#[derive(Default)]
+struct NodePool {
+    /// Linked nodes, before [`withdraw_unresolved`]. Freed slots hold [`NodePool::blank`].
+    nodes: Vec<GpuNode>,
+    /// Root node indices in allocation order.
+    roots: Vec<u32>,
+    root_index: HashMap<[i32; 3], u32>,
+    free_blocks: Vec<u32>,
+    free_singles: Vec<u32>,
+    /// What's linked: `(level, pos)` per section id, and the ids per `(level, pos)` (normally
+    /// one; a second only between an upload and the retirement it replaces).
+    members: HashMap<u32, (u8, [i32; 3])>,
+    by_pos: HashMap<(u8, [i32; 3]), BTreeSet<u32>>,
+    /// The bytes last written to the GPU nodes buffer; emptied when that buffer is replaced.
+    shadow: Vec<u8>,
+}
+
+impl NodePool {
+    fn blank() -> GpuNode {
+        GpuNode {
+            pos0: 0,
+            pos1: 0,
+            section_id: GpuNode::NONE,
+            child_base: GpuNode::NONE,
+            child_mask: 0,
+        }
+    }
+
+    fn placeholder(level: u8, [x, y, z]: [i32; 3]) -> GpuNode {
+        let [pos0, pos1] = pack_section_pos(level, x, y, z);
+        GpuNode {
+            pos0,
+            pos1,
+            ..Self::blank()
+        }
+    }
+
+    /// Brings the links in line with `live_meta`: removals first, then additions.
+    fn sync(&mut self, live_meta: &HashMap<u32, LiveSectionMeta>) {
+        let gone: Vec<u32> = self
+            .members
+            .iter()
+            .filter(|&(id, &(level, pos))| {
+                live_meta
+                    .get(id)
+                    .is_none_or(|&(l, p, _)| (l, p) != (level, pos))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in gone {
+            if let Some((level, pos)) = self.members.remove(&id) {
+                let ids = self.by_pos.entry((level, pos)).or_default();
+                ids.remove(&id);
+                match ids.first().copied() {
+                    // Another section still sits there: it keeps the node.
+                    Some(other) => self.link(other, level, pos),
+                    None => {
+                        self.by_pos.remove(&(level, pos));
+                        self.unlink(id, level, pos);
+                    }
+                }
+            }
+        }
+        let mut added: Vec<(u32, u8, [i32; 3])> = live_meta
+            .iter()
+            .filter(|(id, _)| !self.members.contains_key(id))
+            .map(|(&id, &(level, pos, _))| (id, level, pos))
+            .collect();
+        // Deterministic placement for the same set of additions.
+        added.sort_unstable_by_key(|&(id, level, pos)| (std::cmp::Reverse(level), pos, id));
+        for (id, level, pos) in added {
+            self.link(id, level, pos);
+            self.members.insert(id, (level, pos));
+            self.by_pos.entry((level, pos)).or_default().insert(id);
+        }
+    }
+
+    /// The node index path from the root to `(level, pos)`: `(node, octant in its parent)`.
+    fn root_pos(level: u8, pos: [i32; 3]) -> [i32; 3] {
+        let shift = MAX_OCTREE_DETAIL - level.min(MAX_OCTREE_DETAIL);
+        [pos[0] >> shift, pos[1] >> shift, pos[2] >> shift]
+    }
+
+    fn link(&mut self, section_id: u32, level: u8, pos: [i32; 3]) {
+        let clamped = level.min(MAX_OCTREE_DETAIL);
+        let root_pos = Self::root_pos(clamped, pos);
+        let mut cur = match self.root_index.get(&root_pos) {
+            Some(&idx) => idx as usize,
+            None => {
+                let node = Self::placeholder(MAX_OCTREE_DETAIL, root_pos);
+                let idx = match self.free_singles.pop() {
+                    Some(idx) => {
+                        self.nodes[idx as usize] = node;
+                        idx
+                    }
+                    None => {
+                        self.nodes.push(node);
+                        (self.nodes.len() - 1) as u32
+                    }
+                };
+                self.root_index.insert(root_pos, idx);
+                self.roots.push(idx);
+                idx as usize
+            }
+        };
+        let mut cur_pos = root_pos;
+        let mut cur_level = MAX_OCTREE_DETAIL;
+        while cur_level > clamped {
+            let next_level = cur_level - 1;
+            let shift = next_level - clamped;
+            let next_pos = [pos[0] >> shift, pos[1] >> shift, pos[2] >> shift];
+            let oct = child_index(
+                (next_pos[0] & 1) as usize,
+                (next_pos[1] & 1) as usize,
+                (next_pos[2] & 1) as usize,
+            );
+            if self.nodes[cur].child_base == GpuNode::NONE {
+                let base = match self.free_blocks.pop() {
+                    Some(base) => base as usize,
+                    None => {
+                        self.nodes.extend(std::iter::repeat_n(Self::blank(), 8));
+                        self.nodes.len() - 8
+                    }
+                };
+                for ci in 0..8usize {
+                    let child = [
+                        cur_pos[0] * 2 + (ci & 1) as i32,
+                        cur_pos[1] * 2 + ((ci >> 2) & 1) as i32,
+                        cur_pos[2] * 2 + ((ci >> 1) & 1) as i32,
+                    ];
+                    self.nodes[base + ci] = Self::placeholder(next_level, child);
+                }
+                self.nodes[cur].child_base = base as u32;
+            }
+            self.nodes[cur].child_mask |= 1u32 << oct;
+            cur = self.nodes[cur].child_base as usize + oct;
+            cur_pos = next_pos;
+            cur_level = next_level;
+        }
+        self.nodes[cur].section_id = section_id;
+    }
+
+    fn unlink(&mut self, section_id: u32, level: u8, pos: [i32; 3]) {
+        let clamped = level.min(MAX_OCTREE_DETAIL);
+        let root_pos = Self::root_pos(clamped, pos);
+        let Some(&root) = self.root_index.get(&root_pos) else {
+            return;
+        };
+        // (node, octant of the next step) from the root down.
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut cur = root as usize;
+        let mut cur_level = MAX_OCTREE_DETAIL;
+        while cur_level > clamped {
+            let next_level = cur_level - 1;
+            let shift = next_level - clamped;
+            let next_pos = [pos[0] >> shift, pos[1] >> shift, pos[2] >> shift];
+            let oct = child_index(
+                (next_pos[0] & 1) as usize,
+                (next_pos[1] & 1) as usize,
+                (next_pos[2] & 1) as usize,
+            );
+            let node = self.nodes[cur];
+            if node.child_base == GpuNode::NONE || node.child_mask & (1 << oct) == 0 {
+                return;
+            }
+            path.push((cur, oct));
+            cur = node.child_base as usize + oct;
+            cur_level = next_level;
+        }
+        if self.nodes[cur].section_id != section_id {
+            return;
+        }
+        self.nodes[cur].section_id = GpuNode::NONE;
+        // Prune upwards while the node holds nothing.
+        let mut node = cur;
+        loop {
+            let n = self.nodes[node];
+            if n.section_id != GpuNode::NONE || n.child_mask != 0 {
+                return;
+            }
+            let Some((parent, oct)) = path.pop() else {
+                // An empty root: free its slot.
+                self.nodes[node] = Self::blank();
+                self.free_singles.push(node as u32);
+                self.root_index.remove(&root_pos);
+                self.roots.retain(|&r| r as usize != node);
+                return;
+            };
+            self.nodes[parent].child_mask &= !(1u32 << oct);
+            if self.nodes[parent].child_mask == 0 {
+                let base = self.nodes[parent].child_base;
+                for i in 0..8 {
+                    self.nodes[base as usize + i] = Self::blank();
+                }
+                self.free_blocks.push(base);
+                self.nodes[parent].child_base = GpuNode::NONE;
+            }
+            node = parent;
+        }
+    }
+
+    /// The table to publish: the links with unresolved hand-offs withdrawn.
+    fn visible(
+        &self,
+        live_meta: &HashMap<u32, LiveSectionMeta>,
+        known_empty: Option<&HashSet<OctreeSectionPos>>,
+        y_bounds: Option<(i32, i32)>,
+    ) -> NodeTree {
+        let resolved = resolved_children_of(live_meta, known_empty, y_bounds);
+        let mut nodes = self.nodes.clone();
+        withdraw_unresolved(&mut nodes, &resolved, y_bounds);
+        (nodes, self.roots.clone())
+    }
+}
+
+/// Byte runs of `new` that differ from `old` (`old` shorter counts as different), in whole
+/// nodes, merged across gaps of up to `MERGE_GAP_NODES` and then down to at most `MAX_RUNS`
+/// writes (closest runs first), since each write costs a staging copy in the host.
+fn changed_node_runs(old: &[u8], new: &[u8]) -> Vec<std::ops::Range<usize>> {
+    // `DS_NODE_UPLOAD=full` writes the whole table every flush, as before (A/B runs).
+    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FULL.get_or_init(|| std::env::var("DS_NODE_UPLOAD").is_ok_and(|v| v == "full")) {
+        return if new.is_empty() {
+            Vec::new()
+        } else {
+            vec![0..new.len()]
+        };
+    }
+    const MERGE_GAP_NODES: usize = 32;
+    const MAX_RUNS: usize = 8;
+    let nb = GPU_NODE_BYTES as usize;
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, chunk) in new.chunks(nb).enumerate() {
+        let at = i * nb;
+        if old.get(at..at + chunk.len()) == Some(chunk) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(last) if at - last.end <= MERGE_GAP_NODES * nb => last.end = at + chunk.len(),
+            _ => runs.push(at..at + chunk.len()),
+        }
+    }
+    while runs.len() > MAX_RUNS {
+        let (i, _) = runs
+            .windows(2)
+            .enumerate()
+            .min_by_key(|(_, w)| w[1].start - w[0].end)
+            .unwrap();
+        runs[i].end = runs[i + 1].end;
+        runs.remove(i + 1);
+    }
+    runs
 }
 
 /// CPU-only residency snapshot for pipeline tests; no storage buffers or renderer needed.
@@ -748,10 +1029,14 @@ struct ArenaResidency {
     nodes_dirty: bool,
     root_count: u32,
     dirty: BTreeMap<u32, SectionMeta>,
+    /// The node table kept across flushes (partial node uploads).
+    pool: NodePool,
 }
 
 struct PendingFlush {
+    /// The whole visible node table; only `node_runs` of it are written.
     nodes_bytes: Vec<u8>,
+    node_runs: Vec<std::ops::Range<usize>>,
     roots_bytes: Vec<u8>,
     root_count: u32,
     section_runs: Vec<(u64, Vec<u8>)>,
@@ -1090,6 +1375,7 @@ impl GpuArena {
             self.residency.ids.extend_capacity(new_sections);
             // Rewrite the node tree into the fresh `nodes`/`roots` buffers on this frame's flush.
             self.residency.nodes_dirty = true;
+            self.residency.pool.shadow.clear();
         }
         if let Some(new_models_ref) = new_models_buf {
             let old_models = std::mem::replace(&mut self.models, new_models_ref);
@@ -1126,6 +1412,15 @@ impl GpuArena {
 
     pub fn used_geometry_bytes(&self) -> u64 {
         self.residency.quad_alloc.used() * QUAD_BYTES
+    }
+
+    /// Resident sections as 2D `(detail, x, z)`, for the frame log's coverage columns.
+    pub(crate) fn resident_columns(&self) -> Vec<(u8, i32, i32)> {
+        self.residency
+            .live_meta
+            .values()
+            .map(|&(level, pos, _)| (level, pos[0], pos[2]))
+            .collect()
     }
 
     pub fn live_sections(&self) -> usize {
@@ -1241,19 +1536,23 @@ impl GpuArena {
         };
         // The buffer API queues each write separately. A failure leaves the whole batch pending
         // and traversal disabled until every write in a subsequent flush succeeds.
-        if !pending.nodes_bytes.is_empty() {
-            self.nodes.write_range(&*host, 0, &pending.nodes_bytes)?;
+        let mut node_bytes_written = 0u64;
+        for run in &pending.node_runs {
+            self.nodes
+                .write_range(&*host, run.start as u64, &pending.nodes_bytes[run.clone()])?;
+            node_bytes_written += run.len() as u64;
         }
         if !pending.roots_bytes.is_empty() {
             self.roots.write_range(&*host, 0, &pending.roots_bytes)?;
         }
-        let mut flushed = (pending.nodes_bytes.len() + pending.roots_bytes.len()) as u64;
+        let mut flushed = node_bytes_written + pending.roots_bytes.len() as u64;
         for (offset, bytes) in pending.section_runs {
             self.sections.write_range(&*host, offset, &bytes)?;
             flushed += bytes.len() as u64;
         }
         crate::frame_log::flushed(flushed);
-        self.residency.commit_flush(pending.root_count);
+        self.residency
+            .commit_flush(pending.root_count, pending.nodes_bytes);
         self.residency.last_flushed_y_bounds = y_bounds;
         Ok(())
     }
@@ -1320,6 +1619,7 @@ impl ArenaResidency {
             known_empty: HashMap::new(),
             last_flushed_y_bounds: None,
             nodes_dirty: false,
+            pool: NodePool::default(),
             root_count: 0,
             dirty: BTreeMap::new(),
         }
@@ -1356,13 +1656,15 @@ impl ArenaResidency {
         }
         let mut pending = PendingFlush {
             nodes_bytes: Vec::new(),
+            node_runs: Vec::new(),
             roots_bytes: Vec::new(),
             root_count: self.root_count,
             section_runs: Vec::new(),
         };
         if self.nodes_dirty {
             let known_empty = dimension.and_then(|dim| self.known_empty.get(dim));
-            let (nodes, mut roots) = build_node_tree(&self.live_meta, known_empty, y_bounds);
+            self.pool.sync(&self.live_meta);
+            let (nodes, mut roots) = self.pool.visible(&self.live_meta, known_empty, y_bounds);
             if nodes.len() as u64 > max_nodes {
                 return Err(ArenaError::NodesFull);
             }
@@ -1374,6 +1676,7 @@ impl ArenaResidency {
             pending
                 .nodes_bytes
                 .extend(nodes.into_iter().flat_map(GpuNode::to_bytes));
+            pending.node_runs = changed_node_runs(&self.pool.shadow, &pending.nodes_bytes);
             pending.roots_bytes.reserve(roots.len() * 4);
             pending
                 .roots_bytes
@@ -1399,7 +1702,10 @@ impl ArenaResidency {
         Ok(Some(pending))
     }
 
-    fn commit_flush(&mut self, root_count: u32) {
+    fn commit_flush(&mut self, root_count: u32, nodes_bytes: Vec<u8>) {
+        if self.nodes_dirty {
+            self.pool.shadow = nodes_bytes;
+        }
         self.root_count = root_count;
         self.nodes_dirty = false;
         self.dirty.clear();
@@ -1409,6 +1715,105 @@ impl ArenaResidency {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the traversal can reach from the roots: `(pos, section_id, child_mask)` per node.
+    fn reachable(nodes: &[GpuNode], roots: &[u32]) -> BTreeSet<(u32, u32, u32, u32)> {
+        let mut out = BTreeSet::new();
+        let mut stack: Vec<usize> = roots.iter().map(|&r| r as usize).collect();
+        while let Some(i) = stack.pop() {
+            let n = nodes[i];
+            out.insert((n.pos0, n.pos1, n.section_id, n.child_mask));
+            for oct in 0..8 {
+                if n.child_mask & (1 << oct) != 0 {
+                    stack.push(n.child_base as usize + oct);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn node_pool_matches_from_scratch_tree_through_adds_and_removes() {
+        let mut live: HashMap<u32, LiveSectionMeta> = HashMap::new();
+        let mut pool = NodePool::default();
+        let mut empty = HashSet::new();
+        empty.insert(OctreeSectionPos::new(1, 3, 0, 2));
+        let y_bounds = Some((-64, 320));
+        // A deterministic pseudo-random walk of uploads, replacements and retirements.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut next_id = 0u32;
+        for step in 0..400 {
+            let r = next();
+            if live.is_empty() || r % 3 != 0 {
+                let level = (r >> 8) as u8 % (MAX_OCTREE_DETAIL + 1);
+                let span = 8 >> level.min(3);
+                let pos = [
+                    ((r >> 16) % 16) as i32 - 8,
+                    ((r >> 24) % 2) as i32,
+                    ((r >> 32) % 16) as i32 - 8,
+                ]
+                .map(|c| c.clamp(-span, span));
+                // One live section per position, as in the arena outside a replacement.
+                if !live.values().any(|&(l, p, _)| (l, p) == (level, pos)) {
+                    live.insert(next_id, (level, pos, (r >> 40) % 4 != 0));
+                    next_id += 1;
+                }
+            } else {
+                let mut ids: Vec<u32> = live.keys().copied().collect();
+                ids.sort_unstable();
+                live.remove(&ids[(r >> 8) as usize % ids.len()]);
+            }
+            if step % 7 == 0 || step == 399 {
+                pool.sync(&live);
+                let (got, got_roots) = pool.visible(&live, Some(&empty), y_bounds);
+                let (want, want_roots) = build_node_tree(&live, Some(&empty), y_bounds);
+                assert_eq!(got_roots.len(), want_roots.len(), "step {step}");
+                assert_eq!(
+                    reachable(&got, &got_roots),
+                    reachable(&want, &want_roots),
+                    "step {step}"
+                );
+            }
+        }
+        // Retiring everything frees every slot for reuse.
+        live.clear();
+        pool.sync(&live);
+        assert!(pool.roots.is_empty());
+        assert!(pool.root_index.is_empty());
+    }
+
+    #[test]
+    fn changed_node_runs_merge_and_cap() {
+        let nb = GPU_NODE_BYTES as usize;
+        let old = vec![0u8; nb * 1000];
+        let mut new = old.clone();
+        new[0] = 1; // node 0
+        new[nb * 10] = 1; // node 10: within the merge gap of node 0
+        new[nb * 500] = 1; // far away: its own run
+        new.extend(std::iter::repeat_n(2u8, nb * 2)); // two appended nodes
+        let runs = changed_node_runs(&old, &new);
+        assert_eq!(
+            runs,
+            vec![0..nb * 11, nb * 500..nb * 501, nb * 1000..nb * 1002]
+        );
+        // Many scattered changes are capped at 8 writes covering every change.
+        let mut scattered = old.clone();
+        for i in 0..20 {
+            scattered[nb * (i * 45)] = 1;
+        }
+        let runs = changed_node_runs(&old, &scattered);
+        assert!(runs.len() <= 8);
+        for i in 0..20 {
+            assert!(runs.iter().any(|r| r.contains(&(nb * (i * 45)))));
+        }
+        assert!(changed_node_runs(&new, &new).is_empty());
+    }
 
     #[test]
     fn free_list_best_fit_and_coalesce() {
@@ -1726,7 +2131,7 @@ mod tests {
         assert_eq!(&initial.nodes_bytes[16..20], &0b11u32.to_le_bytes());
         assert_eq!(&initial.nodes_bytes[20..32], &[0; 12]);
         assert_eq!(initial.root_count, 1);
-        arena.commit_flush(initial.root_count);
+        arena.commit_flush(initial.root_count, initial.nodes_bytes.clone());
         assert!(arena.is_published());
 
         arena.remove(1).unwrap();
@@ -1763,7 +2168,7 @@ mod tests {
                 SectionMeta::default().to_bytes().to_vec()
             )]
         );
-        arena.commit_flush(retry.root_count);
+        arena.commit_flush(retry.root_count, retry.nodes_bytes.clone());
         assert!(arena.is_published());
         assert!(
             arena
