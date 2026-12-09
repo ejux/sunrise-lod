@@ -1,6 +1,9 @@
 #version 450
 // Generate indirect commands from the compact traversal output (Voxy lod/gl46/cmdgen.comp).
-// Until count-driven draws are available (#5931), clear the unused tail up to the ID high-water.
+// Count-driven (flags.y = 1, where multi_draw_indirect_count is supported): visible buckets are
+// appended densely and counted in the render queue header (pad0 opaque, pad1 direct translucent),
+// so the draws read only as many commands as are visible. Otherwise every slot up to the ID
+// high-water is written, the unused ones as zero-instance commands.
 // Opaque slots: queue index * 7 + bucket (double-sided, down, up, north, south, west, east).
 // first_instance is the section ID, not the queue index.
 layout(local_size_x = 128) in;
@@ -20,14 +23,15 @@ struct DrawCommand {
 
 layout(std140) uniform CmdgenParams {
     ivec4 base_section; // xyz = camera block >> 5, w = section ID high-water
-    uvec4 flags;        // x = sort_translucent (1 = classic/pack radix sort, 0 = direct OIT emit)
+    uvec4 flags;        // x = sort_translucent (1 = classic/pack radix sort, 0 = direct OIT emit),
+                        // y = compact (count-driven draws)
 };
 
 layout(std430) readonly buffer SectionBuffer { SectionMeta sections[]; };
-layout(std430) readonly buffer RenderQueue {
+layout(std430) buffer RenderQueue {
     uint count;
-    uint pad0;
-    uint pad1;
+    uint opaque_count;      // compact mode: dense opaque commands written this frame
+    uint translucent_count; // compact mode: dense direct translucent commands
     uint pad2;
     uint section_ids[];
 } render_queue;
@@ -68,19 +72,26 @@ void main() {
     uint sections_count = uint(base_section.w);
     if (gid >= sections_count) return;
 
+    bool compact = flags.y != 0u;
     uint o = gid * 7u;
-    // Scatter later fills the sorted prefix. Clear every slot first, including the unused tail.
     DrawCommand empty = make(0u, 0u, 0u, false);
-    translucent_cmds[gid] = empty;
+    if (!compact) {
+        // Scatter later fills the sorted prefix. Clear every slot first, including the unused tail.
+        translucent_cmds[gid] = empty;
+    }
     if (gid >= min(render_queue.count, sections_count)) {
-        for (uint i = 0u; i < 7u; i++) opaque_cmds[o + i] = empty;
+        if (!compact) {
+            for (uint i = 0u; i < 7u; i++) opaque_cmds[o + i] = empty;
+        }
         return;
     }
 
     uint sid = render_queue.section_ids[gid];
     SectionMeta meta = sections[sid];
     if ((meta.b.x | meta.b.y | meta.b.z | meta.b.w) == 0u) {
-        for (uint i = 0u; i < 7u; i++) opaque_cmds[o + i] = empty;
+        if (!compact) {
+            for (uint i = 0u; i < 7u; i++) opaque_cmds[o + i] = empty;
+        }
         return;
     }
     uint detail = meta.a.x >> 28;
@@ -115,9 +126,32 @@ void main() {
             uint slot = atomicAdd(visible_count, 1u);
             atomicAdd(bucket_counts[bucket], 1u);
             trans_entries[slot] = uvec2(sid, bucket);
+        } else if (compact) {
+            translucent_cmds[atomicAdd(render_queue.translucent_count, 1u)] =
+                make(s_trans, c_trans, sid, true);
         } else {
             translucent_cmds[gid] = make(s_trans, c_trans, sid, true);
         }
+    }
+    if (compact) {
+        bool vis[7] = bool[7](c_dbl != 0u,
+                              c_down != 0u && rel.y > -1, c_up != 0u && rel.y < 1,
+                              c_north != 0u && rel.z > -1, c_south != 0u && rel.z < 1,
+                              c_west != 0u && rel.x > -1, c_east != 0u && rel.x < 1);
+        uint starts[7] = uint[7](s_dbl, s_down, s_up, s_north, s_south, s_west, s_east);
+        uint counts[7] = uint[7](c_dbl, c_down, c_up, c_north, c_south, c_west, c_east);
+        uint n = 0u;
+        for (uint i = 0u; i < 7u; i++) n += vis[i] ? 1u : 0u;
+        if (n == 0u) return;
+        // One atomic per section keeps a section's buckets adjacent in the command stream.
+        uint dst = atomicAdd(render_queue.opaque_count, n);
+        for (uint i = 0u; i < 7u; i++) {
+            if (vis[i]) {
+                opaque_cmds[dst] = make(starts[i], counts[i], sid, true);
+                dst++;
+            }
+        }
+        return;
     }
     opaque_cmds[o + 0u] = make(s_dbl, c_dbl, sid, c_dbl != 0u);
     opaque_cmds[o + 1u] = make(s_down, c_down, sid, c_down != 0u && rel.y > -1);

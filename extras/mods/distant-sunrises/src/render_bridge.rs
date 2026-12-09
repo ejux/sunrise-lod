@@ -1011,6 +1011,30 @@ fn opaque_stage(shader_pack_active: bool) -> mod_api::RenderLevelStage {
     }
 }
 
+/// Whether this adapter draws with GPU-written command counts (`multi_draw_indirect_count`):
+/// `0` unknown, `1` no, `2` yes. Read once; the adapter doesn't change while the game runs, and
+/// `render_capabilities` builds a `Vec` on every call.
+/// Render queue header words written by `voxy_cmdgen.csh` in compact mode.
+const OPAQUE_COUNT_OFFSET: u64 = 4;
+const TRANSLUCENT_COUNT_OFFSET: u64 = 8;
+
+static COUNT_DRAWS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether command generation compacts visible commands and the draws read their count from the
+/// render queue header (`voxy_cmdgen.csh`, `flags.y`), instead of walking every slot up to the
+/// section ID high-water.
+fn count_draws(host: &dyn mod_api::ClientHost) -> bool {
+    match COUNT_DRAWS.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let yes = host.render_capabilities().multi_draw_indirect_count;
+            COUNT_DRAWS.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
+            yes
+        }
+    }
+}
+
 /// Plain OIT is order-independent and skips the back-to-front translucent radix sort;
 /// classic and shader-pack translucent draws keep it.
 fn sort_translucent_commands(improved_transparency: bool, shader_pack_active: bool) -> bool {
@@ -1129,6 +1153,7 @@ pub fn setup_compute(
         ComputePassDescriptor::new("distantsunrises:traverse_cmdgen").before_stage(OPAQUE_STAGE);
     let sort_translucent =
         sort_translucent_commands(improved_transparency, host.shader_pack_active());
+    let compact = count_draws(host);
     let slices = arena.slices;
     let section_groups = [sections.div_ceil(CMDGEN_WORKGROUP), 1, 1];
     let mut compute_dispatches = 0u32;
@@ -1177,7 +1202,7 @@ pub fn setup_compute(
         }
         let params = Std140(Vec::with_capacity(32))
             .i32s(&[base[0], base[1], base[2], sections as i32])
-            .u32s(&[u32::from(sort_translucent), 0, 0, 0])
+            .u32s(&[u32::from(sort_translucent), u32::from(compact), 0, 0])
             .0;
         let bindings = DrawBindings::new()
             .inline_uniform("CmdgenParams", &params)
@@ -1385,24 +1410,42 @@ pub fn prepare_draws(
         .texture("Lightmap", TextureSource::Lightmap)
         .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id));
     let opaque_draw_stage = opaque_stage(shader_pack_active);
-    for (stage, name, cmds, count) in [
+    // Where the GPU writes command counts, the draws read them (`voxy_cmdgen.csh` compact mode):
+    // opaque at render queue header word 1, direct translucent at word 2, and the sorted
+    // translucent prefix at `TransSortMeta.visible_count`.
+    let compact = count_draws(host);
+    let opaque_count = compact.then_some((arena.render_queue, OPAQUE_COUNT_OFFSET));
+    let translucent_count = compact.then(|| {
+        if sort_translucent_commands(improved_transparency, shader_pack_active) {
+            (arena.trans_sort_meta, 0)
+        } else {
+            (arena.render_queue, TRANSLUCENT_COUNT_OFFSET)
+        }
+    });
+    for (stage, name, cmds, count, count_buffer) in [
         (
             opaque_draw_stage,
             PIPELINE_OPAQUE,
             arena.opaque_commands,
             arena.opaque_command_count(),
+            opaque_count,
         ),
         (
             TRANSLUCENT_STAGE,
             PIPELINE_TRANSLUCENT,
             arena.translucent_commands,
             arena.translucent_command_count(),
+            translucent_count,
         ),
     ] {
         let Ok(pipeline) = assets.render_pipeline(&id(name)) else {
             continue;
         };
-        let draw = IndirectDraw::new(pipeline, cmds, count, &quad_bindings).with_mesh(quad_mesh);
+        let mut draw =
+            IndirectDraw::new(pipeline, cmds, count, &quad_bindings).with_mesh(quad_mesh);
+        if let Some((buffer, offset)) = count_buffer {
+            draw = draw.with_count_buffer(buffer, offset);
+        }
         let stages = if stage == TRANSLUCENT_STAGE {
             translucent_stages(improved_transparency, assets.pipeline_pack_bound(pipeline))
         } else {
@@ -1429,13 +1472,16 @@ pub fn prepare_draws(
         && let Ok(p) = assets.render_pipeline(&id(PIPELINE_PACK_SHADOW))
         && assets.pipeline_pack_bound(p)
     {
-        let draw = IndirectDraw::new(
+        let mut draw = IndirectDraw::new(
             p,
             arena.opaque_commands,
             arena.opaque_command_count(),
             &quad_bindings,
         )
         .with_mesh(quad_mesh);
+        if let Some((buffer, offset)) = opaque_count {
+            draw = draw.with_count_buffer(buffer, offset);
+        }
         let drawn = context.draw_indirect(opaque_draw_stage, &draw);
         // Stale after proxy reconfiguration (`raw_ingress.rs:518`, sunrise-org/sunrise#6622).
         if let Err(e) = &drawn

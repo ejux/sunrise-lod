@@ -821,14 +821,22 @@ impl GpuArena {
             host,
             StorageBufferDescriptor::new(tcmd_bytes).indirect(true),
         )?;
-        let trans_sort_meta = make(host, StorageBufferDescriptor::new(TRANS_SORT_META_BYTES))?;
+        // `indirect`: its `visible_count` is the sorted translucent draw's command count.
+        let trans_sort_meta = make(
+            host,
+            StorageBufferDescriptor::new(TRANS_SORT_META_BYTES).indirect(true),
+        )?;
         let trans_sort_entries = make(host, StorageBufferDescriptor::new(tsort_entry_bytes))?;
         let node_bytes = max_nodes * GPU_NODE_BYTES;
         let trav_queue_bytes = u64::from(trav_queue_cap) * 4;
         let render_queue_bytes = RENDER_QUEUE_HEADER_BYTES as u64 + n * 4;
         let nodes = make(host, StorageBufferDescriptor::new(node_bytes))?;
         let roots = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
-        let render_queue = make(host, StorageBufferDescriptor::new(render_queue_bytes))?;
+        // `indirect`: its header carries the compact opaque and translucent command counts.
+        let render_queue = make(
+            host,
+            StorageBufferDescriptor::new(render_queue_bytes).indirect(true),
+        )?;
         let queue_a = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
         let queue_b = make(host, StorageBufferDescriptor::new(trav_queue_bytes))?;
         let queue_meta_desc = || StorageBufferDescriptor::new(QUEUE_META_BYTES).indirect(true);
@@ -974,7 +982,10 @@ impl GpuArena {
                 make(host, StorageBufferDescriptor::new(tsort_entry_bytes))?,
                 make(host, StorageBufferDescriptor::new(node_bytes))?,
                 make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
-                make(host, StorageBufferDescriptor::new(render_queue_bytes))?,
+                make(
+                    host,
+                    StorageBufferDescriptor::new(render_queue_bytes).indirect(true),
+                )?,
                 make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
                 make(host, StorageBufferDescriptor::new(trav_queue_bytes))?,
             ))
