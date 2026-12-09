@@ -8,7 +8,7 @@ summary and the to-do list.
 
 - Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't
   compare with it; everything below the "Laptop" heading in ds-bench.md is laptop-only.
-- All 216 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
+- All 217 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
 - Flight stutter: cause found and half fixed. The server thread held DS's `rt.inner` mutex for up to
   42 ms in `ingest_chunk_snapshots` while the render thread needed it every frame. Legacy ingest is
   now budgeted and locked per batch: out-flight P99 14.78 -> 12.58 ms at 1080p, fill unchanged. The
@@ -114,32 +114,26 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
    (`flush_mod_storage` per write, the laps around DS's hooks), which is engine work: ask Daniel
    first. On DS's side, the flush's CPU (`resolved_children_of` walks every resident section on
    every flush) is the one cost left to cut.
-3. **Flight coverage: done**; next, win back the return-flight P99. The fixes Daniel picked are in
-   and kept, one commit each (docs/ds-fill-recon.md has the complexity tables and every run):
-   - fix 4: generation per class;
-   - fix 1: bucket mesh queue (`mesh_queue.rs`) and feeding the meshers on every completion;
-   - cancel: lazy cancel at pop;
-   - fix 2: border-hash neighbour re-mesh.
-
-   Results:
-   - Full detail in flight 3.8 -> 26.4 chunk columns/s.
-   - Far end 28k -> 65k chunk columns (all of it covered).
-   - The backlog is gone: the mesh queue averages 156 on the return.
-   - P99 out and hold are at baseline, but the **return is 9.41 vs 7.77 ms**, from more
-     uploads. Next: a per-frame upload budget, or spreading uploads across frames.
-   - Fix 3 isn't needed. The meshers peak at 37 % busy (3 threads); `DS_MESH_THREADS` overrides
-     the count.
-   - Compare runs with `python tools/ds_fill_compare.py <labels>`. Runs are recon, fix4, fix1,
-     cancel and fix2, all 4K.
-   - **Limits recon** (run `limit`, `tools/ds_fill_limits.py`; docs/ds-fill-recon.md, last
-     section):
-     - Fill is bound by generation CPU: 5 workers at 100 %, only 9 generated + 25 saved
-       chunks/s out.
-     - The return P99 frames are the 20 Hz upload passes, costing about 2 ms of flush each
-       whatever the size.
-     - Suggested order: b (more workers via an extended `thread_preset`, designed not built),
-       then c (look-ahead), then an incremental flush followed by e, then d, then a. Waiting
-       for Daniel.
+3. **Flight coverage and the flush: done.** docs/ds-fill-recon.md has every run.
+   - Fill fixes (4, 1, cancel, 2): full detail in flight 3.8 -> 28 chunk columns/s, far end
+     fully covered, no backlog.
+   - Incremental node-table flush (`IncTree` in `gpu_arena.rs`, run `incflush`): flush per
+     upload frame 2.1 ms -> 78 µs. P99 out / back / hold 13.27 / 7.76 / 3.82 ms, the best yet
+     (the return is back at the pre-fix 7.77 baseline).
+   - Next, in order:
+     a. **Aggressive preset bench.** Generation CPU bounds the fill: 5 workers at 100 %
+        (`limit` run). Set `thread_preset` to Aggressive, which gives 9 generation workers on
+        16 threads, and compare fill and P99 against `incflush`. Then build the preset profile
+        designed in ds-fill-recon.md: workers, meshers, ingest and upload budgets per level,
+        3 threads reserved for the game.
+     b. **Velocity look-ahead:** shift the planner's priority centre by about velocity x 8 s.
+     c. **Spread uploads across frames.** Now that the flush is cheap (about 80 µs) this
+        should help rather than hurt. Measure P99 against `incflush`.
+     d. Surface-only full detail for the outer ring, if a fresh world still falls short of
+        48/s.
+     e. Ingest scan outside `rt.inner`, for lock waits.
+   - `fill_trace.rs` and `mesh.rs` carry uncommitted changes that aren't from these sessions.
+     They were in every bench binary from `fix4` on. Check them before committing.
 4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
    checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.
 5. Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file on

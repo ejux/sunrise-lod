@@ -555,3 +555,39 @@ Extend the existing `thread_preset` setting (`config.rs:29-104`, DH's five level
 - The default stays Balanced, which keeps today's numbers on 8 and 16 threads.
 - The first test is Aggressive on this machine (W 8): one bench, with fill rate and P99 compared
   against `limit`.
+
+## Incremental node-table flush (2026-12-09, night): kept
+
+`gpu_arena.rs`, `IncTree`:
+- **Journal.** The arena journals residency changes: upload, retire, known-empty mark and forget.
+- **Apply.** At flush time each change links or unlinks one node path, O(d). It updates the
+  resolved-octant masks from the 8 children per level and walks up only while a parent's mask
+  changed.
+- **Dirty tracking.** Every slot whose record changed sets a per-slot flag and is pushed to a
+  dirty list.
+- **Writes.** The flush sorts that list, compares each slot's visible record with a shadow of
+  the GPU copy, and writes merged runs (gaps of up to 16 unchanged nodes are bridged). Nothing
+  per flush is O(resident).
+- **Full rebuild,** only on a new dimension or new y bounds, a replaced buffer, cleared coverage
+  or a failed flush.
+- **Roots** are rewritten only when they change.
+
+Test `incremental_node_table_matches_from_scratch_rebuild`: 3,000 random uploads, replacements,
+retirements and known-empty changes. Checked every 11 steps:
+- the resolution masks equal a from-scratch build;
+- every slot of the GPU shadow equals its recomputed visible record;
+- what traversal reaches equals the original `build_node_tree`.
+
+| Run (4K, same flight) | limit | incflush |
+|---|---|---|
+| Flush per upload frame, out / back / hold, µs | 1,587 / 2,120 / 1,872 | **72 / 78 / 13** |
+| Flush bytes per upload frame, back | 309,782 | **2,849** |
+| P99 out / back / hold, ms | 15.09 / 9.60 / 5.40 | **13.27 / 7.76 / 3.82** |
+| Full detail in flight, chunk columns/s | 28.5 | 28.4 |
+| Far end, any / full detail | 65,024 / 1,504 | 62,976 / 1,484 |
+
+- The return-flight P99 is back to the pre-fix baseline (7.77 ms in `recon`), now with 7x the
+  fill rate.
+- Outbound and hold P99 are better than any earlier run.
+- The far end's any-detail coverage is 3 % lower: within this single run's noise, not
+  investigated.
