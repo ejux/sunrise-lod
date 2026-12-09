@@ -13,6 +13,18 @@ summary and the to-do list.
   42 ms in `ingest_chunk_snapshots` while the render thread needed it every frame. Legacy ingest is
   now budgeted and locked per batch: out-flight P99 14.78 -> 12.58 ms at 1080p, fill unchanged. The
   old LOD is at 7.1 ms. Audit, evidence and verdicts: `docs/ds-stutter.md`.
+- **Display check first:** since midday Windows reports only a virtual 1280x720 `WinDisc` display
+  and the game's borderless fullscreen came up at 3840x2160, so the afternoon runs are 4K
+  (labelled in ds-bench.md). Reconnect the monitor as primary (or check its size with the
+  PowerShell `System.Windows.Forms.Screen` query) before any 1080p run; ds_bench.py records
+  `renderer.size` in summary.json.
+- Chunk coverage, in chunk columns (16x16 blocks), for DS and the old LOD in one unit (frame log
+  columns `chunks_*`; old LOD branch `oldlod-coverage` in `sunrise-oldlod`, already built into
+  `run/ds-bench/bin-oldlod`; summary.json `chunks`). After the fill DS covers the same ground as the
+  old LOD (55.8k vs 54.9k) and 4x the full-detail area, but in flight it adds 4.3 full-detail
+  columns/s against the old LOD's 56, and its covered ground halves at the far end (28.3k vs 55.0k).
+- Partial node-table upload and an upload time cap: measured A/B, no change, reverted (bde28f2 /
+  09be478).
 - New diagnostics: `DS_FRAME_LOG=<csv>` (or `ds_bench.py --frame-log`) writes one row per frame
   (`src/frame_log.rs`); `tools/ds_frame_spikes.py run/ds-bench/<label> [--spike-ms 0]` matches
   spikes against it. `rt.inner` is a `TimedMutex` (plain lock when the log is off).
@@ -32,7 +44,7 @@ summary and the to-do list.
 |---|---|---|---|---|---|---|
 | `old-lod-1080` | 0.1 / 24 / 143 / 205 s | 2.97 / 7.11 | 2.33 / 6.45 | 1.01 / 2.44 | 0.70 / 0.54 | 4,039 MB |
 | `head-1080` (609f791) | 0.1 / 82 / 118 / >600 s | 3.71 / 14.49 | 3.09 / 8.91 | 2.46 / 6.50 | 0.88 / 0.56 | 2,623 MB |
-| `lockbudget-1080` (**current HEAD**) | 0.0 / 83 / 119 / >600 s | 3.58 / 12.58 | 2.99 / 8.35 | 2.36 / 6.62 | 0.85 / 0.55 | 2,665 MB |
+| `lockbudget-1080` (current code; HEAD adds diagnostics only) | 0.0 / 83 / 119 / >600 s | 3.58 / 12.58 | 2.99 / 8.35 | 2.36 / 6.62 | 0.85 / 0.55 | 2,665 MB |
 
 720p rows (`old-lod-pc`, `head-pc`) and the instrumented `framelog-1080` are in ds-bench.md.
 
@@ -93,27 +105,25 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
 
 ## Next steps, in priority order
 
-1. **Rest of the flight P99** (12.6 ms vs 7.1 ms for the old LOD at 1080p). Render-thread lock waits
-   now explain only 14-16 % of the spike frames' excess. Spike frames carry 5-10x the upload bytes,
-   so next: the client tick's upload and node-tree flush on the render thread (`try_upload_pending`,
-   `GpuArena::flush` rebuilds and rewrites the whole node tree after any change). Budget the upload
-   per frame or make the node-tree update incremental, measure with `--frame-log`.
-   - Then check the backlog: `legacy_backlog` / `legacy_backlog_max` columns (max length, back to 0
-     during the hold?). Not measured yet.
-   - Remaining small holds: `propagate_up` under one hold (`lib.rs:836`, a few 2-5 ms holds).
-   - Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file and
-     re-resolves dependencies on every call (ds-stutter.md #5).
-2. **Retry the biome String fix** (f083959, reverted twice because faster ingest made the flight
-   worse). With ingest no longer holding `rt.inner` unbounded, it may now help; measure at 1080p.
-3. **Fluxy's GPU cost**, at 1080p only: `ds_bench.py --mode none --pack <fluxy> --gpu-detail` vs DS
-   on, composite times per pass. Options on DS's side as listed in ds-log.md.
-4. **Finish the visual checks** at 1080p borderless (`ds_fluxy.py --fullscreen --width 1920
-   --height 1080 --resources <dev res>`): `nodh`, `oit`, then review all screenshots; the two
-   `/ds status` oddities (`drawn` unchanged by the flight; `drawn` > `arena_sections` after F3+T).
-5. Then `docs/DS_DONE.md` (before/after table + open items).
+1. **Restore 1080p**: the monitor as primary display (see Current state), then re-run
+   `old-lod-1080`'s binary as `oldcov` and HEAD with `--frame-log` at 1080p so the coverage and
+   timing columns have 1080p rows.
+2. **Rest of the flight P99** (12.6 ms vs 7.1 ms for the old LOD at 1080p). On P99 frames DS's
+   own measured work now explains little: upload ~1 %, flush 4-12 %, lock waits 8-12 %. The other
+   75-85 % is outside DS's measured code. Next: time the engine side of those frames
+   (`flush_mod_storage` per write, the laps around DS's hooks), which is engine work: ask Daniel
+   first. On DS's side, the flush's CPU (`resolved_children_of` walks every resident section on
+   every flush) is the one cost left to cut.
+3. **Flight coverage**: DS loads full detail 13x slower than the old LOD in flight and keeps half
+   the ground covered at the far end. Find whether that's generation throughput, the legacy
+   ingest budget (its backlog sits at the 512 cap during flights), or eviction.
+4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
+   checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.
+5. Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file on
+   every call (ds-stutter.md #5).
 6. Housekeeping: revert commits 83b313f, 58e3a27, 9382150 lack the Co-Authored-By trailer;
    `cargo fmt` differences in `fill_trace.rs`, `mesh.rs`, `octree_ingest.rs` from earlier commits;
-   an `unused_assignments` warning in `mesh.rs:285` (bitmask mesher).
+   an `unused_assignments` warning in `mesh.rs:285`.
 
 ## How to run the tools
 

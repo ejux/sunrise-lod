@@ -212,3 +212,10 @@ carry 5-10x the upload bytes of other frames, so the client tick's upload and no
 render thread is the next thing to cut. The backlog length is now in the frame log
 (`legacy_backlog`, `legacy_backlog_max`; not yet measured: fill times showed no slowdown, so the
 extra run was skipped).
+
+## Upload and flush (2026-12-09 afternoon)
+
+The upload/flush timing columns rule out #8 as the main remaining cause. On P99 frames, DS's
+upload pass explains ~1 % of the excess, its flush 4-12 % and lock waits 8-12 %. A partial
+node-table upload and a 1.5 ms upload cap were measured A/B and reverted (no frame-time change;
+ds-log.md). Roughly 75-85 % of the spike frames' excess is outside DS's measured code.

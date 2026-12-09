@@ -347,3 +347,38 @@ map to:
 - Skipped by Daniel's call: the engine's `host.on` file read per hook call (ds-stutter.md #5).
 - Not done (deferred, Daniel near his usage limit): the biome String fix retry (f083959), and the
   Fluxy GPU work.
+
+## Chunk coverage, partial node upload, upload cap (2026-12-09, afternoon)
+
+- Daniel asked for chunks loaded per second and chunks resident for both DS and the old LOD in one
+  unit. Unit: chunk columns (16x16 blocks). Resident at any detail = union of the footprints
+  (a coarse section and its children count once); at full detail = columns covered by 1-block-cell
+  sections; loaded = columns newly at full detail, per second. DS: frame log columns, computed once
+  a second off the render thread from the arena's resident sections. Old LOD: the same function
+  over its drawn tiles in `status.lod` (local branch `oldlod-coverage` in `sunrise-oldlod`),
+  polled by ds_bench.py at 1 Hz into chunks.csv.
+- Uploads can't run per frame: the per-frame render hook has no buffer writes, so DS uploads in
+  `client_tick_pre` (20 Hz, render thread). The "per-frame upload budget" became a 1.5 ms cap per
+  upload pass.
+- Partial node upload: the node table is kept across flushes with stable indices, and a flush
+  writes only changed node runs. A randomized test checks it against the from-scratch build.
+- A/B on one binary (env switches), `upoff` vs `upon`: out P99 13.71 vs 13.64 ms, back 8.14 vs
+  7.98, hold 5.62 vs 5.54. Noise. Flush bytes fell ~98 % but flush time didn't (spike frames
+  0.6-1.5 ms either way): the cost is the CPU walk (`resolved_children_of` over every resident
+  section each flush), not the bytes. The cap never bound (longest pass 0.87 ms). **Reverted**
+  (bde28f2, revert 09be478); the coverage and upload/flush timing columns stay.
+- **Resolution slip:** those runs were 3840x2160, not 1080p. The display setup changed mid-day
+  (Windows now reports a virtual 1280x720 `WinDisc` display; the game got 4K borderless). The A/B
+  is still like-for-like; the rows are labelled 4K in ds-bench.md. 1080p rows need the monitor
+  back as the primary display.
+- What the new columns say about the remaining flight spikes (P99 frames, 4K): DS's upload pass
+  explains ~1 %, its flush 4-12 %, render-thread lock waits 8-12 %. Roughly 75-85 % of the spike
+  frames' excess is outside DS's measured code: next is the engine side of those frames
+  (`flush_mod_storage`, the laps around DS's hooks).
+- Legacy ingest backlog (Daniel's question): it hits the 512 cap during the fill and both flights
+  (the budget is bypassed there, still in short batches), drains to 0 22 s into the fill and 11 s
+  into the back-flight, ends the out-flight at ~505, and stays at 0 for the whole hold.
+- Coverage findings: after the spawn fill DS covers about the same ground as the old LOD (55.8k vs
+  54.9k chunk columns) and 4x the full-detail area. In flight it falls far behind: 4.3 columns/s
+  newly at full detail on the way out against the old LOD's 56, and its covered ground halves at
+  the far end (28.3k vs 55.0k) and is still ~30k after returning and holding 30 s.

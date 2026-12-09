@@ -33,6 +33,9 @@ Resources: the installed dev build's prepared folder (`--resources`, passes this
 | `head-1080` | 1080p | 0.1 / 82 / 118 / >600 s | 3.71 / 14.49 | 3.09 / 8.91 | 2.46 / 6.50 | 0.88 / 0.56 | 2,623 MB |
 | `framelog-1080` | 1080p | 0.0 / 80 / 117 / >600 s | 3.58 / 14.78 | 3.02 / 8.88 | 2.44 / 6.14 | 0.84 / 0.63 | 2,647 MB |
 | `lockbudget-1080` | 1080p | 0.0 / 83 / 119 / >600 s | 3.58 / 12.58 | 2.99 / 8.35 | 2.36 / 6.62 | 0.85 / 0.55 | 2,665 MB |
+| `upoff-1080` (*4K*) | 3840x2160 | 0.2 / 78 / 117 / >600 s | 2.97 / 13.71 | 2.51 / 8.14 | 1.93 / 5.62 | 1.32 / 1.08 | 2,689 MB |
+| `upon-1080` (*4K*) | 3840x2160 | 0.1 / 82 / 120 / >600 s | 2.99 / 13.64 | 2.50 / 7.98 | 1.91 / 5.54 | 1.32 / 1.09 | 2,678 MB |
+| `oldcov-1080` (*4K*) | 3840x2160 | 0.1 / 24 / 132 / 194 s | 2.23 / 6.03 | 1.68 / 5.10 | 0.86 / 1.79 | 0.96 / 0.83 | 4,126 MB |
 
 Rows:
 - `old-lod-pc`: the old far terrain, `a6b0aee30304`.
@@ -47,6 +50,27 @@ Rows:
   14.78 ms (-15 %), back-flight 8.35 vs 8.88; hold P99 6.62 vs 6.14 (noise). Fill unchanged: t50
   82.6 vs 80.4 s, t90 118.6 vs 117.4 s, final geometry 42.35 vs 42.49 MB. Out-flight max frame 55.6
   vs 49.4 ms (single frames). Longest `rt.inner` hold 5.6 ms (was 42 ms). Single runs.
+- `upoff-1080`, `upon-1080`, `oldcov-1080`: **ran at 3840x2160, not 1080p**, despite the labels. Borderless
+  fullscreen takes the primary display's size, and the display setup changed between 09:28 and
+  12:51 (afterwards Windows reported only a virtual 1280x720 `WinDisc` display, while the game got
+  4K). They compare with each other only. `upoff` and `upon` are one binary (09be478's parent)
+  with the partial node-table upload and the 1.5 ms upload cap switched off (`--env
+  DS_UPLOAD_BUDGET_US=0 --env DS_NODE_UPLOAD=full`) and on: no difference, reverted. `oldcov` is
+  the old LOD plus the chunk coverage fields (branch `oldlod-coverage` in `sunrise-oldlod`).
+- Chunk coverage (in chunk columns, 16x16 blocks; `summary.json` `chunks`; same definitions for
+  both, except DS counts resident sections and the old LOD drawn tiles):
+
+  | | DS (`upoff`) | Old LOD (`oldcov`) |
+  |---|---|---|
+  | Ground with far terrain after the spawn fill, any detail | 55,808 | 54,891 (peak 71,147) |
+  | ... at full detail (1-block cells) | 2,680 | 619 |
+  | Columns newly at full detail per second: spawn fill | 4.5 | 4.0 |
+  | ... out-flight (16 blocks/s) | 4.3 | 56.2 |
+  | ... back-flight | 31.2 | 56.2 |
+  | Ground with far terrain at the end of the out-flight, any detail | 28,288 | 55,019 |
+  | ... at full detail | 248 | 619 |
+
+  DS's fill counts are over its 600 s fill (it never settles); the old LOD's over 224 s.
 - `head-pc` vs `old-lod-pc` (720p): the laptop's picture holds on this machine. Out-flight P99 is
   2.2x the old LOD's (14.6 vs 6.5 ms, max frame 220 ms vs 20 ms); P50s are within ~1 ms; DS uses
   1.4 GB less memory and reaches t90 sooner, but still never settles within 600 s.
