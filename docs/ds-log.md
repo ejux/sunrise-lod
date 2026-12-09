@@ -133,3 +133,52 @@ map to:
 - The flight P99 cause is still open: the slow frames stall in `prepare`/`render` with low CPU and GPU
   time, and the server tick averages 40 ms against 18 ms on the old far terrain. Next step: profile it
   instead of guessing.
+
+## Flight P99, second pass (2026-12-09)
+
+- A `.hzperf` timeline of the out-flight (`tools/ds_bench.py --profile`) shows the slow frames'
+  time in `pr_frame` and `r_draw_lists` as `waited` (wall minus thread CPU), 26-28 ms per slow frame,
+  with under 1 ms CPU. The server level tick (`level_overworld`, 44 ms) had ~20 ms in no engine span.
+- New `/ds status` server-phase timers put that time in DS: premap of loaded chunks 7.7, legacy
+  column scan 5.0, generated results 10.3 and `.dhoct` adoption 6.8 ms per tick (adoption peak 1.45 s).
+- `srvfix` (afcf1a2 timers, f083959 premap dedup without per-quart Strings and palette-only disk
+  remap) cut DS's server-thread cost from ~28 to ~11 ms per tick. But the engine's server tick stayed at
+  ~39 ms and out-flight slow frames went *up* (367 vs 207) while the fill reached 17 % more geometry.
+  So the frame stalls aren't DS's server-thread time either. Windows already runs the render and
+  server threads above normal priority, which makes plain CPU starvation by DS workers unlikely too.
+- Can't get waiting stacks: the sampler exists only on Linux (perf-platform.md). Open item: name the
+  wait in `pr_frame` / `r_draw_lists` (an engine-side span split, or a Linux run). Not something I can
+  fix on DS's side without knowing what it waits on.
+- Question I'd have asked: keep `srvfix` when the table is mixed (hold P99 -31 %, out P99 +39 %, both
+  inside run-to-run noise)? Choice: repeat both `count` and `srvfix` once (`*-r2`) and judge on the
+  mean. The server-thread saving is real either way.
+- The legacy column scan (`ingest_chunk_snapshots`, 3-5 ms per tick) feeds the public column API
+  (`get_column_data`) and remote clients, so it stays. Moving it off the server thread is an open item.
+
+## Near-to-far, uniform fast path, Hi-Z scoping (2026-12-09)
+
+- Near-to-far opaque order: the traversal emits coarse (far) cut nodes early and fine (near) ones
+  late, and compact command generation appends in about invocation order. `voxy_cmdgen.csh` now reads
+  the render queue back to front in compact mode, with no sort. To be measured as its own row.
+- Uniform-section fast path: storage already keeps uniform sections without an index array, and the
+  palette mesher returns at once for all-air ones and skips every interior slice of a uniform solid
+  one (each is behind a full occluder layer). Added: the mesher's per-layer tables are filled in O(1)
+  for a uniform section instead of a 32,768-voxel walk; the oracle test gains uniform stone, water and
+  leaves, alone and beside terrain. Measured together with the mesher (same function).
+- Two-phase Hi-Z: the API allows it (compute passes take `after_stage` / `before_stage`, and
+  `MainDepth` is readable), but it means splitting DS's opaque draw across two stages
+  (`AfterOpaqueBlocks` / `AfterOpaqueFeatures`) with the pack-bound `dh_terrain` pipeline in both. That
+  risks exactly the Fluxy failures on the checklist (vanishing far terrain, LOD over vanilla).
+  Single-phase Hi-Z against last frame's depth is ruled out because it vanishes while moving.
+  Question I'd have asked: build it blind? Choice: first measure the ceiling, DS's own share of GPU
+  time and its overdraw (`profile --gpu=detail`: per-pass time, fragments per pixel); build only if
+  DS overdraw is a meaningful share of a frame whose total GPU P50 is now 2.9-3.6 ms.
+
+## srvfix decision (2026-12-09)
+
+- Repeated `count` and `srvfix` once each. `srvfix` is consistently worse on out-flight P99 and fill
+  t90 and better only on hold P99, so f083959 is reverted (9382150); the phase timers (afcf1a2) stay.
+- Lead for the P99: the stalls grow with far-terrain arrival rate (more geometry per second, more slow
+  frames). Candidates on the client side, where the frame waits: per-frame uploads into the GPU arena
+  (`try_upload_pending` takes every pending section in one call, with no byte budget) and arena growth
+  copies. Next diagnostic: a per-frame upload byte budget, measured.

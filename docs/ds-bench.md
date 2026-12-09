@@ -20,12 +20,17 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `trace` | 0.2 / 79 / 227 / >600 s | 7.13 / 41.66 | 7.85 / 24.89 | 6.71 / 18.62 | 5.06 / 5.93 | 3,272 MB |
 | `count` | 0.2 / 72 / 184 / >600 s | 5.70 / 32.96 | 5.57 / 20.56 | 4.89 / 15.76 | 3.66 / 3.03 | 3,215 MB |
 | `memo` | 0.1 / 72 / 238 / >600 s | 5.92 / 37.36 | 5.67 / 23.67 | 4.73 / 15.98 | 3.64 / 2.87 | 3,210 MB |
+| `count-r2` | 0.3 / 66 / 230 / >600 s | 5.75 / 35.28 | 5.63 / 22.57 | 4.79 / 15.05 | 3.56 / 2.82 | 3,125 MB |
+| `srvfix` | 0.3 / 94 / 397 / >600 s | 6.22 / 45.69 | 5.96 / 22.65 | 4.60 / 10.89 | 3.62 / 2.87 | 3,169 MB |
+| `srvfix-r2` | 0.1 / 124 / 496 / >600 s | 6.13 / 45.83 | 6.03 / 22.99 | 4.83 / 11.72 | 3.66 / 2.88 | 3,107 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
 - `base`: PR #7186 head `f991388`, Distant Sunrises on.
 - `count`: + count-driven indirect draws (569480e), kept.
 - `memo`: `count` + covered-leaf memo (ea4bcc9, 46302b3), **reverted** (58e3a27, 83b313f).
+- `count-r2`: `count` again (noise check).
+- `srvfix`, `srvfix-r2`: + cheaper chunk premap and palette-only disk remap (f083959), **reverted** (9382150).
 - `trace`: `base` plus the fill-trace counters (14585b0); diagnostic, not an optimization.
 
 ## Notes per row
@@ -44,3 +49,8 @@ Rows:
 - `memo` vs `count`: covered-leaf evaluations 2,394,182 -> 699 and fill scan time 11.2 s -> 0.9 s,
   but no table number improves (out P99 37.4 vs 33.0 ms, server tick 40.1 vs 40.2 ms). Reverted by
   the "revert what doesn't improve the numbers" rule.
+- `srvfix` vs `count` (two runs each): DS's server-thread cost fell from ~28 to ~11 ms per tick and the
+  fill reached 15-20 % more geometry, but out-flight P99 rose to 45.7/45.8 ms (from 33.0/35.3) and t90
+  to 397/496 s (from 184/230); only hold P99 improved (10.9/11.7 vs 15.8/15.1). Net worse: reverted.
+  Faster ingest makes the flight worse, so the stalls scale with how much far terrain lands per second.
+  Run-to-run noise on this machine: out P99 +-2 ms, t90 +-50 s, RSS +-1.2 GB.
