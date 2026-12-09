@@ -191,7 +191,7 @@ fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
                 BindGroupLayout::builder()
                     .uniform_buffer("CmdgenParams", 32)
                     .entry(storage("SectionBuffer", true, 32))
-                    .entry(storage("RenderQueue", true, 20))
+                    .entry(storage("RenderQueue", false, 20))
                     .entry(storage("OpaqueCommands", false, 20))
                     .entry(storage("TranslucentCommands", false, 20))
                     .entry(storage("TransSortMeta", false, 2056))
@@ -2142,6 +2142,17 @@ mod tests {
                     _ => continue,
                 };
                 let name = entry.name.as_str();
+                // The game refuses a pipeline whose layout and shader disagree on `readonly`
+                // (a refused cmdgen silently draws no far terrain).
+                if let BindingKind::StorageBuffer { read_only, .. } = entry.kind {
+                    let shader_readonly = source
+                        .lines()
+                        .any(|l| l.contains("readonly") && l.contains(&format!("buffer {name} ")));
+                    assert_eq!(
+                        read_only, shader_readonly,
+                        "{shader} / {name}: layout read_only {read_only} but shader readonly {shader_readonly}"
+                    );
+                }
                 let (block_std140, required) = blocks
                     .remove(name)
                     .unwrap_or_else(|| panic!("{shader} / {name}: missing GLSL block"));
