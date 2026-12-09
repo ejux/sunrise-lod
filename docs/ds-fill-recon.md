@@ -1,0 +1,320 @@
+# Distant Sunrises: why full-detail fill falls behind in flight (recon, 2026-12-09)
+
+**The question.** Flying at 16 blocks/s, DS adds 4.3 chunk columns/s of full-detail terrain
+against the old LOD's 56. It covers only half the ground at the far end (28.3k vs 55.8k chunk
+columns), and it hasn't recovered after flying back and waiting 30 s.
+
+**The answer, in short.** The terrain data arrives fast enough. It then waits to be meshed.
+
+- The ingest actor hands the meshers at most 16 sections per client tick, which is 320
+  sections/s.
+- The queue of sections waiting for a mesh has no bound. It holds 8k-16k sections in flight, and
+  16k when the hold starts, which is 25-50 s of work at that rate.
+- That queue is served nearest 64-block band first, coarsest first within a band. Each new
+  detail-0 section also queues its neighbours and its coarser ancestors for a re-mesh. So
+  full-detail sections ahead of the player, and coarse sections far away, wait behind a stream
+  of nearer re-meshes.
+- On the generation side, one rule starves coarse generation while flying: when detail-0
+  dispatch is paused, the whole tick's dispatch loop stops.
+
+"Doesn't recover" is a backlog, not lost data. The sections are in memory or on disk, and are
+adopted at 114/s on the way back, but they sit in the mesh queue.
+
+## How this was found
+
+1. Seven read-only subagents (no edits, no builds), whose claims I checked in the code (the
+   corrections are noted below):
+   - five Sonnet agents, one per stage: planner, generation, ingest, meshing and upload,
+     eviction and the kept cache;
+   - one Sonnet agent on the old LOD;
+   - one Haiku agent for the constants sweep.
+2. One bench with count-only counters (run `recon`, 3840x2160; resolution doesn't matter here).
+   Per frame interval, the counters record:
+   - jobs enqueued and finished per detail;
+   - ticks skipped for lack of server time, and picks that came back empty;
+   - chunks entering the octree, by source;
+   - uploads and retirements per detail;
+   - evictions, bring-backs and disk adoptions;
+   - terminal marks.
+
+   Gauges record generation jobs in flight, the mesher queue, the mesh dirty queue, the kept
+   cache and the ingest queue. They are the `gen_*`, `oct_*`, `up_*`, `retire_*`, `evict_*` and
+   `g_*` columns of `run/ds-bench/recon/ds-frames.csv` (`src/frame_log.rs`, `Ctr` and `Gauge`).
+
+**Units.** "Detail" means two different things in DS:
+
+| | Planner and generation (`lod.rs`) | Octree, meshing and GPU (`octree.rs`) |
+|---|---|---|
+| Section size | 64 blocks (`lod.rs:7`) | 32 blocks (`octree.rs:24`) |
+| Detail levels | 0..6 | 0..4 (`octree.rs:28`) |
+| One detail-0 section covers | 16 chunk columns | 4 chunk columns, per 32-block vertical slice |
+
+Detail 0 means 1-block cells in both.
+
+## Pipeline map
+
+Per-second figures are means over the phase in `recon`. "out" is the outbound flight, "back" the
+return, "hold" the 30 s wait.
+
+### 1. Planner (`lib.rs`, `lod.rs`)
+
+**Desired leaves.**
+- The quadtree splits a node while it's within the split distance (`lod.rs:900-946`):
+  `12*16*2^d` blocks at Medium quality (`config.rs:205-218`).
+- The detail-1 split is floored at `(vanilla_rd+12)*16` = 384 blocks. So detail 0 exists within
+  384 blocks (24 chunks) of the camera, and the planner keeps about 2,700 full-detail chunk
+  columns.
+- The radius is 128 chunks (2,048 blocks, `config.rs:175`).
+
+**Order** (`lod.rs:813-894`):
+- First the Seam band: detail-0 leaves in the ring from 64 blocks inside to 128 blocks outside
+  the vanilla edge.
+- Then Backdrop: detail ≥2, coarsest first.
+- Then Rest: everything else at detail 0 or 1.
+- Within a band, by `chebyshev/(detail+6)`.
+
+**Rebuild.**
+- It happens after 64 blocks of movement (`lib.rs:1135-1151`), about every 4 s in flight.
+- All three cursors reset to 0 (`lib.rs:1188-1198`).
+- An in-flight leaf pins `sample_cursor`, so covered leaves behind it are re-scanned
+  (`lib.rs:1283-1318`).
+
+**Limit.** Up to 4 enqueues per tick while the near chunks are loading (`lib.rs:1421-1431`),
+otherwise unlimited. That allows 1,280 chunk columns/s, so it doesn't bind.
+
+**Measured.** The pick came back empty with part of the list hidden by the disk-probe cursor
+almost never (`pick_gated_by_disk` 0-0.1/s). The disk-probe gate is not the cause.
+
+### 2. Generation (`gen_worker.rs`)
+
+**The pool.**
+- `ceil(cores/2) - meshing_threads(cores)` workers (`gen_worker.rs:131-137`). That is 5 at 16
+  logical cores.
+- It is a FIFO: `enqueue` pushes onto a `VecDeque` (`gen_worker.rs:290-350`), workers pop the
+  front (`gen_worker.rs:599`).
+- Its cap is 20 jobs per worker (`gen_worker.rs:30`).
+
+**One job** is one planner section:
+- Detail 0: real `generate_chunk(Features)` for each of its 16 chunks, serially
+  (`gen_worker.rs:645-659`, `config.rs:178`).
+- Coarser: one approximate noise grid (`gen_worker.rs:693-697`).
+
+**Detail-0 backpressure.** `detail0_paused` (`gen_worker.rs:40-42, 250-275`) holds new detail-0
+jobs while 2 per worker are unfinished, or while 64 chunk snapshots are buffered.
+
+**Head-of-line block (verified).**
+- While detail 0 is paused, `enqueue` returns false (`gen_worker.rs:306-308`).
+- The dispatch loop then `break`s (`lib.rs:1552-1554`). Every leaf behind it waits a tick,
+  coarse ones included.
+- Seam detail-0 leaves sort first, so in flight they hold the gate shut most ticks.
+
+**Cancellation.** A replan drops only queued jobs (`gen_worker.rs:417-427`). Running jobs finish.
+Epochs only change on dimension unload or world close. So flying doesn't waste generation work.
+
+**Measured.**
+
+| | out | back | hold |
+|---|---|---|---|
+| Detail-0 jobs (16 chunks each) per s | 4.1 | 1.6 | 0.1 |
+| Coarse jobs per s | 0.9 | 9.6 | 17.9 |
+| Generation jobs in flight (of a cap of 100) | 14 mean | 42 | 28 |
+| Ticks skipped by `server_has_time()` per s | 3.2 (16 % of ticks) | 1.4 | 0.1 |
+
+Coarse generation nearly stops in flight, which is the head-of-line block.
+
+### 3. Results, backlog and ingest (`lib.rs`, `pipeline.rs`, `octree_ingest.rs`)
+
+**Two stores.**
+- The octree store is what reaches the GPU. Every chunk source feeds it first, through
+  `pipeline::ingest_chunk` / `ingest_chunks_batch` (`lib.rs:909-911, 1577-1581, 1599`).
+- The legacy 2D column store and its 512-chunk backlog are a side path
+  (`lib.rs:919, 1584, 1604`). They are not on the critical path for GPU sections, and they
+  throttle nothing upstream.
+
+**Ingest actor.**
+- One thread (`pipeline.rs:953-955`).
+- Each loop: 32 chunks, 16 distant grids, 1 evict pass, 1 mesh dispatch
+  (`pipeline.rs:1201-1205`).
+- Its queue is unbounded and has no backpressure.
+- It drops queued chunks outside the detail-0 eviction radius (`pipeline.rs:817-833`). Measured
+  `oct_dropped` was 0.1-3.8/s, which is negligible.
+
+**Measured: chunks entering the octree per second.**
+
+| | out | back | hold |
+|---|---|---|---|
+| Loaded (vanilla) | 74 | 51 | 20 |
+| Saved (disk) | 23 | 3 | 0 |
+| Generated | 41 | 19 | 0.5 |
+| **Total** | **138** | | |
+
+In flight, 138 chunks/s go in. Keeping the full-detail ring full at 16 blocks/s needs about 48.
+The ingest queue averaged 30 (max 146). **Supply is about 3x what's needed. This stage is not
+the bottleneck.**
+
+### 4. Meshing and upload (`pipeline.rs`, `mesh.rs`, `render_bridge.rs`)
+
+**Queueing.**
+- `Pipeline::queue` puts every touched section on an unbounded dirty `VecDeque` (`pipeline.rs:505`).
+- For each new section it also queues up to 6 face neighbours that are already meshed
+  (`pipeline.rs:1958-1965` region), plus the ancestors that propagation marks dirty.
+
+**Dispatch (verified).**
+- `dispatch_meshes_for_camera` runs once per mesh request: one per client tick, coalesced per
+  dimension (`pipeline.rs:2514-2527`).
+- Each run partially sorts the whole dirty queue and takes `MESHES_PER_TICK` = 16
+  (`pipeline.rs:39, 2017-2038`), capped by 64 pending jobs (`pipeline.rs:41`).
+- That makes **at most 320 sections/s**, and fewer when the actor is busy ingesting.
+- Order: nearest 64-block band, coarsest first within the band (`pipeline.rs:259-290`).
+
+**Mesher threads.** `meshing_threads(16) = 3` (`pipeline.rs:254-257`).
+
+**Upload.** It drains everything each tick in at most 0.87 ms (measured earlier). It doesn't
+bind.
+
+**Single player** has no server-to-client sync step: octree sync is remote-only
+(`lib.rs:542-551`).
+
+**Measured.**
+
+| | out | back | hold |
+|---|---|---|---|
+| Mesh dirty queue, sections (mean / max) | 7,914 / 15,697 | 16,131 / 18,658 | 15,878 / 18,581 |
+| Mesher worker queue (mean / max, of 64) | 0 / 13 | 4 / 25 | 7 / 13 |
+| Detail-0 uploads per s | 21 | 113 | 147 |
+| Coarse uploads per s | 83 | 118 | 51 |
+
+- **Dispatch is pinned at the cap.** During the hold, mesh-produced uploads plus retirements
+  total exactly 320/s.
+- **The meshers sit idle.** Their queue is almost always below 25 of 64.
+- **Dispatch is the bottleneck**, not mesher CPU, ingest or upload.
+- **Coarse re-meshes crowd out detail 0.** In flight, coarse uploads (83/s) outnumber detail-0
+  uploads (21/s) four to one, because each new detail-0 section re-dirties its ancestors and
+  neighbours.
+
+### 5. Eviction and the kept cache (`pipeline.rs`, `octree_ingest.rs`, `kept.rs`)
+
+**Eviction.**
+- Each detail has an active radius: the split rings (`lib.rs:356-366`).
+- Sections beyond `radius * 20/19 + 128` blocks are evicted, at most 64 per pass
+  (`pipeline.rs:664-667, 1203`; `octree_ingest.rs:396-459`). For detail 0 that is 532 blocks.
+- An evicted section is RLE-compressed into the kept cache, its coverage proof is removed (so it
+  can be regenerated or reloaded), its GPU copy is retired with an empty section, and it's
+  removed from `REQUESTED_DISK`.
+
+**Kept cache.**
+- Budget `512 MiB * rd/512`, which is 128 MiB at 128 chunks. Over budget it trims the finest
+  detail first (`kept.rs:67-71, 141-155`).
+- Bring-back: 16 per pass, coarsest level first, only while the mesher queue is ≤ 32
+  (`pipeline.rs:1518-1538`).
+
+**Measured.**
+
+| | out | back | hold |
+|---|---|---|---|
+| Detail-0 sections evicted per s | 116 | 117 | 0 |
+| Coarse sections evicted per s | 48 | 52 | 3.4 |
+| Brought back from the kept cache per s | 0 | 48 | 0 |
+| Adopted from disk per s | 24 | 114 | 11 |
+| Kept cache, sections | | | 18,216, static |
+
+- `bring_back_blocked` was 0, because the mesher queue never passes 32.
+- `terminal_marked` was 0.
+- The kept sections are the flight path's. Spawn's own sections came back from the kept cache
+  and from disk on the return. They then joined the dirty mesh queue.
+
+## Throughput model, flying out
+
+| Stage | Capacity | Measured | Needed (ring of 48 chunk columns/s) |
+|---|---|---|---|
+| Planner picks | ~1,280 chunk columns/s | n/a | ≥48 |
+| Detail-0 generation | 5 workers / `generate_chunk` time | 41 chunks/s | together with loaded chunks |
+| Chunks into the octree (all sources) | 32 per actor loop | **138 chunks/s** | ≥48 ✔ |
+| Ingest actor queue | unbounded | 30 mean | ✔ |
+| **Mesh dispatch** | **16 per client tick = 320 sections/s, shared by all details and re-meshes** | 111/s produced (the actor is busy ingesting), of which **21/s detail 0** | each 32-block column needs several vertical sections plus neighbour and ancestor re-meshes ✘ |
+| Mesher threads (3) | not measured; queue mostly empty | idle | ✔ (headroom unknown) |
+| Upload | ≤0.87 ms per pass, drains everything | 104 non-empty/s | ✔ |
+| Eviction behind | 64 per pass | 116 detail 0/s | removes the trailing edge of the ring |
+
+**Bottleneck: mesh dispatch.** Supply is 3x what's needed, but only about 21 detail-0 sections/s
+reach the GPU, which works out to about 4 chunk columns/s of new full detail. Meanwhile 116
+detail-0 sections/s are evicted behind. So the ring shrinks to about 220 chunk columns at the far
+end.
+
+## Why it doesn't recover after waiting
+
+1. **The flight leaves a dirty mesh queue of 15-18k sections.** It includes everything adopted
+   from disk and brought back on the return (114 + 48 sections/s). At the 320/s dispatch cap that
+   is 50-60 s of work. A 30 s hold can't drain it, and coarse generation keeps adding to it
+   (18 jobs/s in the hold, each dirtying several sections).
+2. **Far coarse sections are served last.** The order is nearest 64-block band first, coarsest
+   first within a band. So the horizon at 1-2 km is dispatched only once nothing nearer is dirty.
+   Any-detail coverage stays at exactly 28,288 for the whole return flight: not one horizon
+   section reaches the GPU in 125 s. It starts to climb only in the hold (30,016 after 30 s).
+3. **Coarse generation in flight is near zero** (0.9 jobs/s, the head-of-line block). So the
+   coarse ring ahead of the player was never generated. At the far end the horizon is half
+   missing, which is the 28k.
+
+**Not a bug of the "data lost" kind.** Nothing was marked terminal. The disk-probe gate and
+bring-back throttling didn't block anything. Dropped chunks were negligible. The data exists and
+waits in line. **It would be a bug in effect**: with continuous flight the horizon never catches
+up, and the queue grows without bound.
+
+## Ranked causes, with evidence and proposed fixes
+
+| # | Cause | Evidence | Proposed fix | Expected gain |
+|---|---|---|---|---|
+| 1 | Mesh dispatch capped at 16 sections per client tick, on the ingest actor, one dispatch per tick | Dirty queue 8-18k; mesher queue ≤25 of 64; hold uploads exactly 320/s; `pipeline.rs:39, 2032-2038` | Top up the mesher queue to `MAX_PENDING_MESH_JOBS` on every dispatch (and on every actor loop, not once per client tick). Size that cap from mesher throughput, e.g. 4-8x threads. Measure mesher capacity first: the queue staying empty says there's headroom. | Directly raises the ceiling. If the 3 meshers can do 1,000+ sections/s, both symptoms go: full detail in flight 4 → 20+ chunk columns/s, and the backlog clears in seconds. Bounded by mesher CPU (not measured). |
+| 2 | Re-mesh amplification: neighbours and ancestors re-queued for every new section, coarsest first within a band | Coarse uploads 83/s vs detail-0 21/s in flight; `Pipeline::queue` neighbour re-queue; propagation dirtying ancestors | Re-mesh a neighbour only when its shared border changed. Rate-limit or coalesce ancestor re-meshes, e.g. re-mesh a coarse section at most once per N s while its children stream in. | Fewer jobs per new section (up to 7x fewer). Frees most of the dispatch budget for detail 0. |
+| 3 | Dispatch order: nearest band first starves far coarse sections; coarsest-first within a band delays detail 0 | Coverage frozen at 28,288 for the whole return; `pipeline.rs:259-290` | Two queues: detail 0 near the camera nearest-first, and horizon/coarse with a guaranteed share (e.g. 25 % of slots), or by age. | The horizon can't freeze. Recovery after a flight in seconds instead of the backlog's length. |
+| 4 | Generation head-of-line: detail-0 pause `break`s the dispatch loop | Coarse jobs 0.9/s in flight vs 10-18/s otherwise; `gen_worker.rs:306`, `lib.rs:1552` | On a detail-0 refusal, skip detail-0 leaves for the rest of the tick and keep picking coarse ones. | The coarse ring ahead fills while flying, the far end isn't half empty, and less is left for the return. Little CPU, since coarse jobs are one noise grid. |
+| 5 | Distant generation skipped on 16 % of ticks in flight (`server_has_time()`) | `distant_no_time` 3.2/s out | Engine-side question, so no change yet. Lower priority once 1-4 land. | Small. |
+| 6 | Unbounded dirty queue, re-scanned (partial select) every dispatch | 16k entries; O(n) per tick on the actor | A priority structure keyed by band and detail, with the queued set kept. Bound it by dropping sections that are evicted meanwhile. | Actor CPU, which gives more dispatches. Secondary. |
+
+Ruled out by measurement:
+- generation supply (138 chunks/s into the octree in flight);
+- the legacy backlog (side path);
+- the disk-probe gate;
+- terminal coarse marks;
+- bring-back throttling;
+- dropped chunks;
+- upload;
+- epoch discards.
+
+## What the old LOD does better (`sunrise-oldlod`, `crates/sunrise-client-render/src/lod.rs`)
+
+- **No 3D re-mesh cascade.** A level-0 tile is one chunk column of 16x16 cells from a direct
+  density-lattice sample: noise, biomes and surface rules, no chunk generation
+  (`sunrise-sim/src/vanillagen/lod.rs:610-617`). One sample means one mesh. Neighbours aren't
+  re-meshed, and there are no ancestors to propagate.
+- **Mesh intake every frame, with a deep queue.** The queue holds samplers x 32 jobs, and its
+  results are taken once per frame (`lod.rs:36-41, 2115, 2714-2774`). DS dispatches 16 per
+  20 Hz tick.
+- **Coarse stand-ins.** A coarser ancestor draws until its children are ready (`stands_in` and
+  `Plan::backdrop`, `lod.rs:490-507`), so coverage never drops. The kept tiles come back
+  coarsest first, gated on the same 32-mesh backlog as DS (`lod.rs:91, 2246-2288`).
+- **Replans every chunk boundary** (about 1 s) instead of every 64 blocks (`lod.rs:2083-2098,
+  2737-2742`).
+- **Decoration is separate.** Trees and structures come later, through `request_detail` for
+  levels ≤2, at idle priority (`lod.rs:88, 1993-2068`). DS runs `generate_chunk(Features)` for
+  every detail-0 chunk outside vanilla range. That isn't the bottleneck now, but it will be once
+  meshing is fixed.
+- **Caveat on the 56/s.** The old LOD's level-0 area is a square of half-width 16-20 chunks
+  (`lod.rs:420-453`). At 1 chunk/s its leading edge should add 32-40 chunk columns/s. The
+  measured 56 includes tiles flipping between level 0 and level 1, so the real gap is roughly
+  8-10x rather than 13x.
+
+## Subagent claims corrected or not taken
+
+- The generation agent estimated the detail-0 rate as `workers / t_chunk` and suggested
+  generation might be the limit. The counters show 41 generated plus 74 loaded chunks/s in
+  flight, so generation is not the limit at present.
+- The planner agent's main suspect was the disk-probe gate. It was measured at ~0
+  (`pick_gated_by_disk`).
+- The eviction agent ranked the kept-cache trim and the 128 MiB geometry cap first.
+  - The kept cache never trimmed spawn's sections: they came back (48/s) or were adopted from
+    disk (114/s).
+  - Arena geometry was 41 MB at the end, well under 128 MiB.
+  - Both are dropped as causes here.
+- The meshing agent derived a 320/s ceiling and concluded "probably not the bottleneck". The
+  counters show the ceiling is reached and the dirty queue grows. That is the bottleneck.

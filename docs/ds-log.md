@@ -382,3 +382,16 @@ map to:
   54.9k chunk columns) and 4x the full-detail area. In flight it falls far behind: 4.3 columns/s
   newly at full detail on the way out against the old LOD's 56, and its covered ground halves at
   the far end (28.3k vs 55.0k) and is still ~30k after returning and holding 30 s.
+
+## Fill recon (2026-12-09, evening)
+
+- Daniel asked for recon only: why full detail fills 13x slower than the old LOD in flight, why
+  half the ground is missing at the far end, and why it doesn't recover after waiting. Seven
+  read-only subagents mapped the stages; count-only counters (`frame_log::Ctr`/`Gauge`) and one
+  bench (`recon`) measured them. Result in docs/ds-fill-recon.md.
+- Bottleneck: mesh dispatch, 16 sections per client tick (320/s), with an unbounded dirty queue
+  of 8-18k sections, nearest-band/coarsest-first order and neighbour/ancestor re-mesh
+  amplification. Supply into the octree is 138 chunks/s in flight, about 3x what's needed. Coarse
+  generation also nearly stops in flight, because a paused detail-0 enqueue `break`s the dispatch
+  loop. Non-recovery is the queue's backlog (50-60 s of work), not lost data.
+- No fixes made; waiting for Daniel to pick.

@@ -823,6 +823,7 @@ impl IngestQueue {
                     let dx = bx - cx;
                     let dz = bz - cz;
                     if dx * dx + dz * dz > max_sq[0] {
+                        crate::frame_log::count(crate::frame_log::Ctr::OctDropped, 1);
                         continue;
                     }
                 }
@@ -1393,6 +1394,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         let pos = section.pos;
                         let store = p.stores.entry(dim.clone()).or_default();
                         if store.adopt_section(section, complete) {
+                            crate::frame_log::count(crate::frame_log::Ctr::AdoptedDisk, 1);
                             p.queue(&dim, [pos]);
                             added_by_dim.entry(dim).or_default().push(pos);
                         }
@@ -1487,6 +1489,16 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             } else {
                 Vec::new()
             };
+            for (section, _) in &evicted {
+                crate::frame_log::count(
+                    if section.pos.detail == 0 {
+                        crate::frame_log::Ctr::EvictD0
+                    } else {
+                        crate::frame_log::Ctr::EvictCoarse
+                    },
+                    1,
+                );
+            }
             if !evicted.is_empty() {
                 let kept = p.kept.entry(dim.clone()).or_default();
                 kept.fit_to_render_distance(req.rd_chunks);
@@ -1515,7 +1527,22 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 }
             }
 
-            if MESH_WORKER.pending_len() <= BRING_BACK_BACKLOG_CAP
+            let mesh_pending = MESH_WORKER.pending_len();
+            let kept_len = p.kept.get(&dim).map_or(0, |k| k.len());
+            crate::frame_log::gauge(crate::frame_log::Gauge::MeshPending, mesh_pending as u64);
+            crate::frame_log::gauge(crate::frame_log::Gauge::KeptSections, kept_len as u64);
+            crate::frame_log::gauge(
+                crate::frame_log::Gauge::MeshDirty,
+                p.dirty.values().map(VecDeque::len).sum::<usize>() as u64,
+            );
+            crate::frame_log::gauge(
+                crate::frame_log::Gauge::IngestQueue,
+                INGEST_QUEUE_DEPTH.load(Ordering::Relaxed) as u64,
+            );
+            if mesh_pending > BRING_BACK_BACKLOG_CAP && kept_len > 0 {
+                crate::frame_log::count(crate::frame_log::Ctr::BringBackBlocked, 1);
+            }
+            if mesh_pending <= BRING_BACK_BACKLOG_CAP
                 && let Some(kept) = p.kept.get_mut(&dim)
             {
                 let returning = kept.take_coarsest_in_range(
@@ -1533,6 +1560,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         }
                     }
                     if !added_back.is_empty() {
+                        crate::frame_log::count(
+                            crate::frame_log::Ctr::BroughtBack,
+                            added_back.len() as u64,
+                        );
                         p.queue(&dim, added_back.iter().copied());
                     }
                 }
@@ -1625,6 +1656,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         );
                         touched_dims.insert(dim.clone());
                     } else if pos.detail > 0 && item.outcome == GenOutcome::Complete {
+                        crate::frame_log::count(crate::frame_log::Ctr::TerminalMarked, 1);
                         store.mark_coarse_target_unavailable(pos);
                         touched_dims.insert(dim.clone());
                     }
@@ -2083,6 +2115,18 @@ pub enum SnapshotSource {
 /// Enqueue one chunk snapshot for `dim`'s octree store on the background ingest actor. Block states
 /// and biomes are resolved against the short-locked `MAPPER` here so the actor never touches
 /// `ServerHost`, and the server tick never blocks on octree writes or mip propagation.
+fn count_octree_chunks(source: SnapshotSource, n: u64) {
+    use crate::frame_log::{Ctr, count};
+    count(
+        match source {
+            SnapshotSource::Loaded => Ctr::OctLoaded,
+            SnapshotSource::Saved => Ctr::OctSaved,
+            SnapshotSource::Distant => Ctr::OctGenerated,
+        },
+        n,
+    );
+}
+
 pub fn ingest_chunk(
     host: &dyn ServerHost,
     dim: &str,
@@ -2091,6 +2135,7 @@ pub fn ingest_chunk(
     source: SnapshotSource,
 ) -> bool {
     let epoch = current_epoch(dim);
+    count_octree_chunks(source, 1);
     let (blocks, biomes) = premap_chunk(host, snapshot);
     let item = QueuedChunk {
         epoch,
@@ -2116,6 +2161,7 @@ pub fn ingest_chunks_batch(
     if chunks.is_empty() {
         return 0;
     }
+    count_octree_chunks(source, chunks.len() as u64);
     let epoch = current_epoch(dim);
     let items: Vec<QueuedChunk> = chunks
         .iter()

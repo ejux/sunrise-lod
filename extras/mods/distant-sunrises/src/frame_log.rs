@@ -42,7 +42,16 @@ fn writer() -> Option<&'static mpsc::Sender<String>> {
                 .name("ds-frame-log".into())
                 .spawn(move || {
                     let mut out = std::io::BufWriter::new(file);
-                    let _ = writeln!(out, "{HEADER}");
+                    let _ = writeln!(
+                        out,
+                        "{HEADER}{}",
+                        CTR_NAMES
+                            .iter()
+                            .chain(GAUGE_NAMES.iter())
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
                     while let Ok(row) = rx.recv() {
                         let _ = writeln!(out, "{row}");
                         // Drain what's queued, then flush once, so a crash loses little.
@@ -69,7 +78,7 @@ hold_max_us,hold_site,hold_thread,\
 grow_events,grow_copy_bytes,upload_sections,upload_quad_bytes,table_bytes,flush_bytes,\
 meshes_done,mesh_quads,legacy_backlog,legacy_backlog_max,\
 chunks_resident,chunks_resident_full,chunks_loaded_total,\
-upload_us,flush_us";
+upload_us,flush_us,";
 
 thread_local! {
     static IS_RENDER: Cell<bool> = const { Cell::new(false) };
@@ -215,6 +224,13 @@ pub fn mark_frame(camera: [f64; 3]) {
         c[9] / 1000,
         c[10] / 1000,
     );
+    let mut row = row;
+    for c in &CTRS {
+        row.push_str(&format!(",{}", c.swap(0, Relaxed)));
+    }
+    for g in &GAUGES {
+        row.push_str(&format!(",{}", g.load(Relaxed)));
+    }
     let _ = tx.send(row);
 }
 
@@ -232,6 +248,98 @@ fn take_counters() -> [u64; 11] {
         UPLOAD_NS.swap(0, Relaxed),
         FLUSH_NS.swap(0, Relaxed),
     ]
+}
+
+// Fill-path recon counters (docs/ds-fill-recon.md): events per frame interval, and gauges
+// (latest value). Count only; nothing reads them back.
+#[derive(Clone, Copy)]
+pub enum Ctr {
+    /// Generation jobs enqueued for planner detail 0 / coarser.
+    GenEnqD0,
+    GenEnqCoarse,
+    /// Generation results drained, planner detail 0 / coarser.
+    GenDoneD0,
+    GenDoneCoarse,
+    /// Server ticks where distant generation was on but `server_has_time()` said no.
+    DistantNoTime,
+    /// Picks that found nothing while the disk-probe cursor hid part of the desired list.
+    PickGatedByDisk,
+    /// Picks that found nothing with the whole list visible.
+    PickExhausted,
+    /// Chunk snapshots queued for octree ingest, by source; and dropped by the actor as out of range.
+    OctLoaded,
+    OctSaved,
+    OctGenerated,
+    OctDropped,
+    /// Arena uploads (non-empty) and retirements (empty), octree detail 0 / coarser.
+    UpD0,
+    UpCoarse,
+    RetireD0,
+    RetireCoarse,
+    /// Sections evicted to the kept cache, octree detail 0 / coarser; brought back; adopted from disk.
+    EvictD0,
+    EvictCoarse,
+    BroughtBack,
+    /// Eviction passes where kept sections were waiting but the mesh backlog blocked bring-back.
+    BringBackBlocked,
+    AdoptedDisk,
+    /// Coarse targets marked terminal (never regenerated).
+    TerminalMarked,
+}
+
+const CTR_NAMES: [&str; 21] = [
+    "gen_enq_d0",
+    "gen_enq_coarse",
+    "gen_done_d0",
+    "gen_done_coarse",
+    "distant_no_time",
+    "pick_gated_by_disk",
+    "pick_exhausted",
+    "oct_loaded",
+    "oct_saved",
+    "oct_generated",
+    "oct_dropped",
+    "up_d0",
+    "up_coarse",
+    "retire_d0",
+    "retire_coarse",
+    "evict_d0",
+    "evict_coarse",
+    "brought_back",
+    "bring_back_blocked",
+    "adopted_disk",
+    "terminal_marked",
+];
+static CTRS: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+
+#[derive(Clone, Copy)]
+pub enum Gauge {
+    GenInFlight,
+    MeshPending,
+    MeshDirty,
+    KeptSections,
+    IngestQueue,
+}
+
+const GAUGE_NAMES: [&str; 5] = [
+    "g_gen_in_flight",
+    "g_mesh_pending",
+    "g_mesh_dirty",
+    "g_kept",
+    "g_ingest_q",
+];
+static GAUGES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+pub fn count(c: Ctr, n: u64) {
+    if n > 0 && enabled() {
+        CTRS[c as usize].fetch_add(n, Relaxed);
+    }
+}
+
+pub fn gauge(g: Gauge, v: u64) {
+    if enabled() {
+        GAUGES[g as usize].store(v, Relaxed);
+    }
 }
 
 static UPLOAD_NS: AtomicU64 = AtomicU64::new(0);

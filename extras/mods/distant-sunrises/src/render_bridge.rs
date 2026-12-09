@@ -849,6 +849,15 @@ fn try_upload_pending(
             continue;
         }
         let old = state.ids.get(&key).copied();
+        crate::frame_log::count(
+            match (section.is_empty(), section.level == 0) {
+                (false, true) => crate::frame_log::Ctr::UpD0,
+                (false, false) => crate::frame_log::Ctr::UpCoarse,
+                (true, true) => crate::frame_log::Ctr::RetireD0,
+                (true, false) => crate::frame_log::Ctr::RetireCoarse,
+            },
+            1,
+        );
         let [x, y, z] = section.pos;
         let pos = OctreeSectionPos::new(section.level, x, y, z);
         if section.is_empty() {

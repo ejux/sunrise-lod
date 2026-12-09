@@ -641,6 +641,10 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     let world_dir = host.world_dir();
     fill_trace::record_server_tick();
     LEGACY_SPENT_NS.store(0, Ordering::Relaxed);
+    frame_log::gauge(
+        frame_log::Gauge::GenInFlight,
+        rt.gen_pool.pool_status().0 as u64,
+    );
     let mut lap = std::time::Instant::now();
     let mut phase = |i: usize| {
         let now = std::time::Instant::now();
@@ -793,7 +797,11 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     phase(3);
     // 3. If time remains and distant generation is on, sample distant terrain around connected
     //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
-    if distant_on && host.server_has_time() {
+    let has_time = !distant_on || host.server_has_time();
+    if distant_on && !has_time {
+        frame_log::count(frame_log::Ctr::DistantNoTime, 1);
+    }
+    if distant_on && has_time {
         let dim_id = mod_api::Identifier::parse(dim).ok();
         let player_centers: Vec<(u128, [f64; 3])> = players
             .iter()
@@ -1316,6 +1324,14 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
             *skipped += 1;
         }
     }
+    frame_log::count(
+        if limit < cache.list.len() {
+            frame_log::Ctr::PickGatedByDisk
+        } else {
+            frame_log::Ctr::PickExhausted
+        },
+        1,
+    );
     None
 }
 
@@ -1549,6 +1565,14 @@ fn sample_distant_sections(
         ) {
             ran_any = true;
             enqueued_this_tick += 1;
+            frame_log::count(
+                if pos.detail == 0 {
+                    frame_log::Ctr::GenEnqD0
+                } else {
+                    frame_log::Ctr::GenEnqCoarse
+                },
+                1,
+            );
         } else {
             break;
         }
@@ -1624,6 +1648,14 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
     let mut had_error = false;
     {
         for (res, (coverage, written)) in results.into_iter().zip(coverage) {
+            frame_log::count(
+                if res.pos.detail == 0 {
+                    frame_log::Ctr::GenDoneD0
+                } else {
+                    frame_log::Ctr::GenDoneCoarse
+                },
+                1,
+            );
             // One `rt.inner` hold per result, not one across all of them: the render thread
             // takes this lock every frame (docs/ds-stutter.md).
             let mut st = rt.inner.lock().unwrap();
