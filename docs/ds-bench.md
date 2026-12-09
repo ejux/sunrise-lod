@@ -33,6 +33,7 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `srv2` | 0.2 / 92 / 212 / >600 s | 9.15 / 62.72 | 8.43 / 27.83 | 6.16 / 14.30 | 6.96 / 4.78 | 3,339 MB |
 | `rev-fluxy` | 0.1 / 106 / 186 / >600 s | 72.90 / 124.93 | 76.96 / 102.83 | 74.11 / 82.66 | 67.33 / 69.53 | 4,532 MB |
 | `shadow-fluxy` | 0.2 / 106 / 181 / >600 s | 76.47 / 129.46 | 77.56 / 103.26 | 73.08 / 86.27 | 70.18 / 68.73 | 4,553 MB |
+| `bitmask` | 0.3 / 95 / 192 / >600 s | 8.81 / 44.28 | 8.20 / 25.53 | 6.60 / 16.34 | 7.00 / 4.98 | 3,158 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -102,3 +103,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
 - `shadow-fluxy`: + the separate shadow traversal (DS's shadow casters culled to the pack's shadow
   box, own count-driven command buffer). **Not kept** (parked on local branch `ds-shadow-traversal`):
   flight P50 76.5 vs 72.9, GPU 70.2 vs 67.3 ms. Cascades don't apply: the pack owns its one map.
+- `bitmask`: `rev` + bitmask greedy merge (1302d60). Table within noise of `rev` (the fill is no
+  longer mesh-bound); mesh CPU per section 30% lower in `mesher_timing`, identical quads. Kept on
+  that (see ds-log). Its GPU columns differ from `rev` by up to 0.24 ms with byte-identical geometry,
+  so GPU noise here is more like +-0.3 ms than +-0.1.

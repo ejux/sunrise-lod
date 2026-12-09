@@ -241,3 +241,8 @@ map to:
 - Bitmask greedy merge (item 7): same quads, 30% faster per section in the microbench. Committed
   1302d60; full bench `bitmask` running. The dense per-palette block table was already in the
   palette mesher (0ed9ebc), and so was the uniform-section fast path (item 5).
+
+- 07:00 Judgement call (would have asked): `bitmask` is neutral in the table but cuts the mesher's
+  CPU per section by 30% with identical output. "Keep only what measurably helps": the measured win
+  is in mesh CPU time, not frame time. Kept, and flagged in DS_DONE as a one-commit revert (1302d60)
+  if frame-time-only is the bar.

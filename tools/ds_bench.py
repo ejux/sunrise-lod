@@ -282,16 +282,16 @@ def run(a: argparse.Namespace) -> dict:
             "samples": samples,
         }
 
-        g.call("gpu-passes", "on")
+        g.call("gpu-passes", "detail" if a.gpu_detail else "on")
         secs = a.flight / a.speed
-        if a.profile:
+        if a.profile or a.gpu_detail:
             # Diagnostic only: the capture perturbs the timings it records.
-            summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5),
-                                              "--wall", "--hz", "500")
+            extra = ["--gpu", "detail"] if a.gpu_detail else ["--wall", "--hz", "500"]
+            summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5), *extra)
         out = g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + a.flight), str(secs), "0", "raw",
                      timeout=secs + 120)
         summary["out"] = frame_stats(out)
-        if a.profile:
+        if a.profile or a.gpu_detail:
             summary["profile"] = g.call("profile", "stop", timeout=180)
         summary["out"]["fill_trace"] = trace.take()
         back = g.call("fly", str(x), str(y), str(z + a.flight), str(x), str(y), str(z), str(secs), "0", "raw",
@@ -330,6 +330,8 @@ def main() -> int:
     p.add_argument("--pack")
     p.add_argument("--profile", action="store_true",
                    help="diagnostic: capture a .hzperf (all threads, timeline) over the out-flight")
+    p.add_argument("--gpu-detail", action="store_true",
+                   help="diagnostic: per-pass GPU times and fragment counts over the out-flight (.hzperf)")
     p.add_argument("--graphics", action="append", help="extra sunrise-graphics.txt line")
     p.add_argument("--rd", type=int, default=12)
     p.add_argument("--far", type=int, default=128)
