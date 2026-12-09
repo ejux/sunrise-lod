@@ -255,3 +255,5 @@ map to:
   overdraw. Hi-Z is effort L / risk high in lod-design.md.
 - Decision: not built; recorded as "attempted to the ceiling measurement, not worth it". Daniel is
   awake now and can overrule.
+
+- 08:30 Daniel wrote that he is awake; the Stop hook still says asleep. Asked whether to remove the hook; not touching it until he answers. Continuing the plan: Fluxy four-setup checks running.
