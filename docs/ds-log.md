@@ -118,3 +118,6 @@ map to:
   leaves are evaluated. Tests: `covered_leaves_are_evaluated_once_until_coverage_is_lost`,
   `covered_leaves_survive_a_planner_rebuild`.
 - Build note: the count-draw commit and the memo are measured as separate rows (`count`, `memo`).
+- 01:25: a `cargo test` build (about 1 min of CPU) ran while the `count` bench was filling. If the
+  `count` fill numbers are out of line with `base`, rerun `count`. Rule from here: no compiling while a
+  bench runs.

@@ -18,10 +18,12 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `old-lod` | 0.1 / 51 / 290 / 479 s | 9.44 / 16.06 | 11.87 / 21.34 | 9.02 / 12.21 | 7.56 / 7.35 | 5,560 MB |
 | `base` | 0.2 / 79 / 161 / >600 s | 7.13 / 42.65 | 7.63 / 24.38 | 6.33 / 18.21 | 5.08 / 5.78 | 4,511 MB |
 | `trace` | 0.2 / 79 / 227 / >600 s | 7.13 / 41.66 | 7.85 / 24.89 | 6.71 / 18.62 | 5.06 / 5.93 | 3,272 MB |
+| `count` | 0.2 / 72 / 184 / >600 s | 5.70 / 32.96 | 5.57 / 20.56 | 4.89 / 15.76 | 3.66 / 3.03 | 3,215 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
 - `base`: PR #7186 head `f991388`, Distant Sunrises on.
+- `count`: + count-driven indirect draws (569480e), kept.
 - `trace`: `base` plus the fill-trace counters (14585b0); diagnostic, not an optimization.
 
 ## Notes per row
@@ -33,3 +35,7 @@ Rows:
 - `trace` vs `base`: frame and GPU times equal within noise, so the counters are free. Peak RSS
   differs by 1.2 GB between these two near-identical builds: RSS deltas below ~1.2 GB are noise on
   this machine. The trace found the P99 cause: see ds-log.md, "Baseline results and the flight P99".
+- `count` vs `trace`: GPU P50 -28 % flying (5.06 -> 3.66 ms) and -49 % holding (5.93 -> 3.03 ms),
+  frame P50 -20 %, every P99 lower. The draws stop walking 7 empty-or-not slots per section id up to the
+  high-water mark. Fill t90 184 s vs 161-227 s across base/trace: noise (a test build overlapped
+  this run's fill). Kept.
