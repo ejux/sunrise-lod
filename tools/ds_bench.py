@@ -5,7 +5,8 @@ One cold game per run, a fresh world (seed 1234, creative), RD 12, far terrain 1
 
 1. spawn fill: poll the far-terrain counter once a second from the first in-world frame;
    `first` = first non-zero, `t50` / `t90` = first time at 50 % / 90 % of the final value,
-   `settle` = the last change before 15 s without one (cap --fill-cap);
+   `settle` = the last change before 30 s without one (cap --fill-cap);
+   (the player is held in creative flight at FLY_Y over spawn, facing +Z);
 2. out-flight: `fly` +FLIGHT blocks along +Z at SPEED blocks/s, raw frame times;
 3. back-flight: the same back along -Z;
 4. hold: `bench HOLD raw` at the end point.
@@ -134,6 +135,8 @@ def write_settings(home: Path, a: argparse.Namespace) -> None:
         (home / "sunrise-mods.txt").write_text("mod.distantsunrises:true\n", encoding="utf-8")
 
 
+SETTLE_QUIET = 30
+
 DS_FIELDS = re.compile(r"(arena_bytes|ingest_q|gen_pool)=(\d+)")
 
 
@@ -236,8 +239,9 @@ def run(a: argparse.Namespace) -> dict:
         pos = (st.get("player") or {}).get("pos") or [0, 0, 0]
         x, z = round(pos[0]), round(pos[2])
         y = a.fly_y
-        g.call("tp", str(x), str(y), str(z))
-        g.call("look", "0", "0")
+        # A one-second flight to the start point: unlike `tp`, it leaves the player in creative
+        # flight there, so the spawn fill is watched from the same height as the flights.
+        g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + 1), "1", "0", timeout=60)
 
         # 1. spawn fill
         t0 = time.time()
@@ -251,7 +255,9 @@ def run(a: argparse.Namespace) -> dict:
                 samples.append((now, v))
                 if v != last:
                     last, last_change = v, now
-                if v and idle and now - last_change >= 15:
+                # Settled: no growth for SETTLE_QUIET seconds. Queue idleness isn't required: the old
+                # far terrain keeps observations pending after its geometry stops changing.
+                if v and now - last_change >= SETTLE_QUIET:
                     break
             time.sleep(max(0.0, 1.0 - (time.time() - t0 - now)))
         final = samples[-1][1] if samples else 0
@@ -263,6 +269,8 @@ def run(a: argparse.Namespace) -> dict:
                     return round(t, 1)
             return None
 
+        pl = g.call("state").get("player") or {}
+        summary["fill_camera"] = {"position": pl.get("position"), "flying": pl.get("flying")}
         summary["fill_trace"] = trace.take()
         summary["fill"] = {
             "first": first_at(1e-9),
