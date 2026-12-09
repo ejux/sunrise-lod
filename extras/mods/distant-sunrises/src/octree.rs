@@ -537,6 +537,26 @@ impl OctreeSection {
         }
     }
 
+    /// Whether both sections hold the same voxel at every position (positions and revisions
+    /// aside; palettes may differ in order or hold unused entries).
+    pub fn same_voxels(&self, other: &OctreeSection) -> bool {
+        match (&self.indices, &other.indices) {
+            (None, None) => self.palette[0] == other.palette[0],
+            _ => (0..SECTION_VOLUME).all(|i| self.get_linear(i) == other.get_linear(i)),
+        }
+    }
+
+    /// The palette, and each voxel's index into it in linear (`voxel_index`) order; `None` when
+    /// every voxel is `palette[0]`. Lets a reader look a palette entry's properties up once
+    /// instead of once per voxel.
+    pub fn palette_indices(&self) -> (&[Voxel], Option<Vec<u16>>) {
+        let indices = self
+            .indices
+            .as_ref()
+            .map(|ix| (0..SECTION_VOLUME).map(|i| ix.get(i)).collect());
+        (&self.palette, indices)
+    }
+
     /// Build from 32,768 voxels in linear order (extra voxels ignored, missing ones air).
     pub fn from_dense(pos: OctreeSectionPos, voxels: &[Voxel]) -> Self {
         let mut s = Self::new(pos);

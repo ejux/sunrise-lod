@@ -213,6 +213,288 @@ pub fn mesh_octree_section(
         revision: section.revision,
         ..Default::default()
     };
+    // Each palette entry's model properties are looked up once; voxels index the palette.
+    let (palette, indices) = section.palette_indices();
+    let pmeta: Vec<ModelMeta> = palette
+        .iter()
+        .map(|&v| {
+            if v.is_air() {
+                ModelMeta::EMPTY
+            } else {
+                models.meta(v.block_id())
+            }
+        })
+        .collect();
+    // A voxel whose model is empty never emits a face: nothing to mesh.
+    if pmeta.iter().all(|m| m.is_empty()) {
+        return out;
+    }
+    let pidx = |i: usize| indices.as_ref().map_or(0, |ix| usize::from(ix[i]));
+    // Per world axis (0 = X, 1 = Y, 2 = Z) and layer: whether any voxel has a model, and whether
+    // every voxel is non-air and occludes all six faces. A slice of a layer without models emits
+    // nothing; a face whose neighbouring layer inside the section is all full occluders is hidden
+    // for every voxel (each emission path rejects a non-air neighbour that occludes it).
+    let mut has_model = [[false; N]; 3];
+    let mut occluders = [[0u16; N]; 3];
+    if indices.is_none() {
+        // Uniform section: every layer of every axis is the one palette entry.
+        let m = pmeta[0];
+        let full = !palette[0].is_air() && m.face_occludes & 0x3F == 0x3F;
+        has_model = [[!m.is_empty(); N]; 3];
+        occluders = [[if full { (N * N) as u16 } else { 0 }; N]; 3];
+    } else {
+    for y in 0..N {
+        for z in 0..N {
+            for x in 0..N {
+                let pi = pidx(voxel_index(x, y, z));
+                let m = pmeta[pi];
+                if !m.is_empty() {
+                    has_model[0][x] = true;
+                    has_model[1][y] = true;
+                    has_model[2][z] = true;
+                }
+                if !palette[pi].is_air() && m.face_occludes & 0x3F == 0x3F {
+                    occluders[0][x] += 1;
+                    occluders[1][y] += 1;
+                    occluders[2][z] += 1;
+                }
+            }
+        }
+    }
+    }
+    let full_occluder = |axis: usize, layer: i32| {
+        (0..N as i32).contains(&layer) && usize::from(occluders[axis][layer as usize]) == N * N
+    };
+    let mut metas: HashMap<u32, ModelMeta> = HashMap::new();
+    let mut meta_of = |v: Voxel| -> ModelMeta {
+        if v.is_air() {
+            return ModelMeta::EMPTY;
+        }
+        *metas
+            .entry(v.block_id())
+            .or_insert_with(|| models.meta(v.block_id()))
+    };
+
+    let water_model_id = models.water_model_id();
+    let mut bmin = [N as u8; 3];
+    let mut bmax = [0u8; 3];
+    let mut mask = vec![0u64; N * N];
+    let mut used = vec![false; N * N];
+
+    for face in Face::ALL {
+        let (dx, dy, dz) = face.offset();
+        let axis = face.world_axis();
+        let step = if face.is_positive() { 1 } else { -1 };
+        for s in 0..N {
+            if !has_model[axis][s] || full_occluder(axis, s as i32 + step) {
+                continue;
+            }
+            mask.iter_mut().for_each(|m| *m = 0);
+            used.iter_mut().for_each(|u| *u = false);
+            let mut any = false;
+            for b in 0..N {
+                for a in 0..N {
+                    let [x, y, z] = slice_voxel(face, s, a, b);
+                    let pi = pidx(voxel_index(x, y, z));
+                    let v = palette[pi];
+                    let meta = pmeta[pi];
+                    if meta.is_empty() {
+                        continue;
+                    }
+                    let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+                    let inside = (0..N as i32).contains(&nx)
+                        && (0..N as i32).contains(&ny)
+                        && (0..N as i32).contains(&nz);
+                    let (neighbor, nmeta) = if inside {
+                        let ni = pidx(voxel_index(nx as usize, ny as usize, nz as usize));
+                        (Some(palette[ni]), pmeta[ni])
+                    } else {
+                        let nv = borders.get(face, x, y, z);
+                        (nv, nv.map_or(ModelMeta::EMPTY, &mut meta_of))
+                    };
+                    // Waterlogged plants (`kelp`, `seagrass`) carry `MODEL_CONTAINS_FLUID`: emit
+                    // the enclosing water face in the translucent bucket (culled against adjacent
+                    // water or waterlogged blocks) so kelp reaching the sea surface never leaves a
+                    // hole in `dh_water` or in the no-pack water surface, even when the plant's own
+                    // cross-model has no `PosY` face.
+                    if meta.contains_fluid()
+                        && let Some(water_id) = water_model_id
+                    {
+                        let unwritten_air = neighbor.is_some_and(|n| n.is_air() && n.light() == 0);
+                        let skip_fluid_border = ((neighbor.is_none() || unwritten_air)
+                            && face != Face::PosY)
+                            || (section.pos.detail >= 1 && face != Face::PosY);
+                        let occluded_by_neighbor = neighbor.is_some_and(|nv| {
+                            !nv.is_air()
+                                && (nmeta.face_occludes(face.opposite())
+                                    || nmeta.fluid()
+                                    || nmeta.contains_fluid())
+                        });
+                        if !skip_fluid_border && !occluded_by_neighbor {
+                            let light = match neighbor {
+                                Some(n) if n.light() != 0 => n.light(),
+                                _ if v.light() != 0 => v.light(),
+                                _ => 0x0F,
+                            };
+                            out.translucent.push(PackedQuad::new(
+                                x as u8,
+                                y as u8,
+                                z as u8,
+                                face.id(),
+                                1,
+                                1,
+                                water_id,
+                                v.biome_id(),
+                                light & 0xF,
+                                (light >> 4) & 0xF,
+                            ));
+                            let ext = tangent_extent(face, 1, 1);
+                            let lo = [x, y, z];
+                            for i in 0..3 {
+                                let hi = lo[i] + ext[i].max(usize::from(i == face.world_axis()));
+                                bmin[i] = bmin[i].min(lo[i] as u8);
+                                bmax[i] = bmax[i].max(hi as u8);
+                            }
+                        }
+                    }
+                    if !meta.has_face(face) {
+                        continue;
+                    }
+                    if meta.fluid() {
+                        // Never emit vertical water walls or undersides into an unloaded border
+                        // or unwritten air (e.g. the unpopulated half of a 32³ section beside a
+                        // 16×16 loaded chunk), and at coarse LODs (detail >= 1) emit only `+Y`
+                        // water surfaces so detail-0/detail-1 steps and coarse springs do not
+                        // produce vertical blue ribbons or floating blobs.
+                        let unwritten_air = neighbor.is_some_and(|n| n.is_air() && n.light() == 0);
+                        if ((neighbor.is_none() || unwritten_air) && face != Face::PosY)
+                            || (section.pos.detail >= 1 && face != Face::PosY)
+                        {
+                            continue;
+                        }
+                    } else if neighbor.is_none()
+                        && ((face == Face::NegY && section.pos.y == 0)
+                            || (section.pos.detail >= 1 && face != Face::PosY))
+                    {
+                        // Never emit underside faces into unloaded void below the solid floor
+                        // (`y = 0`), and at coarse LODs (`detail >= 1`) never emit giant vertical
+                        // side walls along the unloaded edge of the generated world.
+                        continue;
+                    }
+                    if let Some(nv) = neighbor
+                        && !nv.is_air()
+                    {
+                        let nm = nmeta;
+                        if nm.face_occludes(face.opposite())
+                            || (meta.culls_same() && nv.block_id() == v.block_id())
+                            || (meta.fluid() && nm.contains_fluid())
+                        {
+                            continue;
+                        }
+                    }
+                    // No neighbour loaded beyond a section border, or an unlit/unwritten
+                    // non-occluding neighbour (unwritten air, unlit seagrass/leaves/water in a
+                    // chunk whose light was not ready): fall back to the voxel's own light if
+                    // non-zero, otherwise open sky 15, so visible surfaces never turn pitch black.
+                    let light = match neighbor {
+                        Some(n) if n.light() != 0 => n.light(),
+                        _ if v.light() != 0 => v.light(),
+                        _ => 0x0F,
+                    };
+                    let biome = if meta.biome_coloured() {
+                        v.biome_id()
+                    } else {
+                        0
+                    };
+                    mask[b * N + a] = u64::from(meta.model_id)
+                        | (u64::from(biome) << 20)
+                        | (u64::from(light) << 29)
+                        | (u64::from(meta.translucent()) << 37);
+                    any = true;
+                }
+            }
+            if !any {
+                continue;
+            }
+            for b in 0..N {
+                for a in 0..N {
+                    let key = mask[b * N + a];
+                    if key == 0 || used[b * N + a] {
+                        continue;
+                    }
+                    let mut w = 1;
+                    while a + w < N && w < 16 && mask[b * N + a + w] == key && !used[b * N + a + w]
+                    {
+                        w += 1;
+                    }
+                    let mut h = 1;
+                    'grow: while b + h < N && h < 16 {
+                        for aa in a..a + w {
+                            if mask[(b + h) * N + aa] != key || used[(b + h) * N + aa] {
+                                break 'grow;
+                            }
+                        }
+                        h += 1;
+                    }
+                    for bb in b..b + h {
+                        for aa in a..a + w {
+                            used[bb * N + aa] = true;
+                        }
+                    }
+                    let [x, y, z] = slice_voxel(face, s, a, b);
+                    let q = PackedQuad::new(
+                        x as u8,
+                        y as u8,
+                        z as u8,
+                        face.id(),
+                        w as u8,
+                        h as u8,
+                        (key & 0xF_FFFF) as u32,
+                        ((key >> 20) & 0x1FF) as u16,
+                        ((key >> 29) & 0xF) as u8,
+                        ((key >> 33) & 0xF) as u8,
+                    );
+                    if (key >> 37) & 1 == 1 {
+                        out.translucent.push(q);
+                    } else {
+                        out.opaque.push(q);
+                    }
+                    let ext = tangent_extent(face, w, h);
+                    let lo = [x, y, z];
+                    for i in 0..3 {
+                        let hi = lo[i] + ext[i].max(usize::from(i == face.world_axis()));
+                        bmin[i] = bmin[i].min(lo[i] as u8);
+                        bmax[i] = bmax[i].max(hi as u8);
+                    }
+                }
+            }
+        }
+    }
+    if !out.is_empty() {
+        out.aabb_min = bmin;
+        out.aabb_max = bmax;
+    }
+    out
+}
+
+/// The mesher as it was before the palette table and slice skips: the oracle
+/// `mesh_octree_section` must match quad for quad.
+#[cfg(test)]
+pub(crate) fn mesh_octree_section_reference(
+    section: &crate::octree::OctreeSection,
+    borders: &crate::octree::NeighborBorders,
+    models: &dyn crate::bakery::ModelLookup,
+) -> SectionQuads {
+    use crate::bakery::ModelMeta;
+    use crate::octree::{Face, SECTION_EDGE, Voxel, voxel_index};
+    use std::collections::HashMap;
+
+    const N: usize = SECTION_EDGE;
+    let mut out = SectionQuads {
+        pos: section.pos,
+        revision: section.revision,
+        ..Default::default()
+    };
     let dense = section.to_dense();
     let mut metas: HashMap<u32, ModelMeta> = HashMap::new();
     let mut meta_of = |v: Voxel| -> ModelMeta {
@@ -881,5 +1163,128 @@ mod octree_mesh_tests {
             }),
             "water beside kelp must cull its internal side wall"
         );
+    }
+
+    /// Synthetic terrain for the mesher comparison: a hash-noise height field with a sea, kelp,
+    /// leaf blobs and an all-stone floor, cut into sections below, at and above the surface.
+    fn terrain_section(seed: u32, base_y: i32, detail: u8) -> OctreeSection {
+        const KELP: u32 = 5;
+        let hash = |x: i32, z: i32| -> u32 {
+            let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B) ^ seed;
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^ (h >> 12)
+        };
+        let mut s = OctreeSection::new(OctreeSectionPos::new(detail, 0, base_y.div_euclid(32), 0));
+        for z in 0..32 {
+            for x in 0..32 {
+                let h = 30 + (hash(x as i32 / 4, z as i32 / 4) % 24) as i32 - 12;
+                for y in 0..32 {
+                    let wy = base_y + y as i32;
+                    let id = if wy < h {
+                        STONE
+                    } else if wy < 24 {
+                        if hash(x as i32, z as i32) % 7 == 0 && wy == h { KELP } else { WATER }
+                    } else if wy < h + 4 && hash(x as i32 + 99, z as i32) % 13 == 0 {
+                        LEAVES
+                    } else {
+                        continue;
+                    };
+                    let sky = if wy >= h { 15 } else { 0 };
+                    s.set(x, y, z, Voxel::new(id, (hash(x as i32, 7) % 3) as u16, sky, 0));
+                }
+            }
+        }
+        s
+    }
+
+    struct BenchModels;
+    impl crate::bakery::ModelLookup for BenchModels {
+        fn meta(&self, id: u32) -> ModelMeta {
+            if id == 5 {
+                return ModelMeta {
+                    model_id: 5,
+                    flags: crate::bakery::MODEL_CONTAINS_FLUID,
+                    face_exists: 0x0F,
+                    face_occludes: 0,
+                    light_emission: 0,
+                };
+            }
+            models(id)
+        }
+        fn water_model_id(&self) -> Option<u32> {
+            Some(WATER)
+        }
+    }
+
+    /// The palette-table mesher emits exactly the reference mesher's quads (same order) across
+    /// buried, surface, sea and sky sections, with and without loaded neighbours, at detail 0 and 1;
+    /// `--ignored --nocapture` also prints the time per section of each.
+    #[test]
+    fn palette_mesher_matches_the_reference_quad_for_quad() {
+        let mut cases = Vec::new();
+        for seed in 0..6u32 {
+            for base_y in [-32, 0, 32, 64] {
+                for detail in [0u8, 1] {
+                    let s = terrain_section(seed, base_y, detail);
+                    let above = terrain_section(seed, base_y + 32, detail);
+                    let below = terrain_section(seed, base_y - 32, detail);
+                    let east = terrain_section(seed + 1, base_y, detail);
+                    let mut n: [Option<&OctreeSection>; 6] = [None; 6];
+                    n[Face::PosY as usize] = Some(&above);
+                    n[Face::NegY as usize] = Some(&below);
+                    n[Face::PosX as usize] = Some(&east);
+                    let loaded = NeighborBorders::from_neighbors(n);
+                    cases.push((s.clone(), NeighborBorders::none()));
+                    cases.push((s, loaded));
+                }
+            }
+        }
+        // Uniform sections (no index array): solid, water and leaves, alone and beside terrain.
+        for (i, v) in [STONE, WATER, LEAVES].into_iter().enumerate() {
+            let pos = OctreeSectionPos::new(0, i as i32, 1, 0);
+            let s = OctreeSection::filled(pos, Voxel::new(v, 1, 15, 0));
+            let side = terrain_section(i as u32, 32, 0);
+            let mut n: [Option<&OctreeSection>; 6] = [None; 6];
+            n[Face::PosX as usize] = Some(&side);
+            n[Face::NegY as usize] = Some(&side);
+            cases.push((s.clone(), NeighborBorders::none()));
+            cases.push((s, NeighborBorders::from_neighbors(n)));
+        }
+        let models = BenchModels;
+        for (s, b) in &cases {
+            let new = mesh_octree_section(s, b, &models);
+            let old = mesh_octree_section_reference(s, b, &models);
+            assert_eq!(new.opaque, old.opaque, "opaque quads at {:?}", s.pos);
+            assert_eq!(new.translucent, old.translucent, "translucent quads at {:?}", s.pos);
+            assert_eq!((new.aabb_min, new.aabb_max), (old.aabb_min, old.aabb_max));
+        }
+    }
+
+    /// Time per section of the current and the reference mesher on the same synthetic terrain.
+    /// `cargo test -p distantsunrises --release --lib mesh::tests::mesher_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn mesher_timing() {
+        let cases: Vec<_> = (0..16u32)
+            .flat_map(|seed| [-32, 0, 32, 64].map(move |y| (seed, y)))
+            .map(|(seed, y)| terrain_section(seed, y, 0))
+            .collect();
+        let borders = NeighborBorders::none();
+        let models = BenchModels;
+        let time = |f: &dyn Fn(&OctreeSection) -> SectionQuads| {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                for s in &cases {
+                    std::hint::black_box(f(s));
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1e6 / cases.len() as f64);
+            }
+            best
+        };
+        let new = time(&|s| mesh_octree_section(s, &borders, &models));
+        let old = time(&|s| mesh_octree_section_reference(s, &borders, &models));
+        println!("mesher_timing: reference {old:.1} us/section, current {new:.1} us/section ({} sections)", cases.len());
     }
 }
