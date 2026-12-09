@@ -839,6 +839,7 @@ fn try_upload_pending(
     let state = guard.as_mut().unwrap();
     // One section failing (arena full, bad write) never drops the rest of the batch: each is
     // handled on its own, logged through `report`, and the metadata flush still runs.
+    let upload_at = std::time::Instant::now();
     for (key, section) in std::mem::take(&mut *PENDING_SECTIONS.lock().unwrap()) {
         if active_dim != Some(key.0.as_str()) {
             continue;
@@ -887,6 +888,8 @@ fn try_upload_pending(
     }
     // Only the active dimension owns arena section slots. Grow on `NodesFull` in place and retry
     // in the same frame.
+    crate::fill_trace::record_server_phase(11, upload_at.elapsed());
+    let flush_at = std::time::Instant::now();
     let mut flushed = state.arena.flush(host, active_dim, y_bounds);
     while let Err(err @ ArenaError::NodesFull) = &flushed {
         let mut next_cfg = state.arena.config();
@@ -904,6 +907,7 @@ fn try_upload_pending(
             }
         }
     }
+    crate::fill_trace::record_server_phase(12, flush_at.elapsed());
     drop(guard);
     if created {
         crate::pipeline::mark_models_dirty();

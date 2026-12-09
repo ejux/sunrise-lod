@@ -127,12 +127,14 @@ pub fn format_rebuild(r: &Rebuild) -> String {
 
 /// Running totals for `/ds status`.
 /// The phases of the server tick's `tick_server_dimension`, timed cumulatively.
-pub const SERVER_PHASES: [&str; 11] = [
+/// Also the client tick's arena work: `c_upload` (section uploads) and `c_flush` (node tree and
+/// metadata), timed per `upload_pending` call.
+pub const SERVER_PHASES: [&str; 13] = [
     "loaded", "gen_drain", "reload_plan", "adopt", "distant", "propagate", "saves", "sync",
-    "loaded_read", "loaded_octree", "loaded_legacy",
+    "loaded_read", "loaded_octree", "loaded_legacy", "c_upload", "c_flush",
 ];
-static SERVER_NS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
-static SERVER_NS_MAX: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static SERVER_NS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+static SERVER_NS_MAX: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 static SERVER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// Adds `elapsed` to server phase `phase` (an index into [`SERVER_PHASES`]).

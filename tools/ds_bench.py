@@ -287,7 +287,7 @@ def run(a: argparse.Namespace) -> dict:
         if a.profile:
             # Diagnostic only: the capture perturbs the timings it records.
             summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5),
-                                              "--threads", "all", "--timeline")
+                                              "--wall", "--hz", "500")
         out = g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + a.flight), str(secs), "0", "raw",
                      timeout=secs + 120)
         summary["out"] = frame_stats(out)
