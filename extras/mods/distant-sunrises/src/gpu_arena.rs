@@ -1004,20 +1004,27 @@ impl GpuArena {
         };
 
         // Queue GPU-to-GPU copies before swapping or releasing any old buffer; roll back on error.
+        let mut copied = 0u64;
         let copy_res: Result<(), BufferError> = (|| {
             if let Some(dst) = new_quads_buf {
                 dst.copy_from(&*host, self.quads, 0, 0, old.geometry_bytes)?;
+                copied += old.geometry_bytes;
             }
             if let Some((dst_sections, ..)) = new_sec_bufs {
                 let old_sec_bytes = u64::from(old.max_sections) * SECTION_METADATA_BYTES;
                 dst_sections.copy_from(&*host, self.sections, 0, 0, old_sec_bytes)?;
+                copied += old_sec_bytes;
             }
             if let Some(dst_models) = new_models_buf {
                 let old_model_bytes = old.max_models * MODEL_WORDS * 4;
                 dst_models.copy_from(&*host, self.models, 0, 0, old_model_bytes)?;
+                copied += old_model_bytes;
             }
             Ok(())
         })();
+        if copy_res.is_ok() {
+            crate::frame_log::arena_grown(copied);
+        }
         if let Err(e) = copy_res {
             for b in made.drain(..) {
                 let _ = b.release(&*host);
@@ -1165,6 +1172,7 @@ impl GpuArena {
             self.residency.quad_alloc.free(start);
             return Err(e.into());
         }
+        crate::frame_log::section_uploaded(bytes.len() as u64);
         self.residency.live.insert(id, start as u32);
         self.residency
             .live_meta
@@ -1239,9 +1247,12 @@ impl GpuArena {
         if !pending.roots_bytes.is_empty() {
             self.roots.write_range(&*host, 0, &pending.roots_bytes)?;
         }
+        let mut flushed = (pending.nodes_bytes.len() + pending.roots_bytes.len()) as u64;
         for (offset, bytes) in pending.section_runs {
             self.sections.write_range(&*host, offset, &bytes)?;
+            flushed += bytes.len() as u64;
         }
+        crate::frame_log::flushed(flushed);
         self.residency.commit_flush(pending.root_count);
         self.residency.last_flushed_y_bounds = y_bounds;
         Ok(())
@@ -1257,6 +1268,7 @@ impl GpuArena {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         self.models
             .write_range(&*host, first_model as u64 * MODEL_WORDS * 4, &bytes)?;
+        crate::frame_log::table_written(bytes.len() as u64);
         Ok(())
     }
 
@@ -1270,6 +1282,7 @@ impl GpuArena {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         self.biome_tints
             .write_range(&*host, first_biome as u64 * 12, &bytes)?;
+        crate::frame_log::table_written(bytes.len() as u64);
         Ok(())
     }
 

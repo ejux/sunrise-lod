@@ -73,6 +73,9 @@ class Game:
     def start(self) -> None:
         a = self.args
         env = dict(os.environ, SUNRISE_NO_AUDIO="1")
+        if getattr(a, "frame_log", False):
+            # DS's per-frame diagnostic rows (extras/mods/distant-sunrises/src/frame_log.rs).
+            env["DS_FRAME_LOG"] = str(self.home / "ds-frames.csv")
         argv = [
             str(Path(a.exe).resolve()),
             "--resources", str(Path(a.resources).resolve()),
@@ -87,6 +90,9 @@ class Game:
             "--control",
             "--control-socket", str(self.sock),
         ]
+        if getattr(a, "fullscreen", False):
+            # Borderless on the primary monitor; --width/--height should match its size.
+            argv.append("--fullscreen")
         out = (self.home / "stdout.log").open("w")
         self.proc = subprocess.Popen(argv, cwd=self.home, env=env, stdout=out, stderr=subprocess.STDOUT)
 
@@ -288,17 +294,24 @@ def run(a: argparse.Namespace) -> dict:
             # Diagnostic only: the capture perturbs the timings it records.
             extra = ["--gpu", "detail"] if a.gpu_detail else ["--wall", "--hz", "500"]
             summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5), *extra)
+        phases = summary["phase_wall"] = {}
+        phases["out"] = [time.time()]
         out = g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + a.flight), str(secs), "0", "raw",
                      timeout=secs + 120)
+        phases["out"].append(time.time())
         summary["out"] = frame_stats(out)
         if a.profile or a.gpu_detail:
             summary["profile"] = g.call("profile", "stop", timeout=180)
         summary["out"]["fill_trace"] = trace.take()
+        phases["back"] = [time.time()]
         back = g.call("fly", str(x), str(y), str(z + a.flight), str(x), str(y), str(z), str(secs), "0", "raw",
                       timeout=secs + 120)
+        phases["back"].append(time.time())
         summary["back"] = frame_stats(back)
         summary["back"]["fill_trace"] = trace.take()
+        phases["hold"] = [time.time()]
         hold = g.call("bench", str(a.hold), "raw", timeout=a.hold + 60)
+        phases["hold"].append(time.time())
         summary["hold"] = frame_stats(hold)
         summary["hold"]["fill_trace"] = trace.take()
         if a.mode == "ds":
@@ -337,6 +350,10 @@ def main() -> int:
     p.add_argument("--far", type=int, default=128)
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
+    p.add_argument("--frame-log", action="store_true",
+                   help="DS per-frame rows (lock waits, arena growth, uploads, meshes) to <label>/ds-frames.csv")
+    p.add_argument("--fullscreen", action="store_true",
+                   help="borderless fullscreen (pass the monitor's size as --width/--height)")
     p.add_argument("--fly-y", type=int, default=160)
     p.add_argument("--flight", type=int, default=2000)
     p.add_argument("--speed", type=float, default=16.0)

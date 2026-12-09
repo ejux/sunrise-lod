@@ -1001,7 +1001,6 @@ mod tests {
     #[test]
     fn same_arc_reregistration_rejects_stale_range_for_both_cursors() {
         use crate::octree::{OctreeSection, OctreeSectionPos};
-        use std::sync::Mutex;
         use std::sync::atomic::AtomicU8;
 
         struct MutableGenerator(AtomicU8);
@@ -1026,7 +1025,7 @@ mod tests {
             st.install_world_generator(dim, &generator),
             InstallOutcome::Installed(None)
         ));
-        let state = Mutex::new(st);
+        let state = crate::frame_log::TimedMutex::new(st);
 
         let mut octree = crate::octree_ingest::OctreeIngestStore::new();
         octree.set_y_bounds((0, 64));

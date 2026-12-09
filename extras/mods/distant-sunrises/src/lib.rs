@@ -21,6 +21,7 @@ pub mod commands;
 pub mod config;
 pub mod dh_v2;
 pub mod fill_trace;
+pub mod frame_log;
 pub mod gen_worker;
 pub mod gpu_arena;
 pub mod kept;
@@ -116,6 +117,7 @@ impl Hooks for DistantHorizonsMod {
             return;
         }
         let camera = stage3_camera::CameraMatrices::from_camera(event.view.camera);
+        frame_log::mark_frame(camera.position);
         render_bridge::begin_frame(camera.position);
         render_bridge::prepare_draws(
             host,
@@ -497,6 +499,7 @@ impl Hooks for DistantHorizonsMod {
         let world_dir = host.world_dir();
         let rt = runtime();
         rt.gen_pool.reset_dimension(event.dimension);
+        clear_legacy_backlog(Some(event.dimension));
         flush_dirty_sections(world_dir);
         pipeline::clear_dimension(event.dimension);
         {
@@ -637,6 +640,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     let rt = runtime();
     let world_dir = host.world_dir();
     fill_trace::record_server_tick();
+    LEGACY_SPENT_NS.store(0, Ordering::Relaxed);
     let mut lap = std::time::Instant::now();
     let mut phase = |i: usize| {
         let now = std::time::Instant::now();
@@ -823,6 +827,8 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         }
     }
 
+    // Legacy column chunks left over from earlier ticks, within what's left of this tick's budget.
+    ingest_chunk_snapshots(host, dim, Vec::new(), &mut dirty_sections);
     phase(4);
     // 4. Propagate dirty sections up the quadtree of the column store, flush octree saves,
     //    and serve connected clients.
@@ -910,21 +916,82 @@ fn sample_loaded_chunks(
         }
     }
     let legacy_at = std::time::Instant::now();
-    ingest_chunk_snapshots(host, dim, &snapshots, dirty_sections);
+    ingest_chunk_snapshots(host, dim, snapshots, dirty_sections);
     fill_trace::record_server_phase(10, legacy_at.elapsed());
 }
 
-/// Converts chunk snapshots (live G1 or saved G3) into LOD columns with one solid span and optional fluid.
+/// Legacy column ingest time per dimension per server tick. Chunks past it wait in
+/// `LEGACY_BACKLOG` for the next tick (docs/ds-stutter.md: this scan held `rt.inner` for up to
+/// 42 ms in one go, and the render thread takes that lock every frame).
+const LEGACY_INGEST_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+/// Longest single `rt.inner` hold during legacy ingest; the lock is released between batches.
+const LEGACY_INGEST_HOLD: std::time::Duration = std::time::Duration::from_millis(1);
+/// Backlog length past which the per-tick budget no longer applies, so the backlog (which keeps
+/// chunk sections alive) can't grow without bound. Batches still release the lock.
+const LEGACY_BACKLOG_MAX: usize = 512;
+
+type LegacyItem = ([i32; 2], mod_api::ChunkSnapshot);
+/// Chunk snapshots waiting for legacy column ingest, per dimension (server thread).
+static LEGACY_BACKLOG: Mutex<std::collections::BTreeMap<String, VecDeque<LegacyItem>>> =
+    Mutex::new(std::collections::BTreeMap::new());
+/// Legacy ingest time spent in the current `tick_server_dimension` call.
+static LEGACY_SPENT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn clear_legacy_backlog(dim: Option<&str>) {
+    let mut backlog = LEGACY_BACKLOG.lock().unwrap_or_else(|e| e.into_inner());
+    match dim {
+        Some(dim) => {
+            backlog.remove(dim);
+        }
+        None => backlog.clear(),
+    }
+    frame_log::legacy_backlog(backlog.values().map(|q| q.len() as u64).sum());
+}
+
+/// Converts chunk snapshots (live G1 or saved G3) into LOD columns with one solid span and optional
+/// fluid. New snapshots join the dimension's backlog; the backlog is ingested oldest first within
+/// `LEGACY_INGEST_BUDGET` per tick, taking `rt.inner` per batch of at most `LEGACY_INGEST_HOLD`.
+/// Call with an empty `snapshots` to only work the backlog down.
 fn ingest_chunk_snapshots(
     host: &dyn ServerHost,
     dim: &str,
-    snapshots: &[([i32; 2], Option<mod_api::ChunkSnapshot>)],
+    snapshots: Vec<([i32; 2], Option<mod_api::ChunkSnapshot>)>,
     dirty_sections: &mut HashSet<SectionPos>,
 ) {
+    let budget_ns = u64::try_from(LEGACY_INGEST_BUDGET.as_nanos()).unwrap_or(u64::MAX);
+    let mut backlog = LEGACY_BACKLOG.lock().unwrap_or_else(|e| e.into_inner());
+    let queue = backlog.entry(dim.to_owned()).or_default();
+    queue.extend(
+        snapshots
+            .into_iter()
+            .filter_map(|(pos, snap)| snap.map(|s| (pos, s))),
+    );
+    let may_go_on = |queue: &VecDeque<LegacyItem>, batch: std::time::Duration| {
+        !queue.is_empty()
+            && (LEGACY_SPENT_NS.load(Ordering::Relaxed) + batch.as_nanos() as u64 <= budget_ns
+                || queue.len() > LEGACY_BACKLOG_MAX)
+    };
     let rt = runtime();
-    let mut st = rt.inner.lock().unwrap();
-    let store = st.dimensions.entry(dim.to_owned()).or_default();
-    ingest_chunk_snapshots_into(host, store, snapshots, dirty_sections);
+    while may_go_on(queue, std::time::Duration::ZERO) {
+        let batch_at = std::time::Instant::now();
+        {
+            let mut st = rt.inner.lock().unwrap();
+            let store = st.dimensions.entry(dim.to_owned()).or_default();
+            while let Some((pos, snap)) = queue.pop_front() {
+                ingest_chunk_snapshots_into(host, store, &[(pos, Some(snap))], dirty_sections);
+                if batch_at.elapsed() >= LEGACY_INGEST_HOLD || !may_go_on(queue, batch_at.elapsed())
+                {
+                    break;
+                }
+            }
+        }
+        let spent = u64::try_from(batch_at.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        LEGACY_SPENT_NS.fetch_add(spent, Ordering::Relaxed);
+    }
+    if queue.is_empty() {
+        backlog.remove(dim);
+    }
+    frame_log::legacy_backlog(backlog.values().map(|q| q.len() as u64).sum());
 }
 
 fn ingest_chunk_snapshots_into(
@@ -1271,10 +1338,11 @@ fn next_legacy_disk_load(
 }
 
 /// A concurrent registration rewinds the cursors; do not advance them with stale eligibility.
+#[track_caller]
 fn lock_current_world_generator(
-    state: &Mutex<DhState>,
+    state: &frame_log::TimedMutex<DhState>,
     epoch: u64,
-) -> Option<std::sync::MutexGuard<'_, DhState>> {
+) -> Option<frame_log::TimedGuard<'_, DhState>> {
     let st = state.lock().unwrap();
     (st.world_generator_epoch == epoch).then_some(st)
 }
@@ -1513,7 +1581,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
     }
     if !saved.is_empty() {
         let legacy_at = std::time::Instant::now();
-        ingest_chunk_snapshots(host, dim, &saved, dirty_sections);
+        ingest_chunk_snapshots(host, dim, saved, dirty_sections);
         fill_trace::record_server_phase(10, legacy_at.elapsed());
     }
 
@@ -1533,7 +1601,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
     }
     if !generated.is_empty() {
         let legacy_at = std::time::Instant::now();
-        ingest_chunk_snapshots(host, dim, &generated, dirty_sections);
+        ingest_chunk_snapshots(host, dim, generated, dirty_sections);
         fill_trace::record_server_phase(10, legacy_at.elapsed());
     }
 
@@ -1553,12 +1621,13 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
         .collect();
 
     let mut block_id_cache: HashMap<mod_api::BlockKey, &str> = HashMap::new();
-    let mut st = rt.inner.lock().unwrap();
     let mut had_error = false;
     {
-        let store = st.dimensions.entry(dim.to_owned()).or_default();
-
         for (res, (coverage, written)) in results.into_iter().zip(coverage) {
+            // One `rt.inner` hold per result, not one across all of them: the render thread
+            // takes this lock every frame (docs/ds-stutter.md).
+            let mut st = rt.inner.lock().unwrap();
+            let store = st.dimensions.entry(dim.to_owned()).or_default();
             if (1..=MAX_OCTREE_DETAIL).contains(&res.pos.detail) {
                 store.generated_columns = store.generated_columns.saturating_add(written as u64);
                 had_error |= match res.outcome {
@@ -1645,7 +1714,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
         }
     }
     if had_error {
-        st.next_distant_sample.insert(
+        rt.inner.lock().unwrap().next_distant_sample.insert(
             dim.to_owned(),
             std::time::Instant::now() + DISTANT_SAMPLE_MAX_COOLDOWN,
         );
@@ -1656,6 +1725,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
 fn clear_closed_world_state() {
     let rt = runtime();
     rt.gen_pool.shutdown_and_join();
+    clear_legacy_backlog(None);
     {
         let mut st = rt.inner.lock().unwrap();
         rt.io.cancel_loads_and_advance_session();

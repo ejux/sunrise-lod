@@ -518,6 +518,7 @@ pub fn queue_biome_tints(biome_tint_words: Vec<u32>) {
 
 /// Queues a mesh. An empty mesh retires old geometry but only resolves its octant with coverage.
 pub fn submit_built_section(key: SectionKey, section: BuiltSection) {
+    crate::frame_log::mesh_completed(section.quads.len() as u64);
     PENDING_SECTIONS.lock().unwrap().push((key, section));
 }
 
@@ -772,7 +773,7 @@ fn try_upload_pending(
     active_dim: Option<&str>,
     y_bounds: Option<(i32, i32)>,
 ) -> Result<(), crate::gpu_arena::ArenaError> {
-    let mut guard = ARENA.lock().unwrap();
+    let mut guard = crate::frame_log::lock(&ARENA);
     let created = guard.is_none();
     if created {
         let cfg = *ARENA_CONFIG.lock().unwrap();
@@ -840,7 +841,10 @@ fn try_upload_pending(
     // One section failing (arena full, bad write) never drops the rest of the batch: each is
     // handled on its own, logged through `report`, and the metadata flush still runs.
     let upload_at = std::time::Instant::now();
-    for (key, section) in std::mem::take(&mut *PENDING_SECTIONS.lock().unwrap()) {
+    // Taken in its own statement: a guard in the `for` head would live until the loop ends and
+    // block the ingest actor's `submit_built_section` for the whole upload batch.
+    let pending = std::mem::take(&mut *crate::frame_log::lock(&PENDING_SECTIONS));
+    for (key, section) in pending {
         if active_dim != Some(key.0.as_str()) {
             continue;
         }
@@ -1085,7 +1089,7 @@ pub fn setup_compute(
     let Some(frame) = FRAME.lock().unwrap().clone() else {
         return;
     };
-    let guard = ARENA.lock().unwrap();
+    let guard = crate::frame_log::lock(&ARENA);
     let Some(state) = guard.as_ref() else { return };
     let arena = &state.arena;
     let sections = arena.section_high_water();
@@ -1320,7 +1324,7 @@ pub fn prepare_draws(
         clear_frame_stats();
         return;
     };
-    let mut guard = ARENA.lock().unwrap();
+    let mut guard = crate::frame_log::lock(&ARENA);
     let Some(state) = guard.as_mut() else {
         drop(guard);
         clear_frame_stats();
@@ -1595,7 +1599,7 @@ pub struct DhRuntime {
     pub frames_drawn: AtomicU64,
     pub io: LodIoWorker,
     pub gen_pool: GenWorkerPool,
-    pub inner: Mutex<DhState>,
+    pub inner: crate::frame_log::TimedMutex<DhState>,
 }
 
 pub struct DhState {
@@ -1759,7 +1763,7 @@ pub fn runtime() -> &'static Arc<DhRuntime> {
             frames_drawn: AtomicU64::new(0),
             io: LodIoWorker::spawn(),
             gen_pool: GenWorkerPool::new(),
-            inner: Mutex::new(DhState::default()),
+            inner: crate::frame_log::TimedMutex::new(DhState::default()),
         })
     })
 }

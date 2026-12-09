@@ -1,23 +1,43 @@
-# Distant Sunrises perf work: handoff (2026-12-09)
+# Distant Sunrises perf work: handoff (updated 2026-12-09, desktop)
 
 Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full numbers are in
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
-## Current state
+## Current state (desktop PC, 2026-12-09)
 
-- All 208 `distantsunrises` lib tests pass (1 ignored: the `mesher_timing` microbench).
-- The Fluxy checks are **half done**. `nopack` and `fluxy` ran; `nodh` and `oit` were stopped before they ran.
-  Nobody has looked at the screenshots yet.
-- `lod-design.md` items: every one has been attempted or measured to its ceiling, except that Hi-Z was
-  stopped at the ceiling measurement (see the table).
-- `docs/DS_DONE.md` doesn't exist. The Stop hook (`.claude/hooks/keep_going.py`) keeps the session
-  going until it does, and it still says "Daniel is asleep". Remove the hook or edit its message
-  before working interactively.
-- Local side branch `ds-shadow-traversal`: the parked shadow traversal (one commit on top of
-  `3c2bb42`).
+- Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't
+  compare with it; everything below the "Laptop" heading in ds-bench.md is laptop-only.
+- All 210 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
+- Flight stutter: cause found and half fixed. The server thread held DS's `rt.inner` mutex for up to
+  42 ms in `ingest_chunk_snapshots` while the render thread needed it every frame. Legacy ingest is
+  now budgeted and locked per batch: out-flight P99 14.78 -> 12.58 ms at 1080p, fill unchanged. The
+  old LOD is at 7.1 ms. Audit, evidence and verdicts: `docs/ds-stutter.md`.
+- New diagnostics: `DS_FRAME_LOG=<csv>` (or `ds_bench.py --frame-log`) writes one row per frame
+  (`src/frame_log.rs`); `tools/ds_frame_spikes.py run/ds-bench/<label> [--spike-ms 0]` matches
+  spikes against it. `rt.inner` is a `TimedMutex` (plain lock when the log is off).
+- `ds_bench.py` / `ds_fluxy.py` take `--fullscreen --width 1920 --height 1080` (1080p borderless,
+  what Daniel plays at; all new rows and every GPU/Fluxy measurement use it) and `--resources`.
+  Resources: the installed dev build's prepared folder (see "How to run the tools").
+- The Fluxy checks are still half done (`nodh`, `oit` not run; screenshots not reviewed).
+- `docs/DS_DONE.md` doesn't exist. The Stop hook lives in `C:\Users\Daniel\dev\distant-sunrises\.claude\`
+  and only blocks stopping while `.claude\away` exists there.
+- Local side branch `ds-shadow-traversal`: the parked shadow traversal.
 
 ## Results
+
+### Desktop, 1080p borderless (single runs)
+
+| Run | Fill first / t50 / t90 / settle | Flight out P50 / P99 | Flight back P50 / P99 | Hold P50 / P99 | GPU fly / hold | Peak RSS |
+|---|---|---|---|---|---|---|
+| `old-lod-1080` | 0.1 / 24 / 143 / 205 s | 2.97 / 7.11 | 2.33 / 6.45 | 1.01 / 2.44 | 0.70 / 0.54 | 4,039 MB |
+| `head-1080` (609f791) | 0.1 / 82 / 118 / >600 s | 3.71 / 14.49 | 3.09 / 8.91 | 2.46 / 6.50 | 0.88 / 0.56 | 2,623 MB |
+| `lockbudget-1080` (**current HEAD**) | 0.0 / 83 / 119 / >600 s | 3.58 / 12.58 | 2.99 / 8.35 | 2.36 / 6.62 | 0.85 / 0.55 | 2,665 MB |
+
+720p rows (`old-lod-pc`, `head-pc`) and the instrumented `framelog-1080` are in ds-bench.md.
+
+### Laptop (not comparable with the desktop)
+
 
 Frame columns are P50 / P99 ms. "Fill" is first / 50% / 90% / settled. Single runs. Noise on this
 laptop: P99 ±3 ms, GPU ±0.3 ms, RSS ±1.2 GB, t90 ±50 s.
@@ -73,41 +93,40 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
 
 ## Next steps, in priority order
 
-1. **Flight P99 stutter** (44 ms vs 16 ms on the old LOD).
-   - What's known: the slow frames are *waiting* time in `pr_frame` / `r_draw_lists` on the render thread
-     (26–28 ms wall, little CPU), and they scale with how fast far terrain arrives.
-   - What's ruled out: DS's server work is on the server thread, and DS's client work is ~3 ms per tick
-     (`c_upload` 0.3, `c_flush` 2.5, max 6.1). Faster ingest makes the stalls worse (`srvfix`, `srv2`).
-   - Next: find what the render thread waits on. Split spans inside `pr_frame` / `r_draw_lists`
-     (engine side: ask first, the SDK and engine crates are off limits), or profile on Linux, where the
-     stack sampler exists, with `ds_bench.py --profile`. Suspects: the arena buffer growth or copies, the
-     full node-tree rewrite after every upload (`nodes_dirty`), and GPU-queue waits behind uploads.
-2. **Fluxy's ~19 ms.** DS adds ~25 ms of GPU under Fluxy. DS's own passes are ~6 ms (`dh_terrain` 4.8,
-   `dh_shadow` 0.8, `dh_water` 0.5); the rest is Fluxy's composites (composite1 12.1, composite2 8.5,
-   composite3 5.3 ms, …) doing more work where far terrain replaced sky.
-   - Measure first: run `ds_bench.py --mode none --pack <fluxy> --gpu-detail` and compare composite
-     times per pass against `gpud-fluxy`. Fluxy without DS hasn't been captured per pass yet.
-   - Options on DS's side (never edit the pack): a shorter DS radius under packs; fill `dhFarPlane` /
-     `dhRenderDistance` so the pack's raymarches end earlier; check whether `dh_shadow` should draw only
-     the shadow box (the parked branch did, without gain).
-3. **Finish the visual checks.**
-   - Run `nodh` and `oit`.
-   - Review the 10 screenshots of all four setups for seams, far terrain vanishing, LOD over vanilla,
-     shadows and water, and after resize and F3+T.
-   - Look into the two status oddities above.
-   - Fix problems on DS's side.
-4. Then write `docs/DS_DONE.md` (before/after table + open items) to release the Stop hook.
-5. Housekeeping: the revert commits 83b313f, 58e3a27, 9382150 lack the Co-Authored-By trailer.
+1. **Rest of the flight P99** (12.6 ms vs 7.1 ms for the old LOD at 1080p). Render-thread lock waits
+   now explain only 14-16 % of the spike frames' excess. Spike frames carry 5-10x the upload bytes,
+   so next: the client tick's upload and node-tree flush on the render thread (`try_upload_pending`,
+   `GpuArena::flush` rebuilds and rewrites the whole node tree after any change). Budget the upload
+   per frame or make the node-tree update incremental, measure with `--frame-log`.
+   - Then check the backlog: `legacy_backlog` / `legacy_backlog_max` columns (max length, back to 0
+     during the hold?). Not measured yet.
+   - Remaining small holds: `propagate_up` under one hold (`lib.rs:836`, a few 2-5 ms holds).
+   - Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file and
+     re-resolves dependencies on every call (ds-stutter.md #5).
+2. **Retry the biome String fix** (f083959, reverted twice because faster ingest made the flight
+   worse). With ingest no longer holding `rt.inner` unbounded, it may now help; measure at 1080p.
+3. **Fluxy's GPU cost**, at 1080p only: `ds_bench.py --mode none --pack <fluxy> --gpu-detail` vs DS
+   on, composite times per pass. Options on DS's side as listed in ds-log.md.
+4. **Finish the visual checks** at 1080p borderless (`ds_fluxy.py --fullscreen --width 1920
+   --height 1080 --resources <dev res>`): `nodh`, `oit`, then review all screenshots; the two
+   `/ds status` oddities (`drawn` unchanged by the flight; `drawn` > `arena_sections` after F3+T).
+5. Then `docs/DS_DONE.md` (before/after table + open items).
+6. Housekeeping: revert commits 83b313f, 58e3a27, 9382150 lack the Co-Authored-By trailer;
+   `cargo fmt` differences in `fill_trace.rs`, `mesh.rs`, `octree_ingest.rs` from earlier commits;
+   an `unused_assignments` warning in `mesh.rs:285` (bitmask mesher).
 
 ## How to run the tools
 
 Prerequisites (Git Bash, from the repo root):
 
 ```sh
-# game resources (private, never commit): needs a JDK and a Minecraft install
+# game resources: on the desktop, reuse the installed dev build's (pass with --resources):
+#   RES="$APPDATA/sunrise/launcher/versions/dev-2026-12-02-814d486/.local/sunrise-client/26.3"
+#   target/fast/sunrise-prepare.exe --check --output "$RES"   # exit 0 = usable by this tree
+# or prepare fresh (private, never commit): needs a JDK and a Minecraft install
 cargo run --release -p sunrise-prepare -- --output run/res-fresh
 # the control client both scripts use (their default path is run/native-g0/sunrise-ctl.exe)
-cargo build --profile fast -p sunrise-client --bin sunrise-ctl
+cargo build --profile fast -p sunrise-client-lib --bin sunrise-ctl
 mkdir -p run/native-g0 && cp target/fast/sunrise-ctl.exe run/native-g0/
 ```
 

@@ -1,0 +1,340 @@
+//! Per-frame diagnostic log for the flight P99 stutter (docs/ds-log.md, "Flight P99, per frame").
+//!
+//! Off unless the environment variable `DS_FRAME_LOG` names a CSV file when the game starts. Then
+//! every frame (stamped when `prepare_render_buffers` runs, i.e. once per render-thread frame)
+//! appends one row describing the interval since the previous stamp:
+//! - the interval itself (the render thread's frame-to-frame time, as DS sees it) and the camera;
+//! - how long the render thread waited for DS locks (`rt.inner` through [`TimedMutex`], plus
+//!   `ARENA` and `PENDING_SECTIONS` where it takes them), with the site of the longest wait;
+//! - the longest time another thread (the server thread, ingest or mesh workers) *held*
+//!   `rt.inner` during the interval, and where it was taken;
+//! - GPU arena growth (events, bytes copied GPU-to-GPU), uploads (sections, quad bytes, model/tint
+//!   table bytes, node-tree/metadata flush bytes) and meshes completed (sections, quads).
+//!
+//! Rows go through a channel to a writer thread, so the render thread does no file I/O. When the
+//! variable is unset, [`TimedMutex::lock`] is a plain lock plus one `OnceLock` read.
+
+use std::cell::Cell;
+use std::io::Write;
+use std::ops::{Deref, DerefMut};
+use std::panic::Location;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{LockResult, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+type Site = &'static Location<'static>;
+
+/// Waits and holds shorter than these aren't attributed to a site (they're still summed).
+const WAIT_SITE_MIN: Duration = Duration::from_micros(50);
+const HOLD_SITE_MIN: Duration = Duration::from_micros(200);
+
+static WRITER: OnceLock<Option<mpsc::Sender<String>>> = OnceLock::new();
+
+fn writer() -> Option<&'static mpsc::Sender<String>> {
+    WRITER
+        .get_or_init(|| {
+            let path = std::env::var_os("DS_FRAME_LOG")?;
+            let file = std::fs::File::create(&path)
+                .map_err(|e| log::warn!("DS_FRAME_LOG: can't create {path:?}: {e}"))
+                .ok()?;
+            let (tx, rx) = mpsc::channel::<String>();
+            std::thread::Builder::new()
+                .name("ds-frame-log".into())
+                .spawn(move || {
+                    let mut out = std::io::BufWriter::new(file);
+                    let _ = writeln!(out, "{HEADER}");
+                    while let Ok(row) = rx.recv() {
+                        let _ = writeln!(out, "{row}");
+                        // Drain what's queued, then flush once, so a crash loses little.
+                        while let Ok(row) = rx.try_recv() {
+                            let _ = writeln!(out, "{row}");
+                        }
+                        let _ = out.flush();
+                    }
+                })
+                .ok()?;
+            log::info!("DS_FRAME_LOG: writing per-frame rows to {path:?}");
+            Some(tx)
+        })
+        .as_ref()
+}
+
+pub fn enabled() -> bool {
+    writer().is_some()
+}
+
+const HEADER: &str = "t_unix_us,frame_us,cam_x,cam_y,cam_z,\
+render_wait_us,render_wait_max_us,render_wait_site,\
+hold_max_us,hold_site,hold_thread,\
+grow_events,grow_copy_bytes,upload_sections,upload_quad_bytes,table_bytes,flush_bytes,\
+meshes_done,mesh_quads,legacy_backlog,legacy_backlog_max";
+
+thread_local! {
+    static IS_RENDER: Cell<bool> = const { Cell::new(false) };
+}
+
+static RENDER_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static GROW_EVENTS: AtomicU64 = AtomicU64::new(0);
+static GROW_COPY_BYTES: AtomicU64 = AtomicU64::new(0);
+static UPLOAD_SECTIONS: AtomicU64 = AtomicU64::new(0);
+static UPLOAD_QUAD_BYTES: AtomicU64 = AtomicU64::new(0);
+static TABLE_BYTES: AtomicU64 = AtomicU64::new(0);
+static FLUSH_BYTES: AtomicU64 = AtomicU64::new(0);
+static MESHES_DONE: AtomicU64 = AtomicU64::new(0);
+static MESH_QUADS: AtomicU64 = AtomicU64::new(0);
+/// Chunks waiting for legacy column ingest (all dimensions): a gauge set by the server thread.
+static LEGACY_BACKLOG: AtomicU64 = AtomicU64::new(0);
+/// Largest backlog seen since the previous frame stamp.
+static LEGACY_BACKLOG_MAX: AtomicU64 = AtomicU64::new(0);
+
+/// The non-atomic part of the interval: the longest wait and hold with their sites. Only touched
+/// for waits/holds over the site thresholds, so it's rarely contended.
+#[derive(Default)]
+struct Peaks {
+    wait_max: Duration,
+    wait_site: Option<Site>,
+    hold_max: Duration,
+    hold_site: Option<Site>,
+    hold_thread: Option<String>,
+}
+
+static PEAKS: Mutex<Option<Peaks>> = Mutex::new(None);
+
+struct Stamp {
+    at: Instant,
+}
+
+static LAST: Mutex<Option<Stamp>> = Mutex::new(None);
+
+fn ns(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn site(s: Option<Site>) -> String {
+    s.map_or_else(String::new, |l| {
+        let file = l.file().rsplit(['/', '\\']).next().unwrap_or(l.file());
+        format!("{file}:{}", l.line())
+    })
+}
+
+fn record_wait(at: Site, waited: Duration) {
+    if !IS_RENDER.with(Cell::get) {
+        return;
+    }
+    RENDER_WAIT_NS.fetch_add(ns(waited), Relaxed);
+    if waited >= WAIT_SITE_MIN {
+        let mut p = PEAKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let p = p.get_or_insert_with(Peaks::default);
+        if waited > p.wait_max {
+            p.wait_max = waited;
+            p.wait_site = Some(at);
+        }
+    }
+}
+
+fn record_hold(at: Site, held: Duration) {
+    if IS_RENDER.with(Cell::get) || held < HOLD_SITE_MIN {
+        return;
+    }
+    let mut p = PEAKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let p = p.get_or_insert_with(Peaks::default);
+    if held > p.hold_max {
+        p.hold_max = held;
+        p.hold_site = Some(at);
+        p.hold_thread = std::thread::current().name().map(str::to_owned);
+    }
+}
+
+/// Times a render-thread lock on one of the render bridge's plain mutexes (`ARENA`,
+/// `PENDING_SECTIONS`); a plain `lock()` when the log is off.
+#[track_caller]
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    if !enabled() {
+        return m.lock().unwrap();
+    }
+    let at = Location::caller();
+    let t0 = Instant::now();
+    let g = m.lock().unwrap();
+    record_wait(at, t0.elapsed());
+    g
+}
+
+/// Stamps a render-thread frame and emits the row for the interval since the previous stamp.
+/// Call once per frame from the render thread, before DS takes any lock in that frame.
+pub fn mark_frame(camera: [f64; 3]) {
+    let Some(tx) = writer() else {
+        return;
+    };
+    IS_RENDER.with(|r| r.set(true));
+    let now = Instant::now();
+    let prev = LAST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace(Stamp { at: now });
+    let Some(prev) = prev else {
+        // First frame: nothing to report yet; start every counter from here.
+        take_counters();
+        return;
+    };
+    let c = take_counters();
+    let peaks = PEAKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap_or_default();
+    let t_unix_us = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros());
+    let row = format!(
+        "{t_unix_us},{},{:.1},{:.1},{:.1},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+        (now - prev.at).as_micros(),
+        camera[0],
+        camera[1],
+        camera[2],
+        c[0] / 1000,
+        peaks.wait_max.as_micros(),
+        site(peaks.wait_site),
+        peaks.hold_max.as_micros(),
+        site(peaks.hold_site),
+        peaks.hold_thread.unwrap_or_default().replace(',', ";"),
+        c[1],
+        c[2],
+        c[3],
+        c[4],
+        c[5],
+        c[6],
+        c[7],
+        c[8],
+        LEGACY_BACKLOG.load(Relaxed),
+        LEGACY_BACKLOG_MAX.swap(LEGACY_BACKLOG.load(Relaxed), Relaxed),
+    );
+    let _ = tx.send(row);
+}
+
+fn take_counters() -> [u64; 9] {
+    [
+        RENDER_WAIT_NS.swap(0, Relaxed),
+        GROW_EVENTS.swap(0, Relaxed),
+        GROW_COPY_BYTES.swap(0, Relaxed),
+        UPLOAD_SECTIONS.swap(0, Relaxed),
+        UPLOAD_QUAD_BYTES.swap(0, Relaxed),
+        TABLE_BYTES.swap(0, Relaxed),
+        FLUSH_BYTES.swap(0, Relaxed),
+        MESHES_DONE.swap(0, Relaxed),
+        MESH_QUADS.swap(0, Relaxed),
+    ]
+}
+
+pub fn arena_grown(copied_bytes: u64) {
+    GROW_EVENTS.fetch_add(1, Relaxed);
+    GROW_COPY_BYTES.fetch_add(copied_bytes, Relaxed);
+}
+
+pub fn section_uploaded(quad_bytes: u64) {
+    UPLOAD_SECTIONS.fetch_add(1, Relaxed);
+    UPLOAD_QUAD_BYTES.fetch_add(quad_bytes, Relaxed);
+}
+
+pub fn table_written(bytes: u64) {
+    TABLE_BYTES.fetch_add(bytes, Relaxed);
+}
+
+pub fn flushed(bytes: u64) {
+    FLUSH_BYTES.fetch_add(bytes, Relaxed);
+}
+
+/// The legacy ingest backlog's length after a server-thread pass (`lib.rs`, `ingest_chunk_snapshots`).
+pub fn legacy_backlog(chunks: u64) {
+    LEGACY_BACKLOG.store(chunks, Relaxed);
+    LEGACY_BACKLOG_MAX.fetch_max(chunks, Relaxed);
+}
+
+pub fn mesh_completed(quads: u64) {
+    MESHES_DONE.fetch_add(1, Relaxed);
+    MESH_QUADS.fetch_add(quads, Relaxed);
+}
+
+/// A `Mutex` that, while the frame log is on, records how long the render thread waits for it and
+/// how long other threads hold it, at the caller's source line. Same `lock()` shape as `Mutex`.
+pub struct TimedMutex<T> {
+    inner: Mutex<T>,
+}
+
+impl<T> TimedMutex<T> {
+    pub const fn new(value: T) -> Self {
+        Self {
+            inner: Mutex::new(value),
+        }
+    }
+
+    #[track_caller]
+    pub fn lock(&self) -> LockResult<TimedGuard<'_, T>> {
+        if !enabled() {
+            return wrap(self.inner.lock(), None);
+        }
+        let at = Location::caller();
+        let t0 = Instant::now();
+        let r = self.inner.lock();
+        let got = Instant::now();
+        record_wait(at, got - t0);
+        wrap(r, Some((at, got)))
+    }
+}
+
+fn wrap<T>(
+    r: LockResult<MutexGuard<'_, T>>,
+    held: Option<(Site, Instant)>,
+) -> LockResult<TimedGuard<'_, T>> {
+    match r {
+        Ok(guard) => Ok(TimedGuard { guard, held }),
+        Err(p) => Err(PoisonError::new(TimedGuard {
+            guard: p.into_inner(),
+            held,
+        })),
+    }
+}
+
+pub struct TimedGuard<'a, T> {
+    guard: MutexGuard<'a, T>,
+    held: Option<(Site, Instant)>,
+}
+
+impl<T> Deref for TimedGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T> DerefMut for TimedGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for TimedGuard<'_, T> {
+    fn drop(&mut self) {
+        if let Some((at, since)) = self.held {
+            record_hold(at, since.elapsed());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timed_mutex_locks_like_a_mutex() {
+        let m = TimedMutex::new(1u32);
+        *m.lock().unwrap() += 1;
+        assert_eq!(*m.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn site_names_the_file_and_line() {
+        let here = Location::caller();
+        assert_eq!(site(Some(here)), format!("frame_log.rs:{}", here.line()));
+        assert_eq!(site(None), "");
+    }
+}

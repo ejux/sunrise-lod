@@ -11,7 +11,49 @@ Machine: Ryzen 9 5900HS (8C/16T), 16 GB, integrated Radeon, AMD driver 26.5.2.
 Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and summaries in
 `run/ds-bench/<label>/` (not committed). Procedure and decisions: [ds-log.md](ds-log.md).
 
-## Results
+## Desktop PC (from 2026-12-09)
+
+i9-11900K (8C/16T), 32 GB, RTX 3070 (NVIDIA 621.47), Vulkan, Immediate present, monitor 1920x1080 at
+100 %. Same route, world, settings and scripts as below; only the window differs. Compare these rows
+with each other only, never with the laptop's.
+
+- **720p**: the bench's default 1280x720 window, rendered at 1280x720 (no display scaling here).
+  Kept for the CPU-side flight stutter; not used for GPU or Fluxy numbers.
+- **1080p**: 1920x1080 borderless fullscreen (`--fullscreen --width 1920 --height 1080`), what
+  Daniel plays at. Every row from here on, and every GPU and Fluxy measurement, is 1080p.
+
+Resources: the installed dev build's prepared folder (`--resources`, passes this tree's
+`sunrise-prepare --check`).
+
+| Run | Res | Spawn fill first / t50 / t90 / settle (s) | Out-flight frame P50 / P99 (ms) | Back-flight frame P50 / P99 (ms) | Hold frame P50 / P99 (ms) | GPU P50 out / hold (ms) | Peak RSS |
+|---|---|---|---|---|---|---|---|
+| `old-lod-pc` | 720p | 0.1 / 23 / 141 / 203 s | 2.79 / 6.49 | 2.22 / 5.96 | 0.96 / 2.15 | 0.64 / 0.43 | 4,091 MB |
+| `head-pc` | 720p | 0.1 / 79 / 115 / >600 s | 3.61 / 14.56 | 2.97 / 9.08 | 2.39 / 6.27 | 0.65 / 0.57 | 2,683 MB |
+| `old-lod-1080` | 1080p | 0.1 / 24 / 143 / 205 s | 2.97 / 7.11 | 2.33 / 6.45 | 1.01 / 2.44 | 0.70 / 0.54 | 4,039 MB |
+| `head-1080` | 1080p | 0.1 / 82 / 118 / >600 s | 3.71 / 14.49 | 3.09 / 8.91 | 2.46 / 6.50 | 0.88 / 0.56 | 2,623 MB |
+| `framelog-1080` | 1080p | 0.0 / 80 / 117 / >600 s | 3.58 / 14.78 | 3.02 / 8.88 | 2.44 / 6.14 | 0.84 / 0.63 | 2,647 MB |
+| `lockbudget-1080` | 1080p | 0.0 / 83 / 119 / >600 s | 3.58 / 12.58 | 2.99 / 8.35 | 2.36 / 6.62 | 0.85 / 0.55 | 2,665 MB |
+
+Rows:
+- `old-lod-pc`: the old far terrain, `a6b0aee30304`.
+- `head-pc`: ds-perf HEAD 609f791 (= the laptop's `bitmask` build plus docs).
+- `old-lod-1080`, `head-1080`: the same two builds at 1080p borderless. 1080p barely moves either
+  (GPU P50 +0.06-0.3 ms); the out-flight P99 gap stays 2x (14.5 vs 7.1 ms).
+- `framelog-1080`: `head-1080` plus the per-frame diagnostic log (`DS_FRAME_LOG`, see
+  ds-stutter.md). Within noise of `head-1080`, so the instrumentation is cheap enough to leave in.
+- `lockbudget-1080`: `framelog-1080` + legacy column ingest capped at 4 ms per tick with `rt.inner`
+  taken per batch of at most ~1 ms, one hold per gen result in `drain_gen_results`, and the
+  `PENDING_SECTIONS` guard no longer held across the upload loop. **Kept**: out-flight P99 12.58 vs
+  14.78 ms (-15 %), back-flight 8.35 vs 8.88; hold P99 6.62 vs 6.14 (noise). Fill unchanged: t50
+  82.6 vs 80.4 s, t90 118.6 vs 117.4 s, final geometry 42.35 vs 42.49 MB. Out-flight max frame 55.6
+  vs 49.4 ms (single frames). Longest `rt.inner` hold 5.6 ms (was 42 ms). Single runs.
+- `head-pc` vs `old-lod-pc` (720p): the laptop's picture holds on this machine. Out-flight P99 is
+  2.2x the old LOD's (14.6 vs 6.5 ms, max frame 220 ms vs 20 ms); P50s are within ~1 ms; DS uses
+  1.4 GB less memory and reaches t90 sooner, but still never settles within 600 s.
+
+## Laptop results (Ryzen 9 5900HS, integrated Radeon)
+
+### Results
 
 | Run | Spawn fill first / t50 / t90 / settle (s) | Out-flight frame P50 / P99 (ms) | Back-flight frame P50 / P99 (ms) | Hold frame P50 / P99 (ms) | GPU P50 out / hold (ms) | Peak RSS |
 |---|---|---|---|---|---|---|
@@ -54,7 +96,7 @@ command generation never ran (`compute_dispatches=0`) and the far terrain drew f
 command buffers. Their frame and GPU times don't measure the changes they name; the decisions taken
 on them are re-made on the `fix*` rows below. The notes under each are kept for the record.
 
-## Notes per row
+### Notes per row (laptop)
 
 - `base` vs `old-lod`: frame P50 -24 %, GPU P50 -33 %, peak RSS -1.05 GB, t90 161 s vs 290 s, but
   out-flight P99 42.7 ms vs 16.1 ms (frame max 114 ms) and hold P99 18.2 ms vs 12.2 ms: the PR's 40 ms
@@ -85,7 +127,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   Dropped. Its client timers show the arena upload at 0.3 ms and the node-tree/metadata flush at
   2.5 ms per tick (max 6.1 ms): not the flight stalls.
 
-### Re-measured on fixed builds (cmdgen pipeline running)
+#### Re-measured on fixed builds (cmdgen pipeline running)
 
 - `fix`: HEAD after 6949da5 (count draws, palette mesher, mip early exit, near-to-far).
 - `fixnocount`: `fix` with count-driven draws forced off. Count draws **kept**: flight P50 9.21 vs
@@ -112,7 +154,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   (`rev-fluxy`) adds ~25 ms of GPU per frame, against ~2 ms without a pack. Being broken down per
   pass (`gpud-fluxy`).
 
-### GPU per pass (`gpud`, `gpud-fluxy`: `bitmask` build, gpu-passes detail, diagnostic only)
+#### GPU per pass (`gpud`, `gpud-fluxy`: `bitmask` build, gpu-passes detail, diagnostic only)
 
 - No pack: world pass 2.11 ms (solid terrain 2.03), **0.8 fragments per pixel** over the whole world
   pass (vanilla + DS); the engine's own phase-2 pass 0.62 ms at 0.09 frag/px.

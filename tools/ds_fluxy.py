@@ -59,6 +59,11 @@ def main() -> int:
     p.add_argument("--strip-dh", action="store_true")
     p.add_argument("--graphics", action="append")
     p.add_argument("--fill", type=int, default=240, help="seconds to let the spawn fill run")
+    p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
+    p.add_argument("--width", type=int, default=1280)
+    p.add_argument("--height", type=int, default=720)
+    p.add_argument("--fullscreen", action="store_true",
+                   help="borderless fullscreen; the resize step then toggles F11 (windowed and back)")
     a = p.parse_args()
     out = ROOT / "run/ds-fluxy" / a.label
     if out.exists():
@@ -71,9 +76,9 @@ def main() -> int:
         strip_dh(Path(pack), stripped)
         pack = str(stripped)
     ns = argparse.Namespace(
-        exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=str(ROOT / "run/res-fresh"),
+        exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
         mode="ds", label=a.label, out=str(out.parent), pack=pack, graphics=a.graphics, rd=12, far=128,
-        width=1280, height=720,
+        width=a.width, height=a.height, fullscreen=a.fullscreen,
     )
     ds_bench.write_settings(out, ns)
     g = ds_bench.Game(ns, out)
@@ -119,11 +124,24 @@ def main() -> int:
         step("06-after-flight-1000")
         g.call("fly", str(x), "160", str(z + 1000), str(x), "160", str(z), "40", "0", timeout=200)
         step("07-back-at-spawn")
-        record["resize"] = resize_window(g.proc.pid, 1600, 900)
+        size = lambda: (g.call("status").get("renderer") or {}).get("size")  # noqa: E731
+        record["size_before_resize"] = size()
+        if a.fullscreen:
+            # A borderless window can't be moved/resized; leaving fullscreen and coming back is
+            # the resize a player makes, and it rebuilds the swapchain twice.
+            g.call("key", "f11", "tap")
+            time.sleep(5)
+            record["size_after_resize"] = size()
+            step("08-after-resize")
+            g.call("key", "f11", "tap")
+        else:
+            record["resize"] = resize_window(g.proc.pid, 1600, 900)
+            time.sleep(5)
+            record["size_after_resize"] = size()
+            step("08-after-resize")
+            record["resize_back"] = resize_window(g.proc.pid, a.width, a.height)
         time.sleep(5)
-        step("08-after-resize")
-        record["resize_back"] = resize_window(g.proc.pid, 1280, 720)
-        time.sleep(5)
+        record["size_after_resize_back"] = size()
         g.call("key", "f3", "down")
         g.call("key", "t", "tap")
         g.call("key", "f3", "up")

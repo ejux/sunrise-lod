@@ -257,3 +257,93 @@ map to:
   awake now and can overrule.
 
 - 08:30 Daniel wrote that he is awake; the Stop hook still says asleep. Asked whether to remove the hook; not touching it until he answers. Continuing the plan: Fluxy four-setup checks running.
+
+## Move to the desktop PC (2026-12-09)
+
+- **Machine.** i9-11900K (8C/16T), 32 GB, RTX 3070. Laptop numbers (Ryzen 9 5900HS, integrated
+  Radeon) don't compare with this machine's; the baselines are re-run here and new rows are
+  compared only with rows from this PC (`docs/ds-bench.md`, "Desktop PC").
+- **Checkout.** This PC already had `C:\Users\Daniel\source\sunrise-lod` (shallow, with the PR head
+  `f991388` and `a6b0aee30304` already present, on the earlier `lod-mod` branch, clean, with two
+  worktrees). Reused it: fetched only `ds-perf` and `ds-shadow-traversal` from the bundle (both new
+  names, so no existing branch was touched) and checked out `ds-perf` (609f791). `lod-mod` and the
+  `p1/*` branches are untouched.
+- Switching from `lod-mod` left the empty folder `extras/mods/sunrise-lod/tests`, which the
+  `extras/mods/*` workspace glob read as a member without a manifest and every cargo command failed.
+  Removed the empty folders (rmdir only; no files were in them).
+- **Old far terrain.** Worktree `C:\Users\Daniel\source\sunrise-oldlod` on `a6b0aee30304`, own
+  target folder (AGENTS.md).
+- **Stop hook.** Restored to `C:\Users\Daniel\dev\distant-sunrises\.claude\` as the README says. It
+  already does what Daniel asked on the move: exit 0 unless `.claude\away` exists, exit 0 when
+  `stop_hook_active` is true, message says "away". Tested all three cases.
+- **Fluxy.** `fluxxy_shader-1.0.0-OPTIMIZED.zip` was missing from the game's `shaderpacks` (only
+  the unedited `fluxxy_shader-1.0.0.zip` was there), so it was copied in. The bench takes it with
+  `--pack` from the shaderpacks folder.
+- **Resources.** Reused the installed Sunrise dev build's prepared resources
+  (`%APPDATA%\sunrise\launcher\versions\dev-2026-12-02-814d486\.local\sunrise-client\26.3`) with
+  `--resources`; `sunrise-prepare --check` from this tree (ds-perf) accepts them. They're only read.
+  The old `run\res-fresh` on this PC fails the check (no sounds). Every run still uses its own fresh
+  game folder from the bench script, so the player's own game folder, worlds and settings are never
+  touched by a run.
+- **Builds.** ds-perf `sunrise-official` cold build 9.5 min here. The handoff's
+  `-p sunrise-client --bin sunrise-ctl` is wrong for this tree: `sunrise-ctl` is in
+  `sunrise-client-lib`. The a6b0 xtask has no `stage-builtins` (the old far terrain is engine code,
+  nothing to stage), so `bin-oldlod` holds the exe only. `cargo test -p distantsunrises --lib`:
+  208 passed, 1 ignored (same as the laptop). `cargo sunrise-mod` wasn't installed on this PC;
+  installed from this checkout's `crates/cargo-sunrise-mod`.
+- **Resolution.** The monitor is 1920x1080 at 100 % scale, so the bench's 1280x720 window renders
+  at 1280x720 here (the laptop rendered 2560x1440 at 200 %). `old-lod-pc` and `head-pc` ran at
+  720p. Daniel's call: keep those two as 720p rows (fine for the CPU-side flight stutter), and run
+  every row from now on at **1920x1080 borderless fullscreen** (what he plays at), including a
+  1080p `old-lod` re-run; all Fluxy and GPU measurements only at 1080p.
+- `tools/ds_bench.py` and `tools/ds_fluxy.py` gained `--fullscreen` (the game's own `--fullscreen`:
+  borderless on the primary monitor); `ds_fluxy.py` also `--resources`, `--width`, `--height`. Under
+  `--fullscreen` the Fluxy resize step toggles F11 (windowed, then fullscreen again) instead of
+  MoveWindow, which a borderless window ignores, and the record now keeps the renderer size before and
+  after each resize.
+
+## Flight P99, per frame (2026-12-09, desktop)
+
+- Priority order from Daniel: 1080p baselines, then the flight P99 stutter, then the Fluxy GPU work.
+  His plan: log per frame the arena growth events and bytes copied, upload bytes, meshes completed
+  and the render thread's waits on locks or the queue, match them against the spike frames; if
+  arena growth lines up, make growth copy-free (fixed-size chunks or one upfront allocation); then
+  retry the biome String fix (f083959).
+- `head-pc` (720p) repeats the laptop's picture: out-flight P99 14.6 vs 6.5 ms for the old LOD, max
+  frame 220 ms. So the stutter isn't a laptop artefact.
+- Code read before measuring. The laptop's `.hzperf` put the slow frames' wait in `pr_frame` and
+  `r_draw_lists`. DS runs on the render thread inside exactly those two laps, and in both it takes
+  `rt.inner` (`DhState`): `render_fog` and `submit_pack_uniforms` in `pr_frame`, and
+  `begin_render_frame` (via `prepare_render_buffers`) in `r_draw_lists`. The server thread holds
+  the same mutex through its ingest phases (`tick_server_dimension`, `sample_distant_sections` via
+  `lock_current_world_generator`, `drain_gen_results`), which cost ~28 ms per tick on the laptop.
+  That would explain "waiting, little CPU", and "faster ingest makes it worse" (more and longer
+  holds while terrain arrives). Arena growth, by contrast, doubles each buffer (16 -> 32 -> 64 MiB
+  in a run), so a run has a handful of growth events: it could make a few of the worst frames, not
+  hundreds. Measuring both rather than assuming.
+- Instrumentation (`src/frame_log.rs`, off unless `DS_FRAME_LOG` is set; `ds_bench.py --frame-log`):
+  one CSV row per render-thread frame with the frame interval, camera, render-thread lock waits
+  (`rt.inner` everywhere through a `TimedMutex` with `#[track_caller]` sites, plus `ARENA` and
+  `PENDING_SECTIONS` where the render thread takes them), the longest `rt.inner` hold by any other
+  thread with its site and thread name, arena growth events and bytes copied, uploaded sections and
+  quad bytes, model/tint table bytes, node-tree/metadata flush bytes, and meshes completed.
+  `tools/ds_frame_spikes.py` slices it by flight phase and compares spike frames with the rest.
+- The render thread's GPU-queue waits (swapchain acquire, fences) are engine code and aren't in this
+  log. If DS's own lock waits don't account for the spike frames, the next step is the engine side
+  (with Daniel's go-ahead, as before).
+- Frame log result (`framelog-1080`, details in ds-stutter.md): the spikes line up with `rt.inner`.
+  Every hold over 2 ms (4,793, longest 42 ms) is `ingest_chunk_snapshots` on the server thread;
+  render-thread waits are in `render_fog` and `begin_render_frame`, and in `client_tick_pre`, which
+  runs on the render thread. Arena growth: no event during any flight, ruled out, so the copy-free
+  arena work isn't needed. The audit (124 Haiku sweeps, 9 Sonnet analyses, my own checks) is in
+  ds-stutter.md.
+- Fix per Daniel: legacy ingest capped at 4 ms per tick, `rt.inner` per batch of ~1 ms, per-result
+  holds in `drain_gen_results`, `PENDING_SECTIONS` guard out of the upload loop. `lockbudget-1080`:
+  out-flight P99 14.78 -> 12.58 ms, fill unchanged. Kept.
+- Daniel asked for the backlog's max length and whether it drains during the hold; that run didn't
+  record it. Added `legacy_backlog` / `legacy_backlog_max` columns to the frame log. Per his rule,
+  the extra run was skipped because the fill wasn't slower (t50 82.6 vs 80.4 s, t90 118.6 vs
+  117.4 s); the counter is committed for later.
+- Skipped by Daniel's call: the engine's `host.on` file read per hook call (ds-stutter.md #5).
+- Not done (deferred, Daniel near his usage limit): the biome String fix retry (f083959), and the
+  Fluxy GPU work.
