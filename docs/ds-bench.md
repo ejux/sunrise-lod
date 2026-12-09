@@ -19,11 +19,13 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `base` | 0.2 / 79 / 161 / >600 s | 7.13 / 42.65 | 7.63 / 24.38 | 6.33 / 18.21 | 5.08 / 5.78 | 4,511 MB |
 | `trace` | 0.2 / 79 / 227 / >600 s | 7.13 / 41.66 | 7.85 / 24.89 | 6.71 / 18.62 | 5.06 / 5.93 | 3,272 MB |
 | `count` | 0.2 / 72 / 184 / >600 s | 5.70 / 32.96 | 5.57 / 20.56 | 4.89 / 15.76 | 3.66 / 3.03 | 3,215 MB |
+| `memo` | 0.1 / 72 / 238 / >600 s | 5.92 / 37.36 | 5.67 / 23.67 | 4.73 / 15.98 | 3.64 / 2.87 | 3,210 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
 - `base`: PR #7186 head `f991388`, Distant Sunrises on.
 - `count`: + count-driven indirect draws (569480e), kept.
+- `memo`: `count` + covered-leaf memo (ea4bcc9, 46302b3), **reverted** (58e3a27, 83b313f).
 - `trace`: `base` plus the fill-trace counters (14585b0); diagnostic, not an optimization.
 
 ## Notes per row
@@ -39,3 +41,6 @@ Rows:
   frame P50 -20 %, every P99 lower. The draws stop walking 7 empty-or-not slots per section id up to the
   high-water mark. Fill t90 184 s vs 161-227 s across base/trace: noise (a test build overlapped
   this run's fill). Kept.
+- `memo` vs `count`: covered-leaf evaluations 2,394,182 -> 699 and fill scan time 11.2 s -> 0.9 s,
+  but no table number improves (out P99 37.4 vs 33.0 ms, server tick 40.1 vs 40.2 ms). Reverted by
+  the "revert what doesn't improve the numbers" rule.

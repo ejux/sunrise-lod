@@ -121,3 +121,15 @@ map to:
 - 01:25: a `cargo test` build (about 1 min of CPU) ran while the `count` bench was filling. If the
   `count` fill numbers are out of line with `base`, rerun `count`. Rule from here: no compiling while a
   bench runs.
+
+## Covered-leaf memo: measured, reverted (2026-12-09)
+
+- It removed 99.97 % of covered-leaf re-evaluations (2.39 M -> 699, 11.2 s -> 0.9 s of scan), but frame
+  P99, the slow-frame count (214 vs 207 frames over 30 ms) and the 40 ms server tick did not change. So the
+  scan under `rt.inner` was not what stalls frames. Reverted as new commits, per the rule; the commits stay
+  in history if the scan ever matters (e.g. a slower CPU).
+- Question I would have asked: keep a change that fixes a measured internal cost but not a table
+  number? Choice: no. The user's rule is about "the numbers", and docs/ds-bench.md is where those live.
+- The flight P99 cause is still open: the slow frames stall in `prepare`/`render` with low CPU and GPU
+  time, and the server tick averages 40 ms against 18 ms on the old far terrain. Next step: profile it
+  instead of guessing.
