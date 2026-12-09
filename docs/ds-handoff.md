@@ -8,7 +8,7 @@ summary and the to-do list.
 
 - Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't
   compare with it; everything below the "Laptop" heading in ds-bench.md is laptop-only.
-- All 210 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
+- All 215 `distantsunrises` lib tests pass (1 ignored: `mesher_timing`).
 - Flight stutter: cause found and half fixed. The server thread held DS's `rt.inner` mutex for up to
   42 ms in `ingest_chunk_snapshots` while the render thread needed it every frame. Legacy ingest is
   now budgeted and locked per batch: out-flight P99 14.78 -> 12.58 ms at 1080p, fill unchanged. The
@@ -114,9 +114,17 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
    (`flush_mod_storage` per write, the laps around DS's hooks), which is engine work: ask Daniel
    first. On DS's side, the flush's CPU (`resolved_children_of` walks every resident section on
    every flush) is the one cost left to cut.
-3. **Flight coverage**: DS loads full detail 13x slower than the old LOD in flight and keeps half
-   the ground covered at the far end. Find whether that's generation throughput, the legacy
-   ingest budget (its backlog sits at the 512 cap during flights), or eviction.
+3. **Flight coverage: fixes in progress** (docs/ds-fill-recon.md has the recon, the complexity
+   tables and every result). Daniel picked, in order: fix 4 (generation dispatch per class),
+   fix 1 (bucket mesh queue + worker feeding), cancel/dedup (drop queued meshes that left the
+   desired set), fix 2 (neighbour re-mesh only when the shared border changed). Fix 3 only if
+   the far horizon still fills late. Bench each with `tools/ds_fill_compare.py <labels>`.
+   - Fix 4: **kept** (run `fix4`): full detail in flight 3.8 -> 11.1 chunk columns/s.
+   - Fix 1: code committed with fix 4 (`mesh_queue.rs`), bench `fix1` running; keep or revert
+     by its numbers. Its `DS_MESH_THREADS` env var is there for the mesher-thread test.
+   - Cancel: staged as a script (re-create from the recon doc: `evict_limit` per dim, `keep`
+     closure at pop). Fix 2: ancestors already early-exit (`same_voxels`); the neighbour part
+     is a per-face border hash compared in `Pipeline::queue`.
 4. **Retry the biome String fix** (f083959), then **Fluxy's GPU cost** at 1080p only, the visual
    checks (`nodh`, `oit`, screenshot review, the two `/ds status` oddities), `docs/DS_DONE.md`.
 5. Skipped for now (engine, Daniel's call): `host.on(MOD_ID)` reads the mods overrides file on

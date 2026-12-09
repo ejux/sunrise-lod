@@ -1674,6 +1674,39 @@ pub struct DesiredCache {
     pub disk_cursor: usize,
     pub octree_disk_cursor: usize,
     pub sample_cursor: usize,
+    /// Coarse-only (detail >= 1) view of `list` for picking while detail-0 generation is paused.
+    pub coarse: CoarseCursor,
+}
+
+/// Indices of `list`'s coarse leaves (detail >= 1) in list order, with their own sample cursor,
+/// so a paused detail-0 class doesn't end the tick's dispatch (docs/ds-fill-recon.md, fix 4).
+/// Built lazily, O(L), once per list (checked by pointer, O(1)).
+#[derive(Clone, Default, Debug)]
+pub struct CoarseCursor {
+    built_for: usize,
+    index: Option<Arc<[u32]>>,
+    pub cursor: usize,
+    /// Set by the dispatch loop for the rest of a tick once the pool refuses detail-0 work: the
+    /// picker then scans only the coarse index.
+    pub skip_detail0: bool,
+}
+
+impl CoarseCursor {
+    pub fn index(&mut self, list: &Arc<[SectionPos]>) -> Arc<[u32]> {
+        let ptr = Arc::as_ptr(list) as *const SectionPos as usize;
+        if self.built_for != ptr || self.index.is_none() {
+            self.index = Some(
+                list.iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.detail >= 1)
+                    .map(|(i, _)| i as u32)
+                    .collect(),
+            );
+            self.built_for = ptr;
+            self.cursor = 0;
+        }
+        Arc::clone(self.index.as_ref().unwrap())
+    }
 }
 
 impl Default for DhState {
@@ -2374,6 +2407,7 @@ mod tests {
                     disk_cursor: 1,
                     octree_disk_cursor: 1,
                     sample_cursor: 0,
+                    coarse: Default::default(),
                 },
             );
             st.world_generators.insert(dim.clone(), generator.clone());

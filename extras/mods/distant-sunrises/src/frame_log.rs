@@ -285,9 +285,13 @@ pub enum Ctr {
     AdoptedDisk,
     /// Coarse targets marked terminal (never regenerated).
     TerminalMarked,
+    /// Microseconds the mesher threads spent building meshes.
+    MesherBusyUs,
+    /// Queued mesh entries dropped at pop because their section left the desired set.
+    MeshCancelled,
 }
 
-const CTR_NAMES: [&str; 21] = [
+const CTR_NAMES: [&str; 23] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -309,8 +313,10 @@ const CTR_NAMES: [&str; 21] = [
     "bring_back_blocked",
     "adopted_disk",
     "terminal_marked",
+    "mesher_busy_us",
+    "mesh_cancelled",
 ];
-static CTRS: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+static CTRS: [AtomicU64; 23] = [const { AtomicU64::new(0) }; 23];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

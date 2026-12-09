@@ -35,10 +35,27 @@ use std::time::{Duration, Instant};
 
 /// Block models baked per client tick (each bake reads sprite pixels on the CPU).
 const BAKES_PER_TICK: usize = 64;
-/// Maximum dirty sections handed off to the background mesher thread per client tick.
-const MESHES_PER_TICK: usize = 16;
-/// Backpressure cap on the background mesher queue so RAM stays bounded while flying fast.
-const MAX_PENDING_MESH_JOBS: usize = 64;
+/// Mesher jobs kept queued per mesher thread. Dispatch tops the queue up to this on every mesh
+/// request and every completed job (docs/ds-fill-recon.md, fix 1), so threads never wait for the
+/// next client tick; a short queue keeps priorities fresh and RAM bounded.
+const MESH_JOBS_PER_THREAD: usize = 4;
+
+/// Mesher threads: `DS_MESH_THREADS` if set (for measuring), else [`meshing_threads`].
+fn mesher_threads() -> usize {
+    static N: LazyLock<usize> = LazyLock::new(|| {
+        std::env::var("DS_MESH_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n: &usize| (1..=16).contains(&n))
+            .unwrap_or_else(|| meshing_threads(crate::gen_worker::logical_cpus()))
+    });
+    *N
+}
+
+/// Backpressure cap on the background mesher queue.
+fn max_pending_mesh_jobs() -> usize {
+    (mesher_threads() * MESH_JOBS_PER_THREAD).max(8)
+}
 
 /// Octree voxel ids: `0` is air, `n` is `states[n - 1]`; biome ids index `biomes`.
 #[derive(Default)]
@@ -386,7 +403,7 @@ impl MeshWorker {
         let latest_epoch = Arc::new(Mutex::new(HashMap::<(u32, OctreeSectionPos), u64>::new()));
         let done = Arc::new(Mutex::new(Vec::<MeshDone>::new()));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let threads = meshing_threads(crate::gen_worker::logical_cpus());
+        let threads = mesher_threads();
         for idx in 0..threads {
             let q_bg = Arc::clone(&queue);
             let e_bg = Arc::clone(&latest_epoch);
@@ -413,7 +430,12 @@ impl MeshWorker {
                             continue;
                         }
                         let epoch = job.epoch;
+                        let built_at = Instant::now();
                         let done = job.build();
+                        crate::frame_log::count(
+                            crate::frame_log::Ctr::MesherBusyUs,
+                            built_at.elapsed().as_micros() as u64,
+                        );
                         {
                             let mut map = e_bg.lock().unwrap();
                             if map.get(&key) == Some(&epoch) {
@@ -421,6 +443,8 @@ impl MeshWorker {
                             }
                         }
                         d_bg.lock().unwrap().push(done);
+                        // Wake the actor to collect it and top the queue up.
+                        INGEST_ACTOR.with_queue(|q| q.mesh_refill = true);
                     }
                 });
         }
@@ -502,8 +526,8 @@ struct Pipeline {
     uploaded_biomes: Option<(String, usize)>,
     #[cfg(test)]
     models_dirty: bool,
-    dirty: HashMap<String, VecDeque<OctreeSectionPos>>,
-    queued: HashMap<String, HashSet<OctreeSectionPos>>,
+    /// Sections waiting to mesh, per dimension (bucket queue, deduplicated).
+    dirty: HashMap<String, crate::mesh_queue::MeshQueue>,
     /// Monotonic epoch per `(dim, pos)` so stale off-thread mesh results are dropped before upload.
     next_epoch: u64,
     section_epoch: HashMap<(String, OctreeSectionPos), u64>,
@@ -666,6 +690,7 @@ fn evict_radii_from_active(active_radii: [f64; 5]) -> [f64; 5] {
     active_radii.map(|r| r * hyst + 128.0)
 }
 
+#[derive(Clone)]
 struct MeshDispatchReq {
     epoch: (u64, u64),
     camera: [f64; 3],
@@ -747,6 +772,8 @@ struct IngestQueue {
     /// of queued chunks and distant grids on pop (zero O(n) scans under the queue lock).
     evict_bounds: HashMap<String, (f64, f64, [f64; 5])>,
     mesh_dispatches: HashMap<String, MeshDispatchReq>,
+    /// A mesher finished a job: collect it and top the mesher queue up from the last request.
+    mesh_refill: bool,
 }
 
 impl IngestQueue {
@@ -767,6 +794,7 @@ impl IngestQueue {
             + self.distant_map.len()
             + self.evicts.len()
             + self.mesh_dispatches.len()
+            + usize::from(self.mesh_refill)
     }
 
     fn is_empty(&self) -> bool {
@@ -1216,6 +1244,8 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
     let mut busy_ns: u128 = 0;
     let mut coverage_dirty: HashSet<String> = HashSet::new();
     let mut last_coverage_publish = Instant::now();
+    // The latest client mesh request, reused when a mesher finishes a job between requests.
+    let mut last_mesh_req: Option<(String, MeshDispatchReq)> = None;
     const COVERAGE_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
 
     loop {
@@ -1273,6 +1303,14 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             } else {
                 None
             };
+            let mesh_req = if mesh_req.is_none() && ctrl.is_none() && q.mesh_refill {
+                last_mesh_req.clone()
+            } else {
+                mesh_req
+            };
+            if ctrl.is_none() {
+                q.mesh_refill = false;
+            }
             let drain_ready = match q.drain_control.front() {
                 Some(DrainCmd::DrainSavesAll { up_to_seq })
                 | Some(DrainCmd::Barrier { up_to_seq, .. }) => !q.has_work_up_to(*up_to_seq),
@@ -1533,7 +1571,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             crate::frame_log::gauge(crate::frame_log::Gauge::KeptSections, kept_len as u64);
             crate::frame_log::gauge(
                 crate::frame_log::Gauge::MeshDirty,
-                p.dirty.values().map(VecDeque::len).sum::<usize>() as u64,
+                p.dirty.values().map(|q| q.len()).sum::<usize>() as u64,
             );
             crate::frame_log::gauge(
                 crate::frame_log::Gauge::IngestQueue,
@@ -1678,6 +1716,9 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        if let Some((dim, req)) = &mesh_req {
+            last_mesh_req = Some((dim.clone(), req.clone()));
+        }
         if let Some((dim, req)) = mesh_req
             && is_epoch_current(&dim, req.epoch)
         {
@@ -1799,7 +1840,6 @@ impl Pipeline {
 
     fn forget_gpu_residency(&mut self, dim: &str) {
         self.dirty.remove(dim);
-        self.queued.remove(dim);
         self.meshed.remove(dim);
         // Keep next_epoch so a job already popped by the worker cannot match on return.
         self.section_epoch.retain(|(d, _), _| d != dim);
@@ -1808,7 +1848,6 @@ impl Pipeline {
     fn clear_all(&mut self) {
         self.stores.clear();
         self.dirty.clear();
-        self.queued.clear();
         self.section_epoch.clear();
         self.meshed.clear();
         self.unsaved.clear();
@@ -1966,7 +2005,6 @@ impl Pipeline {
         self.meshed.clear();
         self.section_epoch.clear();
         self.dirty.clear();
-        self.queued.clear();
         #[cfg(test)]
         {
             self.models_dirty = true;
@@ -1977,12 +2015,9 @@ impl Pipeline {
 
     fn queue(&mut self, dim: &str, positions: impl IntoIterator<Item = OctreeSectionPos>) {
         let meshed = self.meshed.get(dim);
-        let set = self.queued.entry(dim.to_owned()).or_default();
         let queue = self.dirty.entry(dim.to_owned()).or_default();
         let mut push = |pos: OctreeSectionPos| {
-            if set.insert(pos) {
-                queue.push_back(pos);
-            }
+            queue.push(pos);
         };
         for pos in positions {
             push(pos);
@@ -2011,34 +2046,20 @@ impl Pipeline {
     ) -> DispatchedMeshes {
         let mut dispatched = DispatchedMeshes::default();
         let metas = Arc::clone(&self.meta_snapshot);
-        if let Some(dirty) = self.dirty.get_mut(dim)
-            && dirty.len() > 1
-        {
-            // Partially select only the top `MESHES_PER_TICK` items in O(N) instead of sorting the
-            // whole dirty queue every tick (nearest 64-block band first, coarsest first in band).
-            let slice = dirty.make_contiguous();
-            let cmp = |a: &OctreeSectionPos, b: &OctreeSectionPos| {
-                MeshPriority::for_section(*b, camera, 0)
-                    .cmp(&MeshPriority::for_section(*a, camera, 0))
-            };
-            let k = MESHES_PER_TICK.min(slice.len());
-            if k < slice.len() {
-                slice.select_nth_unstable_by(k - 1, cmp);
-                slice[..k].sort_unstable_by(cmp);
-            } else {
-                slice.sort_unstable_by(cmp);
-            }
+        // Top the mesher queue up to its cap: O(free slots), plus amortised O(1) re-keys.
+        let free = max_pending_mesh_jobs().saturating_sub(pending);
+        if let Some(queue) = self.dirty.get_mut(dim) {
+            queue.set_camera(camera);
         }
-        for _ in 0..MESHES_PER_TICK {
-            if pending + dispatched.jobs.len() >= MAX_PENDING_MESH_JOBS {
-                break;
-            }
-            let Some(pos) = self.dirty.get_mut(dim).and_then(VecDeque::pop_front) else {
+        let mut dropped = 0usize;
+        while dispatched.jobs.len() < free {
+            let Some(pos) = self
+                .dirty
+                .get_mut(dim)
+                .and_then(|q| q.pop(|_| true, &mut dropped))
+            else {
                 break;
             };
-            if let Some(set) = self.queued.get_mut(dim) {
-                set.remove(&pos);
-            }
             let Some(store) = self.stores.get(dim) else {
                 continue;
             };
@@ -2075,6 +2096,7 @@ impl Pipeline {
                 metas: Arc::clone(&metas),
             });
         }
+        crate::frame_log::count(crate::frame_log::Ctr::MeshCancelled, dropped as u64);
         dispatched
     }
 
@@ -3660,7 +3682,7 @@ mod tests {
             propagate_with_opacities(&mut p, dim, &op);
         }
         assert!(p.unsaved[dim].contains(&parent));
-        assert!(p.queued[dim].contains(&parent));
+        assert!(p.dirty[dim].contains(&parent));
         let earlier = p.stores[dim].section(parent).unwrap().clone();
         assert!(!earlier.is_empty());
         assert!(!p.stores[dim].is_section_complete(parent));
@@ -3743,6 +3765,7 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
+            coarse: Default::default(),
         }
     }
 
@@ -4148,7 +4171,6 @@ mod tests {
         p.clear_all();
         assert!(p.stores.is_empty());
         assert!(p.dirty.is_empty());
-        assert!(p.queued.is_empty());
         assert!(p.section_epoch.is_empty());
         assert!(p.meshed.is_empty());
         assert!(p.unsaved.is_empty());
@@ -4179,11 +4201,10 @@ mod tests {
         assert_eq!(remaps, 1);
         assert!(!p.stores.contains_key(unloaded));
         assert!(!p.dirty.contains_key(unloaded));
-        assert!(!p.queued.contains_key(unloaded));
+
         assert!(p.stores[loaded].section(pos).is_some());
         assert!(!p.stores[loaded].is_section_complete(pos));
-        assert_eq!(p.dirty[loaded], VecDeque::from([pos]));
-        assert_eq!(p.queued[loaded], HashSet::from([pos]));
+        assert_eq!(p.dirty[loaded].positions(), HashSet::from([pos]));
     }
 
     #[test]
@@ -4217,7 +4238,7 @@ mod tests {
         p.forget_gpu_residency(overworld);
 
         assert!(!p.dirty.contains_key(overworld));
-        assert!(!p.queued.contains_key(overworld));
+
         assert!(!p.meshed.contains_key(overworld));
         assert_eq!(
             p.section_epoch,
@@ -4242,17 +4263,17 @@ mod tests {
             assert_eq!(p.unsaved[dim], expected);
             assert_eq!(p.requested[dim], HashSet::from([missing]));
         }
-        assert_eq!(p.dirty[nether], VecDeque::from([nether_pos]));
-        assert_eq!(p.queued[nether], HashSet::from([nether_pos]));
+        assert_eq!(p.dirty[nether].positions(), HashSet::from([nether_pos]));
+
         assert_eq!(p.meshed[nether], HashSet::from([nether_pos]));
 
         assert_eq!(p.requeue_dimension(overworld), 2);
         assert_eq!(p.dirty[overworld].len(), 2);
         assert_eq!(
-            p.dirty[overworld].iter().copied().collect::<HashSet<_>>(),
+            p.dirty[overworld].positions(),
             HashSet::from([child, parent])
         );
-        assert_eq!(p.queued[overworld], HashSet::from([child, parent]));
+
         assert!(!p.meshed.contains_key(overworld));
         assert_eq!(p.requeue_dimension("minecraft:the_end"), 0);
     }
@@ -4295,7 +4316,7 @@ mod tests {
                 assert_eq!(submitted, [key(child)]);
                 assert_eq!(p.meshed[overworld], HashSet::from([child]));
                 assert!(p.dirty.is_empty());
-                assert!(p.queued.is_empty());
+                assert!(p.dirty.values().all(|q| q.is_empty()));
 
                 p.apply_mesh_completions(Some(overworld), vec![parent_done], |key, _| {
                     submitted.push(key)
@@ -4310,7 +4331,7 @@ mod tests {
             assert_eq!(submitted, [key(child), key(parent)]);
             assert_eq!(p.meshed[overworld], HashSet::from([child, parent]));
             assert!(p.dirty.is_empty());
-            assert!(p.queued.is_empty());
+            assert!(p.dirty.values().all(|q| q.is_empty()));
         }
     }
 
@@ -4388,17 +4409,14 @@ mod tests {
             .or_default()
             .insert(child_pos);
         p.section_epoch.insert((dim.to_owned(), parent_pos), 7);
-        p.dirty
-            .entry(dim.to_owned())
-            .or_default()
-            .push_back(child_pos);
+        p.dirty.entry(dim.to_owned()).or_default().push(child_pos);
 
         assert_eq!(p.reset_arena_state(), 2);
 
         assert!(p.meshed.is_empty());
         assert!(p.section_epoch.is_empty());
         assert!(p.models_dirty);
-        let queued = &p.queued[dim];
+        let queued = &p.dirty[dim];
         assert!(queued.contains(&child_pos) && queued.contains(&parent_pos));
         assert_eq!(p.dirty[dim].len(), 2);
     }
@@ -4469,6 +4487,7 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
+            coarse: Default::default(),
         };
         let legacy = DimensionLodStore::default();
 

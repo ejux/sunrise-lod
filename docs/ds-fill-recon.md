@@ -318,3 +318,50 @@ Ruled out by measurement:
   - Both are dropped as causes here.
 - The meshing agent derived a 320/s ceiling and concluded "probably not the bottleneck". The
   counters show the ceiling is reached and the dirty queue grows. That is the bottleneck.
+
+## Fixes (2026-12-09, night)
+
+Order: 4, then 1 (the mesh queue and worker feeding), then cancel/dedup, then 2. A better O only
+stays if it measures at least as fast. L = desired leaves (~400-700), n = sections waiting to
+mesh, k = sections dispatched per tick, d = octree depth (5), W = mesher threads.
+
+### Fix 4: generation dispatch per class
+
+| Operation | Before | After |
+|---|---|---|
+| Detail-0 paused while picking | `enqueue` refuses, then `break`: the tick ends, no coarse pick | O(1) switch to a coarse-only index with its own cursor; the tick goes on |
+| Pick (not paused) | O(L - cursor) scan from `sample_cursor` | unchanged (same scan, same order) |
+| Pick (detail 0 paused) | n/a (tick over) | O(L_c - coarse cursor) over the coarse-only index, L_c = coarse leaves |
+| Build the coarse index | n/a | O(L), once per replan (the replan is already O(L log L)), rebuilt lazily when the list changes (pointer check, O(1)) |
+| Detail-0 refused by `enqueue` | `break` | mark detail 0 blocked for this tick, `continue`: O(1) |
+
+**Result (run `fix4` vs `recon`, same 4K setup): kept.**
+
+| | recon | fix4 |
+|---|---|---|
+| Full detail in flight (out), chunk columns/s | 3.8 | **11.1** |
+| Far end, any detail / full detail | 28,288 / 220 | **31,232 / 656** |
+| Coarse generation jobs/s, out | 0.9 | **12.7** |
+| Recovery to 95 % of post-fill coverage | never | never |
+| Mesh dirty queue, out / back (mean) | 7,914 / 16,131 | 9,291 / 17,132 |
+| Flight P99 out / back / hold, ms | 14.47 / 7.77 / 5.24 | 13.99 / 7.51 / 5.55 |
+
+The coarse ring ahead is now generated while flying. Recovery still never happens: the extra
+coarse sections join the same mesh backlog, which fix 1 addresses.
+
+### Fix 1: mesh queue and worker feeding
+
+| Operation | Before | After |
+|---|---|---|
+| Push (queue a section) | O(1) `VecDeque` push + `HashSet` dedup | O(1) bucket push + same dedup |
+| Pick per dispatch | O(n) `select_nth_unstable` over the whole queue + O(k log k) sort | O(k) amortised: pop from the lowest non-empty bucket |
+| Reprioritise on camera move | implicit: the O(n) select every dispatch | lazy: the ring is recomputed at pop and the entry re-bucketed if stale, O(1), at most once per entry per move |
+| Starvation | near bands always first; the far horizon waits for the whole near queue | two classes (near detail 0 by ring; horizon detail ≥1 coarsest then ring); the horizon gets ≥1 of every 4 pops, unused slots go to the other class |
+| Worker feeding | ≤16 per mesh request (one per 20 Hz client tick), cap 64 pending | fill every free slot, O(free); also on every completed job (the mesher wakes the actor), cap 4 per thread |
+| Len / contains | O(1) | O(1) |
+
+B (buckets) = 256 rings x 5 details, a constant. Emptying a bucket and moving the cursor past
+empty buckets costs at most B per camera move, amortised over the pops.
+
+Side effect to watch: with the mesher queue capped at 4 per thread (12), the bring-back gate
+(`pending <= 32`) is always open, so bring-back runs 16 per evict pass.

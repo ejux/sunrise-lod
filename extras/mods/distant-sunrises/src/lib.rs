@@ -27,6 +27,7 @@ pub mod gpu_arena;
 pub mod kept;
 pub mod lod;
 pub mod mesh;
+mod mesh_queue;
 pub mod network;
 pub mod octree;
 pub mod octree_ingest;
@@ -1203,6 +1204,7 @@ fn ensure_desired_cache_tracked(
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
+            coarse: Default::default(),
         }
     };
     let mut recentered = false;
@@ -1275,6 +1277,40 @@ fn pick_distant_target_within<C: octree_ingest::CoverageSource>(
     picked
 }
 
+/// What a desired leaf still needs generated, or `None` when it is covered.
+fn leaf_target<C: octree_ingest::CoverageSource>(
+    pos: SectionPos,
+    legacy: &DimensionLodStore,
+    custom: &Option<(&Arc<dyn LodWorldGenerator>, RangeInclusive<u8>)>,
+    octree: Option<&C>,
+) -> Option<DistantTarget> {
+    let custom = custom
+        .as_ref()
+        .filter(|(_, range)| range.contains(&pos.detail));
+    let cells = (0..SECTION_SIZE).flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)));
+    if custom.is_none() && (0..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
+        let missing = match octree {
+            Some(store) => store.coarse_cells_needed(pos),
+            None => cells.collect(),
+        };
+        if !missing.is_empty() {
+            return Some(DistantTarget::Builtin(missing));
+        }
+    } else if !legacy.legacy_terminal_targets.contains(&pos) {
+        let section = legacy.sections.get(&pos);
+        if !section.is_some_and(|s| s.populated as usize == SECTION_CELLS) {
+            if let Some((generator, _)) = custom {
+                return Some(DistantTarget::Custom(Arc::clone(generator)));
+            }
+            let missing = cells
+                .filter(|&(x, z)| section.is_none_or(|s| s.get(x, z).is_empty()))
+                .collect();
+            return Some(DistantTarget::Builtin(missing));
+        }
+    }
+    None
+}
+
 /// The scan of [`pick_distant_target_within`], counting covered leaves it examined (`covered`)
 /// and those the sample cursor stepped over (`skipped`) for [`fill_trace`].
 #[allow(clippy::too_many_arguments)]
@@ -1289,34 +1325,36 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
     skipped: &mut u64,
 ) -> Option<(SectionPos, DistantTarget)> {
     let limit = cache.list.len().min(disk_probed_limit);
+    if cache.coarse.skip_detail0 {
+        // Detail-0 generation is paused this tick: scan the coarse-only index instead
+        // (docs/ds-fill-recon.md, fix 4). Same order and coverage rules as below.
+        let index = cache.coarse.index(&cache.list);
+        for i in cache.coarse.cursor..index.len() {
+            let scan = index[i] as usize;
+            if scan >= limit {
+                break;
+            }
+            let pos = cache.list[scan];
+            if has_self_or_ancestor(pos, in_flight) {
+                continue;
+            }
+            if let Some(target) = leaf_target(pos, legacy, &custom, octree) {
+                return Some((pos, target));
+            }
+            *covered += 1;
+            if i == cache.coarse.cursor {
+                cache.coarse.cursor += 1;
+            }
+        }
+        return None;
+    }
     for scan in cache.sample_cursor..limit {
         let pos = cache.list[scan];
         if has_self_or_ancestor(pos, in_flight) {
             continue;
         }
-        let custom = custom
-            .as_ref()
-            .filter(|(_, range)| range.contains(&pos.detail));
-        let cells = (0..SECTION_SIZE).flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)));
-        if custom.is_none() && (0..=MAX_OCTREE_DETAIL).contains(&pos.detail) {
-            let missing = match octree {
-                Some(store) => store.coarse_cells_needed(pos),
-                None => cells.collect(),
-            };
-            if !missing.is_empty() {
-                return Some((pos, DistantTarget::Builtin(missing)));
-            }
-        } else if !legacy.legacy_terminal_targets.contains(&pos) {
-            let section = legacy.sections.get(&pos);
-            if !section.is_some_and(|s| s.populated as usize == SECTION_CELLS) {
-                if let Some((generator, _)) = custom {
-                    return Some((pos, DistantTarget::Custom(Arc::clone(generator))));
-                }
-                let missing = cells
-                    .filter(|&(x, z)| section.is_none_or(|s| s.get(x, z).is_empty()))
-                    .collect();
-                return Some((pos, DistantTarget::Builtin(missing)));
-            }
+        if let Some(target) = leaf_target(pos, legacy, &custom, octree) {
+            return Some((pos, target));
         }
         *covered += 1;
         if scan == cache.sample_cursor {
@@ -1446,6 +1484,9 @@ fn sample_distant_sections(
         usize::MAX
     };
     let mut enqueued_this_tick = 0usize;
+    // Once the pool refuses detail-0 work this tick, keep picking coarse leaves instead of ending
+    // the tick (docs/ds-fill-recon.md, fix 4).
+    let mut detail0_blocked = false;
     let budget_start = std::time::Instant::now();
     let mut ran_any = false;
     let mut detached_gen: Option<Option<mod_api::DetachedChunkGenerator>> = None;
@@ -1481,6 +1522,7 @@ fn sample_distant_sections(
             } else {
                 usize::MAX
             };
+            cache.coarse.skip_detail0 = detail0_blocked;
             let picked = pipeline::pick_distant_target(
                 dim,
                 cache,
@@ -1573,6 +1615,8 @@ fn sample_distant_sections(
                 },
                 1,
             );
+        } else if pos.detail == 0 && !detail0_blocked && rt.gen_pool.has_capacity() {
+            detail0_blocked = true;
         } else {
             break;
         }
@@ -1794,6 +1838,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paused_detail0_picks_coarse_from_its_own_cursor() {
+        let d0 = SectionPos {
+            detail: 0,
+            x: 0,
+            z: 0,
+        };
+        let d1 = SectionPos {
+            detail: 1,
+            x: 3,
+            z: 0,
+        };
+        let d2 = SectionPos {
+            detail: 2,
+            x: 5,
+            z: 0,
+        };
+        let mut cache = DesiredCache {
+            center: [0, 0],
+            config: DhConfig::default(),
+            vanilla_rd_chunks: 8,
+            zoom: None,
+            split: HashSet::new(),
+            list: vec![d0, d1, d2].into(),
+            disk_cursor: 0,
+            octree_disk_cursor: 0,
+            sample_cursor: 0,
+            coarse: Default::default(),
+        };
+        let legacy = DimensionLodStore::default();
+        let store = crate::octree_ingest::OctreeIngestStore::default();
+        let pick = |cache: &mut DesiredCache, in_flight: &HashSet<SectionPos>| {
+            pick_distant_target_within(cache, &legacy, None, in_flight, Some(&store), usize::MAX)
+                .map(|(p, _)| p)
+        };
+        assert_eq!(pick(&mut cache, &HashSet::new()), Some(d0));
+        cache.coarse.skip_detail0 = true;
+        assert_eq!(pick(&mut cache, &HashSet::new()), Some(d1));
+        assert_eq!(pick(&mut cache, &HashSet::from([d1])), Some(d2));
+        cache.coarse.skip_detail0 = false;
+        assert_eq!(pick(&mut cache, &HashSet::new()), Some(d0));
+    }
+
+    #[test]
     fn disk_reload_rotating_cursor_is_fair_across_players_and_dimensions() {
         let (ow, nether) = ("minecraft:overworld", "minecraft:the_nether");
         let p1 = (ow.to_owned(), 1, [0.0, 64.0, 0.0]);
@@ -2010,6 +2097,7 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: disk_cursor,
             sample_cursor: 0,
+            coarse: Default::default(),
         };
         let mut legacy = DimensionLodStore::default();
         // Pre-populate leaf 2 in `legacy.sections` (e.g. from a `.dhreg` row) while the octree
