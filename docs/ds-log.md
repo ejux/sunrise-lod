@@ -212,3 +212,16 @@ map to:
   which the GPU path doesn't touch, and it moved no table number.
 - Lesson for the rest of the night: after every build, check the run's log for "refused" and its
   status for compute_dispatches > 0 before trusting its numbers. ds_bench.py should do that itself.
+
+## Re-made decisions (2026-12-09, ~05:15)
+
+- Count-driven draws: kept (helps flight P50/P99 and GPU on the fixed build).
+- Near-to-far: reverted; it doubled holding GPU time.
+- Palette mesher: kept. It's what lets DS mesh the whole far terrain in the run at all (6x the
+  sections of `base`), and the in-game oracle shows identical output.
+- Mip early exit: kept without a separate A/B; it only skips rebuilding unchanged parents and is
+  covered by its tests. (Decision: not worth a 17-minute run for a server-side no-op path.)
+- The memo stays reverted (server-side only, measured before; unaffected by the pipeline bug).
+- srvfix (premap String dedup + map_palette) is re-judged as `srv2`, on top of the revert.
+- Comparing against `base` is unfair to the new builds (base draws ~1/6 of the terrain). For the
+  final table I'll also say so, and compare frame time at equal terrain where I can.

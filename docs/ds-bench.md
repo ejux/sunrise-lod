@@ -26,6 +26,9 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | ~~`mesh`~~ (invalid) | 0.4 / 95 / 184 / >600 s | 5.77 / 35.71 | 5.50 / 19.91 | 4.22 / 12.64 | 3.70 / 2.84 | 3,234 MB |
 | ~~`n2f`~~ (invalid) | 0.2 / 91 / 199 / >600 s | 5.67 / 35.94 | 5.54 / 24.61 | 4.38 / 12.89 | 3.49 / 2.69 | 3,167 MB |
 | ~~`budget`~~ (invalid) | 0.1 / 98 / 193 / >600 s | 5.96 / 34.20 | 5.89 / 23.54 | 4.79 / 13.97 | 3.57 / 2.83 | 3,172 MB |
+| `fix` | 0.3 / 96 / 192 / >600 s | 9.21 / 47.11 | 8.99 / 27.26 | 11.22 / 20.55 | 7.28 / 9.01 | 3,292 MB |
+| `fixnocount` | 0.2 / 93 / 207 / >600 s | 10.07 / 50.47 | 9.84 / 28.20 | 7.17 / 19.07 | 8.34 / 5.97 | 3,247 MB |
+| `fixnon2f` | 0.2 / 92 / 197 / >600 s | 8.93 / 44.50 | 8.40 / 26.99 | 6.23 / 15.45 | 6.96 / 4.87 | 3,225 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -75,3 +78,15 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
 - `budget` vs `n2f`: all within noise (out P99 34.2 vs 35.9, hold P99 14.0 vs 12.9, P50 +0.3 ms).
   Dropped. Its client timers show the arena upload at 0.3 ms and the node-tree/metadata flush at
   2.5 ms per tick (max 6.1 ms): not the flight stalls.
+
+### Re-measured on fixed builds (cmdgen pipeline running)
+
+- `fix`: HEAD after 6949da5 (count draws, palette mesher, mip early exit, near-to-far).
+- `fixnocount`: `fix` with count-driven draws forced off. Count draws **kept**: flight P50 9.21 vs
+  10.07, out P99 47.1 vs 50.5, flight GPU 7.28 vs 8.34 ms.
+- `fixnon2f`: `fix` without the back-to-front read. Near-to-far **reverted** (3c2bb42): holding
+  11.22 ms P50 / 9.01 ms GPU with it, 6.23 / 4.87 without.
+- Why every fixed row is slower than `base`: `base`'s per-voxel mesher finished only ~690 sections in
+  the 10-minute run (8 MB of quads); from the palette mesher on, ~4,400 sections (42 MB) are meshed
+  and drawn. The far terrain is ~6x more complete, so frame and GPU times measure more work. The
+  `DS_MESH_ORACLE=1` in-game check (82a983c) found no mesh difference between the two meshers.
