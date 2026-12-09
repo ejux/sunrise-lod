@@ -284,9 +284,15 @@ def run(a: argparse.Namespace) -> dict:
 
         g.call("gpu-passes", "on")
         secs = a.flight / a.speed
+        if a.profile:
+            # Diagnostic only: the capture perturbs the timings it records.
+            summary["profile_start"] = g.call("profile", "start", "--seconds", str(int(secs) + 5),
+                                              "--threads", "all", "--timeline")
         out = g.call("fly", str(x), str(y), str(z), str(x), str(y), str(z + a.flight), str(secs), "0", "raw",
                      timeout=secs + 120)
         summary["out"] = frame_stats(out)
+        if a.profile:
+            summary["profile"] = g.call("profile", "stop", timeout=180)
         summary["out"]["fill_trace"] = trace.take()
         back = g.call("fly", str(x), str(y), str(z + a.flight), str(x), str(y), str(z), str(secs), "0", "raw",
                       timeout=secs + 120)
@@ -295,6 +301,8 @@ def run(a: argparse.Namespace) -> dict:
         hold = g.call("bench", str(a.hold), "raw", timeout=a.hold + 60)
         summary["hold"] = frame_stats(hold)
         summary["hold"]["fill_trace"] = trace.take()
+        if a.mode == "ds":
+            summary["status_end"] = g.call("command", "ds status").get("chat")
         summary["memory"] = g.call("memory")
         summary["renderer_end"] = (g.call("status").get("renderer") or {})
         summary["peak_rss_mb"] = g.peak_rss_mb()
@@ -313,6 +321,8 @@ def main() -> int:
     p.add_argument("--label", required=True)
     p.add_argument("--out", default=str(ROOT / "run/ds-bench"))
     p.add_argument("--pack")
+    p.add_argument("--profile", action="store_true",
+                   help="diagnostic: capture a .hzperf (all threads, timeline) over the out-flight")
     p.add_argument("--graphics", action="append", help="extra sunrise-graphics.txt line")
     p.add_argument("--rd", type=int, default=12)
     p.add_argument("--far", type=int, default=128)

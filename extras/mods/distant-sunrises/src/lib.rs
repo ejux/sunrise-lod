@@ -636,6 +636,13 @@ fn pick_disk_reload_target(
 fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     let rt = runtime();
     let world_dir = host.world_dir();
+    fill_trace::record_server_tick();
+    let mut lap = std::time::Instant::now();
+    let mut phase = |i: usize| {
+        let now = std::time::Instant::now();
+        fill_trace::record_server_phase(i, now - lap);
+        lap = now;
+    };
 
     // 1. Sample a small batch of newly loaded / modified chunks via `ChunkSnapshot`.
     let chunks_to_sample: Vec<[i32; 2]> = {
@@ -664,9 +671,11 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     if !chunks_to_sample.is_empty() {
         sample_loaded_chunks(host, dim, &chunks_to_sample, &mut dirty_sections);
     }
+    phase(0);
 
     // 1b. Drain completed off-thread distant terrain generation results (fast O(1) ingest).
     drain_gen_results(host, dim, &mut dirty_sections);
+    phase(1);
 
     // 2. Octree persistence: adopt finished `.dhoct` loads and probe stored sections across the
     //    configured render distance BEFORE distant generation runs, so a reopened world reloads
@@ -756,6 +765,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             }
         }
     }
+    phase(2);
     if let Some(ref dir) = save_root {
         pipeline::adopt_loaded(host, &rt.io);
         if let Some((key, list, mut cursor)) = reload {
@@ -776,6 +786,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         }
     }
 
+    phase(3);
     // 3. If time remains and distant generation is on, sample distant terrain around connected
     //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
     if distant_on && host.server_has_time() {
@@ -812,6 +823,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         }
     }
 
+    phase(4);
     // 4. Propagate dirty sections up the quadtree of the column store, flush octree saves,
     //    and serve connected clients.
     if !dirty_sections.is_empty() {
@@ -821,12 +833,15 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             store.propagate_up(pos);
         }
     }
+    phase(5);
     if let Some(ref dir) = save_root {
         let _ = pipeline::flush_saves(&rt.io, dir, SAVES_PER_TICK);
     }
+    phase(6);
     if dim == "minecraft:overworld" && host.server_is_published() {
         network::octree_sync::server_tick(host);
     }
+    phase(7);
 }
 
 fn read_loaded_or_saved_chunk(
@@ -875,7 +890,9 @@ fn sample_loaded_chunks(
     let mut saved_reader: Option<Option<mod_api::SavedChunkReader>> = None;
     let mut snapshots = Vec::with_capacity(chunks.len());
     for &pos in chunks {
+        let read_at = std::time::Instant::now();
         let (entry, read_err) = read_loaded_or_saved_chunk(host, level, pos, &mut saved_reader);
+        fill_trace::record_server_phase(8, read_at.elapsed());
         if let Some((cause, detail)) = read_err {
             render_bridge::report_warning(
                 "saved_chunk_reader.read",
@@ -884,13 +901,17 @@ fn sample_loaded_chunks(
             );
         }
         if let Some((snapshot, source)) = entry {
+            let octree_at = std::time::Instant::now();
             pipeline::ingest_chunk(host, dim, pos, &snapshot, source);
+            fill_trace::record_server_phase(9, octree_at.elapsed());
             snapshots.push((pos, Some(snapshot)));
         } else {
             snapshots.push((pos, None));
         }
     }
+    let legacy_at = std::time::Instant::now();
     ingest_chunk_snapshots(host, dim, &snapshots, dirty_sections);
+    fill_trace::record_server_phase(10, legacy_at.elapsed());
 }
 
 /// Converts chunk snapshots (live G1 or saved G3) into LOD columns with one solid span and optional fluid.
@@ -1491,7 +1512,9 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
         }
     }
     if !saved.is_empty() {
+        let legacy_at = std::time::Instant::now();
         ingest_chunk_snapshots(host, dim, &saved, dirty_sections);
+        fill_trace::record_server_phase(10, legacy_at.elapsed());
     }
 
     // G4 full 3D chunks (trees & features in detail-0 near/mid ring).
@@ -1509,7 +1532,9 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
         generated.extend(chunks.into_iter().map(|(pos, snap)| (pos, Some(snap))));
     }
     if !generated.is_empty() {
+        let legacy_at = std::time::Instant::now();
         ingest_chunk_snapshots(host, dim, &generated, dirty_sections);
+        fill_trace::record_server_phase(10, legacy_at.elapsed());
     }
 
     let coverage: Vec<_> = results

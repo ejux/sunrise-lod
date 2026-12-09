@@ -126,6 +126,42 @@ pub fn format_rebuild(r: &Rebuild) -> String {
 }
 
 /// Running totals for `/ds status`.
+/// The phases of the server tick's `tick_server_dimension`, timed cumulatively.
+pub const SERVER_PHASES: [&str; 11] = [
+    "loaded", "gen_drain", "reload_plan", "adopt", "distant", "propagate", "saves", "sync",
+    "loaded_read", "loaded_octree", "loaded_legacy",
+];
+static SERVER_NS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static SERVER_NS_MAX: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+static SERVER_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Adds `elapsed` to server phase `phase` (an index into [`SERVER_PHASES`]).
+pub fn record_server_phase(phase: usize, elapsed: Duration) {
+    let ns = elapsed.as_nanos() as u64;
+    SERVER_NS[phase].fetch_add(ns, Relaxed);
+    SERVER_NS_MAX[phase].fetch_max(ns, Relaxed);
+}
+
+pub fn record_server_tick() {
+    SERVER_TICKS.fetch_add(1, Relaxed);
+}
+
+/// `server_ticks=N server_us=loaded:T/M,...` (total and max µs per phase).
+pub fn server_line() -> String {
+    let phases: Vec<String> = SERVER_PHASES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            format!(
+                "{name}:{}/{}",
+                SERVER_NS[i].load(Relaxed) / 1_000,
+                SERVER_NS_MAX[i].load(Relaxed) / 1_000
+            )
+        })
+        .collect();
+    format!("server_ticks={} server_us={}", SERVER_TICKS.load(Relaxed), phases.join(","))
+}
+
 pub fn totals_line() -> String {
     format!(
         "plan_rebuilds={} plan_us_total={} plan_us_max={} rescan_covered={} rescan_disk_resident={} rescan_scan_us={}",
@@ -172,9 +208,15 @@ mod tests {
         let r = record_rebuild(Duration::from_micros(1_500), 900, false);
         assert_eq!(r.plan_us, 1_500);
         assert_eq!(r.leaves, 900);
-        assert!(r.prev.covered_evals >= 5 && r.prev.disk_resident >= 7);
         let after = record_rebuild(Duration::from_micros(10), 900, false);
         let logged = rebuilds_after(before);
         assert!(logged.iter().any(|x| x.seq == r.seq) && logged.iter().any(|x| x.seq == after.seq));
+        // Tests run in parallel and other ones rebuild too: whichever rebuild closed the epoch
+        // this test recorded into is logged after `before`.
+        let up_to_r = logged.iter().filter(|x| x.seq <= r.seq);
+        let (covered, resident) = up_to_r.fold((0, 0), |(c, d), x| {
+            (c + x.prev.covered_evals, d + x.prev.disk_resident)
+        });
+        assert!(covered >= 5 && resident >= 7);
     }
 }

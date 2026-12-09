@@ -521,9 +521,10 @@ fn send_status(host: &mut dyn ClientHost) {
         ],
     )
     .append(Text::literal(format!(
-        " {detail_stats} disk_cursor={disk_cursor_str} pending_octree_disk={pending_octree_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow} {}",
+        " {detail_stats} disk_cursor={disk_cursor_str} pending_octree_disk={pending_octree_disk} gen_pool={gen_in_flight}/{gen_cap} arena_sections={arena_sections} arena_bytes={arena_bytes} compute_dispatches={} pack_active={pack_active} pack_bound={bound_opaque}/{bound_translucent}/{bound_shadow} {} {}",
         s.compute_dispatches,
         crate::fill_trace::totals_line(),
+        crate::fill_trace::server_line(),
     )));
     let _ = host.chat_line(status);
 }
