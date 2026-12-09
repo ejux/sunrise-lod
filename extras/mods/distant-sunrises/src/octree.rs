@@ -18,7 +18,7 @@
 //!   (`neighboringFaces`) used to cull faces across section borders.
 
 use crate::lod::{EMPTY_Y, LodColumn, LodSection, MAX_DETAIL as LOD_MAX_DETAIL, SECTION_SIZE};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Voxels along one edge of a section (`WorldSection`: 32).
 pub const SECTION_EDGE: usize = 32;
@@ -537,6 +537,29 @@ impl OctreeSection {
         }
     }
 
+    /// The same section with every palette entry passed through `f`, keeping the packed indices:
+    /// `O(palette)` instead of `O(volume)`. `None` when two entries map to one voxel (the palette
+    /// would hold a duplicate); remap voxel by voxel then.
+    pub fn map_palette(&self, mut f: impl FnMut(Voxel) -> Voxel) -> Option<Self> {
+        let palette: Vec<Voxel> = self.palette.iter().map(|&v| f(v)).collect();
+        let mut seen = HashSet::with_capacity(palette.len());
+        if !palette.iter().all(|&v| seen.insert(v)) {
+            return None;
+        }
+        let lookup = if palette.len() > LOOKUP_HASH_THRESHOLD {
+            palette.iter().enumerate().map(|(i, &v)| (v, i as u16)).collect()
+        } else {
+            HashMap::new()
+        };
+        Some(Self {
+            pos: self.pos,
+            palette,
+            lookup,
+            indices: self.indices.clone(),
+            revision: self.revision,
+        })
+    }
+
     /// Build from 32,768 voxels in linear order (extra voxels ignored, missing ones air).
     pub fn from_dense(pos: OctreeSectionPos, voxels: &[Voxel]) -> Self {
         let mut s = Self::new(pos);
@@ -1003,6 +1026,28 @@ pub fn lod_section_to_octree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_palette_matches_a_voxel_by_voxel_remap() {
+        let pos = OctreeSectionPos::new(0, 1, 2, 3);
+        let mut s = OctreeSection::new(pos);
+        for i in 0..40usize {
+            s.set(i % 32, (i * 7) % 32, (i * 13) % 32, Voxel::new(1 + i as u32 % 20, 2, 15, 0));
+        }
+        s.revision = 9;
+        let f = |v: Voxel| {
+            if v.is_air() { v } else { Voxel::new(v.block_id() + 100, 5, v.sky_light(), 0) }
+        };
+        let fast = s.map_palette(f).expect("distinct entries stay distinct");
+        assert_eq!(fast.revision, 9);
+        let dense: Vec<Voxel> = s.to_dense().into_iter().map(f).collect();
+        assert_eq!(fast.to_dense(), OctreeSection::from_dense(pos, &dense).to_dense());
+        // Lookups still work past the hash threshold.
+        let mut fast = fast;
+        fast.set(0, 0, 0, Voxel::new(105, 5, 15, 0));
+        assert_eq!(fast.get(0, 0, 0), Voxel::new(105, 5, 15, 0));
+        assert!(s.map_palette(|v| if v.is_air() { v } else { Voxel::new(7, 0, 0, 0) }).is_none());
+    }
 
     const STONE: u32 = 1;
     const LOG: u32 = 2;
