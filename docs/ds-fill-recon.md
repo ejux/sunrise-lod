@@ -365,3 +365,25 @@ empty buckets costs at most B per camera move, amortised over the pops.
 
 Side effect to watch: with the mesher queue capped at 4 per thread (12), the bring-back gate
 (`pending <= 32`) is always open, so bring-back runs 16 per evict pass.
+
+**Result (run `fix1` vs `fix4`): kept for coverage, with a P99 cost to win back.**
+
+| | fix4 | fix1 |
+|---|---|---|
+| Full detail in flight (out), chunk columns/s | 11.1 | **20.3** |
+| Far end, any detail / full detail | 31,232 / 656 | **64,448 / 1,140** |
+| Recovery to 95 % of post-fill coverage | never | **0 s** (already there at the turn) |
+| Mesh dirty queue mean, out / back / hold | 9,291 / 17,132 / 15,743 | 7,117 / **529 / 5** |
+| Meshes done per s, out / back | 359 / 492 | 410 / 981 |
+| Mesher busy (thread-seconds per s, 3 threads), out / back | n/a | 0.40 / 1.11 |
+| Flight P99 out / back / hold, ms | 13.99 / 7.51 / 5.55 | **14.92 / 10.08 / 6.03** |
+
+- The mesher threads peak at 37 % busy (1.11 of 3 thread-seconds/s), so they never max out.
+  The more-threads test isn't needed.
+- P99 rose 0.9 ms out and 2.6 ms back. Uploads roughly doubled in the back phase (569/s vs
+  244/s), so the frame pays for more uploads. Fix 2 (fewer neighbour re-meshes) cuts that volume.
+  If P99 is still up after it, the next step is a per-frame upload budget. That cap didn't bind
+  before fix 1, because uploads were starved.
+- The order of the mesh queue is approximate after camera moves (an entry whose ring shrank can
+  be served up to movement/64 rings late, see `mesh_queue.rs`). The queue now drains in seconds,
+  so this doesn't matter in practice.
