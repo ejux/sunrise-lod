@@ -18,14 +18,14 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `old-lod` | 0.1 / 51 / 290 / 479 s | 9.44 / 16.06 | 11.87 / 21.34 | 9.02 / 12.21 | 7.56 / 7.35 | 5,560 MB |
 | `base` | 0.2 / 79 / 161 / >600 s | 7.13 / 42.65 | 7.63 / 24.38 | 6.33 / 18.21 | 5.08 / 5.78 | 4,511 MB |
 | `trace` | 0.2 / 79 / 227 / >600 s | 7.13 / 41.66 | 7.85 / 24.89 | 6.71 / 18.62 | 5.06 / 5.93 | 3,272 MB |
-| `count` | 0.2 / 72 / 184 / >600 s | 5.70 / 32.96 | 5.57 / 20.56 | 4.89 / 15.76 | 3.66 / 3.03 | 3,215 MB |
-| `memo` | 0.1 / 72 / 238 / >600 s | 5.92 / 37.36 | 5.67 / 23.67 | 4.73 / 15.98 | 3.64 / 2.87 | 3,210 MB |
-| `count-r2` | 0.3 / 66 / 230 / >600 s | 5.75 / 35.28 | 5.63 / 22.57 | 4.79 / 15.05 | 3.56 / 2.82 | 3,125 MB |
-| `srvfix` | 0.3 / 94 / 397 / >600 s | 6.22 / 45.69 | 5.96 / 22.65 | 4.60 / 10.89 | 3.62 / 2.87 | 3,169 MB |
-| `srvfix-r2` | 0.1 / 124 / 496 / >600 s | 6.13 / 45.83 | 6.03 / 22.99 | 4.83 / 11.72 | 3.66 / 2.88 | 3,107 MB |
-| `mesh` | 0.4 / 95 / 184 / >600 s | 5.77 / 35.71 | 5.50 / 19.91 | 4.22 / 12.64 | 3.70 / 2.84 | 3,234 MB |
-| `n2f` | 0.2 / 91 / 199 / >600 s | 5.67 / 35.94 | 5.54 / 24.61 | 4.38 / 12.89 | 3.49 / 2.69 | 3,167 MB |
-| `budget` | 0.1 / 98 / 193 / >600 s | 5.96 / 34.20 | 5.89 / 23.54 | 4.79 / 13.97 | 3.57 / 2.83 | 3,172 MB |
+| ~~`count`~~ (invalid) | 0.2 / 72 / 184 / >600 s | 5.70 / 32.96 | 5.57 / 20.56 | 4.89 / 15.76 | 3.66 / 3.03 | 3,215 MB |
+| ~~`memo`~~ (invalid) | 0.1 / 72 / 238 / >600 s | 5.92 / 37.36 | 5.67 / 23.67 | 4.73 / 15.98 | 3.64 / 2.87 | 3,210 MB |
+| ~~`count-r2`~~ (invalid) | 0.3 / 66 / 230 / >600 s | 5.75 / 35.28 | 5.63 / 22.57 | 4.79 / 15.05 | 3.56 / 2.82 | 3,125 MB |
+| ~~`srvfix`~~ (invalid) | 0.3 / 94 / 397 / >600 s | 6.22 / 45.69 | 5.96 / 22.65 | 4.60 / 10.89 | 3.62 / 2.87 | 3,169 MB |
+| ~~`srvfix-r2`~~ (invalid) | 0.1 / 124 / 496 / >600 s | 6.13 / 45.83 | 6.03 / 22.99 | 4.83 / 11.72 | 3.66 / 2.88 | 3,107 MB |
+| ~~`mesh`~~ (invalid) | 0.4 / 95 / 184 / >600 s | 5.77 / 35.71 | 5.50 / 19.91 | 4.22 / 12.64 | 3.70 / 2.84 | 3,234 MB |
+| ~~`n2f`~~ (invalid) | 0.2 / 91 / 199 / >600 s | 5.67 / 35.94 | 5.54 / 24.61 | 4.38 / 12.89 | 3.49 / 2.69 | 3,167 MB |
+| ~~`budget`~~ (invalid) | 0.1 / 98 / 193 / >600 s | 5.96 / 34.20 | 5.89 / 23.54 | 4.79 / 13.97 | 3.57 / 2.83 | 3,172 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -38,6 +38,12 @@ Rows:
 - `n2f`: `mesh` + near-to-far compact opaque order (551604e), kept (marginal).
 - `budget`: `n2f` + 1 MiB per-tick arena upload budget, **not kept** (never committed; its timers were).
 - `trace`: `base` plus the fill-trace counters (14585b0); diagnostic, not an optimization.
+
+**Rows marked invalid**: from `count` (569480e) to 6949da5 the game refused DS's command-generation
+pipeline (the layout declared `RenderQueue` read-only, the shader writes it), so the GPU traversal and
+command generation never ran (`compute_dispatches=0`) and the far terrain drew from stale or empty
+command buffers. Their frame and GPU times don't measure the changes they name; the decisions taken
+on them are re-made on the `fix*` rows below. The notes under each are kept for the record.
 
 ## Notes per row
 

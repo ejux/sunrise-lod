@@ -308,6 +308,13 @@ def run(a: argparse.Namespace) -> dict:
         summary["peak_rss_mb"] = g.peak_rss_mb()
     finally:
         g.stop()
+    # A refused pipeline or no compute dispatches means the far terrain wasn't really drawn.
+    log = (home / "stdout.log").read_text(encoding="utf-8", errors="replace")
+    summary["refused"] = [l for l in log.splitlines() if "refused" in l][:10]
+    end = " ".join(summary.get("status_end") or [])
+    m = re.search(r"compute_dispatches=(\d+)", end)
+    summary["compute_dispatches_end"] = int(m.group(1)) if m else None
+    summary["valid"] = not summary["refused"] and (a.mode != "ds" or bool(summary["compute_dispatches_end"]))
     (home / "summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     return summary
 

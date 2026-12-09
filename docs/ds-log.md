@@ -193,3 +193,22 @@ map to:
   worse (more terrain per second). What the render thread waits on in `pr_frame` / `r_draw_lists`
   needs an engine-side look (a span split, or the Linux sampler). Out-flight P99 is 34-36 ms now
   against 42.7 ms for the PR head and 16.1 ms for the old far terrain.
+
+## The refused cmdgen pipeline (2026-12-09, ~04:15)
+
+- Found while wiring the shadow traversal: the game log of every run since `count` says "compute
+  pipeline distantsunrises:voxy_cmdgen refused: storage buffer RenderQueue is declared read-only in the
+  layout but without `readonly` in the shader", and `/ds status` shows `compute_dispatches=0`. The
+  count-draw commit made the shader write the queue header but left the layout read-only. The
+  binding test compared sizes and std140-ness only, not `readonly`.
+- Fixed in 6949da5 (layout writable; the test now compares read_only with the shader's `readonly`
+  and is proven to fail on the old layout).
+- Consequence: every row from `count` to `budget` measured a far terrain without its GPU culling
+  and command generation. They're marked invalid in ds-bench.md. Re-measuring on fixed builds:
+  `fix` (HEAD), `fixnocount` (count draws off), `fixnon2f` (no back-to-front read), `fixsrv`
+  (+ the reverted premap/remap commit, re-judged), and `fix-fluxy` / `shadow-fluxy` (Fluxy, without
+  and with the shadow traversal).
+- The memo stays reverted without re-measuring: it changed only the server-side scan (12x less),
+  which the GPU path doesn't touch, and it moved no table number.
+- Lesson for the rest of the night: after every build, check the run's log for "refused" and its
+  status for compute_dispatches > 0 before trusting its numbers. ds_bench.py should do that itself.

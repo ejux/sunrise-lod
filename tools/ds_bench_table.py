@@ -34,7 +34,7 @@ def row(label: str) -> str:
     rss = s.get("peak_rss_mb")
     rss_s = "–" if rss is None else f"{rss:,.0f} MB"
     return (
-        f"| `{label}` | {fill_s} | {ph('out')} | {ph('back')} | {ph('hold')} "
+        f"| `{label}`{' (INVALID: ' + (s['refused'][0][:60] if s.get('refused') else 'no compute dispatches') + ')' if s.get('valid') is False else ''} | {fill_s} | {ph('out')} | {ph('back')} | {ph('hold')} "
         f"| {gpu('out')} / {gpu('hold')} | {rss_s} |"
     )
 
