@@ -918,13 +918,8 @@ impl OctreeIngestStore {
                     }
                     if overwrites_sampled_columns {
                         // A partial child can replace sampled columns with unknown voxels.
-                        if self
-                            .partial_column_stacks
-                            .remove(&(parent.detail, parent.x, parent.z))
-                            .is_some()
-                        {
-                            coverage_lost();
-                        }
+                        self.partial_column_stacks
+                            .remove(&(parent.detail, parent.x, parent.z));
                     }
                 }
                 // Retained direct octants do not acquire a new mip proof.
