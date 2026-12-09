@@ -225,3 +225,8 @@ map to:
 - srvfix (premap String dedup + map_palette) is re-judged as `srv2`, on top of the revert.
 - Comparing against `base` is unfair to the new builds (base draws ~1/6 of the terrain). For the
   final table I'll also say so, and compare frame time at equal terrain where I can.
+
+- 05:55: `rev` confirms the revert. `srv2` (premap dedup on the fixed build) is worse again, so the
+  PR's per-quart biome String allocations stay. Decision logged: a regression fix that measurably
+  hurts frame time doesn't go in; the root cause (more ingest per second -> slower flight frames) is
+  the open P99 item.

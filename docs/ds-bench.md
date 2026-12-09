@@ -29,6 +29,8 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `fix` | 0.3 / 96 / 192 / >600 s | 9.21 / 47.11 | 8.99 / 27.26 | 11.22 / 20.55 | 7.28 / 9.01 | 3,292 MB |
 | `fixnocount` | 0.2 / 93 / 207 / >600 s | 10.07 / 50.47 | 9.84 / 28.20 | 7.17 / 19.07 | 8.34 / 5.97 | 3,247 MB |
 | `fixnon2f` | 0.2 / 92 / 197 / >600 s | 8.93 / 44.50 | 8.40 / 26.99 | 6.23 / 15.45 | 6.96 / 4.87 | 3,225 MB |
+| `rev` | 0.2 / 96 / 190 / >600 s | 8.75 / 44.59 | 8.08 / 25.71 | 5.91 / 16.07 | 6.98 / 4.74 | 3,230 MB |
+| `srv2` | 0.2 / 92 / 212 / >600 s | 9.15 / 62.72 | 8.43 / 27.83 | 6.16 / 14.30 | 6.96 / 4.78 | 3,339 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -90,3 +92,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   the 10-minute run (8 MB of quads); from the palette mesher on, ~4,400 sections (42 MB) are meshed
   and drawn. The far terrain is ~6x more complete, so frame and GPU times measure more work. The
   `DS_MESH_ORACLE=1` in-game check (82a983c) found no mesh difference between the two meshers.
+- `rev`: HEAD after the near-to-far revert (3c2bb42). Matches `fixnon2f` within noise.
+- `srv2`: `rev` + the premap biome-String dedup and `map_palette` (f083959) re-applied. **Not kept**:
+  out P99 62.7 vs 44.6 ms, P50s slightly worse. Faster server ingest still hurts flight, as before
+  the pipeline fix. The per-quart biome String allocation stays (listed as open).
