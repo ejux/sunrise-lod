@@ -230,3 +230,14 @@ map to:
   PR's per-quart biome String allocations stay. Decision logged: a regression fix that measurably
   hurts frame time doesn't go in; the root cause (more ingest per second -> slower flight frames) is
   the open P99 item.
+
+## Shadows and the mesher (2026-12-09, ~06:20)
+
+- Shadow traversal (item 8) measured under Fluxy: no gain. Decision (would have asked): park it on
+  a local branch `ds-shadow-traversal` instead of deleting it. A branch is easy to delete later; the
+  work is then not lost.
+- Fluxy frames are ~73 ms (67 ms GPU) with DS on. Running `nods-fluxy` (Fluxy, DS off) to see how
+  much of that is DS.
+- Bitmask greedy merge (item 7): same quads, 30% faster per section in the microbench. Committed
+  1302d60; full bench `bitmask` running. The dense per-palette block table was already in the
+  palette mesher (0ed9ebc), and so was the uniform-section fast path (item 5).

@@ -31,6 +31,8 @@ Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and s
 | `fixnon2f` | 0.2 / 92 / 197 / >600 s | 8.93 / 44.50 | 8.40 / 26.99 | 6.23 / 15.45 | 6.96 / 4.87 | 3,225 MB |
 | `rev` | 0.2 / 96 / 190 / >600 s | 8.75 / 44.59 | 8.08 / 25.71 | 5.91 / 16.07 | 6.98 / 4.74 | 3,230 MB |
 | `srv2` | 0.2 / 92 / 212 / >600 s | 9.15 / 62.72 | 8.43 / 27.83 | 6.16 / 14.30 | 6.96 / 4.78 | 3,339 MB |
+| `rev-fluxy` | 0.1 / 106 / 186 / >600 s | 72.90 / 124.93 | 76.96 / 102.83 | 74.11 / 82.66 | 67.33 / 69.53 | 4,532 MB |
+| `shadow-fluxy` | 0.2 / 106 / 181 / >600 s | 76.47 / 129.46 | 77.56 / 103.26 | 73.08 / 86.27 | 70.18 / 68.73 | 4,553 MB |
 
 Rows:
 - `old-lod`: the engine's former far terrain, `a6b0aee30304` (the PR's "Old LOD").
@@ -96,3 +98,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
 - `srv2`: `rev` + the premap biome-String dedup and `map_palette` (f083959) re-applied. **Not kept**:
   out P99 62.7 vs 44.6 ms, P50s slightly worse. Faster server ingest still hurts flight, as before
   the pipeline fix. The per-quart biome String allocation stays (listed as open).
+- `rev-fluxy`: `rev` under Fluxy (dh_ programs, 2048 shadow map over 112 blocks).
+- `shadow-fluxy`: + the separate shadow traversal (DS's shadow casters culled to the pack's shadow
+  box, own count-driven command buffer). **Not kept** (parked on local branch `ds-shadow-traversal`):
+  flight P50 76.5 vs 72.9, GPU 70.2 vs 67.3 ms. Cascades don't apply: the pack owns its one map.
