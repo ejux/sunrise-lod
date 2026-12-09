@@ -1086,9 +1086,7 @@ fn ensure_desired_cache_tracked(
     let zoom = (cache_key.0 == st.active_dimension)
         .then(|| active_camera_zoom(st))
         .flatten();
-    let build = |prev: Option<&DesiredCache>, initial: bool| {
-        let empty = HashSet::new();
-        let prev_splits = prev.map_or(&empty, |c| &c.split);
+    let build = |prev_splits: &HashSet<SectionPos>, initial: bool| {
         let started = std::time::Instant::now();
         let plan = DimensionLodStore::plan_desired_sections(
             cam[0],
@@ -1099,19 +1097,16 @@ fn ensure_desired_cache_tracked(
             zoom,
         );
         fill_trace::record_rebuild(started.elapsed(), plan.leaves.len(), initial);
-        let list: Arc<[SectionPos]> = plan.leaves.into();
-        let covered = prev.map_or_else(Default::default, |c| c.covered.carry(&c.list, &list));
         DesiredCache {
             center: [cam[0].floor() as i32, cam[2].floor() as i32],
             config: cfg,
             vanilla_rd_chunks: vanilla_rd,
             zoom,
             split: plan.split,
-            list,
+            list: plan.leaves.into(),
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
-            covered,
         }
     };
     let mut recentered = false;
@@ -1120,11 +1115,11 @@ fn ensure_desired_cache_tracked(
         .entry(cache_key)
         .and_modify(|cache| {
             if !desired_cache_matches(cache, cam, cfg, vanilla_rd, zoom) {
-                *cache = build(Some(cache), false);
+                *cache = build(&cache.split, false);
                 recentered = true;
             }
         })
-        .or_insert_with(|| build(None, true));
+        .or_insert_with(|| build(&HashSet::new(), true));
     (cache, recentered)
 }
 
@@ -1198,18 +1193,7 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
     skipped: &mut u64,
 ) -> Option<(SectionPos, DistantTarget)> {
     let limit = cache.list.len().min(disk_probed_limit);
-    // Remembered covered leaves are skipped without a coverage lookup while the snapshot has lost
-    // no coverage since they were seen (a live store remembers nothing).
-    let losses = octree.and_then(|o| o.losses());
-    cache.covered.sync(losses);
     for scan in cache.sample_cursor..limit {
-        if cache.covered.get(scan) {
-            if scan == cache.sample_cursor {
-                cache.sample_cursor += 1;
-                *skipped += 1;
-            }
-            continue;
-        }
         let pos = cache.list[scan];
         if has_self_or_ancestor(pos, in_flight) {
             continue;
@@ -1225,9 +1209,6 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
             };
             if !missing.is_empty() {
                 return Some((pos, DistantTarget::Builtin(missing)));
-            }
-            if losses.is_some() {
-                cache.covered.set(scan);
             }
         } else if !legacy.legacy_terminal_targets.contains(&pos) {
             let section = legacy.sections.get(&pos);
@@ -1685,88 +1666,6 @@ fn flush_dirty_sections(world_dir: Option<std::path::PathBuf>) {
 mod tests {
     use super::*;
 
-    /// Coverage where the leaves in `covered` are fully covered; counts its evaluations.
-    struct CountingCoverage {
-        covered: HashSet<SectionPos>,
-        losses: u64,
-        evals: std::cell::Cell<usize>,
-    }
-
-    impl octree_ingest::CoverageSource for CountingCoverage {
-        fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)> {
-            self.evals.set(self.evals.get() + 1);
-            if self.covered.contains(&pos) {
-                Vec::new()
-            } else {
-                vec![(0, 0)]
-            }
-        }
-        fn losses(&self) -> Option<u64> {
-            Some(self.losses)
-        }
-    }
-
-    fn cache_of(list: &[SectionPos]) -> DesiredCache {
-        DesiredCache {
-            center: [0; 2],
-            config: DhConfig::default(),
-            vanilla_rd_chunks: 0,
-            zoom: None,
-            split: HashSet::new(),
-            list: Arc::from(list),
-            disk_cursor: 0,
-            octree_disk_cursor: 0,
-            sample_cursor: 0,
-            covered: Default::default(),
-        }
-    }
-
-    #[test]
-    fn covered_leaves_are_evaluated_once_until_coverage_is_lost() {
-        let leaf = |x| SectionPos::new(1, x, 0);
-        // An in-flight first leaf pins the cursor, so every pick walks the covered ones behind it.
-        let list: Vec<_> = (0..6).map(leaf).collect();
-        let in_flight = HashSet::from([leaf(0)]);
-        let mut coverage = CountingCoverage {
-            covered: (1..5).map(leaf).collect(),
-            losses: 7,
-            evals: Default::default(),
-        };
-        let legacy = DimensionLodStore::default();
-        let mut cache = cache_of(&list);
-        let pick = |cache: &mut DesiredCache, coverage: &CountingCoverage| {
-            pick_distant_target_within(cache, &legacy, None, &in_flight, Some(coverage), usize::MAX)
-                .map(|(pos, _)| pos)
-        };
-        assert_eq!(pick(&mut cache, &coverage), Some(leaf(5)));
-        assert_eq!(coverage.evals.get(), 5);
-        assert_eq!(pick(&mut cache, &coverage), Some(leaf(5)));
-        assert_eq!(coverage.evals.get(), 6, "the four covered leaves are remembered");
-        assert_eq!(cache.sample_cursor, 0, "the in-flight leaf still holds the cursor");
-
-        // A lost proof forgets them: leaf 3 is no longer covered and is picked again.
-        coverage.covered.remove(&leaf(3));
-        coverage.losses = 8;
-        assert_eq!(pick(&mut cache, &coverage), Some(leaf(3)));
-    }
-
-    #[test]
-    fn covered_leaves_survive_a_planner_rebuild() {
-        let leaf = |x| SectionPos::new(1, x, 0);
-        let mut memo = render_bridge::CoveredMemo::default();
-        memo.sync(Some(3));
-        let prev = [leaf(0), leaf(1), leaf(2)];
-        memo.set(1);
-        memo.set(2);
-        let next = [leaf(2), leaf(9), leaf(1)];
-        let carried = memo.carry(&prev, &next);
-        assert_eq!(carried.losses, Some(3));
-        assert_eq!((0..3).map(|i| carried.get(i)).collect::<Vec<_>>(), [true, false, true]);
-        let mut gone = carried.clone();
-        gone.sync(Some(4));
-        assert!(!gone.get(0));
-    }
-
     #[test]
     fn disk_reload_rotating_cursor_is_fair_across_players_and_dimensions() {
         let (ow, nether) = ("minecraft:overworld", "minecraft:the_nether");
@@ -1984,7 +1883,6 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: disk_cursor,
             sample_cursor: 0,
-            covered: Default::default(),
         };
         let mut legacy = DimensionLodStore::default();
         // Pre-populate leaf 2 in `legacy.sections` (e.g. from a `.dhreg` row) while the octree

@@ -3674,7 +3674,6 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
-            covered: Default::default(),
         }
     }
 
@@ -4401,7 +4400,6 @@ mod tests {
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
-            covered: Default::default(),
         };
         let legacy = DimensionLodStore::default();
 

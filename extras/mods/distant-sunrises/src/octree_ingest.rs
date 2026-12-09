@@ -143,16 +143,6 @@ pub struct OctreeIngestStore {
     dirty: HashSet<OctreeSectionPos>,
 }
 
-/// Counts every change that can take coverage away (a lost completeness proof, a replaced or
-/// evicted section, a dropped terminal target, a build-height change), process-wide so a fresh
-/// store never repeats a value. A [`CoverageSnapshot`] copies it when taken: a scheduler leaf
-/// seen covered in a snapshot stays covered in every later snapshot with the same count.
-static COVERAGE_LOSSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn coverage_lost() {
-    COVERAGE_LOSSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
 pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize) -> bool {
     let stack = x / SECTION_EDGE + 2 * (z / SECTION_EDGE);
     let bit = x % SECTION_EDGE + (z % SECTION_EDGE) * SECTION_EDGE;
@@ -167,15 +157,9 @@ pub(crate) struct CoverageSnapshot {
     complete_sections: HashSet<OctreeSectionPos>,
     partial_column_stacks: HashMap<(u8, i32, i32), [u64; 16]>,
     terminal_coarse_targets: HashSet<SectionPos>,
-    losses: u64,
 }
 
 impl CoverageSnapshot {
-    /// [`COVERAGE_LOSSES`] when this snapshot was taken.
-    pub(crate) fn losses(&self) -> u64 {
-        self.losses
-    }
-
     pub(crate) fn coarse_coverage(&self, pos: SectionPos) -> [[u64; 16]; 4] {
         let detail = pos.detail;
         let span = (SECTION_EDGE as i32) << detail;
@@ -223,11 +207,6 @@ impl CoverageSnapshot {
 /// Read-only view of octree coarse-cell coverage for target selection.
 pub(crate) trait CoverageSource {
     fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)>;
-    /// The coverage-loss count this view was taken at, when it is a published snapshot whose
-    /// "covered" answers a scheduler may remember; `None` for a live store.
-    fn losses(&self) -> Option<u64> {
-        None
-    }
 }
 
 impl CoverageSource for OctreeIngestStore {
@@ -239,9 +218,6 @@ impl CoverageSource for OctreeIngestStore {
 impl CoverageSource for CoverageSnapshot {
     fn coarse_cells_needed(&self, pos: SectionPos) -> Vec<(usize, usize)> {
         CoverageSnapshot::coarse_cells_needed(self, pos)
-    }
-    fn losses(&self) -> Option<u64> {
-        Some(self.losses)
     }
 }
 
@@ -259,7 +235,6 @@ impl OctreeIngestStore {
         if self.y_bounds.replace(bounds) == Some(bounds) {
             return;
         }
-        coverage_lost();
         let finished: Vec<_> = self
             .partial_column_stacks
             .iter()
@@ -367,9 +342,6 @@ impl OctreeIngestStore {
         f: impl FnOnce(&mut OctreeSection),
     ) {
         let lost_proof = !preserve_complete && self.complete_sections.remove(&pos).is_some();
-        if lost_proof {
-            coverage_lost();
-        }
         let section = self
             .sections
             .entry(pos)
@@ -406,7 +378,6 @@ impl OctreeIngestStore {
     /// Not marked dirty: the caller queues it for meshing.
     pub fn replace_section(&mut self, section: OctreeSection) {
         let pos = section.pos;
-        coverage_lost();
         self.complete_sections.remove(&pos);
         self.covered_subchunks.remove(&pos);
         self.partial_column_stacks
@@ -448,9 +419,6 @@ impl OctreeIngestStore {
             .collect();
         let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
-        if !candidates.is_empty() {
-            coverage_lost();
-        }
         for pos in candidates {
             let complete = self.complete_sections.remove(&pos).is_some();
             self.covered_subchunks.remove(&pos);
@@ -496,11 +464,7 @@ impl OctreeIngestStore {
     }
 
     pub(crate) fn invalidate_coarse_target(&mut self, pos: SectionPos) -> bool {
-        let removed = self.terminal_coarse_targets.remove(&pos);
-        if removed {
-            coverage_lost();
-        }
-        removed
+        self.terminal_coarse_targets.remove(&pos)
     }
 
     /// Column coverage of the four horizontal octree stacks under one scheduler leaf,
@@ -558,7 +522,6 @@ impl OctreeIngestStore {
                 .map(|(&k, v)| (k, **v))
                 .collect(),
             terminal_coarse_targets: self.terminal_coarse_targets.clone(),
-            losses: COVERAGE_LOSSES.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
     /// G4: ingest a palette-indexed [`mod_api::ColumnGrid`] directly into `pos.detail` octree
@@ -925,8 +888,8 @@ impl OctreeIngestStore {
                 // Retained direct octants do not acquire a new mip proof.
                 if rebuild_all && !outside.iter().all(|&o| o) {
                     self.complete_sections.insert(parent, CompleteKind::Mip);
-                } else if !preserve && self.complete_sections.remove(&parent).is_some() {
-                    coverage_lost();
+                } else if !preserve {
+                    self.complete_sections.remove(&parent);
                 }
                 updated.insert(parent);
             }
@@ -1070,7 +1033,6 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
             store.dirty.insert(pos);
         } else if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
             // Sampled air may take the no-write path but still replaces part of the proof.
-            coverage_lost();
             store.dirty.insert(pos);
         }
     }

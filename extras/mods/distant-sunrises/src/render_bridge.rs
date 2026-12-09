@@ -1652,62 +1652,6 @@ pub struct DesiredCache {
     pub disk_cursor: usize,
     pub octree_disk_cursor: usize,
     pub sample_cursor: usize,
-    /// Leaves of `list` already found covered by octree coverage, so a pick never evaluates them
-    /// again while coverage only grows. Carried into the next list on a planner rebuild.
-    pub covered: CoveredMemo,
-}
-
-/// Which of a [`DesiredCache`] list's leaves were seen covered, valid for one coverage-loss count
-/// (`octree_ingest::COVERAGE_LOSSES`): any loss of coverage forgets them all.
-#[derive(Clone, Default, Debug)]
-pub struct CoveredMemo {
-    pub losses: Option<u64>,
-    pub bits: Vec<u64>,
-}
-
-impl CoveredMemo {
-    pub fn get(&self, i: usize) -> bool {
-        self.bits.get(i / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
-    }
-
-    pub fn set(&mut self, i: usize) {
-        let w = i / 64;
-        if self.bits.len() <= w {
-            self.bits.resize(w + 1, 0);
-        }
-        self.bits[w] |= 1 << (i % 64);
-    }
-
-    /// Drops everything remembered unless it was taken at coverage-loss count `losses`.
-    pub fn sync(&mut self, losses: Option<u64>) {
-        if self.losses != losses || losses.is_none() {
-            self.bits.clear();
-            self.losses = losses;
-        }
-    }
-
-    /// The memo for `next`, keeping the covered leaves of `prev` that `next` still lists.
-    pub fn carry(&self, prev: &[SectionPos], next: &[SectionPos]) -> Self {
-        let covered: HashSet<SectionPos> = prev
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| self.get(i))
-            .map(|(_, &p)| p)
-            .collect();
-        let mut out = Self {
-            losses: self.losses,
-            bits: Vec::new(),
-        };
-        if covered.is_empty() {
-            return out;
-        }
-        for (i, p) in next.iter().enumerate() {
-            if covered.contains(p) {
-                out.set(i);
-            }
-        }
-        out
-    }
 }
 
 impl Default for DhState {
@@ -2397,7 +2341,6 @@ mod tests {
                     disk_cursor: 1,
                     octree_disk_cursor: 1,
                     sample_cursor: 0,
-                    covered: Default::default(),
                 },
             );
             st.world_generators.insert(dim.clone(), generator.clone());
