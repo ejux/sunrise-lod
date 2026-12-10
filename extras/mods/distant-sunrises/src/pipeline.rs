@@ -61,6 +61,10 @@ fn mesher_threads() -> usize {
     *N
 }
 
+/// Most empty submissions (meshless sections) one `dispatch_meshes` call pops; the rest wait in
+/// the dirty queue for the next call.
+const MAX_EMPTY_PER_DISPATCH: usize = 256;
+
 /// Backpressure cap on the background mesher queue.
 fn max_pending_mesh_jobs() -> usize {
     (mesher_threads() * MESH_JOBS_PER_THREAD).max(8)
@@ -2191,7 +2195,11 @@ impl Pipeline {
         // from the GPU (nothing to mesh or retire), or that lies beyond its detail's eviction
         // distance (eviction retires it anyway).
         let limit = self.evict_limit.get(dim).copied();
-        while dispatched.jobs.len() < free {
+        // Empty submissions (proven air, retirements) cost no mesher slot, so they are capped
+        // separately: a promoted column stack or a full re-queue can hold tens of thousands.
+        while dispatched.jobs.len() < free
+            && dispatched.empty_submissions.len() < MAX_EMPTY_PER_DISPATCH
+        {
             let (stores, meshed) = (&self.stores, &self.meshed);
             let keep = |pos: OctreeSectionPos| {
                 let store = stores.get(dim);

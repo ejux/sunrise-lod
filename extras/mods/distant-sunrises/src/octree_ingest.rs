@@ -275,7 +275,11 @@ impl OctreeIngestStore {
         };
         if let Some((lo, hi)) = self.y_bounds {
             // Detail-0 rows below the floor are culled solid ground, not proven air.
-            let lo = if detail == 0 { lo.max(DISTANT_SOLID_FLOOR) } else { lo };
+            let lo = if detail == 0 {
+                lo.max(DISTANT_SOLID_FLOOR)
+            } else {
+                lo
+            };
             let span = (SECTION_EDGE as i32) << detail;
             for y in lo.div_euclid(span)..=(hi - 1).div_euclid(span) {
                 promote(OctreeSectionPos::new(detail, x, y, z));
@@ -446,14 +450,27 @@ impl OctreeIngestStore {
         for pos in candidates {
             let complete = self.complete_sections.remove(&pos).is_some();
             self.covered_subchunks.remove(&pos);
+            // Column bits are shared by every row of the stack: once a row is gone they no longer
+            // prove its columns, and a later promotion would mark the evicted row as air.
+            self.partial_column_stacks
+                .remove(&(pos.detail, pos.x, pos.z));
             if pos.detail == 0 {
                 evicted_d0.push(pos);
-            } else {
-                self.partial_column_stacks
-                    .remove(&(pos.detail, pos.x, pos.z));
             }
             if let Some(section) = self.sections.remove(&pos) {
                 out.push((section, complete));
+            }
+        }
+        // A d0 stack with no row left loses its chunk owners: a stale Loaded/Saved owner would
+        // refuse the columns' re-generation and re-ingest, and mark them known with no data.
+        let gone_stacks: BTreeSet<(i32, i32)> = evicted_d0
+            .iter()
+            .map(|p| (p.x, p.z))
+            .filter(|&(x, z)| !self.has_d0_row(x, z))
+            .collect();
+        for (x, z) in gone_stacks {
+            for (cx, cz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                self.chunk_sources.remove(&[x * 2 + cx, z * 2 + cz]);
             }
         }
         if !evicted_d0.is_empty() && !self.distant_column_ys.is_empty() {
@@ -828,6 +845,35 @@ impl OctreeIngestStore {
         written
     }
 
+    /// Whether any detail-0 section of the `(x, z)` column stack is still stored.
+    fn has_d0_row(&self, x: i32, z: i32) -> bool {
+        match self.y_bounds {
+            Some((lo, hi)) => {
+                let edge = SECTION_EDGE as i32;
+                (lo.div_euclid(edge)..=(hi - 1).div_euclid(edge)).any(|y| {
+                    self.sections
+                        .contains_key(&OctreeSectionPos::new(0, x, y, z))
+                })
+            }
+            None => self
+                .sections
+                .keys()
+                .any(|p| p.detail == 0 && p.x == x && p.z == z),
+        }
+    }
+
+    /// Whether every detail-0 row of a column stack, from the distant floor up, is complete.
+    fn d0_stack_complete(&self, x: i32, z: i32) -> bool {
+        let Some((lo, hi)) = self.y_bounds else {
+            return false;
+        };
+        let edge = SECTION_EDGE as i32;
+        (lo.max(DISTANT_SOLID_FLOOR).div_euclid(edge)..=(hi - 1).div_euclid(edge)).all(|y| {
+            self.complete_sections
+                .contains_key(&OctreeSectionPos::new(0, x, y, z))
+        })
+    }
+
     /// Record one fully known column of a column stack; promote the stack when all are known.
     fn mark_column_known(&mut self, level: u8, sx: i32, sz: i32, lx: usize, lz: usize) {
         let stack = (level, sx, sz);
@@ -887,9 +933,11 @@ impl OctreeIngestStore {
                 // replaced by complete children: merging a partial child would wipe the sampled
                 // columns' proof, and the parent could then never hand off to its children.
                 let preserve = self.complete_sections.get(&parent) == Some(&CompleteKind::Direct)
-                    || self
-                        .partial_column_stacks
-                        .contains_key(&(parent.detail, parent.x, parent.z));
+                    || self.partial_column_stacks.contains_key(&(
+                        parent.detail,
+                        parent.x,
+                        parent.z,
+                    ));
                 let children = parent.children().unwrap();
                 let outside = children.map(|child| {
                     self.y_bounds
@@ -1091,6 +1139,16 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
         } else if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
             // Sampled air may take the no-write path but still replaces part of the proof.
             store.dirty.insert(pos);
+        }
+    }
+    // Every column of the chunk is now known, so a stack that mixes chunk-ingested and sampled
+    // columns can complete (`ingest_column_grid` marks the sampled ones). After the writes, which
+    // strip proofs; skipped for a stack that is already complete (a live chunk re-ingest).
+    if store.partial_column_stacks.contains_key(&(0, sx, sz)) || !store.d0_stack_complete(sx, sz) {
+        for lz in 0..VANILLA_SECTION {
+            for lx in 0..VANILLA_SECTION {
+                store.mark_column_known(0, sx, sz, off_x + lx, off_z + lz);
+            }
         }
     }
     true
@@ -1983,6 +2041,133 @@ mod tests {
         assert!(
             store.distant_column_ys.contains_key(&(672, 0)),
             "skipped/unsaved detail-0 section must keep its distant_column_ys intact"
+        );
+    }
+
+    /// Distant d0 grid for the 32x32 column stack (0, 0): stone from y 0 to 5 in every column.
+    fn d0_stack_grid() -> mod_api::ColumnGrid {
+        mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+            origin: [0, 0],
+            step: 1,
+            side: 32,
+            blocks: vec![
+                mod_api::testing::FakeHost::new()
+                    .registries
+                    .block_state("minecraft:air");
+                8
+            ],
+            biomes: vec![mod_api::BiomeKey::parse("minecraft:plains").unwrap()],
+            column_biomes: vec![Some(0); 32 * 32],
+            column_surface_y: vec![Some(5); 32 * 32],
+            column_water_y: vec![None; 32 * 32],
+            span_offsets: (0..=32 * 32).map(|i| i as u32).collect(),
+            spans: vec![
+                mod_api::ColumnSpan {
+                    y0: 0,
+                    y1: 5,
+                    block: STONE,
+                };
+                32 * 32
+            ],
+        })
+        .unwrap()
+    }
+
+    fn ingest_d0_cells(store: &mut OctreeIngestStore, cells: &[(usize, usize)]) {
+        let grid = d0_stack_grid();
+        store.ingest_column_grid(
+            SectionPos::new(0, 0, 0),
+            cells,
+            &grid,
+            (0, 0),
+            &TEST_BLOCKS,
+            &[0],
+            WATER,
+            &|_| 15,
+        );
+    }
+
+    fn d0_stack_cells() -> Vec<(usize, usize)> {
+        (0..32).flat_map(|z| (0..32).map(move |x| (x, z))).collect()
+    }
+
+    #[test]
+    fn d0_stack_promotes_rows_from_the_floor_up_only() {
+        let mut store = OctreeIngestStore::new();
+        store.set_y_bounds((-64, 320));
+        let cells = d0_stack_cells();
+        ingest_d0_cells(&mut store, &cells[..1023]);
+        assert!(store.partial_column_stacks.contains_key(&(0, 0, 0)));
+        assert!(!store.is_section_complete(OctreeSectionPos::new(0, 0, 0, 0)));
+        ingest_d0_cells(&mut store, &cells[1023..]);
+        assert!(!store.partial_column_stacks.contains_key(&(0, 0, 0)));
+        for y in 0..=9 {
+            assert!(
+                store.is_section_complete(OctreeSectionPos::new(0, 0, y, 0)),
+                "row {y}"
+            );
+        }
+        // Below the distant floor the ground is culled, not proven air.
+        for y in [-2, -1] {
+            assert!(
+                !store.is_section_complete(OctreeSectionPos::new(0, 0, y, 0)),
+                "row {y}"
+            );
+        }
+        // The final column's writes happen before promotion, so its proof survives.
+        assert!(store.section(OctreeSectionPos::new(0, 0, 0, 0)).is_some());
+    }
+
+    #[test]
+    fn evicting_a_partial_d0_stack_forgets_its_columns_and_chunk_owners() {
+        let mut store = OctreeIngestStore::new();
+        store.set_y_bounds((-64, 320));
+        let cells = d0_stack_cells();
+        ingest_d0_cells(&mut store, &cells[..1023]);
+        store.propagate_dirty(&|_| 15);
+        assert_eq!(store.source_of([0, 0]), Some(IngestSource::Distant));
+        let evicted =
+            store.take_evictable_out_of_range(1.0e6, 1.0e6, [0.0; 5], usize::MAX, |_| false);
+        assert!(evicted.iter().any(|(s, _)| s.pos.detail == 0));
+        assert!(!store.partial_column_stacks.contains_key(&(0, 0, 0)));
+        for chunk in [[0, 0], [1, 0], [0, 1], [1, 1]] {
+            assert_eq!(store.source_of(chunk), None, "{chunk:?}");
+        }
+        // Every column is requested again, so no evicted column can be promoted as air.
+        assert_eq!(store.coarse_coverage(SectionPos::new(0, 0, 0))[0], [0; 16]);
+    }
+
+    #[test]
+    fn a_stack_mixing_chunk_and_sampled_columns_completes() {
+        let mut store = OctreeIngestStore::new();
+        let mut chunk = MockChunk::new();
+        chunk.min_y = -64;
+        chunk.section_count = 24;
+        chunk.put(0, 3, 0, STONE);
+        assert!(ingest(&mut store, [0, 0], &chunk, IngestSource::Saved));
+        assert_eq!(
+            store
+                .partial_column_stacks
+                .get(&(0, 0, 0))
+                .map(|w| w.iter().map(|x| x.count_ones()).sum::<u32>()),
+            Some(256)
+        );
+        let sampled: Vec<_> = d0_stack_cells()
+            .into_iter()
+            .filter(|&(x, z)| x >= 16 || z >= 16)
+            .collect();
+        ingest_d0_cells(&mut store, &sampled);
+        assert!(!store.partial_column_stacks.contains_key(&(0, 0, 0)));
+        for y in 0..=9 {
+            assert!(
+                store.is_section_complete(OctreeSectionPos::new(0, 0, y, 0)),
+                "row {y}"
+            );
+        }
+        // The leaf's other three stacks are untouched; this one needs nothing more.
+        assert_eq!(
+            store.coarse_cells_needed(SectionPos::new(0, 0, 0)).len(),
+            3 * 1024
         );
     }
 }

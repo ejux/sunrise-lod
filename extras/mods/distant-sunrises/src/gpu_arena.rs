@@ -529,7 +529,7 @@ fn out_of_build_height_child_mask(parent: OctreeSectionPos, y_bounds: Option<(i3
     } else {
         0
     };
-    let high = if is_out_of_build_height(children[4], bounds) {
+    let high = if is_out_of_build_height(children[4], bounds) || below_floor(children[4]) {
         0xf0
     } else {
         0
@@ -2547,5 +2547,25 @@ mod tests {
         assert!(!cfg.grow_for_error(&ArenaError::GeometryFull));
         assert!(!cfg.grow_for_error(&ArenaError::SectionsFull));
         assert!(!cfg.grow_models_for(MODEL_COUNT + 1));
+    }
+
+    #[test]
+    fn d0_children_below_the_distant_floor_never_block_a_parent() {
+        let bounds = Some((-64, 320));
+        // d1 at y=-1 spans -64..0: both d0 halves (-64..-32, -32..0) are below the floor.
+        assert_eq!(
+            out_of_build_height_child_mask(OctreeSectionPos::new(1, 3, -1, 5), bounds),
+            0xff
+        );
+        // d1 at y=0 spans 0..64: nothing below the floor, nothing out of height.
+        assert_eq!(
+            out_of_build_height_child_mask(OctreeSectionPos::new(1, 3, 0, 5), bounds),
+            0
+        );
+        // The floor rule is for d0 only: d1 children of a d2 are waited for.
+        assert_eq!(
+            out_of_build_height_child_mask(OctreeSectionPos::new(2, 3, -1, 5), bounds),
+            0x0f // only the -128..-64 half, which is out of build height
+        );
     }
 }

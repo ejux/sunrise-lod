@@ -17,9 +17,9 @@ remind him:
 ## Visual bug: stuck coarse cubes (fixed 2026-12-10)
 
 Giant translucent coarse cubes over vanilla terrain came from coarse parents that could never hand
-off (34 at the spawn, now 2; details in ds-log.md). `/ds handoff` prints the blockers. Still open:
-the dithered fade band (99..149 blocks at RD 12) and LOD drawn over loaded chunks; perf bench of the
-fix.
+off (34 at the spawn, now 0; details in ds-log.md). `/ds handoff` prints the blockers. The LOD is
+masked over loaded vanilla chunks. Open: bench noise (latency varies ~5x between identical runs).
+
 
 ## Optimization plan progress (Daniel's steps 0-6, started 2026-12-09)
 

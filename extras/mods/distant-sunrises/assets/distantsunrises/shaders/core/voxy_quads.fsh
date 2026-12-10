@@ -16,6 +16,7 @@ layout(std140) uniform QuadParams {
     float near_plane;
     vec4 fog_and_clip;
     vec3 fog_color;
+    float vanilla_mask_chunks;
 };
 
 layout(std430) readonly buffer ModelBuffer { uint models[]; };
@@ -46,6 +47,18 @@ void main() {
     bool translucent = (mflags & 1u) != 0u;
     bool cutout = (mflags & 4u) != 0u;
     uint tint_kind = (mflags >> 4) & 15u;
+
+    // Never draw over loaded vanilla chunks (Voxy masks per chunk): the disc of chunks around
+    // the camera's chunk that vanilla renders, less a one-chunk margin.
+    if (vanilla_mask_chunks > 0.0) {
+        // base_section * 32 is a whole number of chunks, so the delta only needs the camera's
+        // offset within its section: small floats, exact at any world coordinate.
+        vec2 chunk_delta = floor((camera_sub_pos.xz + rel_pos.xz) / 16.0)
+            - floor(camera_sub_pos.xz / 16.0);
+        if (dot(chunk_delta, chunk_delta) < vanilla_mask_chunks * vanilla_mask_chunks) {
+            discard;
+        }
+    }
 
     // Distant Horizons near-clip dither (`terrain/gl/frag.frag:147-166`,
     // `GlDhTerrainShaderProgram.java:267,321`): smooth Bayer 4x4 fade across

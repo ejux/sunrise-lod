@@ -456,3 +456,17 @@ map to:
   queue no longer drops proven-air positions, so the GPU gets their empty submission.
 - With fixes 1-3 the count stayed at 34; adding fix 4 took it to 2. Not yet perf-benched.
 - Remaining: dithered fade band 99..149 blocks (voxy_quads.fsh) and LOD over loaded chunks.
+
+## 2026-12-10 — Review fixes + vanilla-chunk mask
+- Flight-bench A/B on the handoff fix looked like a latency regression (out p50 6.5-8.3 s vs
+  1.5 s), but the old build re-run today gave 9.6 s and 20.2 full/s: the 1.5 s run was an outlier.
+  Latency on this machine varies ~5x between identical runs; it needs fixing before small A/Bs.
+  Bisect runs (each fix switched off) were all inside that noise.
+- Deferring d0 meshing until the stack completes: no measured gain, reverted.
+- Applied Session B's review patch (b4471822cc on ds-research): eviction clears d0 stack bits and
+  chunk owners of fully evicted stacks; chunk-ingested columns mark their d0 stack bits (mixed
+  stacks complete); floor rule on both halves; mask capped by the loaded-chunk disc; mask maths
+  relative to the camera section; at most 256 empty submissions per dispatch.
+- LOD fragments inside vanilla's loaded chunk disc (less one chunk) are discarded in
+  voxy_quads.fsh, so LOD no longer draws over vanilla (removes the dither speckle band).
+- Spawn check (bin-review): 0 blocked parents; screenshot clean (no cubes, speckle or holes).

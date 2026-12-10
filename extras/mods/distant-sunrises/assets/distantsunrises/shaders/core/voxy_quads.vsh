@@ -17,6 +17,7 @@ layout(std140) uniform QuadParams {
     float near_plane;      // depth = near_plane / w
     vec4 fog_and_clip;     // x = start, y = end, z = clip distance (0 = off), w = spherical (0/1)
     vec3 fog_color;        // sRGB
+    float vanilla_mask_chunks;
 };
 
 layout(std430) readonly buffer QuadBuffer { uvec2 quads[]; };

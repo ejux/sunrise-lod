@@ -241,6 +241,7 @@ impl Hooks for DistantHorizonsMod {
             let mut st = runtime().inner.lock().unwrap();
             st.active_dimension = event.dimension.to_owned();
             st.client_loaded_chunks.clear();
+            st.client_loaded_gen = st.client_loaded_gen.wrapping_add(1);
         }
         // Dev 2 loads the new dimension before unloading the old one; same-level respawns
         // fire neither hook. The old dimension's residency can be retired independently.
@@ -274,19 +275,17 @@ impl Hooks for DistantHorizonsMod {
             st.has_camera = false;
             st.remote_requested.remove(event.dimension);
             st.client_loaded_chunks.clear();
+            st.client_loaded_gen = st.client_loaded_gen.wrapping_add(1);
         }
     }
 
-    fn client_chunk_load(&self, host: &mut dyn ClientHost, event: &mut ClientChunkLoadEvent<'_>) {
-        if !host.on(MOD_ID) {
-            return;
-        }
+    fn client_chunk_load(&self, _host: &mut dyn ClientHost, event: &mut ClientChunkLoadEvent<'_>) {
+        // Tracked even while the mod is off (unload is too), so enabling it mid-session sees
+        // every loaded chunk.
         let rt = runtime();
-        rt.inner
-            .lock()
-            .unwrap()
-            .client_loaded_chunks
-            .insert(event.chunk);
+        let mut st = rt.inner.lock().unwrap();
+        st.client_loaded_chunks.insert(event.chunk);
+        st.client_loaded_gen = st.client_loaded_gen.wrapping_add(1);
     }
 
     fn client_chunk_unload(
@@ -295,11 +294,9 @@ impl Hooks for DistantHorizonsMod {
         event: &mut ClientChunkUnloadEvent<'_>,
     ) {
         let rt = runtime();
-        rt.inner
-            .lock()
-            .unwrap()
-            .client_loaded_chunks
-            .remove(&event.chunk);
+        let mut st = rt.inner.lock().unwrap();
+        st.client_loaded_chunks.remove(&event.chunk);
+        st.client_loaded_gen = st.client_loaded_gen.wrapping_add(1);
     }
 
     fn client_block_changed(&self, host: &dyn ClientHost, event: &mut ClientBlockChangedEvent<'_>) {

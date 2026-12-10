@@ -295,6 +295,8 @@ impl Std140 {
 
 /// `QuadParams` (128 bytes), shared by `voxy_quads.vsh` / `.fsh`.
 /// `fog_and_clip` holds fog start, fog end, vanilla clip distance, and spherical fog (0/1).
+/// `vanilla_mask_chunks`: LOD fragments in chunks closer than this (chunk distance from the
+/// camera's chunk) are discarded, so LOD never draws over loaded vanilla terrain; 0 disables.
 pub fn quad_params_bytes(
     view_proj: [f32; 16],
     camera: [f64; 3],
@@ -302,6 +304,7 @@ pub fn quad_params_bytes(
     fog_and_clip: [f32; 4],
     fog_color: [f32; 4],
     shading: bool,
+    vanilla_mask_chunks: f32,
 ) -> Vec<u8> {
     let (base, sub) = camera_split(camera);
     Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
@@ -309,7 +312,12 @@ pub fn quad_params_bytes(
         .i32s(&[base[0], base[1], base[2], i32::from(shading)])
         .f32s(&[sub[0], sub[1], sub[2], near_plane])
         .f32s(&fog_and_clip)
-        .f32s(&[fog_color[0], fog_color[1], fog_color[2], 0.0]) // std140 tail padding
+        .f32s(&[
+            fog_color[0],
+            fog_color[1],
+            fog_color[2],
+            vanilla_mask_chunks,
+        ])
         .0
 }
 
@@ -434,6 +442,44 @@ fn dh_near_clip_plane(
     let tan_half_fov = (70.0_f64.to_radians() * 0.5).tan();
     let denom = (1.0 + tan_half_fov * tan_half_fov * (aspect * aspect + 1.0)).sqrt();
     (f64::from(near_clip) / denom) as f32
+}
+
+/// Vanilla's loaded chunk disc minus a one-chunk margin (its edge chunks may still be loading or
+/// fogged). Capped by the chunks vanilla really holds, so a server view distance below the client
+/// render distance, or chunks still arriving, never leave a ring with neither vanilla nor LOD.
+/// Off with the near clip (`overdraw_prevention == 0`).
+fn vanilla_mask_chunks(frame: &RenderFrameParams, clip_dist: f32) -> f32 {
+    if clip_dist <= 0.0 {
+        return 0.0;
+    }
+    let rd = (frame.vanilla_far_blocks / 16.0).round();
+    (rd.min(frame.vanilla_loaded_radius_chunks) - 1.0).max(0.0)
+}
+
+/// Distance (chunks) from `cam_chunk` to the nearest chunk within `rd` that vanilla has not
+/// loaded: every chunk strictly closer is loaded. `rd` when the whole disc is loaded, 0 when the
+/// camera's own chunk is missing. O(rd²) lookups; cached per camera chunk by the caller.
+fn loaded_disc_radius_chunks(loaded: &HashSet<[i32; 2]>, cam_chunk: [i32; 2], rd: i32) -> f32 {
+    let rd = rd.max(0);
+    let mut min_d2 = i64::from(rd) * i64::from(rd);
+    let mut missing = false;
+    for dz in -rd..=rd {
+        for dx in -rd..=rd {
+            let d2 = i64::from(dx * dx + dz * dz);
+            if d2 > min_d2 || (missing && d2 >= min_d2) {
+                continue;
+            }
+            if !loaded.contains(&[cam_chunk[0] + dx, cam_chunk[1] + dz]) {
+                min_d2 = d2;
+                missing = true;
+            }
+        }
+    }
+    if missing {
+        (min_d2 as f32).sqrt()
+    } else {
+        rd as f32
+    }
 }
 
 /// Consistent near-clip distance shared between LOD dither fade (`GlDhTerrainShaderProgram.java:321`)
@@ -1533,6 +1579,7 @@ pub fn prepare_draws(
         ],
         frame.fog_color,
         frame.config.shading_enabled,
+        vanilla_mask_chunks(&frame, clip_dist),
     );
     let shader_pack_active = host.shader_pack_active();
     let s = arena.slices;
@@ -1736,6 +1783,9 @@ pub struct RenderFrameParams {
     pub config: DhConfig,
     pub fog_color: [f32; 4],
     pub vanilla_far_blocks: f32,
+    /// Radius (chunks) of the largest disc around the camera's chunk that vanilla has fully
+    /// loaded; caps the LOD mask so LOD is never hidden where vanilla has no chunk.
+    pub vanilla_loaded_radius_chunks: f32,
 }
 
 /// Telemetry counters surfaced on the F3 debug screen (`RegisterDebugEntriesEvent`).
@@ -1777,6 +1827,11 @@ pub struct DhState {
     pub vanilla_render_distance_chunks: i32,
     /// Loaded vanilla client chunk coordinates for accurate seam handling.
     pub client_loaded_chunks: HashSet<[i32; 2]>,
+    /// Bumped on every change to `client_loaded_chunks`; keys `loaded_disc_cache`.
+    pub client_loaded_gen: u64,
+    /// `(camera chunk, render distance, client_loaded_gen, radius)` of the last
+    /// [`loaded_disc_radius_chunks`] result.
+    pub loaded_disc_cache: Option<([i32; 2], i32, u64, f32)>,
     pub dimensions: HashMap<String, DimensionLodStore>,
     pub pending_chunks: HashMap<String, VecDeque<[i32; 2]>>,
     pub pending_chunk_set: HashMap<String, HashSet<[i32; 2]>>,
@@ -1870,6 +1925,8 @@ impl Default for DhState {
             thunder_level: 0.0,
             vanilla_render_distance_chunks: 12,
             client_loaded_chunks: HashSet::new(),
+            client_loaded_gen: 0,
+            loaded_disc_cache: None,
             dimensions: HashMap::new(),
             pending_chunks: HashMap::new(),
             pending_chunk_set: HashMap::new(),
@@ -1918,6 +1975,7 @@ impl DhState {
         self.camera = None;
         self.has_camera = false;
         self.client_loaded_chunks.clear();
+        self.client_loaded_gen = self.client_loaded_gen.wrapping_add(1);
         self.remote_requested.clear();
     }
 
@@ -1975,12 +2033,28 @@ pub fn begin_render_frame(camera: [f64; 3]) -> RenderFrameParams {
         rt.saved_sections.fetch_add(saved, Ordering::Relaxed);
     }
 
+    let rd = (st.vanilla_far_blocks / 16.0).round() as i32;
+    let cam_chunk = [
+        (camera[0].floor() as i64 >> 4) as i32,
+        (camera[2].floor() as i64 >> 4) as i32,
+    ];
+    let key = (cam_chunk, rd, st.client_loaded_gen);
+    let vanilla_loaded_radius_chunks = match st.loaded_disc_cache {
+        Some((c, r, g, radius)) if (c, r, g) == key => radius,
+        _ => {
+            let radius = loaded_disc_radius_chunks(&st.client_loaded_chunks, cam_chunk, rd);
+            st.loaded_disc_cache = Some((key.0, key.1, key.2, radius));
+            radius
+        }
+    };
+
     RenderFrameParams {
         enabled: st.config.enabled,
         active_dimension: st.active_dimension.clone(),
         config: st.config,
         fog_color: st.fog_color,
         vanilla_far_blocks: st.vanilla_far_blocks,
+        vanilla_loaded_radius_chunks,
     }
 }
 
@@ -2164,6 +2238,7 @@ mod tests {
                 [256.0, 512.0, 64.0, 1.0],
                 [0.5, 0.75, 1.0, 1.0],
                 shading,
+                0.0,
             );
             assert_eq!(bytes.len(), min_size as usize);
             assert_eq!(bytes.len(), 128);
@@ -3054,6 +3129,21 @@ mod tests {
         assert!((auto_rd8 - (128.0 * 0.8 / denom) as f32).abs() < 1e-4);
         assert!((auto_rd12 - (192.0 * 0.9 / denom) as f32).abs() < 1e-4);
     }
+
+    #[test]
+    fn loaded_disc_radius_is_the_distance_to_the_nearest_missing_chunk() {
+        let rd = 8;
+        let full: HashSet<[i32; 2]> = (-rd..=rd)
+            .flat_map(|z| (-rd..=rd).map(move |x| [x + 100, z - 40]))
+            .collect();
+        assert_eq!(loaded_disc_radius_chunks(&full, [100, -40], rd), 8.0);
+        let mut holed = full.clone();
+        holed.remove(&[103, -40]);
+        assert_eq!(loaded_disc_radius_chunks(&holed, [100, -40], rd), 3.0);
+        holed.remove(&[100, -40]);
+        assert_eq!(loaded_disc_radius_chunks(&holed, [100, -40], rd), 0.0);
+        assert_eq!(loaded_disc_radius_chunks(&HashSet::new(), [0, 0], rd), 0.0);
+    }
 }
 
 /// `/ds handoff`: see [`GpuArena::handoff_blockers`]. `None` before the arena exists.
@@ -3064,7 +3154,7 @@ pub(crate) fn handoff_blockers(
 ) -> Option<Vec<(OctreeSectionPos, Vec<(OctreeSectionPos, bool)>)>> {
     let y_bounds = FRAME_UPLOAD_CTX
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .and_then(|(_, y)| y);
     let guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
