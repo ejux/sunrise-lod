@@ -395,3 +395,21 @@ map to:
   generation also nearly stops in flight, because a paused detail-0 enqueue `break`s the dispatch
   loop. Non-recovery is the queue's backlog (50-60 s of work), not lost data.
 - No fixes made; waiting for Daniel to pick.
+
+## CPU preset, look-ahead, per-frame uploads (2026-12-09, evening)
+
+- **rustfmt-only commit:** `fill_trace.rs` and `mesh.rs`. They were formatted as a side effect of
+  running rustfmt on `lib.rs`.
+- **CPU load preset: kept.** `thread_preset` sets workers, meshers, the ingest and upload
+  budgets, below-normal worker priority and a Voxy-style throttle.
+  - Aggressive fills less (8-15/s against 28): the single ingest actor saturates and starves
+    mesh dispatch.
+  - A deeper mesher queue was tried and reverted: it cost Balanced 1.6 ms of outbound P99.
+- **Velocity look-ahead: reverted.** Fill went 28.2 -> 25.8/s, because the workers are
+  saturated. Daniel: retry only once the surface sampler (plan step 3) frees generation capacity.
+- **Per-frame uploads: kept.** P99 out 13.76, back 7.24 ms.
+- **Daniel's plan for the next sessions:** step 0 a fair baseline, step 1 a code study and
+  `docs/ds-model.md`, step 2 surface mode, step 3 a fast surface sampler, step 4 less RAM,
+  step 5 parallelise, step 6 latency. The parked items are at the top of ds-handoff.md.
+  sunrise-world changes for the surface sampler are approved; ask before any other engine
+  change.

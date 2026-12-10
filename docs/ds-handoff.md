@@ -4,6 +4,16 @@ Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full 
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
+## Remind Daniel when the optimization steps are done
+
+Parked by Daniel on 2026-12-09. Don't build these until optimization steps 0-6 are finished, then
+remind him:
+- **BlueMap far-terrain source.** Port it from `R/bluemap.rs` and `R/bluemap_detect.rs` at the
+  commit before 172342a, with a per-server address setting and opt-in auto-detect.
+- **Visited-chunk cache for multiplayer servers** (surface columns).
+- **LOD Server Support client** (protocol from github.com/VoX/lod-server-support, MIT).
+- **Fluxy's GPU cost** and the four Fluxy visual checks.
+
 ## Current state (desktop PC, 2026-12-09)
 
 - Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't
@@ -131,8 +141,9 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
      b. **Velocity look-ahead: tried, reverted** (run `ahead` vs `bal`): full detail out
         28.2 -> 25.8/s. With saturated workers it delays the near ring. Revisit once
         generation has headroom.
-     c. **Spread uploads across frames.** Now that the flush is cheap (about 80 µs) this
-        should help rather than hurt. Measure P99 against `incflush`.
+     c. **Uploads spread across frames: kept** (run `frameup` vs `bal`): P99 out 14.47 ->
+        13.76, back 7.38 -> 7.24 ms, same fill. Up to 4 sections per frame in `prepare_draws`;
+        the tick keeps growth and tables.
      d. Surface-only full detail for the outer ring, if a fresh world still falls short of
         48/s.
      e. Ingest scan outside `rt.inner`, for lock waits.

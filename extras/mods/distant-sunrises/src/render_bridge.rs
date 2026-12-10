@@ -781,12 +781,114 @@ fn write_atlas(host: &mut dyn mod_api::ClientHost, atlas: &[u8]) -> bool {
 /// exceeds the initial section, geometry, node, or model budget.
 static ARENA_CONFIG: LazyLock<Mutex<ArenaConfig>> = LazyLock::new(Default::default);
 
+/// The last tick's active dimension and y bounds, for uploads made from `prepare_draws`.
+static FRAME_UPLOAD_CTX: Mutex<Option<(Option<String>, Option<(i32, i32)>)>> = Mutex::new(None);
+
+/// Sections uploaded per frame from `prepare_draws`, and the time cap for them. Spreading the
+/// 20 Hz batch across frames keeps each frame's queued writes small; the tick drains the rest
+/// and does everything that needs a mutable host (creating and growing the arena, tables).
+const FRAME_UPLOAD_SECTIONS: usize = 4;
+const FRAME_UPLOAD_BUDGET: std::time::Duration = std::time::Duration::from_micros(400);
+
+/// `DS_FRAME_UPLOADS=0` keeps every upload in the tick (A/B benches).
+fn frame_uploads_on() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("DS_FRAME_UPLOADS").map_or(true, |v| v != "0"));
+    *ON
+}
+
+/// Uploads up to [`FRAME_UPLOAD_SECTIONS`] pending sections and flushes, inside the frame.
+/// Anything needing a bigger arena goes back to the front of the queue for the tick.
+fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
+    let Some((active_dim, y_bounds)) = FRAME_UPLOAD_CTX.lock().unwrap().clone() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let batch: Vec<(SectionKey, BuiltSection)> = {
+        let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
+        let n = queue.len().min(FRAME_UPLOAD_SECTIONS);
+        queue.drain(..n).collect()
+    };
+    if batch.is_empty() {
+        return;
+    }
+    let mut batch = batch.into_iter();
+    while let Some((key, section)) = batch.next() {
+        if active_dim.as_deref() != Some(key.0.as_str()) {
+            continue;
+        }
+        let old = state.ids.get(&key).copied();
+        let [x, y, z] = section.pos;
+        let pos = OctreeSectionPos::new(section.level, x, y, z);
+        if section.is_empty() {
+            crate::frame_log::count(
+                if section.level == 0 {
+                    crate::frame_log::Ctr::RetireD0
+                } else {
+                    crate::frame_log::Ctr::RetireCoarse
+                },
+                1,
+            );
+            if let Some(old) = old {
+                if report_arena("remove section", state.arena.remove(old)).is_none() {
+                    continue;
+                }
+                state.ids.remove(&key);
+            }
+            if section.complete {
+                state.arena.mark_empty(key.0, pos);
+            } else {
+                state.arena.forget_empty(&key.0, pos);
+            }
+            continue;
+        }
+        match state.arena.upload_replace(host, old, &section) {
+            Err(ArenaError::GeometryFull | ArenaError::SectionsFull) => {
+                // The tick grows the arena: put this and the rest back in front, in order.
+                let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
+                let newer = std::mem::take(&mut *queue);
+                queue.push((key, section));
+                queue.extend(batch);
+                queue.extend(newer);
+                break;
+            }
+            res => {
+                crate::frame_log::count(
+                    if section.level == 0 {
+                        crate::frame_log::Ctr::UpD0
+                    } else {
+                        crate::frame_log::Ctr::UpCoarse
+                    },
+                    1,
+                );
+                state.arena.forget_empty(&key.0, pos);
+                if let Some(new) = report_arena("upload section", res) {
+                    state.ids.insert(key, new);
+                }
+            }
+        }
+        if started.elapsed() >= FRAME_UPLOAD_BUDGET {
+            let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
+            let newer = std::mem::take(&mut *queue);
+            queue.extend(batch);
+            queue.extend(newer);
+            break;
+        }
+    }
+    let upload_time = started.elapsed();
+    let flush_at = std::time::Instant::now();
+    // `NodesFull` is left for the tick, which grows the node buffer and flushes again.
+    let _ = state.arena.flush(host, active_dim.as_deref(), y_bounds);
+    crate::frame_log::upload_timed(upload_time, flush_at.elapsed());
+}
+
 // `ARENA` is never held across a call into `crate::pipeline`.
 fn try_upload_pending(
     host: &mut dyn mod_api::ClientHost,
     active_dim: Option<&str>,
     y_bounds: Option<(i32, i32)>,
 ) -> Result<(), crate::gpu_arena::ArenaError> {
+    *FRAME_UPLOAD_CTX.lock().unwrap() = Some((active_dim.map(str::to_owned), y_bounds));
     let mut guard = crate::frame_log::lock(&ARENA);
     let created = guard.is_none();
     if created {
@@ -907,7 +1009,7 @@ fn try_upload_pending(
         // `upload_replace` keeps the old section live when the new one cannot be stored. On
         // `GeometryFull` or `SectionsFull`, grow the GPU arena in place via `copy_buffer_to_buffer`
         // (keeping every live section's id and quad offset) and retry in the same frame.
-        let mut res = state.arena.upload_replace(host, old, &section);
+        let mut res = state.arena.upload_replace(&*host, old, &section);
         while let Err(err @ (ArenaError::GeometryFull | ArenaError::SectionsFull)) = &res {
             let mut next_cfg = state.arena.config();
             if !next_cfg.grow_for_error(err) {
@@ -916,7 +1018,7 @@ fn try_upload_pending(
             match state.arena.grow(host, next_cfg) {
                 Ok(()) => {
                     *ARENA_CONFIG.lock().unwrap() = state.arena.config();
-                    res = state.arena.upload_replace(host, old, &section);
+                    res = state.arena.upload_replace(&*host, old, &section);
                 }
                 Err(grow_err) => {
                     report_arena::<()>("grow arena", Err(grow_err));
@@ -933,7 +1035,7 @@ fn try_upload_pending(
     // in the same frame.
     crate::fill_trace::record_server_phase(11, upload_time);
     let flush_at = std::time::Instant::now();
-    let mut flushed = state.arena.flush(host, active_dim, y_bounds);
+    let mut flushed = state.arena.flush(&*host, active_dim, y_bounds);
     while let Err(err @ ArenaError::NodesFull) = &flushed {
         let mut next_cfg = state.arena.config();
         if !next_cfg.grow_for_error(err) {
@@ -942,7 +1044,7 @@ fn try_upload_pending(
         match state.arena.grow(host, next_cfg) {
             Ok(()) => {
                 *ARENA_CONFIG.lock().unwrap() = state.arena.config();
-                flushed = state.arena.flush(host, active_dim, y_bounds);
+                flushed = state.arena.flush(&*host, active_dim, y_bounds);
             }
             Err(grow_err) => {
                 report_arena::<()>("grow arena nodes", Err(grow_err));
@@ -1376,6 +1478,9 @@ pub fn prepare_draws(
         clear_frame_stats();
         return;
     };
+    if frame_uploads_on() {
+        upload_frame_slice(host, state);
+    }
     let arena = &state.arena;
     if crate::frame_log::coverage_due() {
         crate::frame_log::coverage(arena.resident_columns());

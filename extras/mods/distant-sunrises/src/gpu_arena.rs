@@ -1612,7 +1612,7 @@ impl GpuArena {
     /// its new id. The quad bytes are written now; the metadata is queued for [`Self::flush`].
     pub fn upload_replace(
         &mut self,
-        host: &mut dyn ClientHost,
+        host: &dyn ClientHost,
         old_id: Option<u32>,
         section: &BuiltSection,
     ) -> Result<u32, ArenaError> {
@@ -1718,7 +1718,7 @@ impl GpuArena {
 
     pub fn flush(
         &mut self,
-        host: &mut dyn ClientHost,
+        host: &dyn ClientHost,
         dimension: Option<&str>,
         y_bounds: Option<(i32, i32)>,
     ) -> Result<(), ArenaError> {

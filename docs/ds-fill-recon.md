@@ -650,3 +650,21 @@ rebuild over its age. Bands, split rings and eviction stayed camera-centred.
   near-side ring. The ring is what turns into full detail soonest, and it's what the coverage
   metric (and the eye) counts.
 - **Revisit** once generation has headroom. Look-ahead only reorders a fixed amount of work.
+
+## Uploads spread across frames (2026-12-09, evening): kept
+
+`prepare_draws` now uploads up to 4 pending sections per frame (cap 400 µs) and flushes. The
+flush is cheap since the incremental node table. The 20 Hz tick still creates and grows the
+arena, publishes tables and drains whatever is left.
+- The host's storage-buffer writes need only a shared reference, so this needed no engine change.
+- `DS_FRAME_UPLOADS=0` keeps everything in the tick, for A/B runs.
+
+| Run (4K, Balanced) | bal (tick only) | frameup |
+|---|---|---|
+| P99 out / back / hold, ms | 14.47 / 7.38 / 3.67 | **13.76 / 7.24** / 4.01 |
+| Upload frames among P99 frames vs other frames, out | 53 % vs 4 % | 31 % vs 17 % |
+| Quad bytes on P99 frames, back | 176 KB | 62 KB |
+| Full detail out, chunk columns/s | 28.2 | 28.2 |
+
+Uploads are no longer concentrated in the P99 frames, and outbound and return P99 improved. The
+hold's +0.3 ms is within run noise.
