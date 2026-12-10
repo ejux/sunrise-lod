@@ -470,3 +470,12 @@ map to:
 - LOD fragments inside vanilla's loaded chunk disc (less one chunk) are discarded in
   voxy_quads.fsh, so LOD no longer draws over vanilla (removes the dither speckle band).
 - Spawn check (bin-review): 0 blocked parents; screenshot clean (no cubes, speckle or holes).
+
+## 2026-12-10 — Status at handover
+- Committed: 3f8dea60f9 (handoff fix + `/ds handoff`), 1e8695da92 (vanilla-chunk mask + Session
+  B review fixes). Playable build: run/ds-bench/bin-mask. Spawn check: 0 blocked parents, clean
+  screenshot. 223 tests pass. No uncommitted work; no processes left running.
+- Open: flight check of the mask/handoff away from spawn; bench latency noise (~5x between
+  identical runs) to fix before small A/Bs; slow dirty-queue drain while meshers idle; coarse
+  generation cost (84% of gen time, step 3); per-hop latency stamps (step 6); ~430 MiB
+  unaccounted RSS; Surface-Only Beyond default still undecided.
