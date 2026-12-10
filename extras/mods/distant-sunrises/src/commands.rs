@@ -125,6 +125,7 @@ pub fn register_client_commands(commands: &mut Vec<ClientCommandRegistration>) {
         " threads <preset:word>",
         " clear",
         " remesh",
+        " handoff",
         " fill-trace",
         " fill-trace <after:integer>",
         " help",
@@ -354,6 +355,7 @@ fn dispatch_client_command(host: &mut dyn ClientHost, sub: &str, arg: Option<&st
                 vec![Text::literal(cleared.to_string())],
             ));
         }
+        "handoff" => send_handoff(host),
         "remesh" => {
             let count = crate::pipeline::invalidate_models();
             let _ = host.chat_line(Text::translate(
@@ -561,6 +563,66 @@ mod tests {
     fn client_command_list_covers_ds_and_distantsunrises_aliases() {
         let mut cmds = Vec::new();
         register_client_commands(&mut cmds);
-        assert_eq!(cmds.len(), 34);
+        assert_eq!(cmds.len(), 36);
+    }
+}
+
+/// `/ds handoff`: why coarse sections near the player still draw instead of their children.
+/// Totals go to chat; every blocked section and child goes to stdout as `ds-handoff` lines.
+fn send_handoff(host: &mut dyn ClientHost) {
+    let (dim, cam, rd) = {
+        let st = crate::render_bridge::runtime().inner.lock().unwrap();
+        (
+            st.active_dimension.clone(),
+            st.camera_pos,
+            st.vanilla_render_distance_chunks.max(2),
+        )
+    };
+    let radius = f64::from(rd + 4) * 16.0;
+    let Some(blocked) = crate::render_bridge::handoff_blockers(&dim, cam, radius) else {
+        let _ = host.chat_line(Text::literal("ds-handoff: no arena yet".to_owned()));
+        return;
+    };
+    let kids: Vec<_> = blocked
+        .iter()
+        .flat_map(|(_, k)| k.iter().map(|&(pos, _)| pos))
+        .collect();
+    let states = crate::pipeline::section_states(&dim, kids);
+    let mut by_detail = std::collections::BTreeMap::<u8, usize>::new();
+    let mut by_state = std::collections::BTreeMap::<String, usize>::new();
+    let mut i = 0;
+    println!(
+        "ds-handoff camera {:.0},{:.0},{:.0} radius {radius} blocked parents {}",
+        cam[0],
+        cam[1],
+        cam[2],
+        blocked.len()
+    );
+    for (parent, children) in &blocked {
+        *by_detail.entry(parent.detail).or_default() += 1;
+        for &(child, uploaded_incomplete) in children {
+            let actor = states.get(i).copied().unwrap_or("?");
+            i += 1;
+            let gpu = if uploaded_incomplete {
+                "gpu: uploaded, incomplete"
+            } else {
+                "gpu: not uploaded"
+            };
+            let key = format!("d{} {gpu}; actor: {actor}", child.detail);
+            println!(
+                "ds-handoff parent d{} {},{},{} child {},{},{} {gpu}; actor: {actor}",
+                parent.detail, parent.x, parent.y, parent.z, child.x, child.y, child.z
+            );
+            *by_state.entry(key).or_default() += 1;
+        }
+    }
+    let _ = host.chat_line(Text::literal(format!(
+        "ds-handoff: {} coarse sections within {} chunks can't hand off; by detail {:?}",
+        blocked.len(),
+        rd + 4,
+        by_detail
+    )));
+    for (state, n) in by_state {
+        let _ = host.chat_line(Text::literal(format!("  {n} children: {state}")));
     }
 }

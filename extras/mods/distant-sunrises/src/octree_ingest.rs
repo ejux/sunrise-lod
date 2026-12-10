@@ -274,6 +274,8 @@ impl OctreeIngestStore {
             self.dirty.insert(pos);
         };
         if let Some((lo, hi)) = self.y_bounds {
+            // Detail-0 rows below the floor are culled solid ground, not proven air.
+            let lo = if detail == 0 { lo.max(DISTANT_SOLID_FLOOR) } else { lo };
             let span = (SECTION_EDGE as i32) << detail;
             for y in lo.div_euclid(span)..=(hi - 1).div_euclid(span) {
                 promote(OctreeSectionPos::new(detail, x, y, z));
@@ -572,7 +574,11 @@ impl OctreeIngestStore {
             for &(cx, cz) in cells {
                 let bx = origin.0 + cx as i32;
                 let bz = origin.1 + cz as i32;
+                let (sx, sz) = (bx.div_euclid(edge), bz.div_euclid(edge));
+                let (lx, lz) = (bx.rem_euclid(edge) as usize, bz.rem_euclid(edge) as usize);
                 if !self.accept([bx >> 4, bz >> 4], IngestSource::Distant) {
+                    // A loaded/saved owner holds the whole column: it is known.
+                    self.mark_column_known(0, sx, sz, lx, lz);
                     continue;
                 }
                 let (Some(dx), Some(dz)) = (
@@ -582,8 +588,6 @@ impl OctreeIngestStore {
                     continue;
                 };
                 let spans = grid.column_spans(dx, dz);
-                let (sx, sz) = (bx.div_euclid(edge), bz.div_euclid(edge));
-                let (lx, lz) = (bx.rem_euclid(edge) as usize, bz.rem_euclid(edge) as usize);
                 if let Some((lo_sy, hi_sy)) = self.distant_column_ys.remove(&(bx, bz)) {
                     for sy in i32::from(lo_sy)..=i32::from(hi_sy) {
                         self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
@@ -591,7 +595,11 @@ impl OctreeIngestStore {
                         });
                     }
                 }
+                // The column is generated top to bottom: once every column of the d0 stack is,
+                // the stack is complete (unwritten sections are proven air), so coarse parents
+                // can hand off to it. Marked after the column's writes, which strip proofs.
                 if spans.is_empty() {
+                    self.mark_column_known(0, sx, sz, lx, lz);
                     continue;
                 }
                 let biome = grid
@@ -646,6 +654,7 @@ impl OctreeIngestStore {
                     }
                 }
                 if min_y > max_y {
+                    self.mark_column_known(0, sx, sz, lx, lz);
                     continue;
                 }
                 let sky_top = max_y + edge;
@@ -659,6 +668,7 @@ impl OctreeIngestStore {
                     .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
                     as i16;
                 self.distant_column_ys.insert((bx, bz), (lo_sy, hi_sy));
+                self.mark_column_known(0, sx, sz, lx, lz);
                 written += 1;
             }
             return written;
@@ -811,17 +821,22 @@ impl OctreeIngestStore {
             }
 
             if level <= MAX_OCTREE_DETAIL {
-                let stack = (level, sx, sz);
-                let words = self.partial_column_stacks.entry(stack).or_default();
-                let bit = lx + lz * SECTION_EDGE;
-                words[bit / 64] |= 1 << (bit % 64);
-                if words.iter().all(|&word| word == u64::MAX) {
-                    self.promote_column_stack(stack);
-                }
+                self.mark_column_known(level, sx, sz, lx, lz);
             }
         }
 
         written
+    }
+
+    /// Record one fully known column of a column stack; promote the stack when all are known.
+    fn mark_column_known(&mut self, level: u8, sx: i32, sz: i32, lx: usize, lz: usize) {
+        let stack = (level, sx, sz);
+        let words = self.partial_column_stacks.entry(stack).or_default();
+        let bit = lx + lz * SECTION_EDGE;
+        words[bit / 64] |= 1 << (bit % 64);
+        if words.iter().all(|&word| word == u64::MAX) {
+            self.promote_column_stack(stack);
+        }
     }
 
     /// Reduce an aligned footprint of authoritative D0 voxels with the regular mip rule.
@@ -868,7 +883,13 @@ impl OctreeIngestStore {
             let parents: BTreeSet<_> = dirty.iter().filter_map(|pos| pos.parent()).collect();
             let mut updated = BTreeSet::new();
             for parent in parents {
-                let preserve = self.complete_sections.get(&parent) == Some(&CompleteKind::Direct);
+                // Sampled coarse columns (a Direct proof, or a stack still being sampled) are only
+                // replaced by complete children: merging a partial child would wipe the sampled
+                // columns' proof, and the parent could then never hand off to its children.
+                let preserve = self.complete_sections.get(&parent) == Some(&CompleteKind::Direct)
+                    || self
+                        .partial_column_stacks
+                        .contains_key(&(parent.detail, parent.x, parent.z));
                 let children = parent.children().unwrap();
                 let outside = children.map(|child| {
                     self.y_bounds

@@ -511,12 +511,20 @@ impl GpuNode {
 type NodeTree = (Vec<GpuNode>, Vec<u32>);
 type LiveSectionMeta = (u8, [i32; 3], bool);
 
+/// Detail-0 sections wholly below the distant solid floor are never generated for distant
+/// columns (they are culled solid ground), so no parent may wait for them.
+fn below_floor(c: OctreeSectionPos) -> bool {
+    c.detail == 0
+        && (c.y + 1) * crate::octree::SECTION_EDGE as i32
+            <= crate::octree_ingest::DISTANT_SOLID_FLOOR
+}
+
 fn out_of_build_height_child_mask(parent: OctreeSectionPos, y_bounds: Option<(i32, i32)>) -> u8 {
     let (Some(bounds), Some(children)) = (y_bounds, parent.children()) else {
         return 0;
     };
     // Each half contains the four horizontal octants with the same Y extent.
-    let low = if is_out_of_build_height(children[0], bounds) {
+    let low = if is_out_of_build_height(children[0], bounds) || below_floor(children[0]) {
         0x0f
     } else {
         0
@@ -1220,6 +1228,69 @@ struct PendingFlush {
 }
 
 impl GpuArena {
+    /// `/ds handoff`: uploaded sections at detail >= 1 within `radius` blocks (horizontal) of
+    /// `cam` whose eight children don't all resolve (the rule `build_node_tree` applies), with
+    /// each blocking child and whether it is uploaded but incomplete or not uploaded at all.
+    pub(crate) fn handoff_blockers(
+        &self,
+        dim: &str,
+        y_bounds: Option<(i32, i32)>,
+        cam: [f64; 3],
+        radius: f64,
+    ) -> Vec<(OctreeSectionPos, Vec<(OctreeSectionPos, bool)>)> {
+        let mut complete = HashSet::new();
+        let mut incomplete = HashSet::new();
+        for &(level, [x, y, z], done) in self.residency.live_meta.values() {
+            let pos = OctreeSectionPos::new(level.min(MAX_OCTREE_DETAIL), x, y, z);
+            if done {
+                complete.insert(pos);
+            } else {
+                incomplete.insert(pos);
+            }
+        }
+        let empty = self.residency.known_empty.get(dim);
+        let mut memo = HashMap::new();
+        fn resolved(
+            pos: OctreeSectionPos,
+            complete: &HashSet<OctreeSectionPos>,
+            empty: Option<&HashSet<OctreeSectionPos>>,
+            y_bounds: Option<(i32, i32)>,
+            memo: &mut HashMap<OctreeSectionPos, bool>,
+        ) -> bool {
+            if let Some(&r) = memo.get(&pos) {
+                return r;
+            }
+            let r = complete.contains(&pos)
+                || empty.is_some_and(|e| e.contains(&pos))
+                || y_bounds.is_some_and(|b| is_out_of_build_height(pos, b))
+                || below_floor(pos)
+                || pos.children().is_some_and(|kids| {
+                    kids.iter()
+                        .all(|&k| resolved(k, complete, empty, y_bounds, memo))
+                });
+            memo.insert(pos, r);
+            r
+        }
+        let mut out = Vec::new();
+        for &pos in complete.iter().chain(incomplete.iter()) {
+            let Some(kids) = pos.children().filter(|_| pos.detail >= 1) else {
+                continue;
+            };
+            if crate::kept::horizontal_min_dist_sq(pos, cam[0], cam[2]) > radius * radius {
+                continue;
+            }
+            let blocking: Vec<_> = kids
+                .into_iter()
+                .filter(|&k| !resolved(k, &complete, empty, y_bounds, &mut memo))
+                .map(|k| (k, incomplete.contains(&k)))
+                .collect();
+            if !blocking.is_empty() {
+                out.push((pos, blocking));
+            }
+        }
+        out
+    }
+
     pub fn new(host: &mut dyn ClientHost, config: ArenaConfig) -> Result<Self, ArenaError> {
         let initial_sections = config.max_sections.max(1);
         let min_sections = initial_sections.min(1 << 14);

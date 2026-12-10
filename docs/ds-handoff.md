@@ -14,6 +14,13 @@ remind him:
 - **LOD Server Support client** (protocol from github.com/VoX/lod-server-support, MIT).
 - **Fluxy's GPU cost** and the four Fluxy visual checks.
 
+## Visual bug: stuck coarse cubes (fixed 2026-12-10)
+
+Giant translucent coarse cubes over vanilla terrain came from coarse parents that could never hand
+off (34 at the spawn, now 2; details in ds-log.md). `/ds handoff` prints the blockers. Still open:
+the dithered fade band (99..149 blocks at RD 12) and LOD drawn over loaded chunks; perf bench of the
+fix.
+
 ## Optimization plan progress (Daniel's steps 0-6, started 2026-12-09)
 
 - **Step 0, fair baseline: done** (ds-bench.md "Step 0"). Against the old LOD:

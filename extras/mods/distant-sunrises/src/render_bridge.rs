@@ -3055,3 +3055,20 @@ mod tests {
         assert!((auto_rd12 - (192.0 * 0.9 / denom) as f32).abs() < 1e-4);
     }
 }
+
+/// `/ds handoff`: see [`GpuArena::handoff_blockers`]. `None` before the arena exists.
+pub(crate) fn handoff_blockers(
+    dim: &str,
+    cam: [f64; 3],
+    radius: f64,
+) -> Option<Vec<(OctreeSectionPos, Vec<(OctreeSectionPos, bool)>)>> {
+    let y_bounds = FRAME_UPLOAD_CTX
+        .lock()
+        .unwrap()
+        .clone()
+        .and_then(|(_, y)| y);
+    let guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .map(|state| state.arena.handoff_blockers(dim, y_bounds, cam, radius))
+}

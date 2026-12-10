@@ -444,3 +444,15 @@ map to:
 - **RAM gauges:** octree 156 MiB, kept 127 MiB, legacy 45 MiB, about 430 MiB unaccounted.
 - **Run-to-run noise:** latency medians vary about 40 % between identical runs.
 - **Daniel:** no more mass subagent spawning (it used 40 % of a usage window in seconds).
+
+## 2026-12-10 — Stuck coarse cubes fixed (handoff)
+- Symptom: giant translucent coarse cubes over vanilla terrain (pre-existing). New `/ds handoff`
+  diagnostic lists coarse parents that can't hand off and why each child blocks.
+- Spawn (315,175,767), RD 12: 34 blocked parents, stable for 17 min. After fix: 2 (bin-d0stack4).
+- Fixes: (1) generated d0 columns now mark their column stack; full stacks promote complete from
+  max(lo, DISTANT_SOLID_FLOOR) (marked after the column's writes); (2) GPU and diagnostic treat d0
+  wholly below DISTANT_SOLID_FLOOR as never-generated; (3) propagate_dirty keeps sampled coarse
+  columns (Direct proof or partial stack) instead of merging partial children over them; (4) mesh
+  queue no longer drops proven-air positions, so the GPU gets their empty submission.
+- With fixes 1-3 the count stayed at 34; adding fix 4 took it to 2. Not yet perf-benched.
+- Remaining: dithered fade band 99..149 blocks (voxy_quads.fsh) and LOD over loaded chunks.

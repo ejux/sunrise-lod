@@ -742,6 +742,12 @@ enum ControlCmd {
         OctreeSectionPos,
         Arc<(Mutex<Option<Option<OctreeSectionDto>>>, Condvar)>,
     ),
+    /// `/ds handoff`: the actor-side state of each position.
+    QueryStates(
+        String,
+        Vec<OctreeSectionPos>,
+        Arc<(Mutex<Option<Vec<&'static str>>>, Condvar)>,
+    ),
     #[cfg(test)]
     TestPanic,
 }
@@ -941,6 +947,11 @@ impl IngestQueue {
                 ControlCmd::QueryDto(_, _, reply) => {
                     let (lock, cv) = &*reply;
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+                    cv.notify_all();
+                }
+                ControlCmd::QueryStates(_, _, reply) => {
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
                     cv.notify_all();
                 }
                 _ => {}
@@ -1509,6 +1520,39 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         .get(&dim)
                         .and_then(|s| s.section(pos))
                         .map(|s| s.revision as i64);
+                    let (lock, cv) = &*reply;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
+                    cv.notify_one();
+                }
+                ControlCmd::QueryStates(dim, positions, reply) => {
+                    let store = p.stores.get(&dim);
+                    let queue = p.dirty.get(&dim);
+                    let meshed = p.meshed.get(&dim);
+                    let ans = positions
+                        .iter()
+                        .map(|&pos| {
+                            let Some(store) = store else {
+                                return "no store";
+                            };
+                            match store.section(pos) {
+                                None if store.is_section_complete(pos) => {
+                                    "complete, not stored (proven air)"
+                                }
+                                None => "not stored",
+                                Some(_) if !store.is_section_complete(pos) => {
+                                    "stored, not complete"
+                                }
+                                Some(_) if queue.is_some_and(|q| q.contains(&pos)) => {
+                                    "complete, waiting to mesh"
+                                }
+                                Some(sec) if sec.is_empty() => "complete, empty",
+                                Some(_) if meshed.is_some_and(|m| m.contains(&pos)) => {
+                                    "complete, meshed (upload pending?)"
+                                }
+                                Some(_) => "complete, not queued or meshed",
+                            }
+                        })
+                        .collect();
                     let (lock, cv) = &*reply;
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
                     cv.notify_one();
@@ -2150,8 +2194,12 @@ impl Pipeline {
         while dispatched.jobs.len() < free {
             let (stores, meshed) = (&self.stores, &self.meshed);
             let keep = |pos: OctreeSectionPos| {
-                let stored = stores.get(dim).is_some_and(|s| s.section(pos).is_some());
-                if !stored {
+                let store = stores.get(dim);
+                let stored = store.is_some_and(|s| s.section(pos).is_some());
+                // Proven air still needs its empty submission: the GPU only hands a parent off
+                // once every child is uploaded or known empty.
+                let proven_air = !stored && store.is_some_and(|s| s.is_section_complete(pos));
+                if !stored && !proven_air {
                     return meshed.get(dim).is_some_and(|m| m.contains(&pos));
                 }
                 limit.is_none_or(|(cam, dists)| {
@@ -5159,4 +5207,26 @@ impl Drop for PhaseTimer {
     fn drop(&mut self) {
         crate::frame_log::count(self.0, self.1.elapsed().as_micros() as u64);
     }
+}
+
+/// `/ds handoff`: the ingest actor's view of each section (stored, complete, queued, meshed).
+pub(crate) fn section_states(dim: &str, positions: Vec<OctreeSectionPos>) -> Vec<&'static str> {
+    let reply = Arc::new((Mutex::new(None), Condvar::new()));
+    INGEST_ACTOR.with_queue(|q| {
+        q.push_control(ControlCmd::QueryStates(
+            dim.to_owned(),
+            positions,
+            Arc::clone(&reply),
+        ));
+    });
+    let (lock, cv) = &*reply;
+    let mut ans = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ans.is_none() && !INGEST_ACTOR.is_dead() && std::time::Instant::now() < deadline {
+        let (next, _) = cv
+            .wait_timeout(ans, Duration::from_millis(25))
+            .unwrap_or_else(|e| e.into_inner());
+        ans = next;
+    }
+    ans.take().unwrap_or_default()
 }
