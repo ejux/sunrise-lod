@@ -21,6 +21,8 @@ pub const KEY_DISTANT_GENERATION: &str = "distant_generation";
 // A new key keeps persisted indices from the old four-choice setting from being reinterpreted.
 pub const KEY_DISTANT_GENERATION_STAGE: &str = "distant_generation_stage";
 pub const KEY_FOG_ENABLED: &str = "fog_enabled";
+pub const KEY_FAR_TERRAIN_DETAIL: &str = "far_terrain_detail";
+pub const KEY_SURFACE_ONLY_BEYOND: &str = "surface_only_beyond_chunks";
 pub const KEY_OVERDRAW_PREVENTION: &str = "overdraw_prevention";
 pub const KEY_SHADING_ENABLED: &str = "shading_enabled";
 pub const KEY_SSAO_ENABLED: &str = "ssao_enabled";
@@ -192,6 +194,44 @@ fn distant_generation_stage_spec() -> SettingSpec {
     .tooltip("distantsunrises.setting.distant_generation_stage.tooltip")
 }
 
+/// Far terrain detail past the "surface-only beyond" distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FarTerrainDetail {
+    /// Unvisited terrain past the distance is sampled as surface columns (height, top block,
+    /// biome colour, water, a few blocks of fill below): no chunk generation, no caves or
+    /// structures. Real chunk data (loaded or saved) still replaces it.
+    Surface,
+    /// `distant_generation_stage` everywhere.
+    Full,
+}
+
+impl DhConfig {
+    /// The generation stage for a detail-0 job whose nearest point is `distance_chunks`
+    /// (Chebyshev) from the player: `distant_generation_stage` within the surface-only distance,
+    /// surface sampling past it.
+    pub fn feature_stage_at(
+        &self,
+        distance_chunks: i32,
+        vanilla_rd_chunks: i32,
+    ) -> Option<mod_api::GenerationStage> {
+        if self.far_terrain_detail == FarTerrainDetail::Surface
+            && distance_chunks > self.surface_only_beyond(vanilla_rd_chunks)
+        {
+            return None;
+        }
+        self.distant_generation_stage.feature_stage()
+    }
+
+    /// The surface-only distance in chunks: the setting, or render distance + 4 when it's 0.
+    pub fn surface_only_beyond(&self, vanilla_rd_chunks: i32) -> i32 {
+        if self.surface_only_beyond_chunks == 0 {
+            vanilla_rd_chunks + 4
+        } else {
+            self.surface_only_beyond_chunks as i32
+        }
+    }
+}
+
 /// Runtime settings mirrored from Sunrise's mod settings UI (`Options > Mods > Distant Sunrises`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DhConfig {
@@ -201,6 +241,9 @@ pub struct DhConfig {
     pub horizontal_quality: u32,
     pub distant_generation: bool,
     pub distant_generation_stage: DistantGenerationStage,
+    pub far_terrain_detail: FarTerrainDetail,
+    /// 0 = vanilla render distance + 4.
+    pub surface_only_beyond_chunks: u32,
     pub fog_enabled: bool,
     pub overdraw_prevention: f32,
     pub shading_enabled: bool,
@@ -219,6 +262,8 @@ impl Default for DhConfig {
             horizontal_quality: 1,
             distant_generation: true,
             distant_generation_stage: DistantGenerationStage::Features,
+            far_terrain_detail: FarTerrainDetail::Surface,
+            surface_only_beyond_chunks: 0,
             fog_enabled: true,
             overdraw_prevention: 0.9,
             shading_enabled: true,
@@ -300,6 +345,25 @@ impl DhConfig {
             )
             .tooltip("distantsunrises.setting.distant_generation.tooltip"),
             distant_generation_stage_spec(),
+            SettingSpec::choice(
+                KEY_FAR_TERRAIN_DETAIL,
+                "distantsunrises.setting.far_terrain_detail",
+                [
+                    "distantsunrises.setting.far_terrain_detail.surface",
+                    "distantsunrises.setting.far_terrain_detail.full",
+                ],
+                0,
+            )
+            .tooltip("distantsunrises.setting.far_terrain_detail.tooltip"),
+            SettingSpec::range(
+                KEY_SURFACE_ONLY_BEYOND,
+                "distantsunrises.setting.surface_only_beyond_chunks",
+                0.0,
+                512.0,
+                4.0,
+                0.0,
+            )
+            .tooltip("distantsunrises.setting.surface_only_beyond_chunks.tooltip"),
             SettingSpec::toggle(KEY_FOG_ENABLED, "distantsunrises.setting.fog_enabled", true)
                 .tooltip("distantsunrises.setting.fog_enabled.tooltip"),
             SettingSpec::range(
@@ -381,6 +445,13 @@ impl DhConfig {
                 .and_then(|k| host.setting_choice(k).ok())
                 .map(DistantGenerationStage::from_choice_index)
                 .unwrap_or(def.distant_generation_stage),
+            far_terrain_detail: match read_choice(KEY_FAR_TERRAIN_DETAIL, 0) {
+                1 => FarTerrainDetail::Full,
+                _ => FarTerrainDetail::Surface,
+            },
+            surface_only_beyond_chunks: read_f64(KEY_SURFACE_ONLY_BEYOND)
+                .map(|v| v.round().clamp(0.0, 512.0) as u32)
+                .unwrap_or(def.surface_only_beyond_chunks),
             fog_enabled: read_bool(KEY_FOG_ENABLED, def.fog_enabled),
             overdraw_prevention: read_f64(KEY_OVERDRAW_PREVENTION)
                 .map(|v| (v as f32).clamp(0.0, 1.0))
@@ -401,6 +472,24 @@ impl DhConfig {
 mod tests {
     use super::*;
     use mod_api::SettingValue;
+
+    #[test]
+    fn surface_past_the_surface_only_distance() {
+        let feat = Some(mod_api::GenerationStage::Features);
+        let mut cfg = DhConfig::default();
+        // Default: Surface, auto distance = render distance + 4.
+        assert_eq!(cfg.feature_stage_at(16, 12), feat);
+        assert_eq!(cfg.feature_stage_at(17, 12), None);
+        cfg.surface_only_beyond_chunks = 40;
+        assert_eq!(cfg.feature_stage_at(40, 12), feat);
+        assert_eq!(cfg.feature_stage_at(41, 12), None);
+        cfg.far_terrain_detail = FarTerrainDetail::Full;
+        assert_eq!(cfg.feature_stage_at(400, 12), feat);
+        // The stage setting still applies within the distance.
+        cfg.far_terrain_detail = FarTerrainDetail::Surface;
+        cfg.distant_generation_stage = DistantGenerationStage::Surface;
+        assert_eq!(cfg.feature_stage_at(0, 12), None);
+    }
 
     #[test]
     fn distant_generation_choice_indices() {

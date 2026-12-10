@@ -301,9 +301,17 @@ pub enum Ctr {
     LegacyOverCap,
     /// Sections left for the next upload pass by the upload budget (counted per pass).
     UploadDeferred,
+    /// Part of `GenBusyUs` spent on detail-0 jobs.
+    GenBusyD0Us,
+    /// Ingest actor: loop iterations, and busy time by phase.
+    ActorIters,
+    ActorChunksUs,
+    ActorGridsUs,
+    ActorPropagateUs,
+    ActorMeshUs,
 }
 
-const CTR_NAMES: [&str; 29] = [
+const CTR_NAMES: [&str; 35] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -333,8 +341,14 @@ const CTR_NAMES: [&str; 29] = [
     "legacy_spent_us",
     "legacy_over_cap",
     "upload_deferred",
+    "gen_busy_d0_us",
+    "actor_iters",
+    "actor_chunks_us",
+    "actor_grids_us",
+    "actor_propagate_us",
+    "actor_mesh_us",
 ];
-static CTRS: [AtomicU64; 29] = [const { AtomicU64::new(0) }; 29];
+static CTRS: [AtomicU64; 35] = [const { AtomicU64::new(0) }; 35];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

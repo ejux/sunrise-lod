@@ -794,6 +794,12 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
             crate::frame_log::Ctr::GenBusyUs,
             busy_start.elapsed().as_micros() as u64,
         );
+        if job.pos.detail == 0 {
+            crate::frame_log::count(
+                crate::frame_log::Ctr::GenBusyD0Us,
+                busy_start.elapsed().as_micros() as u64,
+            );
+        }
         if ratio < 1.0 {
             thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
         }
@@ -809,6 +815,15 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 .chain(generated_chunks.iter())
                 .map(|(pos, _)| *pos),
         );
+        if job.pos.detail == 0 && grid.is_some() && crate::frame_log::enabled() {
+            // A detail-0 grid (Surface stage, or chunks that couldn't be generated) is full-detail
+            // data for the chunks its cells (block columns) fall in.
+            let chunks: std::collections::HashSet<[i32; 2]> = cells
+                .iter()
+                .map(|&(cx, cz)| [(ox + cx as i32) >> 4, (oz + cz as i32) >> 4])
+                .collect();
+            crate::frame_log::chunks_available(chunks);
+        }
         shared
             .done
             .lock()

@@ -37,6 +37,21 @@ def main():
             f"  gen jobs done/s d0 {tot('gen_done_d0') / d:.1f} (x16 chunks = {16 * tot('gen_done_d0') / d:.0f})"
             f" coarse {tot('gen_done_coarse') / d:.1f}"
         )
+        if tot("gen_busy_d0_us") or tot("actor_iters"):
+            d0 = tot("gen_busy_d0_us") / 1e3
+            co = (tot("gen_busy_us") - tot("gen_busy_d0_us")) / 1e3
+            n0, nc = max(tot("gen_done_d0"), 1), max(tot("gen_done_coarse"), 1)
+            print(
+                f"  gen time: d0 {d0 / 1e3 / d:.2f} worker-s/s ({d0 / n0:.0f} ms/job),"
+                f" coarse {co / 1e3 / d:.2f} worker-s/s ({co / nc:.0f} ms/job)"
+            )
+            it = max(tot("actor_iters"), 1)
+            ph_ = {k: tot(f"actor_{k}_us") / 1e6 / d for k in ("chunks", "grids", "propagate", "mesh")}
+            print(
+                f"  actor: {it / d:.0f} iterations/s, busy s/s "
+                + "  ".join(f"{k} {v:.2f}" for k, v in ph_.items())
+                + f"  (total {sum(ph_.values()):.2f}; {sum(ph_.values()) * 1e3 * d / it:.1f} ms/iteration)"
+            )
         print(
             f"  octree chunks/s: loaded {tot('oct_loaded') / d:.0f}  saved {tot('oct_saved') / d:.0f}"
             f"  generated {tot('oct_generated') / d:.0f}  dropped {tot('oct_dropped') / d:.1f}"

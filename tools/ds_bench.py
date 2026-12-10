@@ -145,6 +145,12 @@ def write_settings(home: Path, a: argparse.Namespace) -> None:
     (home / "sunrise-graphics.txt").write_text("\n".join(graphics) + "\n", encoding="utf-8")
     if a.mode == "ds":
         (home / "sunrise-mods.txt").write_text("mod.distantsunrises:true\n", encoding="utf-8")
+        # DS settings, one file per key, as the game persists them (choice = option index).
+        sdir = home / "sunrise-mods" / ".sunrise-mod-data" / "distantsunrises"
+        for kv in getattr(a, "ds_setting", None) or []:
+            k, _, v = kv.partition("=")
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / k).write_text(v, encoding="utf-8")
 
 
 SETTLE_QUIET = 30
@@ -483,6 +489,8 @@ def main() -> int:
     p.add_argument("--frame-log", action="store_true",
                    help="DS per-frame rows (lock waits, arena growth, uploads, meshes, chunk coverage) to "
                         "<label>/ds-frames.csv; with --mode old, chunk coverage at 1 Hz to <label>/chunks.csv")
+    p.add_argument("--ds-setting", action="append", default=[], metavar="KEY=VALUE",
+                   help="DS setting written before start, e.g. distant_generation_stage=0 (Surface)")
     p.add_argument("--ds-cmd", action="append", default=[], metavar="COMMAND",
                    help="Chat command run after the world is ready, before the fill (e.g. 'ds threads aggressive').")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",

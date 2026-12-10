@@ -1655,7 +1655,9 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        crate::frame_log::count(crate::frame_log::Ctr::ActorIters, 1);
         if !chunk_batch.is_empty() {
+            let phase_at = Instant::now();
             let opacities = MAPPER
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1698,14 +1700,24 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     touched_dims.insert(item.dim);
                 }
             }
+            let prop_at = Instant::now();
+            crate::frame_log::count(
+                crate::frame_log::Ctr::ActorChunksUs,
+                (prop_at - phase_at).as_micros() as u64,
+            );
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
                 publish_dim_status_delta(&p, &dim, &touched, &[], false);
                 coverage_dirty.insert(dim);
             }
+            crate::frame_log::count(
+                crate::frame_log::Ctr::ActorPropagateUs,
+                prop_at.elapsed().as_micros() as u64,
+            );
         }
 
         if !distant_batch.is_empty() {
+            let phase_at = Instant::now();
             let opacities = MAPPER
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1738,11 +1750,20 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 }
                 completed_positions.push((dim, pos));
             }
+            let prop_at = Instant::now();
+            crate::frame_log::count(
+                crate::frame_log::Ctr::ActorGridsUs,
+                (prop_at - phase_at).as_micros() as u64,
+            );
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
                 publish_dim_status_delta(&p, &dim, &touched, &[], false);
                 coverage_dirty.insert(dim);
             }
+            crate::frame_log::count(
+                crate::frame_log::Ctr::ActorPropagateUs,
+                prop_at.elapsed().as_micros() as u64,
+            );
             if !completed_positions.is_empty() {
                 let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
                 for (dim, pos) in completed_positions {
@@ -1759,6 +1780,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         if let Some((dim, req)) = mesh_req
             && is_epoch_current(&dim, req.epoch)
         {
+            let _mesh_timer = PhaseTimer::new(crate::frame_log::Ctr::ActorMeshUs);
             p.meta_snapshot = req.meta_snapshot;
             p.apply_mesh_completions(Some(&dim), MESH_WORKER.drain_done(), submit_built_section);
             let dispatched =
@@ -5087,5 +5109,20 @@ mod tests {
         );
         clear_dimension(dim_b);
         barrier().expect("actor healthy");
+    }
+}
+
+/// Adds the time until it's dropped to a frame-log counter.
+struct PhaseTimer(crate::frame_log::Ctr, Instant);
+
+impl PhaseTimer {
+    fn new(ctr: crate::frame_log::Ctr) -> Self {
+        Self(ctr, Instant::now())
+    }
+}
+
+impl Drop for PhaseTimer {
+    fn drop(&mut self) {
+        crate::frame_log::count(self.0, self.1.elapsed().as_micros() as u64);
     }
 }

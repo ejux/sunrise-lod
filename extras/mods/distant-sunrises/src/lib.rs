@@ -1447,11 +1447,12 @@ fn sample_distant_sections(
 ) -> SampleOutcome {
     let rt = runtime();
     let cache_key = (dim.to_owned(), player_key);
-    let (custom_gen, epoch) = {
+    let (custom_gen, epoch, vanilla_rd) = {
         let st = rt.inner.lock().unwrap();
         (
             st.world_generators.get(dim).cloned(),
             st.world_generator_epoch,
+            st.vanilla_render_distance_chunks,
         )
     };
     // The detail range is a mod callback; don't invoke it under the runtime lock.
@@ -1629,7 +1630,17 @@ fn sample_distant_sections(
         };
 
         let saved_reader = host.level(dim).and_then(|l| l.saved_chunk_reader(host));
-        let feature_stage = cfg.distant_generation_stage.feature_stage();
+        // Surface past the surface-only distance (nearest point of the section, in chunks).
+        let feature_stage = {
+            let (bx, bz) = pos.block_origin();
+            let size = pos.block_span();
+            let near = |c: f64, lo: i32| {
+                let lo = f64::from(lo);
+                (lo - c).max(c - (lo + f64::from(size))).max(0.0)
+            };
+            let dist = (near(cam[0], bx).max(near(cam[2], bz)) / 16.0).floor() as i32;
+            cfg.feature_stage_at(dist, vanilla_rd)
+        };
         if rt.gen_pool.enqueue(
             dim.to_owned(),
             player_key,

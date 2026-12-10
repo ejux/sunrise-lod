@@ -668,3 +668,46 @@ arena, publishes tables and drains whatever is left.
 
 Uploads are no longer concentrated in the P99 frames, and outbound and return P99 improved. The
 hold's +0.3 ms is within run noise.
+
+## Surface stage and the surface-only distance (2026-12-10)
+
+Plan step 2, after Session B's research (`ds-research/docs/research/summary.md`, idea 1).
+- **Surface stage:** already in the code. `distant_generation_stage` = Surface skips
+  `generate_chunk` and samples one Exact grid per detail-0 job.
+- **Benched with no code change** (the bench gained `--ds-setting`).
+- **Then made distance-based:**
+  - New settings "Far Terrain Detail" (Surface by default, or Full) and "Surface-Only Beyond"
+    (0 = render distance + 4).
+  - Detail-0 jobs whose nearest point is beyond that distance use Surface. Closer jobs keep the
+    stage setting (Features by default).
+- **New counters:** generation time split by detail-0 vs coarse jobs; ingest actor loops and
+  busy time by phase.
+
+Prediction (written before the run): Surface cuts detail-0 generation about 10x by work count, so
+full-detail columns should go 29 -> 40-55/s, capped by the actor and mesh dispatch, and median
+latency 5 -> about 2 s.
+
+| Seed 1234, Balanced, 4K | b0 (Features) | surf (Surface everywhere) | dist (Features within 16 chunks, Surface beyond) |
+|---|---|---|---|
+| New far columns/s out, any / full | 257 / 28.5 | 290 / **34.2** | 265 / 23.8 |
+| Latency out, p50 / p90, s | 5.5 / 17.3 | **1.5 / 8.0** | 5.6 / 16.3 |
+| P99 out / back / hold, ms | 13.8 / 10.0 / 5.4 | **13.3 / 6.4 / 3.6** | 15.1 / 8.7 / 5.4 |
+| Detail-0 / coarse jobs/s, out | 2.3 / 11.2 | 3.8 / 14.6 | 2.5 / 11.6 |
+
+Why the fill prediction missed, from the new counters (`dist`):
+- **Coarse jobs, not detail-0, take the generation time.** Out-flight generation time was
+  4.01 worker-s/s on coarse jobs (345 ms each) against 0.75 on detail-0 jobs (306 ms each,
+  partly Features).
+  - Surface detail-0 jobs cost 100-150 ms (fill and hold).
+  - With all 5 workers busy, making detail 0 cheaper frees about 15 % of the pool, which is why
+    full-detail fill rose only 20 %.
+  - The next generation lever is the coarse Approximate grid at about 300 ms per job: plan
+    step 3.
+- **The actor is not saturated on Balanced:** 0.46 busy-s/s out, 49 loops/s, 9.4 ms per loop
+  (chunks 0.24, propagate 0.16, grids 0.04, mesh 0.02).
+- **Latency falls only when the first ring past the render distance is Surface.** That ring is
+  what appears first. With Features up to render distance + 4 it stays on the slow path (16
+  generated chunks per job, about 1.8 s), and the median stays at 5.6 s.
+  - Surface everywhere past the vanilla edge cuts the median to 1.5 s.
+  - The distance-based version is kept as a setting, but its default needs Daniel's call.
+    Surface from the render distance itself measures best.
