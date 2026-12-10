@@ -763,3 +763,24 @@ Dispatch counters (kept; `intake`, out):
   latency p90 of 8-10 s.
 - Why the meshers still idle between refills needs per-hop latency stamps. That is plan step 6;
   the research has the hop list in 06-latency.md.
+
+## Per-chunk publishing of generated chunks (2026-12-10): worse, reverted
+
+Research idea 4:
+- Each saved or generated chunk of a running detail-0 job went into a `partial` list as soon as it
+  existed. The server drain ingested it if its job was still current, and the throttle sleep moved
+  after the publish.
+- Prediction: about 1 s less median latency with default settings (Features within render
+  distance + 4).
+
+| Seed 1234, Balanced, 1080p, default settings | dist1080 (before) | pub1080 |
+|---|---|---|
+| Full-detail columns/s out | 31.5 | 28.0 |
+| Latency out, p50 / p90 | 2.4 / 12.5 s | 4.6 / 11.5 s |
+| P99 out / back, ms | 14.4 / 7.2 | 15.3 / 8.5 |
+
+Every metric moved the wrong way, so it's reverted.
+
+**Run-to-run noise warning:** the same `dist` build gave a median latency of 5.6 s at 4K (`dist-1234`)
+and 2.4 s at 1080p (`dist1080`). Latency medians and differences of about 10 % in full-detail rate
+are within noise for single runs. Small effects need 2-3 runs each before a keep/revert call.
