@@ -413,3 +413,18 @@ map to:
   step 5 parallelise, step 6 latency. The parked items are at the top of ds-handoff.md.
   sunrise-world changes for the surface sampler are approved; ask before any other engine
   change.
+
+## Plan step 0: fair baseline (2026-12-09, night)
+
+- **New metric, the same for both systems:** distinct chunk columns beyond the vanilla render
+  distance ever drawn (any detail / full detail) per second, plus chunk-to-screen latency.
+  - DS: `g_far_new_*` gauges and `ds-frames.latency.csv`.
+  - Old LOD: `status.lod.far_new_*` and `latency_ms` (`sunrise-oldlod` branch `oldlod-coverage`,
+    local commit).
+- **Results:** DS at any detail is level with the old LOD (257-299 vs 232-282/s). At full detail
+  the old LOD leads 36 vs 29/s, not the 56 vs 4 counted earlier, which included churn.
+- **Gaps:** DS latency is 7x worse (p50 4-5 s vs 0.5-0.7 s), and P99 is 2x worse at 4K. DS RAM
+  per column is a third of the old LOD's.
+- **Fresh world:** read as a second, unvisited seed (4321), since every run already starts from a
+  new world on seed 1234.
+- Numbers are in ds-bench.md, "Step 0".

@@ -803,6 +803,12 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
             continue;
         }
 
+        crate::frame_log::chunks_available(
+            saved_chunks
+                .iter()
+                .chain(generated_chunks.iter())
+                .map(|(pos, _)| *pos),
+        );
         shared
             .done
             .lock()

@@ -14,6 +14,18 @@ remind him:
 - **LOD Server Support client** (protocol from github.com/VoX/lod-server-support, MIT).
 - **Fluxy's GPU cost** and the four Fluxy visual checks.
 
+## Optimization plan progress (Daniel's steps 0-6, started 2026-12-09)
+
+- **Step 0, fair baseline: done** (ds-bench.md "Step 0"). Against the old LOD:
+  - DS matches it at any detail (257-299 vs 232-282 new far columns/s).
+  - It trails at full detail (29 vs 36/s).
+  - Latency is much worse (p50 4-5 s vs 0.5-0.7 s) and P99 is 2x (12-14 vs 6-7 ms at 4K).
+  - RAM per column is a third (11-12 vs 31-32 KB).
+  - Targets: above 70 full-detail columns/s, below 11 KB per column, P99 at most 13.8 ms out.
+- **Step 1, code study:** in progress (`docs/ds-model.md`).
+- **Steps 2-6:** not started. sunrise-world changes for the surface sampler are approved; ask before
+  any other engine change. Retry velocity look-ahead only after step 3.
+
 ## Current state (desktop PC, 2026-12-09)
 
 - Moved to the desktop (i9-11900K, 32 GB, RTX 3070, monitor 1920x1080). Laptop numbers don't

@@ -338,6 +338,10 @@ impl Hooks for DistantHorizonsMod {
             let mut st = rt.inner.lock().unwrap();
             st.config = DhConfig::read_from_host(host);
             st.vanilla_render_distance_chunks = gfx_opts.render_distance.max(2);
+            frame_log::VANILLA_RD.store(
+                st.vanilla_render_distance_chunks,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             st.rain_level = rain_level.clamp(0.0, 1.0);
             st.thunder_level = thunder_level.clamp(0.0, 1.0);
             if let Some(camera) = cam {
@@ -990,6 +994,12 @@ fn ingest_chunk_snapshots(
         .saturating_mul(1000);
     let mut backlog = LEGACY_BACKLOG.lock().unwrap_or_else(|e| e.into_inner());
     let queue = backlog.entry(dim.to_owned()).or_default();
+    frame_log::chunks_available(
+        snapshots
+            .iter()
+            .filter(|(_, s)| s.is_some())
+            .map(|(pos, _)| *pos),
+    );
     queue.extend(
         snapshots
             .into_iter()

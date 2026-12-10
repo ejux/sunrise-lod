@@ -346,9 +346,14 @@ pub enum Gauge {
     GenWorkers,
     /// Generation run-time share, percent (100 = no throttling).
     ThrottlePct,
+    /// Running count of distinct chunk columns beyond the vanilla render distance that ever got
+    /// far terrain at any detail (the fair fill metric; tiles changing detail don't count).
+    FarNewAny,
+    /// The same at full detail.
+    FarNewFull,
 }
 
-const GAUGE_NAMES: [&str; 7] = [
+const GAUGE_NAMES: [&str; 9] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
@@ -356,8 +361,10 @@ const GAUGE_NAMES: [&str; 7] = [
     "g_ingest_q",
     "g_gen_workers",
     "g_throttle_pct",
+    "g_far_new_any",
+    "g_far_new_full",
 ];
-static GAUGES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static GAUGES: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {
@@ -414,7 +421,17 @@ pub fn legacy_backlog(chunks: u64) {
 static CHUNKS_RESIDENT: AtomicU64 = AtomicU64::new(0);
 static CHUNKS_RESIDENT_FULL: AtomicU64 = AtomicU64::new(0);
 static CHUNKS_LOADED_TOTAL: AtomicU64 = AtomicU64::new(0);
-static COVERAGE: OnceLock<Option<mpsc::Sender<Vec<(u8, i32, i32)>>>> = OnceLock::new();
+enum CoverageMsg {
+    /// Resident `(detail, x, z)` keys, the camera's chunk column and the vanilla render distance.
+    Keys(Vec<(u8, i32, i32)>, (i32, i32), i32),
+    /// Chunk columns whose real (detail-0) data just became available to DS.
+    Available(Vec<(i32, i32)>, Instant),
+    /// A detail-0 section (32-block x, z) was uploaded and flushed: drawn from the next frame.
+    Shown((i32, i32), Instant),
+}
+static COVERAGE: OnceLock<Option<mpsc::Sender<CoverageMsg>>> = OnceLock::new();
+/// Vanilla render distance in chunks, for the beyond-render-distance filter.
+pub static VANILLA_RD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(12);
 static COVERAGE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Whether a coverage sample is due (log on, a second since the last one). Marks it taken.
@@ -424,38 +441,169 @@ pub fn coverage_due() -> bool {
     }
     let mut at = COVERAGE_AT.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    if at.is_some_and(|t| now - t < Duration::from_secs(1)) {
+    // 4 Hz, so chunk-to-screen latency is resolved to about 250 ms.
+    if at.is_some_and(|t| now - t < Duration::from_millis(250)) {
         return false;
     }
     *at = Some(now);
     true
 }
 
+fn coverage_tx() -> Option<&'static mpsc::Sender<CoverageMsg>> {
+    COVERAGE
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<CoverageMsg>();
+            std::thread::Builder::new()
+                .name("ds-coverage".into())
+                .spawn(move || coverage_thread(&rx))
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+}
+
 /// Hands the resident sections' `(detail, x, z)` (2D, one per column of sections, finest detail
-/// is 0 with 32-block sections) to the coverage thread.
-pub fn coverage(keys: Vec<(u8, i32, i32)>) {
-    let tx = COVERAGE.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Vec<(u8, i32, i32)>>();
-        std::thread::Builder::new()
-            .name("ds-coverage".into())
-            .spawn(move || {
-                let mut prev = std::collections::HashSet::new();
-                while let Ok(keys) = rx.recv() {
-                    let keys: std::collections::HashSet<_> = keys.into_iter().collect();
-                    // DS sections are 32 blocks wide at detail 0: 2x2 chunk columns.
-                    let (any, full) = chunk_coverage(&keys, 2);
-                    let new = full.difference(&prev).count() as u64;
-                    CHUNKS_RESIDENT.store(any, Relaxed);
-                    CHUNKS_RESIDENT_FULL.store(full.len() as u64, Relaxed);
-                    CHUNKS_LOADED_TOTAL.fetch_add(new, Relaxed);
-                    prev = full;
+/// is 0 with 32-block sections) to the coverage thread, with the camera position.
+pub fn coverage(keys: Vec<(u8, i32, i32)>, camera: [f64; 3]) {
+    let cam = (
+        (camera[0].floor() as i32).div_euclid(16),
+        (camera[2].floor() as i32).div_euclid(16),
+    );
+    if let Some(tx) = coverage_tx() {
+        let _ = tx.send(CoverageMsg::Keys(keys, cam, VANILLA_RD.load(Relaxed)));
+    }
+}
+
+/// Chunk columns whose real data just reached DS (generated, saved or loaded chunks): the start
+/// of the chunk-to-screen latency.
+pub fn chunks_available(columns: impl IntoIterator<Item = [i32; 2]>) {
+    if !enabled() {
+        return;
+    }
+    let cols: Vec<(i32, i32)> = columns.into_iter().map(|[x, z]| (x, z)).collect();
+    if cols.is_empty() {
+        return;
+    }
+    if let Some(tx) = coverage_tx() {
+        let _ = tx.send(CoverageMsg::Available(cols, Instant::now()));
+    }
+}
+
+/// A detail-0 section at section `(x, z)` was uploaded (the end of chunk-to-screen latency).
+pub fn shown_d0(x: i32, z: i32) {
+    if !enabled() {
+        return;
+    }
+    if let Some(tx) = coverage_tx() {
+        let _ = tx.send(CoverageMsg::Shown((x, z), Instant::now()));
+    }
+}
+
+fn coverage_thread(rx: &mpsc::Receiver<CoverageMsg>) {
+    use std::collections::{HashMap, HashSet};
+    let mut prev: HashSet<(i32, i32)> = HashSet::new();
+    let mut ever_any: HashSet<(i32, i32)> = HashSet::new();
+    let mut ever_full: HashSet<(i32, i32)> = HashSet::new();
+    let mut available: HashMap<(i32, i32), Instant> = HashMap::new();
+    // Per chunk column: the first detail-0 upload of its section after its data became available.
+    let mut drawn: HashMap<(i32, i32), Instant> = HashMap::new();
+    // Per column first shown at full detail beyond the render distance:
+    // `t_unix_us,latency_ms` (data available -> first upload of its section).
+    let mut lat_out = std::env::var_os("DS_FRAME_LOG")
+        .map(|p| {
+            let mut p = std::path::PathBuf::from(p);
+            p.set_extension("latency.csv");
+            p
+        })
+        .and_then(|p| std::fs::File::create(p).ok())
+        .map(std::io::BufWriter::new);
+    if let Some(out) = lat_out.as_mut() {
+        let _ = writeln!(out, "t_unix_us,latency_ms");
+    }
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            CoverageMsg::Available(cols, at) => {
+                for c in cols {
+                    available.entry(c).or_insert(at);
                 }
-            })
-            .ok()?;
-        Some(tx)
-    });
-    if let Some(tx) = tx {
-        let _ = tx.send(keys);
+            }
+            CoverageMsg::Shown((sx, sz), at) => {
+                for c in [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dx, dz)| (sx * 2 + dx, sz * 2 + dz))
+                {
+                    if available.get(&c).is_some_and(|a| *a <= at) {
+                        drawn.entry(c).or_insert(at);
+                    }
+                }
+            }
+            CoverageMsg::Keys(keys, (cx, cz), rd) => {
+                let now = Instant::now();
+                let keys: HashSet<_> = keys.into_iter().collect();
+                // DS sections are 32 blocks wide at detail 0: 2x2 chunk columns.
+                let (any, full) = chunk_coverage(&keys, 2);
+                let new = full.difference(&prev).count() as u64;
+                CHUNKS_RESIDENT.store(any, Relaxed);
+                CHUNKS_RESIDENT_FULL.store(full.len() as u64, Relaxed);
+                CHUNKS_LOADED_TOTAL.fetch_add(new, Relaxed);
+                let beyond = |(x, z): (i32, i32)| (x - cx).abs().max((z - cz).abs()) > rd;
+                for_each_any_column(&keys, 2, |c| {
+                    if beyond(c) {
+                        ever_any.insert(c);
+                    }
+                });
+                let t_unix_us = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_micros());
+                for &c in &full {
+                    if beyond(c) && ever_full.insert(c) {
+                        let drawn = drawn.get(&c).copied().unwrap_or(now);
+                        if let (Some(at), Some(out)) = (available.get(&c), lat_out.as_mut()) {
+                            let _ = writeln!(
+                                out,
+                                "{t_unix_us},{}",
+                                drawn.saturating_duration_since(*at).as_millis()
+                            );
+                        }
+                    }
+                }
+                if let Some(out) = lat_out.as_mut() {
+                    let _ = out.flush();
+                }
+                gauge(Gauge::FarNewAny, ever_any.len() as u64);
+                gauge(Gauge::FarNewFull, ever_full.len() as u64);
+                prev = full;
+            }
+        }
+    }
+}
+
+/// Calls `f` for every chunk column covered by a key with no resident ancestor (the area shown
+/// at any detail), with level-0 keys spanning `side0` columns.
+fn for_each_any_column(
+    keys: &std::collections::HashSet<(u8, i32, i32)>,
+    side0: i32,
+    mut f: impl FnMut((i32, i32)),
+) {
+    for &(level, x, z) in keys {
+        let (mut l, mut px, mut pz) = (level, x, z);
+        let mut has_ancestor = false;
+        while l < 24 {
+            l += 1;
+            px = px.div_euclid(2);
+            pz = pz.div_euclid(2);
+            if keys.contains(&(l, px, pz)) {
+                has_ancestor = true;
+                break;
+            }
+        }
+        if has_ancestor {
+            continue;
+        }
+        let side = side0 << level;
+        for dx in 0..side {
+            for dz in 0..side {
+                f((x * side + dx, z * side + dz));
+            }
+        }
     }
 }
 

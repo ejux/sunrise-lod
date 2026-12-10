@@ -864,6 +864,9 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
                 state.arena.forget_empty(&key.0, pos);
                 if let Some(new) = report_arena("upload section", res) {
                     state.ids.insert(key, new);
+                    if section.level == 0 {
+                        crate::frame_log::shown_d0(x, z);
+                    }
                 }
             }
         }
@@ -1028,6 +1031,9 @@ fn try_upload_pending(
         }
         if let Some(new) = report_arena("upload section", res) {
             state.ids.insert(key, new);
+            if section.level == 0 {
+                crate::frame_log::shown_d0(x, z);
+            }
         }
     }
     let upload_time = upload_at.elapsed();
@@ -1483,7 +1489,7 @@ pub fn prepare_draws(
     }
     let arena = &state.arena;
     if crate::frame_log::coverage_due() {
-        crate::frame_log::coverage(arena.resident_columns());
+        crate::frame_log::coverage(arena.resident_columns(), camera.position);
     }
     let sections = arena.section_high_water();
     if !frame.enabled || sections == 0 || !arena.is_published() {

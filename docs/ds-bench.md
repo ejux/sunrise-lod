@@ -186,3 +186,56 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   6 ms. The rest of the ~25 ms that DS adds under Fluxy is in the pack's composite passes
   (composite1 12.1, composite2 8.5, composite3 5.3, ...), which do more work where far terrain now
   covers former sky. Not changeable from DS without drawing less terrain.
+
+## Step 0: fair baseline, DS vs the old LOD (2026-12-09, night)
+
+Same route as every bench: fly 2,000 blocks out at 16 blocks/s and back, then hold. Both seeds start a
+new world. Seed 1234 is the usual route; 4321 is an unvisited one. DS is on Balanced (5 generation
+workers, 3 meshers on 16 threads), commit `1621b2ab4e` plus this instrumentation. The old LOD is
+`sunrise-oldlod` branch `oldlod-coverage` plus the same counters. All runs are at 4K, because the
+display is stuck there.
+
+How each number is measured, identically for both:
+- **New far columns/s.** The rise per second of the number of distinct chunk columns beyond the
+  vanilla render distance (Chebyshev, from the player) that were ever drawn at any detail, or at
+  full detail. A column that is already counted doesn't count again, whatever its tiles do.
+  - DS counts sections resident in the GPU arena (`g_far_new_*`, sampled at 4 Hz).
+  - The old LOD counts tiles with their GPU job shown (`status.lod.far_new_*`, polled at 1 Hz).
+- **Latency, chunk to screen.** For each column first drawn at full detail beyond the render
+  distance: from its full-detail data reaching the far-terrain system to the first upload of its
+  section (DS), or to its tile being shown (old LOD).
+  - DS's "data" is a generated, saved or loaded chunk.
+  - The old LOD's is a level-0 sample, an applied vanilla chunk or a kept tile coming back.
+- **RAM per column.** Peak RSS minus the DS-off run on the same seed, divided by the most chunk
+  columns resident at any detail.
+
+| | DS 1234 | old 1234 | DS 4321 | old 4321 |
+|---|---|---|---|---|
+| New far columns/s, out, any detail | **257** | 232 | **299** | 282 |
+| New far columns/s, out, full detail | 28.5 | **36.6** | 29.1 | **35.5** |
+| New far columns/s, spawn fill, any / full | 91 / 3.4 | 330 / 2.4 | 90 / 3.1 | 332 / 1.8 |
+| Latency, out, p50 / p90 / p99, s | 5.5 / 17.3 / 38.8 | **0.70 / 1.27 / 1.66** | 4.3 / 15.3 / 25.4 | **0.54 / 0.89** / 236 |
+| Latency, spawn fill, p50 / p90, s | 0.16 / 4.7 | 0.15 / 0.55 | 0.16 / 12.8 | 0.41 / 0.64 |
+| Peak RSS (DS off: 1,964 / 1,881 MB) | 2,696 MB | 4,084 MB | 2,669 MB | 3,982 MB |
+| RAM per resident column (any detail) | **11.2 KB** (732 MB / 65.4k) | 31.7 KB (2,120 MB / 66.9k) | **12.2 KB** | 31.4 KB |
+| Frame P99 out / back / hold, ms | 13.8 / 10.0 / 5.4 | **6.6 / 5.2 / 1.9** | 12.0 / 7.0 / 3.6 | **5.7 / 4.7 / 1.8** |
+| (DS off: P99 out / back / hold, ms) | 2.0 / 1.6 / 1.2 | | 1.8 / 1.4 / 1.3 | |
+
+What changes from the earlier comparison:
+- **Earlier full-detail figures were mostly churn.** The old LOD's "56 full-detail columns/s"
+  counted tiles flipping between level 0 and 1. Counted once per column it is 36/s, 1.25x DS's 29/s.
+- **At any detail DS already fills as fast** (257-299 vs 232-282/s in flight). The old LOD fills
+  the spawn area 3.6x faster (330 vs 90/s).
+- **Latency is DS's biggest gap.** DS takes a median 4-5 s and a p90 of 15-17 s from chunk data to
+  screen in flight; the old LOD takes 0.5-0.7 s. On the way back DS is still drawing columns whose
+  data arrived during the outbound flight, with a p90 of over 120 s. It's a queue, not a cost. The
+  old LOD's 236 s p99 on 4321 is a similar handful of stragglers.
+- **DS uses a third of the RAM per column** (11-12 KB vs 31-32 KB).
+- **DS's frame P99 is 2x the old LOD's** at 4K (12-14 vs 6-7 ms out). That's the bar for "no worse
+  than now", and it's worth closing on its own.
+
+Targets from Daniel's plan, against this baseline:
+- **Fill:** at least 2x the old LOD in flight, i.e. above 70 new full-detail columns/s, and above
+  460-560 per second at any detail.
+- **RAM:** below 11 KB per column.
+- **P99:** no worse than 13.8 / 12.0 ms out.

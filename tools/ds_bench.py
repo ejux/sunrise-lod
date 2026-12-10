@@ -88,7 +88,7 @@ class Game:
             "--game-dir", str(self.home),
             "--home", str(self.home),
             "--world", "dsbench",
-            "--seed", "1234",
+            "--seed", str(getattr(a, "seed", 1234)),
             "--creative",
             "--render-distance", str(a.rd),
             "--width", str(a.width),
@@ -166,6 +166,10 @@ def fill_counter(g: Game, mode: str) -> tuple[int | None, bool]:
 
 
 CHUNK_COLS = ("chunks_resident", "chunks_resident_full", "chunks_loaded_total")
+# The fair fill metric, the same for DS (gauges in its frame log) and the old LOD (status.lod):
+# running counts of distinct chunk columns beyond the vanilla render distance ever drawn at any
+# detail / at full detail. Tiles changing detail are not counted again.
+FAR_COLS = {"ds": ("g_far_new_any", "g_far_new_full"), "old": ("far_new_any", "far_new_full")}
 
 
 class ChunkPoller(threading.Thread):
@@ -178,12 +182,19 @@ class ChunkPoller(threading.Thread):
 
     def run(self) -> None:
         with self.path.open("w", encoding="utf-8") as f:
-            f.write("t_unix_us," + ",".join(CHUNK_COLS) + "\n")
+            cols = CHUNK_COLS + FAR_COLS["old"]
+            f.write("t_unix_us," + ",".join(cols) + "\n")
+            lat = self.path.with_suffix(".latency.csv").open("w", encoding="utf-8")
+            lat.write("t_unix_us,latency_ms\n")
             while not self.stop_ev.wait(1.0):
                 lod = self.g.call("status").get("lod") or {}
-                if all(k in lod for k in CHUNK_COLS):
-                    f.write(f"{int(time.time() * 1e6)}," + ",".join(str(lod[k]) for k in CHUNK_COLS) + "\n")
+                now = int(time.time() * 1e6)
+                if all(k in lod for k in cols):
+                    f.write(f"{now}," + ",".join(str(lod[k]) for k in cols) + "\n")
                     f.flush()
+                for ms in lod.get("latency_ms") or []:
+                    lat.write(f"{now},{ms}\n")
+                lat.flush()
 
 
 def chunk_summary(home: Path, mode: str, phases: dict) -> dict | None:
@@ -214,12 +225,55 @@ def chunk_summary(home: Path, mode: str, phases: dict) -> dict | None:
         start = before[-1] if before else inside[0]
         end = inside[-1]
         out[name] = {
+            **far_rates(home, mode, t0, t1),
             "resident_end": end[1],
             "resident_full_end": end[2],
             "resident_max": max(r[1] for r in inside),
             "loaded_full_per_s": round((end[3] - start[3]) / max(t1 - t0, 1e-9), 1),
             "loaded_full": end[3] - start[3],
         }
+    return out
+
+
+def far_rates(home: Path, mode: str, t0: float, t1: float) -> dict:
+    """The fair fill metric over [t0, t1]: new far chunk columns per second (any / full detail),
+    and chunk-to-screen latency percentiles of the columns first drawn at full detail."""
+    import csv
+    src = home / ("ds-frames.csv" if mode == "ds" else "chunks.csv")
+    any_k, full_k = FAR_COLS.get(mode, (None, None))
+    out: dict = {}
+    if any_k and src.exists():
+        rows = []
+        with src.open(encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                try:
+                    rows.append((int(r["t_unix_us"]) / 1e6, int(r[any_k]), int(r[full_k])))
+                except (KeyError, ValueError, TypeError):
+                    pass
+        before = [r for r in rows if r[0] < t0]
+        inside = [r for r in rows if t0 <= r[0] <= t1]
+        if inside:
+            a = before[-1] if before else inside[0]
+            b = inside[-1]
+            dt = max(t1 - t0, 1e-9)
+            out["far_new_any_per_s"] = round((b[1] - a[1]) / dt, 1)
+            out["far_new_full_per_s"] = round((b[2] - a[2]) / dt, 1)
+            out["far_new_any_total"] = b[1]
+            out["far_new_full_total"] = b[2]
+    lat = src.with_suffix(".latency.csv")
+    if lat.exists():
+        ms = []
+        with lat.open(encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                try:
+                    if t0 <= int(r["t_unix_us"]) / 1e6 <= t1:
+                        ms.append(int(r["latency_ms"]))
+                except (KeyError, ValueError, TypeError):
+                    pass
+        if ms:
+            ms.sort()
+            q = lambda p: ms[min(len(ms) - 1, int(p * len(ms)))]
+            out["latency_ms"] = {"n": len(ms), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99)}
     return out
 
 
@@ -422,6 +476,7 @@ def main() -> int:
                    help="diagnostic: per-pass GPU times and fragment counts over the out-flight (.hzperf)")
     p.add_argument("--graphics", action="append", help="extra sunrise-graphics.txt line")
     p.add_argument("--rd", type=int, default=12)
+    p.add_argument("--seed", type=int, default=1234, help="world seed (1234 = the usual route)")
     p.add_argument("--far", type=int, default=128)
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
