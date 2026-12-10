@@ -222,6 +222,21 @@ impl CoverageSource for CoverageSnapshot {
 }
 
 impl OctreeIngestStore {
+    /// `(sections, approximate heap bytes, distant_column_ys entries)` for the RAM gauges.
+    pub(crate) fn memory_stats(&self) -> (usize, usize, usize) {
+        let bytes: usize = self
+            .sections
+            .values()
+            .map(|s| s.index_heap_bytes() + s.palette_len() * 8 + 64)
+            .sum();
+        let map_entry = std::mem::size_of::<(OctreeSectionPos, OctreeSection)>() + 8;
+        (
+            self.sections.len(),
+            bytes + self.sections.len() * map_entry,
+            self.distant_column_ys.len(),
+        )
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

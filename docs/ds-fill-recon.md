@@ -784,3 +784,47 @@ Every metric moved the wrong way, so it's reverted.
 **Run-to-run noise warning:** the same `dist` build gave a median latency of 5.6 s at 4K (`dist-1234`)
 and 2.4 s at 1080p (`dist1080`). Latency medians and differences of about 10 % in full-detail rate
 are within noise for single runs. Small effects need 2-3 runs each before a keep/revert call.
+
+## RAM gauges and legacy 2D store eviction (2026-12-10): kept
+
+Research 02 §6 items 0 and 5.
+
+New gauges, updated once a second:
+- `g_oct_sections`, `g_oct_bytes` (index heap + palette + map entry, approximate)
+- `g_kept_bytes`
+- `g_column_ys` (`distant_column_ys` entries)
+- `g_legacy_sections`, `g_legacy_bytes`
+
+At the end of a 2,000-block flight (`ram1080`), DS adds about 760 MB of RSS over DS-off:
+- Octree: 156 MiB (11.2k sections).
+- Kept cache: 127 MiB, at its 128 MiB budget.
+- Legacy 2D store: 45 MiB (712 sections).
+- `distant_column_ys`: 152k entries, about 4 MB.
+- About 430 MiB is not covered by these gauges. That's the next RAM question (candidates:
+  generator caches per worker, mesh and upload buffers, the GPU arena's CPU side).
+
+Legacy store eviction:
+- **Before:** it was never evicted. Only `api.rs:598` removed sections, so it grew with every
+  block flown.
+- **Change:** every 5 s per dimension, sections farther than the far-terrain radius + 25 % from
+  every player are dropped. It is an in-memory cache fed by ingest (the octree is what's drawn).
+- **No `dirty_save` guard:** the first try kept `dirty_save` sections and evicted nothing
+  (`evict4k`), because every column write sets the flag and only API writes save, immediately.
+
+| 4,000-block flight, 1080p | evict4k (guarded, no eviction) | evict4k2 |
+|---|---|---|
+| Legacy store at 2,400 / 3,200 / 4,000 blocks | 40 / 49 / 58 MiB | 38 / 31 / 31 MiB |
+| Legacy store at the end | 74 MiB | 44 MiB |
+| Full-detail columns/s out | 30.4 | 30.5 |
+| P99 out / back, ms | 14.3 / 7.4 | 14.6 / 7.5 |
+
+The store now plateaus around the area within the radius.
+
+Same build run twice for noise (`dist1080`, `ram1080`): full-detail rate 31.5 vs 31.1/s, P99 out
+14.4 vs 14.2 ms, but median latency 2.4 vs 4.1 s. Single-run latency medians are not decisive.
+
+Skipped for now:
+- **Uniform sky sections (item 2):** a 16³ vanilla section is one eighth of a 32³ octree section,
+  so this needs a compaction pass or a change to unwritten voxels' light. That touches meshing,
+  for about 9 MiB.
+- **Per-chunk `distant_column_ys` (item 6):** about 4 MB here.

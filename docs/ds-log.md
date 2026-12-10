@@ -428,3 +428,19 @@ map to:
 - **Fresh world:** read as a second, unvisited seed (4321), since every run already starts from a
   new world on seed 1234.
 - Numbers are in ds-bench.md, "Step 0".
+
+## Plan steps 2, 4, 5/6 partial (2026-12-10)
+
+- **Surface stage:**
+  - Benched first with no code (`--ds-setting distant_generation_stage=0`): latency 5.5 -> 1.5 s,
+    full detail 28.5 -> 34.2/s.
+  - Then made distance-based as Daniel asked. Its default (render distance + 4) gives back the
+    latency gain.
+- **Coarse jobs dominate generation time** (84 %), per the new counters.
+- **Reverted:** mesh top-ups between ingest sub-batches (no change), loaded-chunk intake budget
+  (the cap wasn't binding), per-chunk publishing (worse).
+- **Kept:** legacy 2D store eviction. Its first version was a no-op because `dirty_save` is set on
+  every write.
+- **RAM gauges:** octree 156 MiB, kept 127 MiB, legacy 45 MiB, about 430 MiB unaccounted.
+- **Run-to-run noise:** latency medians vary about 40 % between identical runs.
+- **Daniel:** no more mass subagent spawning (it used 40 % of a usage window in seconds).

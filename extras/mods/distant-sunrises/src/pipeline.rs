@@ -1825,6 +1825,21 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         if elapsed >= Duration::from_secs(1) {
             let pct = ((busy_ns * 100) / elapsed.as_nanos().max(1)).min(100) as u8;
             INGEST_BUSY_PCT.store(pct, Ordering::Relaxed);
+            if crate::frame_log::enabled() {
+                let (mut n, mut bytes, mut ys) = (0, 0, 0);
+                for store in p.stores.values() {
+                    let (a, b, c) = store.memory_stats();
+                    (n, bytes, ys) = (n + a, bytes + b, ys + c);
+                }
+                use crate::frame_log::{Gauge, gauge};
+                gauge(Gauge::OctSections, n as u64);
+                gauge(Gauge::OctBytes, bytes as u64);
+                gauge(Gauge::ColumnYs, ys as u64);
+                gauge(
+                    Gauge::KeptBytes,
+                    p.kept.values().map(|k| k.bytes()).sum::<usize>() as u64,
+                );
+            }
             window_start = Instant::now();
             busy_ns = 0;
         }
@@ -3163,6 +3178,16 @@ pub fn client_sync(
 }
 
 static PLAYER_XZ: Mutex<Vec<(PlayerRef, (i32, i32))>> = Mutex::new(Vec::new());
+
+/// Block `(x, z)` of every player, as last recorded by the server tick.
+pub fn player_positions_xz() -> Vec<(i32, i32)> {
+    PLAYER_XZ
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, xz)| *xz)
+        .collect()
+}
 
 /// The server tick records where each player is, for the sync distance checks.
 pub fn set_player_positions(positions: Vec<(PlayerRef, (i32, i32))>) {

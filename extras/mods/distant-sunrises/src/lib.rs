@@ -654,6 +654,8 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         frame_log::Gauge::GenWorkers,
         rt.gen_pool.worker_count() as u64,
     );
+    legacy_ram_gauges();
+    evict_legacy_out_of_range(host, dim);
     frame_log::count(frame_log::Ctr::ServerTicks, 1);
     let mut lap = std::time::Instant::now();
     let mut phase = |i: usize| {
@@ -2224,4 +2226,73 @@ mod tests {
         assert_eq!(picked2, leaf2);
         assert_eq!(cache.sample_cursor, 2);
     }
+}
+
+/// Legacy 2D column store size, once a second while the frame log is on.
+fn legacy_ram_gauges() {
+    static AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if !frame_log::enabled() {
+        return;
+    }
+    {
+        let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)) {
+            return;
+        }
+        *at = Some(std::time::Instant::now());
+    }
+    let st = runtime().inner.lock().unwrap();
+    let (mut n, mut bytes) = (0usize, 0usize);
+    for store in st.dimensions.values() {
+        n += store.sections.len();
+        for sec in store.sections.values() {
+            bytes += std::mem::size_of::<lod::LodSection>()
+                + sec.columns.capacity() * std::mem::size_of::<lod::LodColumn>()
+                + sec
+                    .extra_spans
+                    .values()
+                    .map(|v| 32 + v.capacity() * std::mem::size_of::<lod::ExtraSpan>())
+                    .sum::<usize>();
+        }
+    }
+    drop(st);
+    frame_log::gauge(frame_log::Gauge::LegacySections, n as u64);
+    frame_log::gauge(frame_log::Gauge::LegacyBytes, bytes as u64);
+}
+
+/// Drops legacy 2D sections farther than the far-terrain radius (+25 %) from every player, every
+/// 5 s per dimension. They are an in-memory cache fed by ingest (the octree is what's drawn), so
+/// without this the store grew with every block flown. `dirty_save` is no guard: every column
+/// write sets it, and only API writes save, immediately (`api::queue_save`).
+fn evict_legacy_out_of_range(host: &dyn ServerHost, dim: &str) {
+    static AT: std::sync::Mutex<Option<HashMap<String, std::time::Instant>>> =
+        std::sync::Mutex::new(None);
+    {
+        let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = at.get_or_insert_with(HashMap::new);
+        if map
+            .get(dim)
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+        {
+            return;
+        }
+        map.insert(dim.to_owned(), std::time::Instant::now());
+    }
+    let players = pipeline::player_positions_xz();
+    if players.is_empty() {
+        return;
+    }
+    let radius = f64::from(DhConfig::read_from_host(host).render_distance_chunks) * 16.0 * 1.25;
+    let mut st = runtime().inner.lock().unwrap();
+    let Some(store) = st.dimensions.get_mut(dim) else {
+        return;
+    };
+    store.sections.retain(|pos, _| {
+        let (ox, oz) = pos.block_origin();
+        let span = f64::from(pos.block_span());
+        players.iter().any(|&(px, pz)| {
+            let near = |c: f64, lo: f64| (lo - c).max(c - (lo + span)).max(0.0);
+            near(f64::from(px), f64::from(ox)).max(near(f64::from(pz), f64::from(oz))) <= radius
+        })
+    });
 }

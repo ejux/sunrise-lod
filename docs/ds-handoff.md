@@ -22,9 +22,30 @@ remind him:
   - Latency is much worse (p50 4-5 s vs 0.5-0.7 s) and P99 is 2x (12-14 vs 6-7 ms at 4K).
   - RAM per column is a third (11-12 vs 31-32 KB).
   - Targets: above 70 full-detail columns/s, below 11 KB per column, P99 at most 13.8 ms out.
-- **Step 1, code study:** in progress (`docs/ds-model.md`).
-- **Steps 2-6:** not started. sunrise-world changes for the surface sampler are approved; ask before
-  any other engine change. Retry velocity look-ahead only after step 3.
+- **Step 1, code study:** the reading is done (four reports, key claims checked in code). No
+  `docs/ds-model.md` yet. Session B's research (`../ds-research/docs/research/summary.md`)
+  covers most of it.
+- **Step 2, surface mode: done.** "Far Terrain Detail" and "Surface-Only Beyond" settings.
+  - Surface everywhere past the vanilla edge: median latency 5.5 -> 1.5 s, full detail
+    28.5 -> 34.2/s.
+  - Features up to render distance + 4 (the current default) keeps the first ring slow.
+  - **Open for Daniel:** should the default distance be the render distance itself?
+- **Done since** (ds-fill-recon.md has each):
+  - Coarse jobs take 84 % of generation time (about 320 ms each), which makes the coarse sampler
+    (step 3) the generation lever.
+  - Reverted, no gain or worse: mesh top-ups between ingest sub-batches, a loaded-chunk intake
+    budget, per-chunk publishing.
+  - Kept: dispatch counters, RAM gauges, legacy store eviction (-30 MiB on 4,000 blocks, bounded
+    from then on).
+- **Display is 1080p again** since `subb2`. Compare P99 only within the same resolution. Latency
+  medians need 2-3 runs (single runs vary 2.4 vs 4.1 s).
+- **Next:**
+  - Per-hop latency stamps (step 6), to find why the 2.9k dirty queue drains at only about 357/s
+    while meshers idle.
+  - The coarse sampler (step 3).
+  - The unaccounted 430 MiB of RSS.
+  - Retry look-ahead only after step 3. sunrise-world changes for the sampler are approved; ask
+    before any other engine change.
 
 ## Current state (desktop PC, 2026-12-09)
 

@@ -372,9 +372,17 @@ pub enum Gauge {
     FarNewAny,
     /// The same at full detail.
     FarNewFull,
+    /// RAM gauges, once a second: octree sections and their approximate heap bytes, kept
+    /// (evicted, RLE) bytes, `distant_column_ys` entries, legacy 2D store sections and bytes.
+    OctSections,
+    OctBytes,
+    KeptBytes,
+    ColumnYs,
+    LegacySections,
+    LegacyBytes,
 }
 
-const GAUGE_NAMES: [&str; 9] = [
+const GAUGE_NAMES: [&str; 15] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
@@ -384,8 +392,14 @@ const GAUGE_NAMES: [&str; 9] = [
     "g_throttle_pct",
     "g_far_new_any",
     "g_far_new_full",
+    "g_oct_sections",
+    "g_oct_bytes",
+    "g_kept_bytes",
+    "g_column_ys",
+    "g_legacy_sections",
+    "g_legacy_bytes",
 ];
-static GAUGES: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static GAUGES: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {
