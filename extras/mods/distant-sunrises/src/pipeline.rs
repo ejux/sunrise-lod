@@ -2188,6 +2188,15 @@ impl Pipeline {
             });
         }
         crate::frame_log::count(crate::frame_log::Ctr::MeshCancelled, dropped as u64);
+        crate::frame_log::count(crate::frame_log::Ctr::MeshDispatchCalls, 1);
+        crate::frame_log::count(
+            crate::frame_log::Ctr::MeshJobsDispatched,
+            dispatched.jobs.len() as u64,
+        );
+        crate::frame_log::count(
+            crate::frame_log::Ctr::MeshEmptyPops,
+            dispatched.empty_submissions.len() as u64,
+        );
         dispatched
     }
 

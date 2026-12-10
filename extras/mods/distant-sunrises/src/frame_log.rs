@@ -309,9 +309,13 @@ pub enum Ctr {
     ActorGridsUs,
     ActorPropagateUs,
     ActorMeshUs,
+    /// Mesh dispatch: calls, jobs handed to meshers, empty sections retired without a job.
+    MeshDispatchCalls,
+    MeshJobsDispatched,
+    MeshEmptyPops,
 }
 
-const CTR_NAMES: [&str; 35] = [
+const CTR_NAMES: [&str; 38] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -347,8 +351,11 @@ const CTR_NAMES: [&str; 35] = [
     "actor_grids_us",
     "actor_propagate_us",
     "actor_mesh_us",
+    "mesh_dispatch_calls",
+    "mesh_jobs_dispatched",
+    "mesh_empty_pops",
 ];
-static CTRS: [AtomicU64; 35] = [const { AtomicU64::new(0) }; 35];
+static CTRS: [AtomicU64; 38] = [const { AtomicU64::new(0) }; 38];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

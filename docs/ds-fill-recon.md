@@ -711,3 +711,55 @@ Why the fill prediction missed, from the new counters (`dist`):
   - Surface everywhere past the vanilla edge cuts the median to 1.5 s.
   - The distance-based version is kept as a setting, but its default needs Daniel's call.
     Surface from the render distance itself measures best.
+
+## Mesh top-ups between ingest sub-batches (2026-12-10): no gain, reverted
+
+Research idea 2 / 03 P1: the actor refilled the mesher queue after every 8 chunks and 4 grids,
+with the newest camera, instead of once per loop.
+
+Prediction: the meshers sat 83 % idle while 2.3k sections waited, so meshes/s should rise from 523
+to 700-900 and median latency fall from 1.5 to about 1 s.
+
+Result (`subb2`, Surface everywhere, Balanced):
+
+| | surf (4K) | subb2 (1080p) |
+|---|---|---|
+| Meshes/s out | 523 | 521 |
+| Full-detail columns/s out | 34.2 | 33.9 |
+| Latency out, p50 / p90 | 1.5 / 8.0 s | 1.2 / 10.0 s |
+| Mesher queue mean, of 12 | 1 | 1 |
+
+The display came back at 1080p for `subb2`, so P99 can't be compared from here on. The first
+`subb` run hung: DS's render hook stopped being called after frame 234 while the game and both
+ticks went on. It did not reproduce on a rerun of the same build, and there was no log or panic.
+
+Why the prediction missed:
+- **The meshers aren't starved by the actor's loop on Balanced.** The actor is idle about half the
+  time (0.48 busy-s/s), and the mesher queue still averages 1 of 12.
+- **Half of the 521 "meshes"/s are empty sections being retired** (244/s), so real jobs run at
+  about 280/s. That is close to 20 dispatches/s x 12, as if dispatch only ran on the 20 Hz client
+  tick, yet the mesher refill path reads correctly.
+- **Next step:** count dispatch calls, jobs and empty pops (counters added with the next change).
+
+## Loaded-chunk intake budget (2026-12-10): no gain, reverted
+
+Research idea 3: instead of a fixed `CHUNKS_PER_TICK` = 4 per server tick, loaded chunks were
+taken in batches of 4 until 1.5 ms was spent (at most 64 per tick).
+- **Prediction:** faster spawn intake, little change in flight.
+- **Result** (`intake` vs `subb2`, 1080p):
+  - Loaded chunks in flight 77 vs 76/s; full detail out 33.6 vs 33.9/s.
+  - Latency out p50 / p90: 1.8 / 9.4 vs 1.2 / 10.0 s; P99 out 13.17 vs 13.58 ms. All within run
+    noise.
+  - Vanilla loads about 76 chunks/s on this route, so the cap wasn't binding.
+- **Verdict:** reverted, since it adds server-thread time with no measured gain. It may still help
+  teleport or join bursts, which this bench doesn't measure.
+
+Dispatch counters (kept; `intake`, out):
+- 71 dispatch calls/s, 263 jobs/s, 94 empty sections/s, 3.7 jobs per call; mesher busy about
+  0.5 of 3 threads.
+- Dispatch keeps finding work, so the queue isn't stranded: lanes and the `queued` set are
+  consistent.
+- The dirty queue (2.9k) drains at about 357 sections/s, which is about 8 s and matches the
+  latency p90 of 8-10 s.
+- Why the meshers still idle between refills needs per-hop latency stamps. That is plan step 6;
+  the research has the hop list in 06-latency.md.
