@@ -98,14 +98,6 @@ impl Lane {
         }
         None
     }
-
-    fn clear(&mut self) {
-        for b in &mut self.buckets {
-            b.clear();
-        }
-        self.lowest = self.buckets.len();
-        self.len = 0;
-    }
 }
 
 pub(crate) struct MeshQueue {
@@ -152,13 +144,6 @@ impl MeshQueue {
     #[cfg(test)]
     pub(crate) fn positions(&self) -> HashSet<OctreeSectionPos> {
         self.queued.clone()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        for lane in &mut self.lanes {
-            lane.clear();
-        }
-        self.queued.clear();
     }
 
     /// Sets the camera used for keys of later pushes and re-keys at pop. O(1): nothing is moved.

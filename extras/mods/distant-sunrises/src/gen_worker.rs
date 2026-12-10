@@ -129,11 +129,58 @@ pub fn logical_cpus() -> usize {
 /// keeping total far-terrain pools (`gen + mesh`) within `preset.thread_count(cores)` (at most
 /// half the cores at `Balanced`, matching old engine LOD `lod.rs:48-64`).
 fn gen_thread_budget(preset: ThreadPreset) -> usize {
-    let cores = logical_cpus();
-    preset
-        .thread_count(cores)
-        .saturating_sub(crate::pipeline::meshing_threads(cores))
-        .max(1)
+    preset.profile(logical_cpus()).gen_workers
+}
+
+/// Run-time share (percent) the workers allow themselves, lowered while the server tick or the
+/// frame runs over budget and raised again once both recover (Voxy-style back-off). Updated
+/// once per server tick by [`update_throttle`].
+static THROTTLE_PCT: AtomicU8 = AtomicU8::new(100);
+/// Smoothed client frame time (µs), fed by [`record_frame`].
+static FRAME_EWMA_US: AtomicU64 = AtomicU64::new(0);
+/// Frames slower than this (smoothed) count as over budget: below 40 fps.
+const FRAME_BUDGET_US: u64 = 25_000;
+const THROTTLE_MIN_PCT: u8 = 50;
+
+/// Called once per client frame with the time since the previous one.
+pub fn record_frame(frame: std::time::Duration) {
+    let us = frame.as_micros().min(1_000_000) as u64;
+    let old = FRAME_EWMA_US.load(Ordering::Relaxed);
+    // 1/8 smoothing: a single spike doesn't throttle, a slow stretch does.
+    let new = if old == 0 { us } else { old - old / 8 + us / 8 };
+    FRAME_EWMA_US.store(new, Ordering::Relaxed);
+}
+
+/// Once per server tick: back off 10 points while over budget, recover 5 points per tick.
+pub fn update_throttle(server_has_time: bool) -> u8 {
+    let over = !server_has_time || FRAME_EWMA_US.load(Ordering::Relaxed) > FRAME_BUDGET_US;
+    let old = THROTTLE_PCT.load(Ordering::Relaxed);
+    let new = if over {
+        old.saturating_sub(10).max(THROTTLE_MIN_PCT)
+    } else {
+        old.saturating_add(5).min(100)
+    };
+    THROTTLE_PCT.store(new, Ordering::Relaxed);
+    new
+}
+
+/// Lowers the calling worker below normal priority, so the main, render and server threads win
+/// a contended core. Windows only; elsewhere a no-op.
+fn lower_current_thread_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+        // SAFETY: GetCurrentThread returns a pseudo handle for the calling thread, which needs
+        // no closing; SetThreadPriority only reads it.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
 }
 
 /// Small-machine threshold matching the old engine LOD (`lod.rs:1286`, `cores <= 4`): only small
@@ -186,6 +233,7 @@ impl GenWorkerPool {
     /// (they finish their current batch, then exit) and rescales the retrieval cap
     /// (`GeneratedFullDataSourceProvider.getMaxRetrievalQueueCount()` = 20 * threads).
     pub fn reconfigure(&self, preset: ThreadPreset) {
+        crate::apply_cpu_profile(preset.profile(logical_cpus()));
         let target = gen_thread_budget(preset);
         if self.shared.preset.load(Ordering::Acquire) == preset as u8
             && self.worker_count() == target
@@ -582,6 +630,7 @@ fn spawn_workers(shared: &Arc<Shared>, handles: &mut Vec<JoinHandle<()>>, target
 }
 
 fn worker_loop(shared: Arc<Shared>, idx: usize) {
+    lower_current_thread_priority();
     loop {
         let job = {
             let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -735,8 +784,9 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         // matching the old engine LOD's `small` flag), also step back to `MinimalImpact` while
         // vanilla near terrain is actively loading; larger machines only `yield_now()` between
         // chunks so flying never stalls far-terrain fill.
-        let mut ratio =
-            ThreadPreset::from_u8(shared.preset.load(Ordering::Acquire)).run_time_ratio();
+        let mut ratio = ThreadPreset::from_u8(shared.preset.load(Ordering::Acquire))
+            .run_time_ratio()
+            .min(f64::from(THROTTLE_PCT.load(Ordering::Relaxed)) / 100.0);
         if shared.near_loading.load(Ordering::Relaxed) && is_small_machine() {
             ratio = ratio.min(ThreadPreset::MinimalImpact.run_time_ratio());
         }

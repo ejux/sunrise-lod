@@ -121,11 +121,13 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
      upload frame 2.1 ms -> 78 µs. P99 out / back / hold 13.27 / 7.76 / 3.82 ms, the best yet
      (the return is back at the pre-fix 7.77 baseline).
    - Next, in order:
-     a. **Aggressive preset bench.** Generation CPU bounds the fill: 5 workers at 100 %
-        (`limit` run). Set `thread_preset` to Aggressive, which gives 9 generation workers on
-        16 threads, and compare fill and P99 against `incflush`. Then build the preset profile
-        designed in ds-fill-recon.md: workers, meshers, ingest and upload budgets per level,
-        3 threads reserved for the game.
+     a. **CPU load preset: built, kept; Aggressive doesn't pay off yet** (runs bal, aggr,
+        bal2, aggr2; ds-fill-recon.md "CPU load preset"). `thread_preset` now sets workers,
+        meshers, ingest and upload budgets (3 threads left for the game). Workers run below
+        normal priority, and a throttle backs off on server or frame overrun. Aggressive (9
+        workers) generates 60 % more but fills only 8-15/s: the single ingest actor saturates
+        and starves mesh dispatch. Fix that first (dispatch between chunk sub-batches, or split
+        the actor), then re-bench Aggressive.
      b. **Velocity look-ahead:** shift the planner's priority centre by about velocity x 8 s.
      c. **Spread uploads across frames.** Now that the flush is cheap (about 80 µs) this
         should help rather than hurt. Measure P99 against `incflush`.

@@ -28,6 +28,19 @@ pub const KEY_DISABLE_VANILLA_FOG: &str = "disable_vanilla_fog";
 pub const KEY_FOG_SPHERICAL: &str = "fog_spherical";
 pub const KEY_THREAD_PRESET: &str = "thread_preset";
 
+/// What a [`ThreadPreset`] sets, scaled to the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuProfile {
+    /// Distant generation workers (run below normal priority).
+    pub gen_workers: usize,
+    /// Mesher threads (read once, when the mesher pool starts).
+    pub mesh_threads: usize,
+    /// Legacy column ingest per server tick.
+    pub ingest_budget: std::time::Duration,
+    /// GPU section uploads per upload pass; the rest waits for the next pass.
+    pub upload_budget: std::time::Duration,
+}
+
 /// Mirrors `EDhApiThreadPreset` and `ThreadPresetConfigEventHandler` (percent of logical
 /// processors per preset; `CUSTOM` has no fixed value and is not offered).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +78,36 @@ impl ThreadPreset {
     pub fn thread_count(self, total_logical_processors: usize) -> usize {
         let total = total_logical_processors.max(1);
         (((total as f64) * self.percent()).ceil() as usize).clamp(1, total)
+    }
+
+    /// What the preset sets on a machine with `cores` logical CPUs (docs/ds-fill-recon.md,
+    /// "aggressiveness preset"). Far-terrain threads are `thread_count(cores)`, but at most
+    /// `cores - 3` so the main, render and server threads keep 3; meshers get today's share
+    /// (halved at the two low levels) and generation the rest. Each pool keeps at least one
+    /// thread, so a 4-thread machine runs one of each.
+    pub fn profile(self, cores: usize) -> CpuProfile {
+        let cores = cores.max(1);
+        let far = self.thread_count(cores).min(cores.saturating_sub(3)).max(1);
+        let base_mesh = crate::pipeline::meshing_threads(cores);
+        let mesh_threads = match self {
+            Self::MinimalImpact | Self::LowImpact => (base_mesh / 2).max(1),
+            _ => base_mesh,
+        }
+        .min(far.saturating_sub(1).max(1));
+        let ms = |v: u64| std::time::Duration::from_micros(v);
+        let (ingest_budget, upload_budget) = match self {
+            Self::MinimalImpact => (ms(2_000), ms(500)),
+            Self::LowImpact => (ms(3_000), ms(750)),
+            Self::Balanced => (ms(4_000), ms(1_000)),
+            Self::Aggressive => (ms(6_000), ms(2_000)),
+            Self::IPaidForTheWholeCpu => (ms(8_000), ms(3_000)),
+        };
+        CpuProfile {
+            gen_workers: far.saturating_sub(mesh_threads).max(1),
+            mesh_threads,
+            ingest_budget,
+            upload_budget,
+        }
     }
 
     /// `threadRunTime` column of the preset table: `MinimalImpact` 0.5, all others 1.0.
@@ -420,6 +463,24 @@ mod tests {
             }
         }
         assert_eq!(ThreadPreset::MinimalImpact.thread_count(0), 1);
+        // Profiles: Balanced keeps today's pools on 8 and 16 threads; 3 threads stay free.
+        let p = |preset: ThreadPreset, cores| {
+            let p = preset.profile(cores);
+            (p.gen_workers, p.mesh_threads)
+        };
+        assert_eq!(p(ThreadPreset::Balanced, 16), (5, 3));
+        assert_eq!(p(ThreadPreset::Balanced, 8), (3, 1));
+        assert_eq!(p(ThreadPreset::Aggressive, 16), (9, 3));
+        assert_eq!(p(ThreadPreset::IPaidForTheWholeCpu, 16), (10, 3));
+        assert_eq!(p(ThreadPreset::LowImpact, 16), (3, 1));
+        assert_eq!(p(ThreadPreset::Balanced, 4), (1, 1));
+        for cores in [4, 6, 8, 12, 16, 24, 32] {
+            for preset in ThreadPreset::ALL {
+                let (g, m) = p(preset, cores);
+                assert!(g >= 1 && m >= 1);
+                assert!(g + m <= (cores - 3).max(2), "{preset:?} on {cores}");
+            }
+        }
         assert_eq!(ThreadPreset::default(), ThreadPreset::Balanced);
         assert_eq!(
             ThreadPreset::parse("I_PAID_FOR_THE_WHOLE_CPU"),

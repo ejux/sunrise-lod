@@ -454,6 +454,20 @@ fn vanilla_clip_dist(frame: &RenderFrameParams, aspect: f32) -> f32 {
 /// Sections built off-thread and waiting for a `&mut ClientHost` to reach the arena.
 static PENDING_SECTIONS: Mutex<Vec<(SectionKey, BuiltSection)>> = Mutex::new(Vec::new());
 
+/// Section uploads per upload pass (µs), set by the CPU profile; what doesn't fit waits for the
+/// next pass, ahead of anything queued since.
+static UPLOAD_BUDGET_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+pub(crate) fn set_upload_budget(budget: std::time::Duration) {
+    UPLOAD_BUDGET_US.store(
+        budget.as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Time of the previous `prepare_draws`, for the generation throttle's frame time.
+static LAST_FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 /// One shared GPU geometry arena ([`crate::gpu_arena::VOXY_GEOMETRY_BYTES`], 128 MiB by default)
 /// survives dimension and world changes. Like Voxy's `MixinLevelRenderer.voxy$setWorld`, only
 /// the active world owns arena section slots (flushed to the GPU on the next enabled upload tick).
@@ -844,7 +858,22 @@ fn try_upload_pending(
     // Taken in its own statement: a guard in the `for` head would live until the loop ends and
     // block the ingest actor's `submit_built_section` for the whole upload batch.
     let pending = std::mem::take(&mut *crate::frame_log::lock(&PENDING_SECTIONS));
-    for (key, section) in pending {
+    let budget = std::time::Duration::from_micros(
+        UPLOAD_BUDGET_US.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let mut pending = pending.into_iter();
+    while let Some((key, section)) = pending.next() {
+        if upload_at.elapsed() >= budget {
+            // Out of budget: the rest goes back ahead of anything queued meanwhile, so a newer
+            // build of the same section still lands after it.
+            let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
+            let newer = std::mem::take(&mut *queue);
+            queue.push((key, section));
+            queue.extend(pending);
+            queue.extend(newer);
+            crate::frame_log::count(crate::frame_log::Ctr::UploadDeferred, queue.len() as u64);
+            break;
+        }
         if active_dim != Some(key.0.as_str()) {
             continue;
         }
@@ -1335,6 +1364,12 @@ pub fn prepare_draws(
         clear_frame_stats();
         return;
     };
+    {
+        let now = std::time::Instant::now();
+        if let Some(prev) = LAST_FRAME.lock().unwrap().replace(now) {
+            crate::gen_worker::record_frame(now - prev);
+        }
+    }
     let mut guard = crate::frame_log::lock(&ARENA);
     let Some(state) = guard.as_mut() else {
         drop(guard);
@@ -1676,6 +1711,8 @@ pub struct DesiredCache {
     pub sample_cursor: usize,
     /// Coarse-only (detail >= 1) view of `list` for picking while detail-0 generation is paused.
     pub coarse: CoarseCursor,
+    /// When this plan was built, for the velocity look-ahead of the next one.
+    pub built_at: std::time::Instant,
 }
 
 /// Indices of `list`'s coarse leaves (detail >= 1) in list order, with their own sample cursor,
@@ -2408,6 +2445,7 @@ mod tests {
                     octree_disk_cursor: 1,
                     sample_cursor: 0,
                     coarse: Default::default(),
+                    built_at: std::time::Instant::now(),
                 },
             );
             st.world_generators.insert(dim.clone(), generator.clone());

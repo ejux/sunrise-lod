@@ -307,6 +307,8 @@ def run(a: argparse.Namespace) -> dict:
         g.call("command", "gamerule advance_time false")
         g.call("command", "gamerule advance_weather false")
         g.call("command", "weather clear")
+        for cmd in getattr(a, "ds_cmd", None) or []:
+            g.call("command", cmd)
         st = g.call("state")
         pos = (st.get("player") or {}).get("pos") or [0, 0, 0]
         x, z = round(pos[0]), round(pos[2])
@@ -426,6 +428,8 @@ def main() -> int:
     p.add_argument("--frame-log", action="store_true",
                    help="DS per-frame rows (lock waits, arena growth, uploads, meshes, chunk coverage) to "
                         "<label>/ds-frames.csv; with --mode old, chunk coverage at 1 Hz to <label>/chunks.csv")
+    p.add_argument("--ds-cmd", action="append", default=[], metavar="COMMAND",
+                   help="Chat command run after the world is ready, before the fill (e.g. 'ds threads aggressive').")
     p.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                    help="extra environment variable for the game (A/B switches such as DS_UPLOAD_BUDGET_US)")
     p.add_argument("--fullscreen", action="store_true",

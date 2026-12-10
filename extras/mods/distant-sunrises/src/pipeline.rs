@@ -40,13 +40,22 @@ const BAKES_PER_TICK: usize = 64;
 /// next client tick; a short queue keeps priorities fresh and RAM bounded.
 const MESH_JOBS_PER_THREAD: usize = 4;
 
-/// Mesher threads: `DS_MESH_THREADS` if set (for measuring), else [`meshing_threads`].
+/// Mesher threads wanted by the CPU profile (0 = not set yet).
+static WANTED_MESH_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn set_wanted_mesh_threads(n: usize) {
+    WANTED_MESH_THREADS.store(n, Ordering::Relaxed);
+}
+
+/// Mesher threads: `DS_MESH_THREADS` if set (for measuring), else the CPU profile's count, else
+/// [`meshing_threads`]. Read once, when the mesher pool starts.
 fn mesher_threads() -> usize {
     static N: LazyLock<usize> = LazyLock::new(|| {
         std::env::var("DS_MESH_THREADS")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|&n: &usize| (1..=16).contains(&n))
+            .or_else(|| Some(WANTED_MESH_THREADS.load(Ordering::Relaxed)).filter(|&n| n > 0))
             .unwrap_or_else(|| meshing_threads(crate::gen_worker::logical_cpus()))
     });
     *N
@@ -3858,6 +3867,7 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
+            built_at: std::time::Instant::now(),
         }
     }
 
@@ -4580,6 +4590,7 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
+            built_at: std::time::Instant::now(),
         };
         let legacy = DimensionLodStore::default();
 

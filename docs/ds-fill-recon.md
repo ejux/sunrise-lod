@@ -591,3 +591,44 @@ retirements and known-empty changes. Checked every 11 steps:
 - Outbound and hold P99 are better than any earlier run.
 - The far end's any-detail coverage is 3 % lower: within this single run's noise, not
   investigated.
+
+## CPU load preset (2026-12-09, evening): kept, but Aggressive doesn't pay off yet
+
+`thread_preset` (the existing DH-style levels: Minimal / Low / Balanced / Aggressive / Max) now
+sets a `CpuProfile` (`config.rs`), scaled to the logical CPU count L:
+- **Far-terrain threads:** `ceil(L x pct)`, capped at `L - 3`, so the game keeps 3.
+- **Meshers:** today's count, halved at Minimal and Low.
+- **Generation workers:** the rest.
+- **Legacy ingest budget per server tick:** 2 / 3 / 4 / 6 / 8 ms.
+- **Upload budget per pass:** 0.5 / 0.75 / 1 / 2 / 3 ms. What doesn't fit goes back ahead of
+  newer builds (`upload_deferred`).
+
+On 16 threads Balanced stays at 5 + 3 (as before) and Aggressive is 9 + 3. Also:
+- **Priority:** generation workers run at below-normal priority (Windows `SetThreadPriority`; a
+  no-op elsewhere; the mod API exposes no priority call).
+- **Voxy-style throttle:** once per server tick, if the server lacks tick time or the smoothed
+  frame time is above 25 ms, the workers' run-time share drops 10 points (floor 50 %). It
+  recovers 5 points per tick (`g_throttle_pct`).
+- **Bench option:** `ds_bench.py --ds-cmd "ds threads aggressive"` sets the preset before the
+  fill.
+
+| Run (4K, look-ahead off) | incflush (old build) | bal | aggr | bal2 (mesher queue 10/thread) | aggr2 (same) |
+|---|---|---|---|---|---|
+| Full detail out, chunk columns/s | 28.4 | 28.2 | 8.2 | 28.7 | 15.0 |
+| Far end, any / full | 62,976 / 1,484 | 65,024 / 1,492 | 31,744 / 456 | 65,024 / 1,492 | 61,696 / 912 |
+| Detail-0 gen jobs/s, out | 2.9 | 2.6 | 4.2 | 2.5 | 4.0 |
+| Ingest queue mean, out | | 5 | 115 | | |
+| Meshes/s, out | 475 | 465 | 242 | 581 | 315 |
+| P99 out / back / hold, ms | 13.27 / 7.76 / 3.82 | 14.47 / 7.38 / 3.67 | 13.13 / 9.29 / 4.58 | 16.07 / 7.55 | 15.83 / 9.62 |
+
+- **Aggressive generates more but fills less.** The extra chunks saturate the single ingest
+  actor (queue 115 vs 5).
+  - Each actor iteration dispatches one top-up of the mesher queue. With long iterations the
+    meshers drain it and wait, so meshing falls to about 240/s and the dirty queue reaches 19.5k.
+  - A deeper mesher queue (10/thread) halves the loss but costs Balanced 1.6 ms of outbound P99,
+    so it's reverted (4/thread stays).
+- **Before more workers can help, the ingest actor has to stop starving mesh dispatch.** For
+  example: dispatch between chunk sub-batches, a second ingest actor per region, or moving the
+  legacy ingest off the server thread (option a).
+- **Balanced on the new build** keeps the fill. Its P99 is within the spread of earlier runs
+  (outbound 13.3-15.1 ms across `recon`..`incflush`), and the return is slightly better.

@@ -788,6 +788,30 @@ impl DimensionLodStore {
         previous_splits: &HashSet<SectionPos>,
         zoom: Option<ZoomCone>,
     ) -> DesiredPlan {
+        Self::plan_desired_sections_toward(
+            cam_x,
+            cam_z,
+            (cam_x, cam_z),
+            config,
+            vanilla_rd_chunks,
+            previous_splits,
+            zoom,
+        )
+    }
+
+    /// [`Self::plan_desired_sections`] with the generation order centred on `focus` instead of
+    /// the camera: a point ahead along the flight direction (velocity look-ahead), so leaves the
+    /// player is about to reach come first. Which leaves exist, the bands and the split rings
+    /// stay centred on the camera.
+    pub fn plan_desired_sections_toward(
+        cam_x: f64,
+        cam_z: f64,
+        focus: (f64, f64),
+        config: DhConfig,
+        vanilla_rd_chunks: u32,
+        previous_splits: &HashSet<SectionPos>,
+        zoom: Option<ZoomCone>,
+    ) -> DesiredPlan {
         let max_dist = config.render_distance_blocks() as f64;
         let root_span = SectionPos::new(MAX_DETAIL, 0, 0).block_span() as f64;
         let radius_roots = (max_dist / root_span).ceil() as i32 + 1;
@@ -818,7 +842,7 @@ impl DimensionLodStore {
                 std::cmp::Reverse(0)
             };
             // `generation_priority_score` is finite and non-negative, so `to_bits()` preserves Ord.
-            let score = generation_priority_score(p, cam_x, cam_z).to_bits();
+            let score = generation_priority_score(p, focus.0, focus.1).to_bits();
             (
                 band,
                 backdrop_detail,
@@ -1135,6 +1159,37 @@ mod tests {
             backdrop.windows(2).all(|w| w[0] >= w[1]),
             "Backdrop band must sort coarsest-first"
         );
+    }
+
+    #[test]
+    fn look_ahead_focus_orders_leaves_ahead_first_with_the_same_set() {
+        let cfg = DhConfig::default();
+        let none = HashSet::new();
+        let here = DimensionLodStore::plan_desired_sections(0.0, 0.0, cfg, 12, &none, None);
+        let ahead = DimensionLodStore::plan_desired_sections_toward(
+            0.0,
+            0.0,
+            (128.0, 0.0),
+            cfg,
+            12,
+            &none,
+            None,
+        );
+        // Same leaves and splits: only the order changes.
+        let set = |l: &[SectionPos]| l.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(set(&here.leaves), set(&ahead.leaves));
+        assert_eq!(here.split, ahead.split);
+        // Among detail-0 leaves, the early ones lean towards +X.
+        let mean_x = |l: &[SectionPos]| {
+            let d0: Vec<f64> = l
+                .iter()
+                .filter(|p| p.detail == 0)
+                .take(40)
+                .map(|p| p.block_origin().0 as f64)
+                .collect();
+            d0.iter().sum::<f64>() / d0.len() as f64
+        };
+        assert!(mean_x(&ahead.leaves) > mean_x(&here.leaves) + 32.0);
     }
 
     #[test]

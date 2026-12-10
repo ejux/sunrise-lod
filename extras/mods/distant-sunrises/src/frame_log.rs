@@ -299,9 +299,11 @@ pub enum Ctr {
     /// the backlog was over its cap.
     LegacySpentUs,
     LegacyOverCap,
+    /// Sections left for the next upload pass by the upload budget (counted per pass).
+    UploadDeferred,
 }
 
-const CTR_NAMES: [&str; 28] = [
+const CTR_NAMES: [&str; 29] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -330,8 +332,9 @@ const CTR_NAMES: [&str; 28] = [
     "server_ticks",
     "legacy_spent_us",
     "legacy_over_cap",
+    "upload_deferred",
 ];
-static CTRS: [AtomicU64; 28] = [const { AtomicU64::new(0) }; 28];
+static CTRS: [AtomicU64; 29] = [const { AtomicU64::new(0) }; 29];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
@@ -341,17 +344,20 @@ pub enum Gauge {
     KeptSections,
     IngestQueue,
     GenWorkers,
+    /// Generation run-time share, percent (100 = no throttling).
+    ThrottlePct,
 }
 
-const GAUGE_NAMES: [&str; 6] = [
+const GAUGE_NAMES: [&str; 7] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
     "g_kept",
     "g_ingest_q",
     "g_gen_workers",
+    "g_throttle_pct",
 ];
-static GAUGES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static GAUGES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {

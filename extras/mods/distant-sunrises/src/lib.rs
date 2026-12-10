@@ -804,6 +804,10 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     // 3. If time remains and distant generation is on, sample distant terrain around connected
     //    players in `dim` (round-robin, supporting dedicated & LAN servers) or the local camera.
     let has_time = !distant_on || host.server_has_time();
+    frame_log::gauge(
+        frame_log::Gauge::ThrottlePct,
+        u64::from(gen_worker::update_throttle(host.server_has_time())),
+    );
     if distant_on && !has_time {
         frame_log::count(frame_log::Ctr::DistantNoTime, 1);
     }
@@ -937,7 +941,16 @@ fn sample_loaded_chunks(
 /// Legacy column ingest time per dimension per server tick. Chunks past it wait in
 /// `LEGACY_BACKLOG` for the next tick (docs/ds-stutter.md: this scan held `rt.inner` for up to
 /// 42 ms in one go, and the render thread takes that lock every frame).
-const LEGACY_INGEST_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+/// Legacy ingest budget per server tick (µs), set by the CPU profile (`thread_preset`).
+static LEGACY_INGEST_BUDGET_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(4_000);
+
+/// Applies the budgets of a [`config::CpuProfile`]; the pools read their own counts.
+pub(crate) fn apply_cpu_profile(profile: config::CpuProfile) {
+    LEGACY_INGEST_BUDGET_US.store(profile.ingest_budget.as_micros() as u64, Ordering::Relaxed);
+    render_bridge::set_upload_budget(profile.upload_budget);
+    pipeline::set_wanted_mesh_threads(profile.mesh_threads);
+}
 /// Longest single `rt.inner` hold during legacy ingest; the lock is released between batches.
 const LEGACY_INGEST_HOLD: std::time::Duration = std::time::Duration::from_millis(1);
 /// Backlog length past which the per-tick budget no longer applies, so the backlog (which keeps
@@ -972,7 +985,9 @@ fn ingest_chunk_snapshots(
     snapshots: Vec<([i32; 2], Option<mod_api::ChunkSnapshot>)>,
     dirty_sections: &mut HashSet<SectionPos>,
 ) {
-    let budget_ns = u64::try_from(LEGACY_INGEST_BUDGET.as_nanos()).unwrap_or(u64::MAX);
+    let budget_ns = LEGACY_INGEST_BUDGET_US
+        .load(Ordering::Relaxed)
+        .saturating_mul(1000);
     let mut backlog = LEGACY_BACKLOG.lock().unwrap_or_else(|e| e.into_inner());
     let queue = backlog.entry(dim.to_owned()).or_default();
     queue.extend(
@@ -1192,11 +1207,37 @@ fn ensure_desired_cache_tracked(
     let zoom = (cache_key.0 == st.active_dimension)
         .then(|| active_camera_zoom(st))
         .flatten();
+    // Velocity look-ahead: displacement since the previous rebuild over its age, projected
+    // `LOOK_AHEAD` ahead (at most `LOOK_AHEAD_MAX` blocks); none after a teleport or a long stop.
+    const LOOK_AHEAD: f64 = 8.0;
+    const LOOK_AHEAD_MAX: f64 = 256.0;
+    // `DS_LOOK_AHEAD=0` turns it off (A/B benches).
+    static LOOK_AHEAD_ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("DS_LOOK_AHEAD").map_or(true, |v| v != "0"));
+    let focus = st
+        .desired_cache
+        .get(&cache_key)
+        .filter(|_| *LOOK_AHEAD_ON)
+        .map(|c| {
+            let dt = c.built_at.elapsed().as_secs_f64();
+            let (dx, dz) = (
+                cam[0] - f64::from(c.center[0]),
+                cam[2] - f64::from(c.center[1]),
+            );
+            let dist = dx.hypot(dz);
+            if dt <= 0.05 || dt > 10.0 || dist > 512.0 {
+                return (cam[0], cam[2]);
+            }
+            let scale = (LOOK_AHEAD / dt).min(LOOK_AHEAD_MAX / dist.max(1e-9));
+            (cam[0] + dx * scale, cam[2] + dz * scale)
+        })
+        .unwrap_or((cam[0], cam[2]));
     let build = |prev_splits: &HashSet<SectionPos>, initial: bool| {
         let started = std::time::Instant::now();
-        let plan = DimensionLodStore::plan_desired_sections(
+        let plan = DimensionLodStore::plan_desired_sections_toward(
             cam[0],
             cam[2],
+            focus,
             cfg,
             vanilla_rd,
             prev_splits,
@@ -1214,6 +1255,7 @@ fn ensure_desired_cache_tracked(
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
+            built_at: std::time::Instant::now(),
         }
     };
     let mut recentered = false;
@@ -1874,6 +1916,7 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
+            built_at: std::time::Instant::now(),
         };
         let legacy = DimensionLodStore::default();
         let store = crate::octree_ingest::OctreeIngestStore::default();
@@ -2107,6 +2150,7 @@ mod tests {
             octree_disk_cursor: disk_cursor,
             sample_cursor: 0,
             coarse: Default::default(),
+            built_at: std::time::Instant::now(),
         };
         let mut legacy = DimensionLodStore::default();
         // Pre-populate leaf 2 in `legacy.sections` (e.g. from a `.dhreg` row) while the octree
