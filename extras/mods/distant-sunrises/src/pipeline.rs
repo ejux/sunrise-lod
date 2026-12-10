@@ -3867,7 +3867,6 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
-            built_at: std::time::Instant::now(),
         }
     }
 
@@ -4590,7 +4589,6 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
-            built_at: std::time::Instant::now(),
         };
         let legacy = DimensionLodStore::default();
 

@@ -128,7 +128,9 @@ Two oddities in the `/ds status` of both completed runs, not yet investigated:
         workers) generates 60 % more but fills only 8-15/s: the single ingest actor saturates
         and starves mesh dispatch. Fix that first (dispatch between chunk sub-batches, or split
         the actor), then re-bench Aggressive.
-     b. **Velocity look-ahead:** shift the planner's priority centre by about velocity x 8 s.
+     b. **Velocity look-ahead: tried, reverted** (run `ahead` vs `bal`): full detail out
+        28.2 -> 25.8/s. With saturated workers it delays the near ring. Revisit once
+        generation has headroom.
      c. **Spread uploads across frames.** Now that the flush is cheap (about 80 µs) this
         should help rather than hurt. Measure P99 against `incflush`.
      d. Surface-only full detail for the outer ring, if a fresh world still falls short of

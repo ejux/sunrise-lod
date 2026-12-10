@@ -1711,8 +1711,6 @@ pub struct DesiredCache {
     pub sample_cursor: usize,
     /// Coarse-only (detail >= 1) view of `list` for picking while detail-0 generation is paused.
     pub coarse: CoarseCursor,
-    /// When this plan was built, for the velocity look-ahead of the next one.
-    pub built_at: std::time::Instant,
 }
 
 /// Indices of `list`'s coarse leaves (detail >= 1) in list order, with their own sample cursor,
@@ -2445,7 +2443,6 @@ mod tests {
                     octree_disk_cursor: 1,
                     sample_cursor: 0,
                     coarse: Default::default(),
-                    built_at: std::time::Instant::now(),
                 },
             );
             st.world_generators.insert(dim.clone(), generator.clone());

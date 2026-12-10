@@ -1207,37 +1207,11 @@ fn ensure_desired_cache_tracked(
     let zoom = (cache_key.0 == st.active_dimension)
         .then(|| active_camera_zoom(st))
         .flatten();
-    // Velocity look-ahead: displacement since the previous rebuild over its age, projected
-    // `LOOK_AHEAD` ahead (at most `LOOK_AHEAD_MAX` blocks); none after a teleport or a long stop.
-    const LOOK_AHEAD: f64 = 8.0;
-    const LOOK_AHEAD_MAX: f64 = 256.0;
-    // `DS_LOOK_AHEAD=0` turns it off (A/B benches).
-    static LOOK_AHEAD_ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var("DS_LOOK_AHEAD").map_or(true, |v| v != "0"));
-    let focus = st
-        .desired_cache
-        .get(&cache_key)
-        .filter(|_| *LOOK_AHEAD_ON)
-        .map(|c| {
-            let dt = c.built_at.elapsed().as_secs_f64();
-            let (dx, dz) = (
-                cam[0] - f64::from(c.center[0]),
-                cam[2] - f64::from(c.center[1]),
-            );
-            let dist = dx.hypot(dz);
-            if dt <= 0.05 || dt > 10.0 || dist > 512.0 {
-                return (cam[0], cam[2]);
-            }
-            let scale = (LOOK_AHEAD / dt).min(LOOK_AHEAD_MAX / dist.max(1e-9));
-            (cam[0] + dx * scale, cam[2] + dz * scale)
-        })
-        .unwrap_or((cam[0], cam[2]));
     let build = |prev_splits: &HashSet<SectionPos>, initial: bool| {
         let started = std::time::Instant::now();
-        let plan = DimensionLodStore::plan_desired_sections_toward(
+        let plan = DimensionLodStore::plan_desired_sections(
             cam[0],
             cam[2],
-            focus,
             cfg,
             vanilla_rd,
             prev_splits,
@@ -1255,7 +1229,6 @@ fn ensure_desired_cache_tracked(
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
-            built_at: std::time::Instant::now(),
         }
     };
     let mut recentered = false;
@@ -1916,7 +1889,6 @@ mod tests {
             octree_disk_cursor: 0,
             sample_cursor: 0,
             coarse: Default::default(),
-            built_at: std::time::Instant::now(),
         };
         let legacy = DimensionLodStore::default();
         let store = crate::octree_ingest::OctreeIngestStore::default();
@@ -2150,7 +2122,6 @@ mod tests {
             octree_disk_cursor: disk_cursor,
             sample_cursor: 0,
             coarse: Default::default(),
-            built_at: std::time::Instant::now(),
         };
         let mut legacy = DimensionLodStore::default();
         // Pre-populate leaf 2 in `legacy.sections` (e.g. from a `.dhreg` row) while the octree

@@ -632,3 +632,21 @@ On 16 threads Balanced stays at 5 + 3 (as before) and Aggressive is 9 + 3. Also:
   legacy ingest off the server thread (option a).
 - **Balanced on the new build** keeps the fill. Its P99 is within the spread of earlier runs
   (outbound 13.3-15.1 ms across `recon`..`incflush`), and the return is slightly better.
+
+## Velocity look-ahead (2026-12-09, evening): reverted
+
+The planner's generation order was centred on a focus point instead of the camera: camera +
+velocity x 8 s, at most 256 blocks. Velocity was the displacement since the previous 64-block
+rebuild over its age. Bands, split rings and eviction stayed camera-centred.
+
+| Run (4K, Balanced) | bal (off) | ahead (on) |
+|---|---|---|
+| Full detail out / back, chunk columns/s | 28.2 / 46.2 | 25.8 / 44.4 |
+| Far end, any / full | 65,024 / 1,492 | 65,024 / 1,416 |
+| P99 out / back / hold, ms | 14.47 / 7.38 / 3.67 | 14.03 / 7.18 / 3.70 |
+
+- **Fill got slower, so it's reverted.** The P99 changes are within run noise.
+- **Likely reason:** with the 5 workers saturated, leaves ahead are generated before the
+  near-side ring. The ring is what turns into full detail soonest, and it's what the coverage
+  metric (and the eye) counts.
+- **Revisit** once generation has headroom. Look-ahead only reorders a fixed amount of work.
