@@ -64,7 +64,7 @@ use crate::pipeline::DistantCoverage;
 use crate::render_bridge::{DesiredCache, DhState, runtime, stats};
 use mod_api::client::fog::FogType;
 use mod_api::{
-    self, BlockChangedEvent, ChunkLoadEvent, ClientBlockChangedEvent, ClientChunkLoadEvent,
+    self, BlockChangedEvent, ChunkLoadEvent, ChunkUnloadEvent, ClientBlockChangedEvent, ClientChunkLoadEvent,
     ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent,
     ClientReloadHost, ClientSetupContext, ClientSetupEvent, ClientTickPreEvent, DebugEntry,
     DebugGroup, EntityRef, Heightmap, Hooks, Host, HostSide, LevelDimension, LevelHost,
@@ -528,6 +528,11 @@ impl Hooks for DistantHorizonsMod {
             return;
         }
         enqueue_chunk(event.dimension, event.chunk);
+    }
+
+    fn chunk_unload(&self, _host: &mut dyn ServerHost, event: &mut ChunkUnloadEvent<'_>) {
+        // Tracked even while the mod is off: the held snapshot must not outlive the chunk.
+        pipeline::forget_loaded_chunk(event.dimension, event.chunk);
     }
 
     fn block_changed(&self, _level: &dyn LevelHost, event: &mut BlockChangedEvent) {

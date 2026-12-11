@@ -359,9 +359,14 @@ pub enum Ctr {
     GenRegenCoarse,
     GenCellsCoarse,
     GenSampledCoarse,
+    /// Loaded-chunk snapshots queued as re-ingests of a chunk whose last snapshot is still held,
+    /// and the 16³ sections loaded-chunk ingests wrote and skipped as unchanged.
+    OctLoadedRepeat,
+    OctSectionsWritten,
+    OctSectionsSkipped,
 }
 
-const CTR_NAMES: [&str; 52] = [
+const CTR_NAMES: [&str; 55] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -414,8 +419,11 @@ const CTR_NAMES: [&str; 52] = [
     "gen_regen_coarse",
     "gen_cells_coarse",
     "gen_sampled_coarse",
+    "oct_loaded_repeat",
+    "oct_sections_written",
+    "oct_sections_skipped",
 ];
-static CTRS: [AtomicU64; 52] = [const { AtomicU64::new(0) }; 52];
+static CTRS: [AtomicU64; 55] = [const { AtomicU64::new(0) }; 55];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
