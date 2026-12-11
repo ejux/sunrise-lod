@@ -709,3 +709,14 @@ Note: `ds_bench.py --far` only applies to `--mode old`; DS needs
    the disk probe has passed (`octree_disk_cursor`), and pending loads count as in flight
    (`lib.rs:1529-1557`). Not checked: d5/d6 legacy leaves are gated by the octree cursor, not
    the legacy `disk_cursor`.
+
+## Engine surface-sweep start (queued item): skipped, no longer pays
+
+The idea: start the exact column sweep (`lod_grid`, `generator.rs:2572`) near the surface
+instead of the top of the world. Exact sampling is only used for detail-0 columns past the
+feature ring. Detail 0 reaches at most the detail-1 split: max(unit * 16 * base, (rd + 12) * 16)
+= 384 blocks (medium) .. 704 blocks (extreme) = 24..44 chunks at RD 12, and never past
+rd + 32 at any RD. The ring is now rd + 32 (bfce7f4c35), so those columns are generated as
+real chunks and the exact sampler is not reached by default. Coarse columns use Approximate,
+which already samples only a band around the surface (coarse 64-block pass). Worth revisiting
+only if someone sets a small `surface_only_beyond` or the Surface generation stage.
