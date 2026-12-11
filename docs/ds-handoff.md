@@ -4,6 +4,23 @@ Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full 
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
+## Update 02:05 (2026-12-11): visual fixes done
+
+| Commit | What |
+|---|---|
+| 83ee8a989b | LOD mask only within vanilla's 3D reach: no ocean holes looking down from high up |
+| 006d12dd7b | No stand-ins more than ~2 levels too coarse: empty instead of giant cubes |
+| bfce7f4c35 | Real trees to RD + 32 (was RD + 4); LOD cap 2048 chunks |
+| 1bbcc0e166 | Stand-in forest canopy past the tree ring (`canopy.rs`) |
+| 4659c874b2 | Fluxxy LOD water: cause logged; fix needs an engine OK (see ds-log) |
+
+Numbers: see ds-log (tree ring +12 s to 90% fill, no frame cost; 2048 doubles peak RSS to 5.6 GB,
+P99 fine). Play build: `run/ds-play-tonight/play.bat` -> `bin-canopy`. Screenshots in
+`run/ds-shots/` (`canopy`, `far2048`, `water-fluxxy`, `water-fluxA`, `early-*`).
+Reverted: top-down mesh order (no visible effect).
+Next (queued by Daniel): verify six code-read findings against local code, fix the ones that
+hold (one commit + 180 s bench each), then opt-in engine surface-sweep start with parity test.
+
 ## Latest (2026-12-11, overnight session): read this first
 
 **Done** (local on `ds-perf`, nothing pushed; numbers and reasons in ds-log.md):
