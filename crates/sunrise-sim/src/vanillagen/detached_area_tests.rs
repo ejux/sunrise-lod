@@ -3,8 +3,8 @@
 use super::*;
 use std::collections::HashMap;
 
-/// The 4x4 area the tests generate: plains and forest on seed 12345, trees on every edge.
-const ORIGIN: [i32; 2] = [0, 0];
+/// The 4x4 area the tests generate: forest on seed 12345 (found by scanning origins), trees on every edge.
+const ORIGIN: [i32; 2] = [-480, 160];
 const SIZE: [usize; 2] = [4, 4];
 
 struct Fixture {
@@ -97,11 +97,21 @@ fn streamer_reference(fx: &Fixture, decorate: i32) -> HashMap<(i32, i32), Chunk>
             }
         }
     }
+    // Light views of every window chunk first: finishing an area chunk consumes its proto.
+    let mut all_views: HashMap<(i32, i32), Chunk> = HashMap::new();
+    for (x, z) in area_chunks() {
+        for i in 0..9 {
+            let key = (x + i as i32 % 3 - 1, z + i as i32 / 3 - 1);
+            all_views
+                .entry(key)
+                .or_insert_with(|| terrain.light_view(&protos[&key]).expect("view"));
+        }
+    }
     let mut out = HashMap::new();
     for (x, z) in area_chunks() {
         let neighbours: [Option<Chunk>; 9] = std::array::from_fn(|i| {
             let key = (x + i as i32 % 3 - 1, z + i as i32 / 3 - 1);
-            (i != 4).then(|| terrain.light_view(&protos[&key]).expect("view"))
+            (i != 4).then(|| all_views[&key].clone())
         });
         let mut chunk = terrain.finish(protos.remove(&(x, z)).expect("area proto"));
         let unlit = chunk.clone();
