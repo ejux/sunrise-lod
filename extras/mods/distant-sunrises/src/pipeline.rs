@@ -1691,7 +1691,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     p.section_epoch.insert((dim.clone(), pos), p.next_epoch);
                     retire_gpu.push(pos);
                 }
-                kept.trim();
+                // A full trim scans every kept entry: only when expiry is due or over budget.
+                if kept.trim_due() || kept.over_budget() {
+                    kept.trim();
+                }
                 let mut req_guard = REQUESTED_DISK.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(req_set) = req_guard.get_mut(&dim) {
                     for &pos in &retire_gpu {

@@ -615,3 +615,10 @@ not capped, < 1 s since the last scan. g6 → g7 (single 180 s runs): actor evic
 ms/s, out 29.8 → 21.6, hold 13.6 → 6.7; actor work out 584 → 584 ms/s (unchanged); latency p50
 193 → 261 ms (g 209 → 280, v 80 → 74), full/s 51.4 → 51.0. Saves under 1 % of actor time and the
 latency moved the wrong way (inside single-run noise, but not neutral evidence): reverted.
+
+## Kept-cache trim only when due or over budget (kept, neutral)
+
+`kept.trim()` ran after every non-empty eviction and scanned all kept entries; now only when the
+60 s expiry is due or the cache is over budget. g6 → g8 (single 180 s runs): actor evict out
+29.8 → 28.5 ms/s, hold 13.6 → 13.6; latency p50 193 → 221 ms (inside single-run spread; g7 also
+landed at 261, so g6 looks like a low draw); full/s 51.4 → 51.1. Kept as neutral.

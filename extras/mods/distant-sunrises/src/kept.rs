@@ -119,6 +119,10 @@ impl KeptSections {
     }
 
     /// True when a periodic trim is due (every 60 s while non-empty).
+    pub fn over_budget(&self) -> bool {
+        self.bytes > self.budget
+    }
+
     pub fn trim_due(&self) -> bool {
         !self.entries.is_empty() && self.last_trimmed.elapsed() >= Duration::from_secs(60)
     }
