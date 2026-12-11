@@ -760,7 +760,7 @@ impl Palette {
         let top = i32::from(pixel.height) + 1;
         let bottom = low.min(top) - SKIRT;
         let block_light = pixel.block_light.min(15);
-        let column = if candidate.water {
+        if candidate.water {
             let floor = top - WATER_DEPTH;
             LodColumn::from_solid_and_fluid(
                 floor,
@@ -786,8 +786,7 @@ impl Palette {
                 SOURCE_BLUEMAP,
             )
             .with_material(crate::colors::classify_dh_material(candidate.block))
-        };
-        column
+        }
     }
 }
 
