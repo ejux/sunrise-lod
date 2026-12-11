@@ -934,6 +934,21 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
             sub_step as i32,
             band,
         ) {
+            if crate::far_gen_gpu::verify_enabled() {
+                if let Ok(grid) =
+                    generator.sample_surface_grid([x0 as i32, z0 as i32], sub_step as i32, side, band)
+                {
+                    let mut cpu = RawTile::empty();
+                    for idx in 0..side * side {
+                        if let (Some(h), Some(b)) =
+                            (grid.height(idx % side, idx / side), grid.biome(idx % side, idx / side))
+                        {
+                            cpu.put(idx, h, b.identifier().as_str());
+                        }
+                    }
+                    crate::far_gen_gpu::compare(key.0, &raw, &cpu);
+                }
+            }
             return Some(raw);
         }
         let grid = match generator.sample_surface_grid(

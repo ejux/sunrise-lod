@@ -21,7 +21,7 @@ const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
 /// Bytes of one tile's output: a f32 height and a biome entry per sub-sample.
 const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback.
-const SLOTS: usize = 16;
+const SLOTS: usize = 48;
 const GEN_PARAMS_BYTES: u32 = 112;
 /// How long a sampling thread waits for the GPU before taking the tile itself.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
@@ -42,14 +42,15 @@ pub fn mode() -> Mode {
     })
 }
 
-/// Tiles dispatched per frame (`DS_FAR_GEN_TILES`, default 4).
+/// Tiles dispatched per frame at most (`DS_FAR_GEN_TILES`, default 24); the frame-time
+/// controller ([`Pace`]) keeps the actual number lower whenever frames get longer.
 pub fn tiles_per_frame() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("DS_FAR_GEN_TILES")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(4)
+            .unwrap_or(24)
             .clamp(1, SLOTS)
     })
 }
@@ -89,10 +90,66 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 static DISPATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `DS_FAR_GEN_VERIFY=1`: every GPU tile is also sampled on the CPU and compared (parity report
+/// in `ds status`, per level: samples, height misses over one block, biome misses).
+pub fn verify_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("DS_FAR_GEN_VERIFY").is_some())
+}
+
+const LEVELS: usize = 16;
+static CMP: [[std::sync::atomic::AtomicU64; 3]; LEVELS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; LEVELS];
+
+/// Adds one tile's GPU-vs-CPU differences to the parity counters.
+pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
+    let l = usize::from(level).min(LEVELS - 1);
+    let (mut n, mut bad_h, mut bad_b) = (0u64, 0u64, 0u64);
+    for i in 0..gpu.heights.len() {
+        let (a, b) = (gpu.heights[i], cpu.heights[i]);
+        if a.is_nan() != b.is_nan() {
+            bad_h += 1;
+            continue;
+        }
+        if a.is_nan() {
+            continue;
+        }
+        n += 1;
+        if (a - b).abs() > 1.0 {
+            bad_h += 1;
+        }
+        let name = |t: &RawTile| t.palette.get(usize::from(t.biomes[i])).cloned();
+        if name(gpu) != name(cpu) {
+            bad_b += 1;
+        }
+    }
+    CMP[l][0].fetch_add(n, Ordering::Relaxed);
+    CMP[l][1].fetch_add(bad_h, Ordering::Relaxed);
+    CMP[l][2].fetch_add(bad_b, Ordering::Relaxed);
+}
+
+fn parity_report() -> String {
+    if !verify_enabled() {
+        return String::new();
+    }
+    let mut out = String::from(" parity=");
+    for (l, c) in CMP.iter().enumerate() {
+        let n = c[0].load(Ordering::Relaxed);
+        if n > 0 {
+            out.push_str(&format!(
+                "{l}:{n}/{}/{},",
+                c[1].load(Ordering::Relaxed),
+                c[2].load(Ordering::Relaxed)
+            ));
+        }
+    }
+    out
+}
+
 /// `ds status` fragment.
 pub fn status() -> String {
     format!(
-        "far_gen={:?}{} gpu_tiles={}/{}",
+        "far_gen={:?}{} gpu_tiles={}/{}{}",
         mode(),
         if FAILED.load(Ordering::Relaxed) {
             "(failed)"
@@ -103,6 +160,7 @@ pub fn status() -> String {
         },
         ANSWERED.load(Ordering::Relaxed),
         DISPATCHED.load(Ordering::Relaxed),
+        parity_report(),
     )
 }
 
@@ -172,6 +230,43 @@ pub fn raw_from_words(words: &[u32], biomes: &[String]) -> RawTile {
     raw
 }
 
+/// Frame pacing for the generation work: the render thread's frame time (between two calls of
+/// [`setup`]) is compared with the quietest recent frame; the tile count per frame grows by one
+/// while frames stay within 25% (+1 ms) of it and halves as soon as one does not, so the kernel
+/// never stalls the frame loop for long (GPU time is not measurable from here).
+struct Pace {
+    last: Option<std::time::Instant>,
+    recent: VecDeque<f32>,
+    tiles: usize,
+}
+
+impl Pace {
+    const fn new() -> Self {
+        Self { last: None, recent: VecDeque::new(), tiles: 2 }
+    }
+    fn next(&mut self, queued: bool) -> usize {
+        let now = std::time::Instant::now();
+        let dt = self.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32() * 1000.0);
+        if dt > 0.0 && dt < 500.0 {
+            self.recent.push_back(dt);
+            if self.recent.len() > 240 {
+                self.recent.pop_front();
+            }
+        }
+        let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+        if dt > 0.0 && queued {
+            if dt > quiet * 1.25 + 1.0 {
+                self.tiles = (self.tiles / 2).max(1);
+            } else {
+                self.tiles = (self.tiles + 1).min(tiles_per_frame());
+            }
+        }
+        self.tiles.min(tiles_per_frame())
+    }
+}
+
+static PACE: Mutex<Pace> = Mutex::new(Pace::new());
+
 struct Gpu {
     program_id: u64,
     prog: mod_api::StorageBufferRef,
@@ -218,7 +313,30 @@ fn words_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
+/// The surface nodes a request needs: with every sample on the interpolation lattice (the far
+/// ring's always are) the surface root is an `INTERP` whose lattice corner 0 alone counts, so
+/// only that corner's nodes (a prefix of the set) run: a quarter of the work.
+fn surface_range(r: &Request, p: &mod_api::SurfaceProgram) -> ([u32; 2], u32) {
+    let at = p.words.first().map_or(usize::MAX / 2, |&n| n as usize) + p.surface_root as usize * 8;
+    let interp = at + 7 < p.words.len() && p.words[at] & 255 == 12;
+    if interp {
+        let (cx, cz) = (p.words[at + 5] as i32, p.words[at + 6] as i32);
+        let aligned = cx > 0
+            && cz > 0
+            && r.origin[0].rem_euclid(cx) == 0
+            && r.origin[1].rem_euclid(cz) == 0
+            && r.step.rem_euclid(cx) == 0
+            && r.step.rem_euclid(cz) == 0;
+        let corner = p.words[at + 1];
+        if aligned && p.surface_set[0] == 0 && corner < p.surface_set[1] {
+            return ([0, corner + 1], corner);
+        }
+    }
+    (p.surface_set, p.surface_root)
+}
+
 fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
+    let (set, root) = surface_range(r, p);
     let limit = if r.band { 0.5 / r.step as f32 } else { 0.0 };
     let mut out = Vec::with_capacity(GEN_PARAMS_BYTES as usize);
     let mut i = |v: &[i32]| v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
@@ -226,7 +344,7 @@ fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
     out.extend_from_slice(&limit.to_le_bytes());
     out.extend_from_slice(&[0u8; 12]);
     let u = |out: &mut Vec<u8>, v: &[u32]| v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
-    u(&mut out, &[p.surface_set[0], p.surface_set[1], p.surface_root, 0]);
+    u(&mut out, &[set[0], set[1], root, 0]);
     u(&mut out, &[p.climate_set[0], p.climate_set[1], p.entries.len() as u32, 0]);
     u(&mut out, &p.climate_roots[..4]);
     u(
@@ -323,7 +441,8 @@ pub fn setup(host: &dyn mod_api::ClientHost, graph: &mut dyn mod_api::FrameGraph
     let mut batch: Vec<(usize, Request)> = Vec::new();
     {
         let mut sh = SHARED.lock().unwrap();
-        while batch.len() < tiles_per_frame() && !gpu.free.is_empty() {
+        let allowed = PACE.lock().unwrap().next(!sh.queue.is_empty());
+        while batch.len() < allowed && !gpu.free.is_empty() {
             let Some(req) = sh.queue.pop_front() else { break };
             if req.program != gpu.program_id {
                 let _ = req.reply.send(None);
@@ -423,5 +542,39 @@ mod tests {
         let (tx, _rx) = channel();
         let req = Request { key: (0, 0, 0), origin: [-8, 8], step: 16, band: true, reply: tx, program: 1 };
         assert_eq!(gen_params(&req, &program, 4096).len(), GEN_PARAMS_BYTES as usize);
+    }
+
+    #[test]
+    fn aligned_requests_run_only_the_first_lattice_corner() {
+        // Header (nodes at word 8), three nodes, then the INTERP root (node 3).
+        let mut words = vec![8u32, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..3 {
+            words.extend([0u32; 8]);
+        }
+        words.extend([12, 1, 2, 3, 4, 16, 16, 0]);
+        words[0] = 8;
+        let program = mod_api::SurfaceProgram {
+            words,
+            surface_set: [0, 4],
+            surface_root: 3,
+            climate_set: [4, 5],
+            climate_roots: [4; 6],
+            clamp_y: [-64, 319],
+            zoom_seed: 0,
+            entries: vec![],
+            biomes: vec![],
+        };
+        let (tx, _rx) = channel();
+        let make = |origin: [i32; 2], step: i32| Request {
+            key: (0, 0, 0),
+            origin,
+            step,
+            band: false,
+            reply: tx.clone(),
+            program: 1,
+        };
+        assert_eq!(surface_range(&make([-32, 48], 16), &program), ([0, 2], 1));
+        assert_eq!(surface_range(&make([-30, 48], 16), &program), ([0, 4], 3));
+        assert_eq!(surface_range(&make([0, 0], 8), &program), ([0, 4], 3));
     }
 }

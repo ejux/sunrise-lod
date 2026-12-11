@@ -4068,7 +4068,9 @@ mod tests {
             for (n, sample) in cpu.iter().enumerate() {
                 let x = o[0] + (n % side) as i32 * step;
                 let z = o[1] + (n / side) as i32 * step;
-                let level_y = tables.surface_level(program.surface_set, program.surface_root, x, z, limit);
+                // Aligned samples need only the first lattice corner (the GPU path does the same).
+                let corner = program.words[program.words[0] as usize + program.surface_root as usize * 8 + 1];
+                let level_y = tables.surface_level([0, corner + 1], corner, x, z, limit);
                 let Some((h, biome)) = sample else { continue };
                 total_h += 1;
                 let d = (level_y - h).abs();
