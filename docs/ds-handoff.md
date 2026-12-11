@@ -4,6 +4,27 @@ Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full 
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
+## Takeover (2026-12-11 evening, new session): current state, read this first
+
+Daniel's order: 1 far ring (coarse-first, GPU gen), 2 frame pacing, 3 finish and merge the paused
+branches, 4 far-terrain polish + off-by-default GPU caves, 5 memory pass, 6 review, tests, release
+prep on a clean `ds-release` branch. At most 2 helpers; local only; Co-Authored-By on commits.
+Judge changes by 1% / 0.1% lows, worst frame, stutter count, memory (`ds_bench.py` summary now has
+`low1_fps`, `low01_fps`, `stutters`, `p999`, `max`).
+
+| Item | State |
+| --- | --- |
+| Uncommitted at takeover | none on ds-perf (parallel propagate 91d308c42d and canopy-2048 f47be7bc27 were committed); far-ring worktree had edits: committed |
+| 1a far ring drawing | **done**, merged (6227633cd1). Shots `run/ds-shots/ff-C1/shots`, `far1`. 245 tests pass |
+| 1b coarse-first, cores-2 | **done** (e0a8ff28e8). Coarse view about 2 s after /tp 100000, all levels about 32 s (CPU, 14 threads) |
+| 1c GPU generation | helper running on ds-far-ring (worktree agent-a531c6f1b05b703f0) |
+| 2 frame pacing | code committed (bc320cf3e3): render thread try_lock, 1 ms upload budget; **A/B bench pending** (needs no other game running) |
+| 3 finish and merge | helper running through ds-auto-detail, ds-ingest-engine, ds-seam-edges, ds-area-trees, ds-bluemap (each on its branch; lead merges) |
+| 4, 5, 6 | not started |
+
+Game lock: helpers create `run/game.lock` (mkdir) around any game run; only one game at a time.
+Older helpers' pause (below) is superseded: those branches are being finished by the item-3 helper.
+
 ## Queue from 08:38 (2026-12-11), Daniel via another session: work top to bottom
 
 Same rules: local on ds-perf, one commit + one 180 s bench per item, verify before building,
