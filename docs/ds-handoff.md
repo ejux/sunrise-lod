@@ -1,8 +1,53 @@
-# Distant Sunrises perf work: handoff (updated 2026-12-09, desktop)
+# Distant Sunrises perf work: handoff (updated 2026-12-11, desktop)
 
 Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full numbers are in
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
+
+## Latest (2026-12-11, overnight session): read this first
+
+**Done** (local on `ds-perf`, nothing pushed; numbers and reasons in ds-log.md):
+
+| Commit | What |
+|---|---|
+| 4b645ff130 | Bench made repeatable (5 runs within 14 %) |
+| 5dd8168360 | Ingest actor freed: cheap save mapping, one-pass `to_rle`, steady mesh dispatch |
+| 65f463cb80 | Engine: `SectionSnapshot::blocks_into` / `light_into` (bulk section reads) |
+| edd7168ca0 | Coarse regeneration loop fixed (eviction margin = parent diagonal), bulk ingest, `set_cached` |
+| 417145b51f | 12 mesher jobs per thread (meshers ran dry between actor iterations) |
+| f2d42d122c | Cheaper mip downsample (no dense copies, uniform children in one step) |
+| 0652e1d3b5 | Kept cache trimmed only when due or over budget (neutral) |
+| caa24c741c | Engine: `SectionSnapshot::storage_id` (unchanged-section check; not used by DS yet) |
+
+Reverted: hold-until-publish for `PENDING_DISTANT` (no effect), eviction scan gate (not neutral).
+
+Bench (seed 1234, RD 12, far 128): session start, median of 5 (`m2`) vs final build, median of 2
+(`finr1`, `finr2`; runs 3-5 stopped at Daniel's request):
+
+| | m2 | final |
+|---|---|---|
+| Latency p50 (chunk to screen) | 13,576 ms | 223 ms |
+| Full-detail sections/s | 15.4 | 51.1 |
+| Frame P99, flying out | 18.8 ms | 15.7 ms |
+| Ingest per chunk | ~3.3 ms | 0.5-1.1 ms |
+| Coarse jobs in a 180 s fill | 2,145 (90 % repeats) | 211 (0 repeats) |
+
+Cost: about 600 MB more live heap (far coarse terrain stays resident instead of regenerating).
+
+Play build: `run/ds-play-tonight/play.bat` (bin-fin, commit caa24c741c, Fluxxy picked).
+Screenshot tool for A/B visual checks: `tools/ds_shots.py`.
+
+**Left, in Daniel's order** (from his play test, screenshots in `run/ds-play-tonight/home/screenshots`):
+1. Ocean holes without shaders (square tiles with sky showing); check pre-eviction build g3 vs now.
+   Also the dark seam where vanilla and LOD water meet, and open section edges showing stone.
+2. Shader (Fluxxy) LOD water missing at some positions and heights (seabed shows instead).
+3. Hide coarse sections far too big for their distance; leave the spot empty instead of cubes.
+4. Trees past render distance: real trees in the first ring past vanilla, cheap fake canopy in
+   forest biomes beyond; measure the cost.
+5. Far-distance cap to 2048 chunks: add the coarse detail levels it needs; measure memory, fill
+   time, frame P99 once.
+Then a fresh play build, smoke test, short summary. Proposed engine additions (not done): bulk
+biome slot reads, coarse sampler solid/air run skipping.
 
 ## Remind Daniel when the optimization steps are done
 
