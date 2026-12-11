@@ -65,5 +65,15 @@
   "distantsunrises.setting.thread_preset.aggressive": "Aggressive (75%)",
   "distantsunrises.setting.thread_preset.i_paid_for_the_whole_cpu": "I Paid For The Whole CPU (100%)",
   "distantsunrises.command.threads_set": "Distant Sunrises thread preset set to %s.",
-  "distantsunrises.command.usage_threads": "Usage: /ds threads <minimal|low|balanced|aggressive|whole>"
+  "distantsunrises.command.usage_threads": "Usage: /ds threads <minimal|low|balanced|aggressive|whole>",
+  "distantsunrises.setting.far_terrain_distance": "Far Terrain Distance",
+  "distantsunrises.setting.far_terrain_distance.tooltip": "A light heightmap of the world's seed past the LOD, out to this distance: biome colours, forests, water and haze, drawn from the seed without generating chunks. Off draws nothing past the LOD.",
+  "distantsunrises.setting.far_terrain_distance.off": "Off",
+  "distantsunrises.setting.far_terrain_distance.64k": "65,536 blocks",
+  "distantsunrises.setting.far_terrain_distance.256k": "262,144 blocks",
+  "distantsunrises.setting.far_terrain_distance.1m": "1,048,576 blocks",
+  "distantsunrises.setting.far_terrain_distance.4m": "4,194,304 blocks",
+  "distantsunrises.setting.far_terrain_distance.border": "World border",
+  "distantsunrises.setting.far_terrain_curvature": "Far Terrain Curvature",
+  "distantsunrises.setting.far_terrain_curvature.tooltip": "Bend far terrain down with distance as on a planet, so the horizon curves when seen from high up."
 }

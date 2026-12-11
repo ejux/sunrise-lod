@@ -1,0 +1,13 @@
+ids = [
+    "handle:DetachedChunkGenerator::sample_surface_grid",
+    "type:SurfaceGrid",
+]
+why = """
+Add `DetachedChunkGenerator::sample_surface_grid(origin, step, side, band_limit) -> Result<SurfaceGrid, GenerationError>`:
+the noise router's 2D `chunk_surface_level` and the noise biome per grid point, without 3D density,
+surface rules or carvers, for far-terrain previews that reach the world border (Distant Sunrises'
+far ring). `band_limit` fades out noise octaves finer than the grid resolves instead of aliasing them.
+"""
+migrate = """
+Additive; nothing to migrate.
+"""

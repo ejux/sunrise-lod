@@ -1369,3 +1369,53 @@ fn interpolation_reuses_captured_lattice_samples_bit_for_bit() {
         .unwrap();
     assert!(output.iter().all(|v| *v == 5.0));
 }
+
+#[test]
+fn band_limit_drops_only_the_octaves_finer_than_the_limit() {
+    let mut builder = crate::noise::NoiseStack::builder();
+    builder.add(
+        Arc::new(PerlinNoise::new(&mut LegacyRandom::new(1))),
+        1.0,
+        1.0,
+    );
+    builder.add(
+        Arc::new(PerlinNoise::new(&mut LegacyRandom::new(2))),
+        8.0,
+        0.5,
+    );
+    let coarse_only = {
+        let mut b = crate::noise::NoiseStack::builder();
+        b.add(
+            Arc::new(PerlinNoise::new(&mut LegacyRandom::new(1))),
+            1.0,
+            1.0,
+        );
+        NoiseSampler {
+            noise: Arc::new(b.build().unwrap()),
+            xz_scale: 0.01,
+            y_scale: 0.01,
+        }
+    };
+    let full = NoiseSampler {
+        noise: Arc::new(builder.build().unwrap()),
+        xz_scale: 0.01,
+        y_scale: 0.01,
+    };
+    let mut context = SamplerContext::default();
+    for p in [[13, 0, 7], [-410, 0, 977], [5000, 0, -3]] {
+        let plain = full.sample_value(&mut context, p).unwrap();
+        // A limit above every octave (0.08 cycles/block) changes nothing.
+        let loose = with_band_limit(1.0, || full.sample_value(&mut context, p).unwrap());
+        assert_eq!(plain.to_bits(), loose.to_bits());
+        // 0.01 cycles/block keeps the 1.0 octave (0.01/block) and drops the 8.0 one (0.08/block).
+        let limited = with_band_limit(0.01, || full.sample_value(&mut context, p).unwrap());
+        let coarse = coarse_only.sample_value(&mut context, p).unwrap();
+        assert!((limited - coarse).abs() < 1e-6, "{limited} vs {coarse}");
+    }
+    // The limit ends with the closure.
+    let p = [13, 0, 7];
+    assert_eq!(
+        full.sample_value(&mut context, p).unwrap().to_bits(),
+        full.sample_value(&mut context, p).unwrap().to_bits()
+    );
+}

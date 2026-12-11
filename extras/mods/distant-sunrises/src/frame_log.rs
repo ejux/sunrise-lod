@@ -821,6 +821,21 @@ impl<T> TimedMutex<T> {
     }
 }
 
+impl<T> TimedMutex<T> {
+    /// The lock if it is free right now (a poisoned lock counts as free), else `None`: the
+    /// render thread uses this so a busy server tick never stalls a frame.
+    pub fn try_lock(&self) -> Option<TimedGuard<'_, T>> {
+        match self.inner.try_lock() {
+            Ok(guard) => Some(TimedGuard { guard, held: None }),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(TimedGuard {
+                guard: p.into_inner(),
+                held: None,
+            }),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
 fn wrap<T>(
     r: LockResult<MutexGuard<'_, T>>,
     held: Option<(Site, Instant)>,
