@@ -338,3 +338,37 @@ git -c core.hooksPath=.githooks commit -s ...    # the repo's commit hooks (publ
 
 The old-LOD baseline used a worktree at `../sunrise-oldlod` on `a6b0aee30304`:
 `git worktree add ../sunrise-oldlod a6b0aee30304`, then build `sunrise-client` there.
+
+## Parallel helpers (state at 2026-12-11 ~16:15 UTC, after the 5-hour usage limit stop)
+
+All on ds-perf head fb80559f67. Worktrees under `.claude/worktrees/agent-<id>/`. Local only, no push/PR.
+Benchmarks paused (Daniel). None had committed yet when the limit hit; uncommitted work is in each worktree.
+
+| Item | Branch | Worktree id | Done | Left |
+| --- | --- | --- | --- | --- |
+| BlueMap port | ds-bluemap | a634c521acc5e4ba3 | Cargo.toml deps + lod.rs rank rule started (uncommitted) | module, tests, local tile server, shots, docs/ds-bluemap.md |
+| Area tree gen (engine) | ds-area-trees | ae31d9b3576ddc92c | edits in mod-vocab detached_generator.rs, gameplay native_detached_generation.rs, sim vanillagen.rs (uncommitted) | engine area fn, DS switch, parity test, docs/ds-area-trees.md |
+| Water seam + stone edges | ds-seam-edges | abad1a259af208cd9 | tools/ds_shots.py view edit (uncommitted) | causes, fixes, before/after shots, docs/ds-seam-edges.md |
+| Auto detail / coarse-first / ring size | ds-auto-detail | a46a68ae12dae0e12 | config/lib/lod/commands/lang edits (uncommitted) | tests, FOV hook if needed, docs/ds-auto-detail.md |
+| Fake far terrain | ds-far-ring | a531c6f1b05b703f0 | reading only | whole new spec (below) |
+| Storage id + height search | ds-ingest-engine | a51d1a23eadeb570d | octree_ingest.rs edit (uncommitted) | finish, tests, docs/ds-ingest-engine.md |
+| Correctness review | ds-review | a9709f9a9139ab22b | started, no findings yet | whole review, docs/ds-review.md |
+| Test coverage | ds-coverage | a15e46475349a9a9f | tests in canopy/config/lod/mesh/octree_ingest (uncommitted) | finish, docs/ds-coverage.md |
+
+Run at most 6 at once. Merge into ds-perf one at a time after `cargo test --profile fast -p distantsunrises --lib`
+(and touched engine crates) pass; log each merge in ds-log.md.
+
+Far terrain target (Daniel, 16:1x): beat SeedGen Vulkanite (whole seed from altitude, but flat lighting and a
+white haze band). 13-level geometry clipmap, 511 samples/side, finest spacing 32, toroidal updates, fine levels
+off by camera height, out to the world border. Heights from the router's 2D chunk_surface_level, band-limited
+noise on coarse levels; biome colour from DS tint tables; real LOD columns overwrite the seed estimate; per-seed
+tile disk cache; dithered blend at the real-LOD edge with the clipmap ~1 block lower; canopy colour + 5-8 block
+raise on the first 2-3 levels; flat water at 63 coloured by depth, flagged for dh_water; reverse-Z Depth32Float,
+infinite far plane, camera-relative f64. Exponential height fog with sky-coloured scattering (no horizon band),
+slope shading + AO + soft sun, optional planet curvature. With a shader pack route via dh_terrain/dh_water,
+capped ~262,144 blocks; beyond that a pack-free layer. Shots from y=300, 600, 1500 to run/ds-shots/far-terrain.
+
+Done on ds-perf before the helpers: e9f0a7e6b1 Fluxxy water (engine), 91d308c42d parallel propagation,
+2cbc40e754 disk cache clear + d5/d6 reload wait, f47be7bc27 2D canopy, c3fc9dfae3 biome dedupe. 233 DS tests pass.
+Upstream check: DS was never on upstream main; c1098d99b6 (merged in 172342a) deleted the engine's old far
+terrain; DS would ship as a separate native mod (.smod in sunrise-native-mods/, built by the launcher).
