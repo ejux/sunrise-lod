@@ -67,6 +67,17 @@ pub trait ChunkVoxelSource {
     fn biome(&self, lx: usize, y: i32, lz: usize) -> Option<&str>;
     /// `(sky, block)` light at the position.
     fn light(&self, lx: usize, y: i32, lz: usize) -> (u8, u8);
+    /// Section `index` in bulk: fills `ids` (palette indices) and `light` (`sky << 4 | block`),
+    /// both indexed `(ly << 8) | (lz << 4) | lx`, and returns the palette (`None` = no block).
+    /// `None` when the source has no bulk form; the caller then reads voxel by voxel.
+    fn section_bulk(
+        &self,
+        _index: usize,
+        _ids: &mut [u16; 4096],
+        _light: &mut [u8; 4096],
+    ) -> Option<Vec<Option<Self::Block>>> {
+        None
+    }
 }
 
 // NOTE: the section accessors used here (`section_count`, `section`, `SectionSnapshot::is_empty`
@@ -103,6 +114,22 @@ impl ChunkVoxelSource for mod_api::ChunkSnapshot {
         } else {
             (15, 0)
         }
+    }
+
+    fn section_bulk(
+        &self,
+        index: usize,
+        ids: &mut [u16; 4096],
+        light: &mut [u8; 4096],
+    ) -> Option<Vec<Option<Self::Block>>> {
+        let section = self.section(index)?;
+        let palette = section.blocks_into(ids)?;
+        if !self.has_light() {
+            light.fill(0xF0);
+        } else if !section.light_into(light) {
+            return None;
+        }
+        Some(palette)
     }
 }
 
@@ -1058,6 +1085,8 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
     // Top-down: air above a column's highest block sees the open sky, whatever lighting says (a
     // chunk that is not lit yet reads 0, which draws every face beside it black).
     let mut open = [true; VANILLA_SECTION * VANILLA_SECTION];
+    let mut bulk_ids = [0u16; 4096];
+    let mut bulk_light = [0u8; 4096];
     for index in (0..count).rev() {
         let y0 = min_y + (index * VANILLA_SECTION) as i32;
         if src == IngestSource::Distant
@@ -1092,10 +1121,11 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
                     Voxel::AIR
                 };
                 store.write(pos, preserve_complete, |s| {
+                    let mut last = (air, u16::MAX);
                     for ly in 0..VANILLA_SECTION {
                         for lz in 0..VANILLA_SECTION {
                             for lx in 0..VANILLA_SECTION {
-                                s.set(off_x + lx, off_y + ly, off_z + lz, air);
+                                s.set_cached(off_x + lx, off_y + ly, off_z + lz, air, &mut last);
                             }
                         }
                     }
@@ -1113,16 +1143,36 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
                 }
             }
 
+            // Bulk form when the source has one: the palette is mapped to octree ids once, and
+            // the loop below reads plain arrays instead of two lookups per voxel.
+            let bulk = snap
+                .section_bulk(index, &mut bulk_ids, &mut bulk_light)
+                .map(|palette| {
+                    palette
+                        .into_iter()
+                        .map(|b| b.map_or(0, &mut *block_id))
+                        .collect::<Vec<u32>>()
+                });
             store.write(pos, preserve_complete, |s| {
+                let mut last = (Voxel::AIR, u16::MAX);
                 for ly in (0..VANILLA_SECTION).rev() {
                     let y = y0 + ly as i32;
                     for lz in 0..VANILLA_SECTION {
                         for lx in 0..VANILLA_SECTION {
-                            let id = match uniform_id {
-                                Some(id) => id,
-                                None => snap.block(lx, y, lz).map_or(0, &mut *block_id),
+                            let i = (ly << 8) | (lz << 4) | lx;
+                            let (id, (mut sky, blk)) = match &bulk {
+                                Some(ids) => (
+                                    uniform_id.unwrap_or(ids[bulk_ids[i] as usize]),
+                                    (bulk_light[i] >> 4, bulk_light[i] & 15),
+                                ),
+                                None => (
+                                    match uniform_id {
+                                        Some(id) => id,
+                                        None => snap.block(lx, y, lz).map_or(0, &mut *block_id),
+                                    },
+                                    snap.light(lx, y, lz),
+                                ),
                             };
-                            let (mut sky, blk) = snap.light(lx, y, lz);
                             let column_open = &mut open[lz * VANILLA_SECTION + lx];
                             if id == 0 {
                                 if *column_open {
@@ -1138,7 +1188,7 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
                                     biomes[(((ly >> 2) * QUART) + (lz >> 2)) * QUART + (lx >> 2)];
                                 Voxel::new(id, biome, sky, blk)
                             };
-                            s.set(off_x + lx, off_y + ly, off_z + lz, voxel);
+                            s.set_cached(off_x + lx, off_y + ly, off_z + lz, voxel, &mut last);
                         }
                     }
                 }
@@ -1254,6 +1304,99 @@ mod tests {
         src: IngestSource,
     ) -> bool {
         ingest_chunk(store, chunk, c, src, &mut |b| b, &mut |_| 7)
+    }
+
+    /// A [`MockChunk`] with position-dependent light that also answers the bulk path, from the
+    /// same data. `bulk: false` leaves the bulk path out, as test doubles do.
+    struct LitChunk {
+        inner: MockChunk,
+        bulk: bool,
+    }
+
+    impl LitChunk {
+        fn lit(lx: usize, y: i32, lz: usize) -> (u8, u8) {
+            (((lx + lz) % 16) as u8, (y.rem_euclid(16) as u8) ^ (lx as u8 & 7))
+        }
+    }
+
+    impl ChunkVoxelSource for LitChunk {
+        type Block = u32;
+        fn min_y(&self) -> i32 {
+            self.inner.min_y()
+        }
+        fn section_count(&self) -> usize {
+            self.inner.section_count()
+        }
+        fn section_uniform_block(&self, index: usize) -> Option<u32> {
+            self.inner.section_uniform_block(index)
+        }
+        fn block(&self, lx: usize, y: i32, lz: usize) -> Option<u32> {
+            self.inner.block(lx, y, lz)
+        }
+        fn biome(&self, lx: usize, y: i32, lz: usize) -> Option<&str> {
+            self.inner.biome(lx, y, lz)
+        }
+        fn light(&self, lx: usize, y: i32, lz: usize) -> (u8, u8) {
+            Self::lit(lx, y, lz)
+        }
+        fn section_bulk(
+            &self,
+            index: usize,
+            ids: &mut [u16; 4096],
+            light: &mut [u8; 4096],
+        ) -> Option<Vec<Option<u32>>> {
+            if !self.bulk {
+                return None;
+            }
+            let y0 = self.inner.min_y + index as i32 * 16;
+            let mut palette = Vec::new();
+            for i in 0..4096usize {
+                let (lx, ly, lz) = (i & 15, (i >> 8) as i32, (i >> 4) & 15);
+                let b = self.inner.blocks.get(&(lx, y0 + ly, lz)).copied();
+                let at = palette.iter().position(|p| *p == b).unwrap_or_else(|| {
+                    palette.push(b);
+                    palette.len() - 1
+                });
+                ids[i] = at as u16;
+                let (sky, blk) = Self::lit(lx, y0 + ly, lz);
+                light[i] = (sky << 4) | blk;
+            }
+            Some(palette)
+        }
+    }
+
+    #[test]
+    fn bulk_section_reads_ingest_the_same_voxels() {
+        let mut c = MockChunk::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                let top = 20 + ((x * 3 + z * 5) % 23) as i32;
+                for y in 0..top {
+                    c.put(x, y, z, if y + 1 == top { DIRT } else { STONE });
+                }
+                if (x + z) % 7 == 0 {
+                    c.put(x, top + 2, z, LEAVES);
+                }
+            }
+        }
+        let mut a = OctreeIngestStore::new();
+        let mut b = OctreeIngestStore::new();
+        let per_voxel = LitChunk {
+            inner: c,
+            bulk: false,
+        };
+        assert!(ingest_chunk(&mut a, [1, 2], &per_voxel, IngestSource::Loaded, &mut |b| b, &mut |_| 7));
+        let bulk = LitChunk {
+            inner: per_voxel.inner,
+            bulk: true,
+        };
+        assert!(ingest_chunk(&mut b, [1, 2], &bulk, IngestSource::Loaded, &mut |b| b, &mut |_| 7));
+        let keys: Vec<_> = a.sections.keys().copied().collect();
+        assert!(!keys.is_empty());
+        assert_eq!(keys.len(), b.sections.len());
+        for pos in keys {
+            assert!(a.section(pos).unwrap().same_voxels(b.section(pos).unwrap()), "{pos:?}");
+        }
     }
 
     /// Build a `side = 1` [`mod_api::ColumnGrid`] for a single column with solid rock `[0, height)`,

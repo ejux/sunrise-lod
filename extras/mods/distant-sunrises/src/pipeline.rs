@@ -709,9 +709,17 @@ struct EvictReq {
     rd_chunks: u32,
 }
 
+/// Eviction radius per detail: the planner keeps a detail-`d` leaf while its *parent's* nearest
+/// edge is inside the split distance (`lod.rs` `collect_leaf_nodes`), so the leaf's far stacks
+/// reach up to a parent diagonal beyond it. Evicting at the old `+ 128` margin dropped those
+/// stacks while the leaf was still wanted, and the planner regenerated it in a loop (≈90 % of
+/// coarse jobs, even with the camera still).
 fn evict_radii_from_active(active_radii: [f64; 5]) -> [f64; 5] {
     let hyst = crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN;
-    active_radii.map(|r| r * hyst + 128.0)
+    std::array::from_fn(|d| {
+        let parent_span = f64::from((crate::lod::SECTION_SIZE as u32 * 2) << d);
+        active_radii[d] * hyst + parent_span * std::f64::consts::SQRT_2
+    })
 }
 
 #[derive(Clone)]
@@ -1959,6 +1967,7 @@ fn premap_chunk(
 ) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
     let mut unique_states = HashSet::<BlockState>::new();
     let mut unique_biomes = HashSet::<String>::new();
+    let mut ids = Box::new([0u16; 4096]);
     for s_idx in 0..snapshot.section_count() {
         let Some(sec) = snapshot.section(s_idx) else {
             continue;
@@ -1981,6 +1990,10 @@ fn premap_chunk(
         }
         if let Some(state) = sec.uniform_block() {
             unique_states.insert(state);
+        } else if let Some(palette) = sec.blocks_into(&mut ids) {
+            // The section palette names every state present (possibly a few absent ones, which
+            // only map unused ids): no per-block decode and hash.
+            unique_states.extend(palette.into_iter().flatten());
         } else {
             for ly in 0..16u8 {
                 for lz in 0..16u8 {
@@ -2895,17 +2908,19 @@ pub(crate) fn pick_distant_target(
     in_flight: &HashSet<SectionPos>,
     disk_probed_limit: usize,
 ) -> Option<(SectionPos, crate::DistantTarget)> {
-    let coverage = STATUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(dim)
-        .map(|s| Arc::clone(&s.coverage));
+    // PENDING before STATUS: the actor publishes coverage, then releases pending, so a target
+    // missing from this pending read is already in the coverage read after it.
     let pending: Option<HashSet<SectionPos>> = PENDING_DISTANT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(dim)
         .filter(|s| !s.is_empty())
         .map(|s| in_flight.union(s).copied().collect());
+    let coverage = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dim)
+        .map(|s| Arc::clone(&s.coverage));
     let effective_in_flight = pending.as_ref().unwrap_or(in_flight);
     crate::pick_distant_target_within(
         cache,
@@ -5295,3 +5310,4 @@ pub(crate) fn section_states(dim: &str, positions: Vec<OctreeSectionPos>) -> Vec
     }
     ans.take().unwrap_or_default()
 }
+

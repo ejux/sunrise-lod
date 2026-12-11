@@ -553,3 +553,31 @@ map to:
   queue stays under ~150 (was 6-15k); meshers busy 20-25 s of thread time per 20 s.
   Far beyond the 14 % spread, so kept on one run. `g_lat_unmatched` rose 3 -> 34 columns (of
   2,631 rows); worth a look in the play check.
+
+## Coarse regeneration loop, bulk snapshot reads, write cache (kept)
+
+Single 180 s fill runs (`--fill-cap 180`, seed 1234, RD 12, far 128), per phase.
+
+- **Cause of repeated coarse jobs.** g1 counters: 1832 of 2041 coarse jobs in the fill, and
+  100 % in the back and hold phases, regenerated a position already generated. A log of the first
+  400 repeats (g3) showed every one with no stored section and all 4096 cells uncovered, while
+  5499 of 5525 jobs completed. Eviction and the planner disagreed: `collect_leaf_nodes`
+  (`lod.rs`) keeps a detail-d leaf while its *parent's* nearest edge is inside the split
+  distance, so the leaf's far stacks reach up to a parent diagonal beyond it, but
+  `evict_radii_from_active` evicted at `split·20/19 + 128`. Fix: margin = parent span · √2.
+  Coarse jobs, fill/out/back/hold: g3 2145/1393/1401/492 → g4 211/364/35/0; repeats 1933 → 0.
+  Gen workers busy in the fill 5.0 → 1.4. Live heap at the end 2057 → 2665 MB (more coarse
+  sections stay resident); peak RSS 2731 → 2752 MB.
+- **Hold-until-publish for `PENDING_DISTANT`** (release finished jobs only after the next
+  coverage publish): no change in repeats (g2 1869/2079). Reverted; it forced a full coverage
+  snapshot copy per distant batch.
+- **Bulk section reads** (engine `SectionSnapshot::blocks_into`/`light_into`, commit 65f463cb80;
+  DS `ChunkVoxelSource::section_bulk`): actor ingest per chunk, fill/out/back/hold,
+  g1 2.04/2.97/2.18/1.93 ms → g2 0.88/1.34/0.77/0.60 ms.
+- **`premap_chunk` from the section palette, `set_cached` (one palette intern per run of equal
+  voxels), planner reads PENDING before STATUS**: g3 0.77/1.04/0.77/0.64 ms per chunk.
+  g4 (all of the above + eviction fix): 0.73/1.06/0.58/0.48 ms.
+- Bench summary g3 → g4: full sections/s 34.5 → 51.4, latency samples 2772 → 6441,
+  latency p50 88 → 829 ms (g 174 → 843, v 59 → 326). The p50 rise comes with 2.3× more samples
+  and has not been explained yet; next to check is whether the mesh/upload queue is now the limit
+  with more resident coarse sections.

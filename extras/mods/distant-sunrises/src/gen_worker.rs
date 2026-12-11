@@ -735,6 +735,12 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         max_cz = max_cz.max(cz);
                     }
                     let side = (max_cx - min_cx + 1).max(max_cz - min_cz + 1);
+                    if job.pos.detail > 0 {
+                        crate::frame_log::count(
+                            crate::frame_log::Ctr::GenSampledCoarse,
+                            (side * side) as u64,
+                        );
+                    }
                     let origin = [
                         ox + (min_cx as i32) * step + half,
                         oz + (min_cz as i32) * step + half,

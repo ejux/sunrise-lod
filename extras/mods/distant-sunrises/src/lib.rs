@@ -1641,6 +1641,7 @@ fn sample_distant_sections(
             let dist = (near(cam[0], bx).max(near(cam[2], bz)) / 16.0).floor() as i32;
             cfg.feature_stage_at(dist, vanilla_rd)
         };
+        let n_cells = cells.len() as u64;
         if rt.gen_pool.enqueue(
             dim.to_owned(),
             player_key,
@@ -1650,6 +1651,16 @@ fn sample_distant_sections(
             feature_stage,
             cells,
         ) {
+            if pos.detail > 0 && frame_log::enabled() {
+                // Diagnostic: coarse positions enqueued before in this session.
+                static SEEN: std::sync::Mutex<Option<HashSet<(String, SectionPos)>>> =
+                    std::sync::Mutex::new(None);
+                let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                if !seen.get_or_insert_with(HashSet::new).insert((dim.to_owned(), pos)) {
+                    frame_log::count(frame_log::Ctr::GenRegenCoarse, 1);
+                }
+                frame_log::count(frame_log::Ctr::GenCellsCoarse, n_cells);
+            }
             ran_any = true;
             enqueued_this_tick += 1;
             frame_log::count(

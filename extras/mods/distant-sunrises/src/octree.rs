@@ -494,6 +494,47 @@ impl OctreeSection {
         true
     }
 
+    /// [`Self::set`] for bulk writers: `last` remembers the previous voxel's palette index, so a run
+    /// of equal voxels interns once. The cached index is checked against the palette before use,
+    /// so a compaction between calls cannot make it stale. Same result and return as `set`.
+    #[inline]
+    pub fn set_cached(
+        &mut self,
+        x: usize,
+        y: usize,
+        z: usize,
+        voxel: Voxel,
+        last: &mut (Voxel, u16),
+    ) -> bool {
+        if !Self::in_range(x, y, z) {
+            return false;
+        }
+        let pi = if last.0 == voxel && self.palette.get(last.1 as usize) == Some(&voxel) {
+            last.1
+        } else {
+            if self.get_linear(voxel_index(x, y, z)) == voxel {
+                return false;
+            }
+            let pi = self.intern_voxel(voxel);
+            *last = (voxel, pi);
+            pi
+        };
+        let idx = voxel_index(x, y, z);
+        if self.indices.is_none() && self.palette[pi as usize] == self.palette[0] {
+            return false;
+        }
+        let init_log2 = PackedIndices::log2_bits_for_palette(self.palette.len());
+        let ix = self
+            .indices
+            .get_or_insert_with(|| PackedIndices::zeros(init_log2));
+        if ix.get(idx) == pi || self.palette[ix.get(idx) as usize] == voxel {
+            return false;
+        }
+        ix.set(idx, pi);
+        self.revision += 1;
+        true
+    }
+
     /// Fill the vertical span `y0..y1` (local, clamped to the section) of column `(x, z)` with one
     /// palette lookup instead of per-voxel `set` overhead.
     pub fn fill_column(&mut self, x: usize, z: usize, y0: usize, y1: usize, voxel: Voxel) {
@@ -1118,6 +1159,34 @@ pub fn lod_section_to_octree(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn set_cached_matches_set() {
+        use super::*;
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for case in 0..30 {
+            let pos = OctreeSectionPos::new(0, case, 0, 0);
+            let (mut a, mut b) = (OctreeSection::new(pos), OctreeSection::new(pos));
+            let mut last = (Voxel::AIR, u16::MAX);
+            let kinds = 1 + next(if case % 3 == 0 { 2 } else { 200 });
+            for _ in 0..next(20_000) {
+                let v = if next(4) == 0 {
+                    Voxel::AIR
+                } else {
+                    Voxel::new(next(kinds) as u32, 0, 15, 0)
+                };
+                let (x, y, z) = (next(33) as usize, next(32) as usize, next(32) as usize);
+                assert_eq!(a.set(x, y, z, v), b.set_cached(x, y, z, v, &mut last));
+            }
+            assert!(a.same_voxels(&b), "case {case}");
+        }
+    }
+
     #[test]
     fn to_rle_matches_the_reference_encoder() {
         use super::*;

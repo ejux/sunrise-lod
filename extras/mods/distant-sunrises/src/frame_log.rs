@@ -354,9 +354,14 @@ pub enum Ctr {
     CtrlAdoptUs,
     CtrlInvalidateUs,
     CtrlOtherUs,
+    /// Coarse generation jobs enqueued for a position enqueued before (this world), cells they
+    /// asked for, and cells `sample_column_grid` sampled (the cells' bounding square).
+    GenRegenCoarse,
+    GenCellsCoarse,
+    GenSampledCoarse,
 }
 
-const CTR_NAMES: [&str; 49] = [
+const CTR_NAMES: [&str; 52] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -406,8 +411,11 @@ const CTR_NAMES: [&str; 49] = [
     "ctrl_adopt_us",
     "ctrl_invalidate_us",
     "ctrl_other_us",
+    "gen_regen_coarse",
+    "gen_cells_coarse",
+    "gen_sampled_coarse",
 ];
-static CTRS: [AtomicU64; 49] = [const { AtomicU64::new(0) }; 49];
+static CTRS: [AtomicU64; 52] = [const { AtomicU64::new(0) }; 52];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
