@@ -301,6 +301,65 @@ pub fn region_path(world_dir: &Path, dimension: &str, pos: SectionPos) -> PathBu
         .join(format!("r.{rx}.{rz}.dhreg"))
 }
 
+/// Detail-0 leaves that were surface sampled ahead of their full-detail stage and still wait
+/// for the upgrade pass (docs/ds-auto-detail.md): `tree_upgrades.txt`, one `x z` per line.
+/// Kept beside the dimension's regions so a world reopened before the upgrade finished
+/// still upgrades them.
+pub fn tree_upgrades_path(world_dir: &Path, dimension: &str) -> PathBuf {
+    world_dir
+        .join("distant_sunrises")
+        .join(sanitize_dimension(dimension))
+        .join("tree_upgrades.txt")
+}
+
+/// Reads [`tree_upgrades_path`]; a missing or unreadable file is an empty set, and lines that
+/// don't parse are skipped.
+pub fn load_tree_upgrades(world_dir: &Path, dimension: &str) -> Vec<SectionPos> {
+    let Ok(text) = fs::read_to_string(tree_upgrades_path(world_dir, dimension)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut it = line.split_ascii_whitespace();
+            let x = it.next()?.parse().ok()?;
+            let z = it.next()?.parse().ok()?;
+            Some(SectionPos::new(0, x, z))
+        })
+        .collect()
+}
+
+/// Writes [`tree_upgrades_path`] through a temp file and `rename`; an empty set removes it.
+pub fn save_tree_upgrades(
+    world_dir: &Path,
+    dimension: &str,
+    leaves: &[SectionPos],
+) -> io::Result<()> {
+    let path = tree_upgrades_path(world_dir, dimension);
+    if leaves.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut text = String::with_capacity(leaves.len() * 12);
+    for p in leaves {
+        use std::fmt::Write as _;
+        let _ = writeln!(text, "{} {}", p.x, p.z);
+    }
+    let tmp = unique_tmp_path(&path, "save");
+    {
+        let mut f = File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, &path)?;
+    sync_parent_dir(&path);
+    Ok(())
+}
+
 /// Legacy single-section `.dhlod` path (kept read-only for seamless migration of existing worlds).
 pub fn legacy_section_path(world_dir: &Path, dimension: &str, pos: SectionPos) -> PathBuf {
     world_dir
@@ -1867,6 +1926,20 @@ pub(crate) fn fresh_tmp_dir(label: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_upgrades_round_trip_and_empty_removes_the_file() {
+        let dir = fresh_tmp_dir("tree-upgrades");
+        let dim = "minecraft:overworld";
+        assert!(load_tree_upgrades(&dir, dim).is_empty());
+        let leaves = [SectionPos::new(0, -3, 7), SectionPos::new(0, 12, -40)];
+        save_tree_upgrades(&dir, dim, &leaves).unwrap();
+        assert_eq!(load_tree_upgrades(&dir, dim), leaves);
+        save_tree_upgrades(&dir, dim, &[]).unwrap();
+        assert!(!tree_upgrades_path(&dir, dim).exists());
+        save_tree_upgrades(&dir, dim, &[]).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
     use crate::lod::SOURCE_LOADED_CHUNK;
 
     fn sample_section(pos: SectionPos, top_y: i32) -> LodSection {

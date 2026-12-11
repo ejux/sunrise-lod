@@ -592,6 +592,11 @@ pub struct DimensionLodStore {
     /// Terminal jobs for custom generators and the legacy D0/D5/D6 scheduler.
     pub legacy_terminal_targets: HashSet<SectionPos>,
     pub generated_columns: u64,
+    /// Detail-0 leaves surface sampled ahead of their full-detail stage (coarse-first fill),
+    /// waiting for the background upgrade pass.
+    pub tree_upgrades: HashSet<SectionPos>,
+    /// `tree_upgrades` was read from disk (or there is no save to read it from).
+    pub tree_upgrades_loaded: bool,
 }
 
 impl DimensionLodStore {

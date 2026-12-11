@@ -1,0 +1,17 @@
+    /// The surface-only distance in chunks (how far the full-detail tree ring reaches).
+    /// - Auto: where one block drops below Sharpness pixels, `k` blocks, at least the vanilla
+    ///   render distance.
+    /// - Manual: the setting; 0 is off, no full-detail ring at all (-1, so every distance is
+    ///   past it).
+    /// - Auto before a client frame reported the screen: render distance + 32, the old default.
+    pub fn surface_only_beyond(&self, vanilla_rd_chunks: i32) -> i32 {
+        if let Some(k) = self.raw_auto_k() {
+            return ((k / 16.0).ceil() as i32).max(vanilla_rd_chunks);
+        }
+        match (self.detail_distances, self.surface_only_beyond_chunks) {
+            (DetailDistances::Manual, 0) => -1,
+            (DetailDistances::Auto, 0) => vanilla_rd_chunks + 32,
+            (_, chunks) => chunks as i32,
+        }
+    }
+
