@@ -31,6 +31,9 @@ pub const KEY_SSAO_ENABLED: &str = "ssao_enabled";
 pub const KEY_DISABLE_VANILLA_FOG: &str = "disable_vanilla_fog";
 pub const KEY_FOG_SPHERICAL: &str = "fog_spherical";
 pub const KEY_THREAD_PRESET: &str = "thread_preset";
+/// Look for a server's BlueMap the player didn't name in `bluemap::SERVERS_FILE` (off: only named
+/// maps are fetched).
+pub const KEY_BLUEMAP_AUTO_DETECT: &str = "bluemap_auto_detect";
 
 /// What a [`ThreadPreset`] sets, scaled to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +412,12 @@ impl DhConfig {
                 ThreadPreset::Balanced as usize,
             )
             .tooltip("distantsunrises.setting.thread_preset.tooltip"),
+            SettingSpec::toggle(
+                KEY_BLUEMAP_AUTO_DETECT,
+                "distantsunrises.setting.bluemap_auto_detect",
+                false,
+            )
+            .tooltip("distantsunrises.setting.bluemap_auto_detect.tooltip"),
         ];
         let mut registered = HashMap::with_capacity(specs.len());
         for spec in specs {

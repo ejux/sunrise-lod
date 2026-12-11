@@ -17,6 +17,7 @@
 pub mod api;
 pub mod bakery;
 pub mod bluemap;
+pub mod bluemap_feed;
 pub mod canopy;
 pub mod colors;
 pub mod commands;
@@ -184,6 +185,7 @@ impl Hooks for DistantHorizonsMod {
         host: &mut dyn ClientHost,
         _event: &mut mod_api::ClientPlayerLoggingOutEvent,
     ) {
+        bluemap_feed::reset();
         let _ = render_bridge::clear_all_sections();
         render_bridge::drop_quad_mesh(host);
         render_bridge::drop_ssao(host);
@@ -255,6 +257,7 @@ impl Hooks for DistantHorizonsMod {
         host: &mut dyn ClientHost,
         event: &mut ClientLevelUnloadEvent<'_>,
     ) {
+        bluemap_feed::reset();
         let is_remote = is_remote_client(host);
         if is_remote {
             let _ = render_bridge::clear_all_sections();
@@ -419,6 +422,17 @@ impl Hooks for DistantHorizonsMod {
         if let Some((dim, pos, max_dist, rd_chunks)) = kept_args {
             pipeline::maintain_kept_and_bring_back(&dim, pos, max_dist, rd_chunks);
         }
+
+        // A server's BlueMap, where the player named it (or let DS find it).
+        let (bm_dim, bm_cam, bm_rd) = {
+            let st = rt.inner.lock().unwrap();
+            (
+                st.active_dimension.clone(),
+                st.has_camera.then_some(st.camera_pos),
+                st.vanilla_render_distance_chunks.max(0) as u32,
+            )
+        };
+        bluemap_feed::tick(host, &bm_dim, bm_cam, cfg, bm_rd);
 
         if let Some((provider, dim, positions)) = remote_batch {
             for pos in positions {

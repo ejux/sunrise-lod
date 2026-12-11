@@ -34,6 +34,8 @@
   "distantsunrises.setting.disable_vanilla_fog.tooltip": "Extend vanilla atmospheric render-distance fog so Distant Sunrises handles horizon fog without double-fogging.",
   "distantsunrises.setting.fog_spherical": "Spherical Fog",
   "distantsunrises.setting.fog_spherical.tooltip": "Use 3D spherical camera distance instead of horizontal cylindrical distance for distant fog.",
+  "distantsunrises.setting.bluemap_auto_detect": "Find Server BlueMap",
+  "distantsunrises.setting.bluemap_auto_detect.tooltip": "On a server, look for its BlueMap web map at a few likely addresses and draw far terrain from it. Off: only maps named in config/distantsunrises-bluemap.txt are used. Next join.",
   "distantsunrises.key.category": "Distant Sunrises",
   "distantsunrises.key.toggle_rendering": "Toggle Distant Rendering",
   "distantsunrises.key.cycle_quality": "Cycle Horizontal Quality",
