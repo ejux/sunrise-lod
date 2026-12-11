@@ -31,6 +31,9 @@ VIEWS = [
     ("06-oblique-y600", 600, 35, None),
     ("07-sea-level-y70", 70, 3, None),
     ("08-down-y1000", 1000, 89, None),
+    # Vanilla/LOD water seam and open section edges, seen from just above the sea and from a hill.
+    ("09-sea-level-y64", 64, 8, None),
+    ("10-edge-y100", 100, 14, None),
 ]
 
 
