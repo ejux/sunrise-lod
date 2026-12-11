@@ -33,6 +33,15 @@ are not open source. **Before release (item 6): confirm no Voxy code was copied*
 **PAUSED 2026-12-11 night at Daniel's request (usage nearly out). All helpers stopped, nothing running.**
 State of ds-perf (HEAD ba7c902535 + this note): items 1 (far ring: sharper ring, coarse-first CPU fill, GPU generation
 merged; coarse view ~3 s after /tp, all tiles 9.6 s on GPU) and 3 (five branches) merged, 283 tests pass.
+**Play-test issues found 2026-12-11 night (build `bin-play`, ds-perf 79ef65cbba, Fluxxy, run/ds-play-night/home/screenshots):**
+(a) Sky-coloured empty floor under the LOD at y=140/373/1265: distant LOD terrain floats, no ocean water or seabed beyond the
+vanilla chunk edge (shots 18.56.11, .16, 18.55.09). (b) Real water ends in a zig-zag at the loaded-disc edge: suspect the
+ds-seam-edges change (translucent LOD hidden over the whole loaded disc); bisect by reverting 2a619e1bb1. Earlier build
+`water-flux1` showed LOD ocean fine under Fluxxy. (c) Looking down from y=2000 the middle disc under the player is empty
+(18.55.41/.54). (d) Far ring is not drawn under a shader pack (known, pack routing not built). (e) F3 shows 32 fps with the
+pack, shader pack GPU ~8 ms: check vsync vs real cost. Launcher: copy sunrise-mods.txt, sunrise-graphics.txt and shaderpacks/
+from run/ds-play-tonight/home into a new home or DS and the pack are missing.
+
 Resume list, in order:
 1. Frame pacing A/B bench (item 2 code is in bc320cf3e3, unbenched): build before/after binaries, `--fill-cap 180`, compare
    low1_fps / low01_fps / stutters / max. Also the GPU-ring fill showed 1% low 25 fps and worst frames 200-250 ms after /tp
