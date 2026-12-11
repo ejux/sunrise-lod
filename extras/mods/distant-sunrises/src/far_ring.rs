@@ -556,8 +556,13 @@ fn shared() -> &'static Arc<Shared> {
 }
 
 static WORKERS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
-/// Sampling threads (below normal priority, as the LOD generators).
-const WORKER_THREADS: usize = 2;
+/// Sampling threads (below normal priority, as the LOD generators): all cores but two, which
+/// stay with the game and the server.
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get().saturating_sub(2))
+        .clamp(2, 14)
+}
 
 fn ensure_workers() {
     let mut workers = WORKERS.lock().unwrap();
@@ -565,7 +570,7 @@ fn ensure_workers() {
         return;
     }
     shared().stop.store(false, Ordering::Relaxed);
-    for n in 0..WORKER_THREADS {
+    for n in 0..worker_threads() {
         let sh = Arc::clone(shared());
         if let Ok(h) = std::thread::Builder::new()
             .name(format!("ds-far-ring-{n}"))
@@ -632,6 +637,16 @@ pub fn provide_source(
     sh.wake.notify_all();
 }
 
+/// True when `level` (index `k`) is active and holds every tile it needs.
+fn level_complete(level: &Level, k: usize) -> bool {
+    level.active
+        && level.center.is_some_and(|c| {
+            needed_tiles(k, c, level.hole)
+                .iter()
+                .all(|t| level.tiles.contains_key(t))
+        })
+}
+
 /// Client side, every tick: where the camera is and how far the ring reaches. Moves each
 /// level's window, dropping the tiles it leaves and marking the rows it enters.
 pub fn update_view(view: View) {
@@ -658,7 +673,13 @@ pub fn update_view(view: View) {
         // A level fills its hole once the finer level is about to switch off.
         let inner_active =
             k > 0 && k - 1 < view.levels && altitude < 0.6 * level_off_altitude(k - 1);
-        let hole = if inner_active { hole_of(k, cam) } else { None };
+        // The finer level must also hold all its tiles: the fill runs coarse first, so until
+        // then this level covers the hole itself (no sky showing through).
+        let hole = if inner_active && level_complete(&st.levels[k - 1], k - 1) {
+            hole_of(k, cam)
+        } else {
+            None
+        };
         let center = [window_center(k, cam[0]), window_center(k, cam[1])];
         let level = &mut st.levels[k];
         woke |= level.active != active || level.hole != hole;
@@ -749,7 +770,14 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
         .view
         .as_ref()
         .map_or([0.0; 2], |v| [v.camera[0], v.camera[2]]);
-    let active: Vec<bool> = st.levels.iter().map(|l| l.active).collect();
+    // A finer level cuts a hole in the next coarser one only once it holds every tile it needs:
+    // the fill runs coarse first, and a hole over missing tiles would show sky.
+    let ready: Vec<bool> = st
+        .levels
+        .iter()
+        .enumerate()
+        .map(|(k, l)| level_complete(l, k))
+        .collect();
     for (k, level) in st.levels.iter_mut().enumerate() {
         let Some(c) = level.center else {
             continue;
@@ -759,7 +787,7 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
             active: level.active,
             origin,
             // Cut out where the finer level draws.
-            hole: (k > 0 && active[k - 1]).then(|| hole_of(k, cam)).flatten(),
+            hole: (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten(),
         };
         if !level.any_dirty || out.len() >= max_rows {
             continue;
@@ -837,14 +865,15 @@ pub fn status_line() -> String {
     )
 }
 
-/// The next tile to fetch: finest active level first, nearest the camera within it.
+/// The next tile to fetch: coarsest active level first (the whole view appears at once, then
+/// sharpens), nearest the camera within it.
 fn next_job(st: &State) -> Option<(TileKey, usize)> {
     let view = st.view.as_ref()?;
     st.source
         .as_ref()
         .filter(|s| s.dimension == view.dimension)?;
     let cam = [view.camera[0], view.camera[2]];
-    for (k, level) in st.levels.iter().enumerate() {
+    for (k, level) in st.levels.iter().enumerate().rev() {
         let Some(center) = level.center.filter(|_| level.active) else {
             continue;
         };

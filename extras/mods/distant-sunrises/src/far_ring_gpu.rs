@@ -24,9 +24,11 @@ const FOG_DENSITY: f32 = 1.0 / 45_000.0;
 const FOG_FALLOFF: f32 = 1.0 / 400.0;
 /// Planet radius in blocks when curvature is on.
 const PLANET_RADIUS: f64 = 2_000_000.0;
-/// Where the ring starts and is fully in, as fractions of the LOD's reach.
-pub const BLEND_START: f32 = 0.80;
-pub const BLEND_END: f32 = 0.92;
+/// Where the ring starts and is fully in, as fractions of the LOD's reach. The ring is drawn
+/// everywhere (start below zero): it sits one block under the real LOD, which wins where it
+/// exists, and it shows through wherever the LOD has not filled yet (after a teleport).
+pub const BLEND_START: f32 = -1.0;
+pub const BLEND_END: f32 = 0.0;
 
 fn id(text: &str) -> mod_api::Identifier {
     mod_api::Identifier::parse(text).expect("static identifier")

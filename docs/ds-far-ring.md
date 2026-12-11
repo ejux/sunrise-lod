@@ -164,3 +164,31 @@ final hand-off for which ones exist.
 - **Dedicated servers.** The generator comes from the integrated server. On a remote server
   there is no generator, and the far ring stays empty.
 - **Sampling cost.** Not timed (benchmarks paused); `ds status` reports it.
+
+## Coarse-first fill and the tp timing test (2026-12-11, ds-far-ring)
+
+Tile order is now coarsest level first, nearest tile first within a level. Workers are all
+cores minus two (14 here, clamp 2..14). A level's fetch hole (and the draw hole) is only cut once
+the finer level holds every tile it needs, so a coarse level covers the hole until then. The
+ring no longer fades out inside the LOD's reach: it sits one block under the real LOD, which wins
+by depth, and shows through wherever the LOD has not filled (after a teleport).
+
+`tools/ds_far_fill.py` (wait for the spawn fill, `tp @s 100000 300 0`, hold at y=300, poll
+`ds status` or shoot at fixed delays). Desktop (i9-11900K, 14 workers, RTX 3070), seed 1234,
+runs `ff-A3` (timing, polls) and `ff-C1` (shots in `run/ds-shots/ff-C1/shots/`):
+
+| Seconds after the tp call returns | Held |
+| ---: | --- |
+| 0 | levels 5, 6 mostly in |
+| about 4 | levels 5, 6 full; sky hole gone since the fix (`ff-C1/tp004s.png`) |
+| about 7 | levels 4-6 full |
+| about 13 | levels 2-6 full |
+| about 18 | level 1 full; level 0 starts |
+| about 32 | all 1,652 tiles: sharp |
+
+Shot at 1.8 s already shows the whole horizon (coarse). CPU cost per level (ms of sampling,
+summed over threads, run `ff-A3`): L0 353,959, L1 126,914, L2 97,131, L3 81,481, L4 68,064,
+L5 65,057, L6 74,949. Level 0 alone is a third of all CPU time: 0.7 s a tile, 175 us a sample.
+CPU before (helper's first build, 1x1 sampling, 2 threads): 1.53M samples, 41.9 s summed
+sampling. CPU after (2x2 sub-samples, 14 threads): 6.77M sub-samples, about 32 s wall, about
+800 s summed. The GPU fill is next.
