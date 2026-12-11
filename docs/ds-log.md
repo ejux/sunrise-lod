@@ -756,3 +756,52 @@ setting needed: without a pack the bound list is empty, so nothing changes. Shot
 - Fluxxy benches `pk-isempty`/`pk-flux1` never completed: my outer `timeout 900` killed them
   (fill under Fluxxy runs to the 600 s cap), leaving the game orphaned; I stopped it. Redo later
   with `--fill-cap 180` and no outer timeout.
+
+## 2026-12-11 afternoon: sharper far ring and GPU far-ring generation (ds-far-ring)
+
+Far ring looked blurry (smooth shaded heightfield with dithered tile edges). Rewrote it as
+flat cells, own code only:
+
+- **Cells as boxes (54098fd434).** `ds_far_ring.vsh` now draws each cell as a flat top plus two
+  cliff walls (to +u and +v, taking the higher cell's colour), 0.4% outward push so ring cells
+  never z-fight the real LOD, faces shaded 1.0 top / 0.8 z walls / 0.6 x walls, about 5% per-cell
+  brightness grain fading from 2,000 to 20,000 blocks. `color_tile` picks the most common
+  coloured sub-sample per cell (never averages colours), water is one flat layer at sea level.
+  The fragment shader lost the dither and the cavity AO, and fog is off for the first 40% of the
+  far range, then squared. The SSAO pass fades to 1.0 between 300 and 600 blocks.
+- Shots (same spot, `ds_far_fill.py --y 300/1500 --shots 12,50`), before = `rbefore`, after =
+  `rafter2`: `run/ds-shots/sh-rbefore-300`, `sh-rafter2-300`, `sh-rbefore-1500`, `sh-rafter2-1500`
+  (not committed). At y=1500 the old ring is a blurred blob, the new one has crisp coastlines,
+  per-cell colour and visible steps. Not done: per-cell LOD coverage mask / keep-parent-until-four
+  children, steep-slope stone and badlands bands, compressed disk cache.
+
+GPU generation (commits 8f2711d8a1, then the DS service):
+
+- The router's preliminary surface (an interpolated find-top-surface over
+  `initial_density_without_jaggedness`) and the six climate fields are flattened to a word table
+  (`crates/sunrise-core/src/density/export.rs`, 26,665 words, 181 + 20 nodes, 7,594 biome
+  entries) and evaluated by `ds_far_gen.csh` (GLSL 450 compute, one thread per sample).
+  `export_eval.rs` is a CPU mirror with the same arithmetic. Noise coordinates are 16.48 fixed
+  point so 30M-block coordinates stay exact. Bug found on the way: Perlin tables were deduped
+  by pointer, not by content.
+- Parity, mirror vs the CPU sampler (3,328 samples, 13 levels, 16-block lattice, band limit on
+  levels 2+): 0 height differences, 1 biome difference. In game (`DS_FAR_GEN_VERIFY=1`, every GPU
+  tile re-sampled on the CPU, 12.7M samples): heights off by more than 1 block in 0.0003% to
+  0.006% of samples, biome id different in 0.05% (level 0, 1,201 of 2.3M) down to 0.01%.
+- Fills at y=300 after `/tp`, 1,652 tiles, RTX 3070, `ds_far_fill.py` (levels 3+ present = coarse
+  view):
+
+  | path | coarse view | all tiles | 1% low | 0.1% low | p99 frame |
+  |------|-------------|-----------|--------|----------|-----------|
+  | CPU, 14 threads | 6.1 s | 30.3 s | 29 fps | 8 fps | 17.3 ms |
+  | GPU (`g5-gpu`) | 3.0 s | 9.6 s | 25 fps | 7 fps | 20.0 ms |
+
+  Lows are over the 30 s after the `/tp` (they include the chunk burst of the teleport, which is
+  why both worst frames are 200-250 ms). GPU tiles are paced by frame time: the per-frame tile
+  count (max 24) halves as soon as a frame is 25% + 1 ms longer than the quietest recent one.
+  Only corner 0 of the interpolation lattice is evaluated (every ring sample is aligned),
+  a 4x saving. First tries without pacing: 8 tiles/frame filled in 38 s under a concurrent
+  build, 24 tiles/frame gave p99 40 ms before the corner trick.
+- Left: coarse view is ~3 s, not 1 s (start two levels coarser and refine would get there);
+  only the plain overworld multi-noise source exports (superflat, mod terrain, mod regions use
+  the CPU path); GPU time per tile is not measured directly.
