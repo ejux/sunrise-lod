@@ -378,3 +378,8 @@ terrain; DS would ship as a separate native mod (.smod in sunrise-native-mods/, 
 (ds-area-trees), seam/edges (ds-seam-edges), auto detail (ds-auto-detail), storage id/height (ds-ingest-engine).
 Not started: review (ds-review), coverage (ds-coverage, has uncommitted tests in its worktree). Resume later by
 messaging each helper; benches still paused.
+Paused WIP heads: ds-auto-detail a69bb8ad9c (A done+tested 9ad96c36b4, 240 pass; B uncompiled; C plan in
+partc_surface_only_beyond.wip.txt). ds-ingest-engine bfb16347ac (storage-id skip, uncompiled; item 2 IS reachable:
+zoom, Extreme<=12/High<=10 RD, Surface stage). ds-seam-edges 5c4b4d2e84 (shot views only; leads in commit msg).
+ds-area-trees d65cd109c6 (engine generate_area 655f13f5cc builds; tests + DS switch uncompiled). Finding: today's
+detached_chunk decorates only the centre of its 3x3, so trees from neighbouring chunks are missing at chunk borders.
