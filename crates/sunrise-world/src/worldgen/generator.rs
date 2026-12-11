@@ -1738,6 +1738,12 @@ fn resolve_biome(
     data.biome_id(name).ok_or(MaterialRuleError::MissingBiome)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test switch: sweep the whole column in Exact `lod_grid`, as before the height search.
+    static EXACT_FULL_COLUMN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Top-down scan state shared by `surface_sample` and `lod_grid`: tracks the highest solid block
 /// (`top`), any fluid above it (`water`), solid depth (`below`), and merges adjacent non-air runs.
 #[derive(Default)]
@@ -2718,7 +2724,10 @@ where
         // deep rock. Parts thinner than the coarse step above an air sample
         // (floating islands, overhang lips) can be missed; below the band, a
         // column is one span of the default block.
-        let (band_min, band_max) = if approximate {
+        // Exact tiles 16+ wide gain nothing from the coarse pass (measured), so only narrow ones search.
+        let (band_min, band_max) = if !approximate && width >= 16 {
+            (min, min + height)
+        } else {
             const COARSE: i32 = 64;
             let coarse_layers = (height + COARSE - 1) / COARSE + 1;
             let coarse = DensityVolume::new(
@@ -2747,7 +2756,6 @@ where
             if lowest > highest {
                 (min, min + height)
             } else {
-                let bottom = min + (lowest.max(min) - min) / step_y * step_y;
                 // Up to COARSE above the picker's highest fluid in these columns.
                 let far = [
                     ox.saturating_add((nx - 1).saturating_mul(step_xz)),
@@ -2755,10 +2763,20 @@ where
                 ];
                 let top = self.picker.level_bound([ox, oz], far);
                 let top = top.map_or(min + height, |l| highest.max(l.saturating_add(COARSE)));
-                (bottom, top.min(min + height))
+                if approximate {
+                    (
+                        min + (lowest.max(min) - min) / step_y * step_y,
+                        top.min(min + height),
+                    )
+                } else {
+                    // Exact keeps every layer below (caves), and drops only the sky above the
+                    // highest coarse-solid sample plus two coarse steps (surface-only height
+                    // search; `lod_grid_exact_top_search_matches_full_column` pins it).
+                    #[cfg(test)]
+                    let top = if EXACT_FULL_COLUMN.with(|f| f.get()) { min + height } else { top };
+                    (min, top.min(min + height))
+                }
             }
-        } else {
-            (min, min + height)
         };
         let ny = (band_max - band_min + step_y - 1) / step_y + 1;
         let volume =
@@ -4061,6 +4079,31 @@ mod tests {
             differing > 0,
             "Full detail painted no layer below depth 2 either, so the check above proves nothing"
         );
+    }
+
+    /// The Exact height search (sweeping only up to the highest coarse-solid sample) must give
+    /// the same columns as the full sweep, on several seeds and tile widths.
+    #[test]
+    #[ignore = "daily"]
+    fn lod_grid_exact_top_search_matches_full_column() {
+        let data = prepared_data();
+        for (seed, width, origin) in [(1234, 1, (0, 0)), (99, 4, (-300, 500)), (7, 16, (2048, -4096)), (42, 64, (0, 0))] {
+            let generator =
+                OverworldGenerator::without_structures(data.clone(), seed).expect("generator");
+            let mut worker = generator.worker();
+            let t = std::time::Instant::now();
+            let fast = worker.lod_grid(origin.0, origin.1, width, 12, false).expect("fast");
+            let t_fast = t.elapsed();
+            EXACT_FULL_COLUMN.with(|f| f.set(true));
+            let t = std::time::Instant::now();
+            let full = worker.lod_grid(origin.0, origin.1, width, 12, false);
+            eprintln!("seed {seed} width {width}: top search {t_fast:?}, full column {:?}", t.elapsed());
+            EXACT_FULL_COLUMN.with(|f| f.set(false));
+            assert!(
+                format!("{fast:?}") == format!("{:?}", full.expect("full")),
+                "seed {seed} width {width}"
+            );
+        }
     }
 
     /// Pins `lod_grid(..., approximate = false)` (`ColumnGridQuality::Exact`) against
