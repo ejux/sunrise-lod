@@ -636,3 +636,17 @@ y=600, 1000, 2000.
 Open: at y=2000 (not y=1000) a few sky rectangles remain beside the bay, over the generated
 forest. Likely coarse parents (chosen by the traversal at that height) built while some
 children were missing, so those octants stay empty. Not proven.
+
+## Giant cubes during a fill: no over-coarse stand-ins (kept, 006d12dd7b)
+
+`voxy_traversal.csh` drew a coarse parent whenever finer detail was wanted but missing. Now it
+draws it only if its screen area is within 16x the subdivision threshold (about two levels too
+coarse); otherwise the spot stays empty. 25 s fill shots (`run/ds-shots/early-before` vs
+`early-nocubes`): the big blocky water slab near the vanilla edge is gone; the rest is the same.
+Clouds are now off in `ds_shots.py` (Daniel: they read as holes from high up).
+
+## Mesh queue top-down order (reverted)
+
+Idea: floating cave walls early in a fill come from meshing low sections before the surface
+above them. Sorted `Pipeline::queue` input highest-first. The 25 s shots were identical to
+before (`early-topdown`), so it was not the cause. Reverted.
