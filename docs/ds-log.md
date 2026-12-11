@@ -683,9 +683,29 @@ column. Visible in `run/ds-shots/canopy` (y=2000: forests read as forest, not fl
 Slider, config clamp and `/ds radius` now allow 2048 (the `/ds radius` clamp landed in
 1bbcc0e166 by mistake, the rest in bfce7f4c35). No new octree levels: the lod planner already
 goes to d6, and d4 sections carry the far ring. One 180 s fill at 2048 (`f2048b`) vs 128
-(`f2048`, same build): peak RSS 2.76 -> 5.58 GB, arena 69 -> 108 MB, d4 sections 28 -> 3796
-(still filling at the cap), t90 47 -> 76 s, out P99 19.0 -> 17.0 ms, hold P99 7.7 -> 7.7 ms.
-Frame time is fine; memory doubles. If that matters, the next step is octree d5/d6 roots
+(`f2048`, same build): live heap 2782 -> 3114 MB, commit 5251 -> 6082 MB, arena 69 -> 108 MB,
+d4 sections 28 -> 3796 (still filling at the cap), t90 47 -> 76 s, out P99 19.0 -> 17.0 ms,
+hold P99 7.7 -> 7.7 ms. Frame time is fine; memory +330 MB live / +830 MB committed.
+(`peak_rss_mb` read 2.76 -> 5.58 GB, but it is noisy: an identical-state rerun read 4.2 GB.
+Use the allocator's live heap / commit instead.) If that matters, the next step is octree d5/d6 roots
 (MAX_OCTREE_DETAIL 4 -> 6; ~9 `[_; 5]` arrays, traversal iterations, mesh queue classes).
 Note: `ds_bench.py --far` only applies to `--mode old`; DS needs
 `--ds-setting render_distance_chunks=N`.
+
+## Six code-read findings (from the older public repo) checked against ds-perf
+
+1. Opacity by block-name string in the mip path: gone. `opacity_from_table` indexes a `Vec<u8>`
+   by id (`pipeline.rs:261`); names are only read once at mapper insert. Skipped.
+2. D0 ring never saved: does not hold. `propagate_dirty` returns every dirty position including
+   d0 (`octree_ingest.rs:987`), and all of it goes to `unsaved` (`pipeline.rs:1268`). Skipped.
+3. D5/D6 saved but not loaded: does not hold. `decode_section` accepts up to lod `MAX_DETAIL` (6),
+   and `next_legacy_disk_load` requests details 0, 5, 6 (`lib.rs:1419`). Skipped.
+4. Per-chunk lock + propagate: does not hold. The actor propagates once per burst per touched
+   dimension (`pipeline.rs:1821`). Skipped.
+5. Mesher: the meta lookup is already a `Vec` (`MetaTable`), no HashMap. The per-job section
+   clone is the hand-off to the mesh thread (avoiding it needs `Arc` sections, not cheap).
+   `is_empty` did walk all 32768 voxels: fixed (early exit), neutral in the bench, kept.
+6. Generation before disk reload: does not hold for octree data. Generation only scans leaves
+   the disk probe has passed (`octree_disk_cursor`), and pending loads count as in flight
+   (`lib.rs:1529-1557`). Not checked: d5/d6 legacy leaves are gated by the octree cursor, not
+   the legacy `disk_cursor`.
