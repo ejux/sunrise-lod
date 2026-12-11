@@ -267,6 +267,8 @@ impl ColumnGrid {
     }
 }
 
+pub use sunrise_core::density::export::SurfaceProgram;
+
 /// A `side * side` grid of far-terrain surface estimates `step` blocks apart from `origin`, in
 /// row-major (`dz * side + dx`) order, from [`DetachedChunkGenerator::sample_surface_grid`].
 // no wire: returned only by the in-process `DetachedChunkGenerator::sample_surface_grid`.
@@ -386,6 +388,10 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
         let _ = (origin, step, side, band_limit);
         Err(GenerationError::Unavailable)
     }
+
+    fn gpu_surface_program(&self) -> Option<SurfaceProgram> {
+        None
+    }
 }
 
 /// Thread-safe, read-only handle to a server level's world generator.
@@ -472,6 +478,14 @@ impl DetachedChunkGenerator {
     ) -> Result<SurfaceGrid, GenerationError> {
         self.backend
             .sample_surface_grid(origin, step, side, band_limit)
+    }
+
+    /// The tables a GPU kernel needs to compute [`Self::sample_surface_grid`] (the router's 2D
+    /// surface level, its climate fields and the biome search), or `None` when this generator
+    /// cannot be flattened (superflat, mod terrain, a biome source other than plain multi-noise,
+    /// a density function the exporter lacks). Not vanilla: for far-terrain previews.
+    pub fn gpu_surface_program(&self) -> Option<SurfaceProgram> {
+        self.backend.gpu_surface_program()
     }
 }
 

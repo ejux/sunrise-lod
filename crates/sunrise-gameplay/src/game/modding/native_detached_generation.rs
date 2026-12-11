@@ -328,6 +328,14 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         }
     }
 
+    fn gpu_surface_program(&self) -> Option<mod_api::SurfaceProgram> {
+        let terrain = self.active_terrain().ok()?;
+        let mut worker = self.state.checkout(&terrain);
+        let program = terrain.detached_surface_program(&mut worker);
+        self.state.checkin(worker);
+        program
+    }
+
     fn sample_surface_grid(
         &self,
         origin: [i32; 2],

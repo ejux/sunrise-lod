@@ -52,7 +52,7 @@ pub struct Exporter {
     pub aux: Vec<u32>,
     pub layers: Vec<u32>,
     pub perms: Vec<u32>,
-    perm_ids: HashMap<usize, u32>,
+    perm_ids: HashMap<[u8; 256], u32>,
     seen: HashMap<(usize, u32), u32>,
     ctxs: Vec<[i32; 6]>,
     fixed: [Axis; 3],
@@ -212,6 +212,10 @@ impl Exporter {
         self.dep_y.push(dep);
         id
     }
+    /// The id the next pushed node gets.
+    pub fn next_id(&self) -> u32 {
+        (self.nodes.len() / NODE_WORDS) as u32
+    }
     pub fn constant(&mut self, value: f32) -> u32 {
         self.push(op::CONST, [value.to_bits(), 0, 0, 0, 0, 0], &[], false)
     }
@@ -235,7 +239,7 @@ impl Exporter {
         }
         let first = (self.layers.len() / LAYER_WORDS) as u32;
         for layer in &layers {
-            let key = layer.permutations.as_ptr() as usize;
+            let key = layer.permutations;
             let perm = match self.perm_ids.get(&key) {
                 Some(&p) => p,
                 None => {

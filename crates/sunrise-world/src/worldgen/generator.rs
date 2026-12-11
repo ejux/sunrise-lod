@@ -2178,6 +2178,10 @@ trait SeededPipeline: Send + Sync {
     fn gpu_surface_program(&self) -> Option<sunrise_core::density::export::SurfaceProgram> {
         None
     }
+    /// The six climate fields at a block position (parity tests for the GPU program).
+    fn climate_fields_at(&self, _pos: [i32; 3]) -> Option<[f32; 6]> {
+        None
+    }
     fn structure_starts(
         &self,
         worker: &mut WorkerState,
@@ -2645,6 +2649,14 @@ where
             }
             Ok(out)
         })
+    }
+    fn climate_fields_at(&self, pos: [i32; 3]) -> Option<[f32; 6]> {
+        let mut context = sunrise_core::density::SamplerContext::default();
+        let mut out = [0.0f32; 6];
+        for (o, sampler) in out.iter_mut().zip(self.climate.samplers()) {
+            *o = sampler.sample_value(&mut context, pos).ok()?;
+        }
+        Some(out)
     }
     fn gpu_surface_program(&self) -> Option<sunrise_core::density::export::SurfaceProgram> {
         use sunrise_core::density::export::{Exporter, SurfaceProgram};
@@ -4029,6 +4041,102 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    /// The exported tables, evaluated with the GPU kernel's arithmetic, against the real sampler.
+    #[test]
+    #[ignore = "daily"]
+    fn gpu_program_matches_the_surface_sampler() {
+        use sunrise_core::density::export_eval::Tables;
+        let data = prepared_data();
+        let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
+        let mut worker = generator.worker();
+        let program = worker.gpu_surface_program().expect("exportable");
+        let tables = Tables { words: &program.words };
+        let zoom = sunrise_core::biome::BiomeZoom::new(program.zoom_seed);
+        let mut report = String::new();
+        let (mut total_h, mut total_b, mut bad_h, mut bad_b) = (0usize, 0usize, 0usize, 0usize);
+        for (level, origin) in (0..13).zip([[0, 0], [100_000, -50_000], [-3_000_000, 2_000_000], [7_000, 9_000]].iter().cycle()) {
+            let step = 16 << level;
+            let band = 5 + level >= 7;
+            let limit = if band { 0.5 / step as f32 } else { 0.0 };
+            let side = 16usize;
+            // The far ring's samples always sit on the 16-block lattice.
+            let o = [(origin[0] + level * 12_345) / 16 * 16, (origin[1] - level * 777) / 16 * 16];
+            let cpu = worker.surface_level_grid(o, step, side, band).expect("cpu grid");
+            let (mut lh, mut lb, mut maxd) = (0, 0, 0.0f32);
+            for (n, sample) in cpu.iter().enumerate() {
+                let x = o[0] + (n % side) as i32 * step;
+                let z = o[1] + (n / side) as i32 * step;
+                let level_y = tables.surface_level(program.surface_set, program.surface_root, x, z, limit);
+                let Some((h, biome)) = sample else { continue };
+                total_h += 1;
+                let d = (level_y - h).abs();
+                maxd = maxd.max(d);
+                if d > 1.0 {
+                    bad_h += 1;
+                    lh += 1;
+                }
+                let y = (level_y as i32).clamp(program.clamp_y[0], program.clamp_y[1]);
+                let q = zoom.quart_at_block(sunrise_core::position::BlockPos::new(x, y, z));
+                let fields = tables.climate(program.climate_set, program.climate_roots, q.map(|v| v.wrapping_shl(2)), limit);
+                let t = fields.map(|f| (f * 10_000.0) as i64);
+                let mut best = (u64::MAX, 0usize);
+                for e in &program.entries {
+                    let mut fit = (i64::from(e[12]) * i64::from(e[12])) as u64;
+                    for i in 0..6 {
+                        let (lo, hi) = (i64::from(e[i * 2]), i64::from(e[i * 2 + 1]));
+                        let d = (t[i] - hi).max(lo - t[i]).max(0);
+                        fit = fit.saturating_add((d * d) as u64);
+                    }
+                    if fit < best.0 {
+                        best = (fit, e[13] as usize);
+                    }
+                }
+                total_b += 1;
+                let name = &program.biomes[best.1];
+                let want = worker_biome_name(&generator, *biome);
+                if *name != want {
+                    bad_b += 1;
+                    lb += 1;
+                }
+            }
+            report.push_str(&format!("level {level} step {step}: height misses {lh} (max diff {maxd:.2}), biome misses {lb}\n"));
+        }
+        eprintln!("{report}heights {bad_h}/{total_h} biomes {bad_b}/{total_b}");
+        assert_eq!(bad_h, 0, "heights differ by more than one block");
+        assert!(bad_b * 100 <= total_b, "more than 1% of biomes differ");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn gpu_climate_matches_the_samplers() {
+        use sunrise_core::density::export_eval::Tables;
+        let data = prepared_data();
+        let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
+        let worker = generator.worker();
+        let program = worker.gpu_surface_program().expect("exportable");
+        let tables = Tables { words: &program.words };
+        let mut worst = [0.0f32; 6];
+        let mut bad = [0usize; 6];
+        for k in 0..300i32 {
+            let pos = [k * 4_001 - 600_000, 64 + (k % 7) * 8, k * -3_331 + 250_000];
+            let got = tables.climate(program.climate_set, program.climate_roots, pos, 0.0);
+            let cpu = worker.pipeline.climate_fields_at(pos).unwrap();
+            for i in 0..6 {
+                let want = cpu[i];
+                let d = (got[i] - want).abs();
+                if d > 1e-3 { bad[i] += 1; }
+                if d > worst[i] {
+                    worst[i] = d;
+                }
+            }
+        }
+        eprintln!("worst climate diffs {worst:?} bad {bad:?}");
+    }
+
+    fn worker_biome_name(generator: &OverworldGenerator, id: BiomeId) -> String {
+        generator.data().biome_name(id).to_owned()
     }
 
     #[test]

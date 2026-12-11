@@ -15,6 +15,7 @@ pub use beardifier::{
 };
 mod cache;
 pub mod export;
+pub mod export_eval;
 mod world_fields;
 pub use world_fields::{
     BlendDensitySampler, ContextBoundSampler, DensityBlender, EmptyBlender, WorldField, WorldFields,
