@@ -211,6 +211,78 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         }
     }
 
+    fn generate_area(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        stage: GenerationStage,
+    ) -> Result<Vec<ChunkSnapshot>, GenerationError> {
+        let terrain = self.active_terrain()?;
+        if size
+            .iter()
+            .any(|&side| side == 0 || side > DetachedChunkGenerator::MAX_AREA_SIDE)
+        {
+            return Err(GenerationError::InvalidPos);
+        }
+        // The area and the two rings `VanillaTerrain::detached_area` generates around it.
+        let [sx, sz] = size.map(|side| side as i32);
+        let corners = [
+            origin[0].checked_sub(2),
+            origin[1].checked_sub(2),
+            origin[0].checked_add(sx + 1),
+            origin[1].checked_add(sz + 1),
+        ];
+        let [Some(x0), Some(z0), Some(x1), Some(z1)] = corners else {
+            return Err(GenerationError::InvalidPos);
+        };
+        if [(x0, z0), (x1, z0), (x0, z1), (x1, z1)]
+            .into_iter()
+            .any(|corner| !chunk_pos_is_valid(corner))
+        {
+            return Err(GenerationError::InvalidPos);
+        }
+        let mut worker = self.state.checkout(&terrain);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            terrain.detached_area(
+                &mut worker,
+                origin,
+                size,
+                stage,
+                &self.light_tables,
+                self.shape.sky_light,
+            )
+        }));
+        match outcome {
+            Ok(Ok((chunks, has_light))) => {
+                self.state.checkin(worker);
+                if !self.state.is_open() {
+                    return Err(GenerationError::Unavailable);
+                }
+                Ok(chunks
+                    .iter()
+                    .map(|chunk| {
+                        EngineChunkSnapshot::from_chunk(
+                            chunk,
+                            self.shape,
+                            self.states.clone(),
+                            self.biomes.clone(),
+                            self.properties.clone(),
+                            has_light,
+                        )
+                    })
+                    .collect())
+            }
+            Ok(Err(message)) => {
+                self.state.checkin(worker);
+                Err(GenerationError::Failed(message))
+            }
+            Err(payload) => {
+                drop(worker);
+                Err(GenerationError::Failed(panic_message(payload)))
+            }
+        }
+    }
+
     fn sample_column_grid(
         &self,
         origin: [i32; 2],
