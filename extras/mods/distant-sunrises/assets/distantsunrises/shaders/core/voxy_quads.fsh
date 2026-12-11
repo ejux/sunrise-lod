@@ -14,6 +14,8 @@ layout(std140) uniform QuadParams {
     int shading_enabled;
     vec3 camera_sub_pos;
     float near_plane;
+    // x/y: fog start/end, or with the far ring on (w < 0) height-fog density/falloff;
+    // z: near clip; w: spherical fog (0/1), or minus the LOD's reach with the far ring on.
     vec4 fog_and_clip;
     vec3 fog_color;
     float vanilla_mask_chunks;
@@ -30,6 +32,8 @@ layout(location = 4) in flat vec3 lit_shade;
 #ifndef OIT_ALPHA_ONLY
 layout(location = 0) out vec4 out_color;
 #endif
+
+#include <distantsunrises:far_fog.glsl>
 
 vec4 unpack_rgba(uint c) {
     return vec4(float(c & 0xFFu), float((c >> 8) & 0xFFu), float((c >> 16) & 0xFFu), float(c >> 24)) / 255.0;
@@ -83,6 +87,23 @@ void main() {
             if (fade_step <= world_noise) {
                 discard;
             }
+        }
+    }
+
+    // Far ring on: dither out over the last 12% of the LOD's reach, where the far ring dithers in.
+    bool far_ring = fog_and_clip.w < 0.0;
+    if (far_ring) {
+        float reach = -fog_and_clip.w;
+        float fade_out = smoothstep(reach * 0.88, reach, length(rel_pos.xz));
+        if (fade_out > 0.0) {
+            const float BAYER[16] = float[16](
+                0.0 / 16.0,  8.0 / 16.0,  2.0 / 16.0, 10.0 / 16.0,
+               12.0 / 16.0,  4.0 / 16.0, 14.0 / 16.0,  6.0 / 16.0,
+                3.0 / 16.0, 11.0 / 16.0,  1.0 / 16.0,  9.0 / 16.0,
+               15.0 / 16.0,  7.0 / 16.0, 13.0 / 16.0,  5.0 / 16.0
+            );
+            ivec2 b = ivec2(gl_FragCoord.xy) & 3;
+            if (fade_out > BAYER[(b.y << 2) | b.x] + 0.001) discard;
         }
     }
 
@@ -193,6 +214,17 @@ void main() {
     // Atmospheric aerial-perspective haze + smooth far-horizon fade (Voxy
     // `blit_texture_depth_cutout.frag`: keeps foreground/midground crisp, adds soft pale-blue
     // haze across distant peaks and ridges, then blends smoothly into sky over the last 15%).
+    if (far_ring) {
+        float cam_y = float(base_section.y * 32) + camera_sub_pos.y;
+        rgb = apply_far_fog(rgb, rel_pos, cam_y, fog_and_clip.x, fog_and_clip.y, fog_color,
+            vec3(0.0, 1.0, 0.0), 0.0);
+        vec4 far_color = vec4(max(rgb, vec3(0.0)), albedo.a);
+#ifdef OIT_ACCUMULATE
+        far_color = sampleColorForAccumulation(far_color);
+#endif
+        out_color = far_color;
+        return;
+    }
     float d = fog_and_clip.w != 0.0 ? length(rel_pos) : length(rel_pos.xz);
     float aerial_start = min(fog_and_clip.x * 0.30, 360.0);
     float t_aerial = clamp((d - aerial_start) / max(fog_and_clip.y - aerial_start, 1.0), 0.0, 1.0);

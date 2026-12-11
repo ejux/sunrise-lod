@@ -425,6 +425,38 @@ impl DensitySampler for GradientSampler {
     }
 }
 
+thread_local! {
+    /// Highest noise frequency (cycles per block along X/Z) pointwise samples keep on this
+    /// thread; `0` keeps everything ([`with_band_limit`]).
+    static BAND_LIMIT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Runs `f` with pointwise noise samples ([`DensitySampler::sample_value`]) band-limited to
+/// `max_frequency` cycles per block along X/Z, so a grid of samples `step` blocks apart taken with
+/// `max_frequency = 0.5 / step` shows the terrain's shape at that scale instead of aliased detail.
+/// Volume sampling and Y are unaffected. Not vanilla: only for far-terrain previews.
+pub fn with_band_limit<T>(max_frequency: f64, f: impl FnOnce() -> T) -> T {
+    let previous = BAND_LIMIT.with(|b| b.replace(max_frequency.max(0.0)));
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BAND_LIMIT.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+/// `noise.get3` at noise-space `(x, y, z)`, band-limited when [`with_band_limit`] is active.
+fn noise_get3(noise: &dyn Noise, xz_scale: f64, x: f64, y: f64, z: f64) -> f32 {
+    let limit = BAND_LIMIT.with(std::cell::Cell::get);
+    if limit > 0.0 && xz_scale != 0.0 {
+        noise.get3_band(x, y, z, limit / xz_scale.abs())
+    } else {
+        noise.get3(x, y, z)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NoiseSampler {
     pub noise: Arc<dyn Noise>,
@@ -440,7 +472,9 @@ impl DensitySampler for NoiseSampler {
         _: &mut SamplerContext,
         [x, y, z]: [i32; 3],
     ) -> Result<f32, SampleError> {
-        Ok(self.noise.get3(
+        Ok(noise_get3(
+            self.noise.as_ref(),
+            self.xz_scale,
             x as f64 * self.xz_scale,
             y as f64 * self.y_scale,
             z as f64 * self.xz_scale,
@@ -509,7 +543,13 @@ impl DensitySampler for ShiftedNoiseSampler {
         }
         let z = position[2] as f64 * self.source.xz_scale
             + self.shift_z.sample_value(context, position)? as f64;
-        Ok(self.source.noise.get3(x, y, z))
+        Ok(noise_get3(
+            self.source.noise.as_ref(),
+            self.source.xz_scale,
+            x,
+            y,
+            z,
+        ))
     }
     fn sample_volume(
         &self,

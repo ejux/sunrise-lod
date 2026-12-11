@@ -6,10 +6,12 @@
 //! level close or `DetachedGenerators` drop, the open flag flips to `false` and every pooled
 //! worker is immediately dropped.
 use crate::game::ServerGame;
-use mod_api::__private::{ColumnGridParts, DetachedGeneratorBackend, build_column_grid};
+use mod_api::__private::{
+    ColumnGridParts, DetachedGeneratorBackend, build_column_grid, build_surface_grid,
+};
 use mod_api::{
     BiomeKey, BlockState, ChunkSnapshot, ColumnGrid, ColumnGridQuality, ColumnSpan,
-    DetachedChunkGenerator, DimensionKey, GenerationError, GenerationStage, LevelRef,
+    DetachedChunkGenerator, DimensionKey, GenerationError, GenerationStage, LevelRef, SurfaceGrid,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -219,32 +221,7 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         quality: ColumnGridQuality,
     ) -> Result<ColumnGrid, GenerationError> {
         let terrain = self.active_terrain()?;
-        if step <= 0 || side == 0 {
-            return Err(GenerationError::InvalidPos);
-        }
-        let Some(total) = side.checked_mul(side) else {
-            return Err(GenerationError::InvalidPos);
-        };
-        let Some(span) = i32::try_from(side - 1)
-            .ok()
-            .and_then(|s| s.checked_mul(step))
-        else {
-            return Err(GenerationError::InvalidPos);
-        };
-        let (Some(max_x), Some(max_z)) = (origin[0].checked_add(span), origin[1].checked_add(span))
-        else {
-            return Err(GenerationError::InvalidPos);
-        };
-        for [cx, cz] in [
-            [origin[0] >> 4, origin[1] >> 4],
-            [max_x >> 4, origin[1] >> 4],
-            [origin[0] >> 4, max_z >> 4],
-            [max_x >> 4, max_z >> 4],
-        ] {
-            if !chunk_pos_is_valid((cx, cz)) {
-                return Err(GenerationError::InvalidPos);
-            }
-        }
+        let total = checked_grid_total(origin, step, side)?;
         let approximate = matches!(quality, ColumnGridQuality::Approximate);
         let mut worker = self.state.checkout(&terrain);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -350,6 +327,91 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
             }
         }
     }
+
+    fn sample_surface_grid(
+        &self,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<SurfaceGrid, GenerationError> {
+        let terrain = self.active_terrain()?;
+        checked_grid_total(origin, step, side)?;
+        let mut worker = self.state.checkout(&terrain);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(samples) = terrain
+                .detached_surface_grid(&mut worker, origin, step, side, band_limit)
+                .map_err(|e| GenerationError::Failed(e.to_string()))?
+            else {
+                return Err(GenerationError::Unavailable);
+            };
+            let mut biome_map = std::collections::HashMap::<u16, u32>::new();
+            let mut biomes = Vec::<BiomeKey>::new();
+            let mut out = Vec::with_capacity(samples.len());
+            for sample in samples {
+                let Some((height, biome)) = sample else {
+                    out.push(None);
+                    continue;
+                };
+                let index = match biome_map.get(&biome) {
+                    Some(&index) => index,
+                    None => {
+                        let name = self.biomes.name(biome);
+                        let key = BiomeKey::parse(name).map_err(|e| {
+                            GenerationError::Failed(format!("detached surface biome `{name}`: {e}"))
+                        })?;
+                        let index = biomes.len() as u32;
+                        biomes.push(key);
+                        biome_map.insert(biome, index);
+                        index
+                    }
+                };
+                out.push(Some((height, index)));
+            }
+            build_surface_grid(origin, step, side, biomes, out)
+        }));
+        match outcome {
+            Ok(result) => {
+                self.state.checkin(worker);
+                if !self.state.is_open() {
+                    return Err(GenerationError::Unavailable);
+                }
+                result
+            }
+            Err(payload) => {
+                drop(worker);
+                Err(GenerationError::Failed(panic_message(payload)))
+            }
+        }
+    }
+}
+
+/// `side * side`, after checking that a grid `step` blocks apart from `origin` stays inside the
+/// world's valid chunk range (`ChunkPos.isValid` at its four corners).
+fn checked_grid_total(origin: [i32; 2], step: i32, side: usize) -> Result<usize, GenerationError> {
+    if step <= 0 || side == 0 {
+        return Err(GenerationError::InvalidPos);
+    }
+    let total = side.checked_mul(side).ok_or(GenerationError::InvalidPos)?;
+    let span = i32::try_from(side - 1)
+        .ok()
+        .and_then(|s| s.checked_mul(step))
+        .ok_or(GenerationError::InvalidPos)?;
+    let (Some(max_x), Some(max_z)) = (origin[0].checked_add(span), origin[1].checked_add(span))
+    else {
+        return Err(GenerationError::InvalidPos);
+    };
+    for [cx, cz] in [
+        [origin[0] >> 4, origin[1] >> 4],
+        [max_x >> 4, origin[1] >> 4],
+        [origin[0] >> 4, max_z >> 4],
+        [max_x >> 4, max_z >> 4],
+    ] {
+        if !chunk_pos_is_valid((cx, cz)) {
+            return Err(GenerationError::InvalidPos);
+        }
+    }
+    Ok(total)
 }
 
 impl ServerGame<'_> {

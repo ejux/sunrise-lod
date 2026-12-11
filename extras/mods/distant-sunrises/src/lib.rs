@@ -21,6 +21,8 @@ pub mod colors;
 pub mod commands;
 pub mod config;
 pub mod dh_v2;
+pub mod far_ring;
+pub mod far_ring_gpu;
 pub mod fill_trace;
 pub mod frame_log;
 pub mod gen_worker;
@@ -176,6 +178,7 @@ impl Hooks for DistantHorizonsMod {
         let _ = resource_colors::reload_from_resources(host);
         pipeline::invalidate_models();
         render_bridge::clear_quad_mesh();
+        far_ring_gpu::forget_mesh();
     }
 
     fn client_player_logging_out(
@@ -185,6 +188,7 @@ impl Hooks for DistantHorizonsMod {
     ) {
         let _ = render_bridge::clear_all_sections();
         render_bridge::drop_quad_mesh(host);
+        far_ring_gpu::release(host);
         render_bridge::drop_ssao(host);
         network::octree_sync::client_reset();
         let is_remote = is_remote_client(host);
@@ -331,6 +335,12 @@ impl Hooks for DistantHorizonsMod {
             .level(&active_dim_now)
             .and_then(|lvl| lvl.weather(host))
             .unwrap_or((0.0, 0.0));
+        if let Some(t) = host
+            .level(&active_dim_now)
+            .and_then(|lvl| lvl.day_time(host))
+        {
+            far_ring_gpu::set_day_time(t);
+        }
 
         let (remote_batch, kept_args) = {
             let mut st = rt.inner.lock().unwrap();
@@ -347,6 +357,15 @@ impl Hooks for DistantHorizonsMod {
                 st.camera_pos = camera.position;
                 st.has_camera = true;
                 st.vanilla_far_blocks = (st.vanilla_render_distance_chunks as f32) * 16.0;
+                far_ring::update_view(far_ring::View {
+                    dimension: active_dim_now.clone(),
+                    camera: camera.position,
+                    levels: if cfg.enabled {
+                        far_ring::level_count(cfg.far_terrain_blocks)
+                    } else {
+                        0
+                    },
+                });
             }
 
             let active_dim = st.active_dimension.clone();
@@ -433,7 +452,22 @@ impl Hooks for DistantHorizonsMod {
             return;
         }
         let rt = runtime();
-        let mut st = rt.inner.lock().unwrap();
+        let Some(mut st) = rt.inner.try_lock() else {
+            // Server holds the lock: keep last frame's fog colour and distance, and still
+            // apply the vanilla-fog cut from the last known config.
+            render_bridge::RENDER_LOCK_SKIPS.fetch_add(1, Ordering::Relaxed);
+            if let Some((cfg, _)) = render_bridge::last_render_params()
+                && cfg.enabled
+                && cfg.disable_vanilla_fog
+                && event.fog_type == FogType::Atmospheric
+            {
+                event.fog.environmental_start = 1e9;
+                event.fog.environmental_end = 2e9;
+                event.fog.render_distance_start = 1e9;
+                event.fog.render_distance_end = 2e9;
+            }
+            return;
+        };
         st.fog_color = event.fog.color;
         // Vanilla render distance in blocks (matches DH `MinecraftClientWrapper.getRenderDistance()` * 16).
         // Do NOT read `event.fog.render_distance_end`, which becomes `2e9` when Sunrise fog is disabled
@@ -665,6 +699,12 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     );
     legacy_ram_gauges();
     evict_legacy_out_of_range(host, dim);
+    far_ring::provide_source(
+        dim,
+        world_dir.as_deref(),
+        host.level(dim).and_then(|l| l.seed(host)),
+        || host.level(dim).and_then(|l| l.detached_generator(host)),
+    );
     frame_log::count(frame_log::Ctr::ServerTicks, 1);
     let mut lap = std::time::Instant::now();
     let mut phase = |i: usize| {
@@ -868,9 +908,13 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
     if !dirty_sections.is_empty() {
         let mut st = rt.inner.lock().unwrap();
         let store = st.dimensions.entry(dim.to_owned()).or_default();
+        let mut far = Vec::new();
         for &pos in &dirty_sections {
-            store.propagate_up(pos);
+            far.push(pos);
+            far.extend(store.propagate_up(pos));
         }
+        drop(st);
+        far_ring::note_lod_sections(dim, &far);
     }
     phase(5);
     if let Some(ref dir) = save_root {
@@ -1890,6 +1934,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
 fn clear_closed_world_state() {
     let rt = runtime();
     rt.gen_pool.shutdown_and_join();
+    far_ring::shutdown();
     clear_legacy_backlog(None);
     {
         let mut st = rt.inner.lock().unwrap();

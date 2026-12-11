@@ -48,7 +48,10 @@ def main() -> int:
     p.add_argument("--settle", type=int, default=12, help="seconds after each move before the shot")
     p.add_argument("--ds-setting", action="append", default=[])
     p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
+    p.add_argument("--view", action="append", default=[],
+                   help="name:y:pitch, repeatable; replaces the default views")
     a = p.parse_args()
+    views = [(n, int(y), int(pt), None) for n, y, pt in (v.split(":") for v in a.view)] or VIEWS
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
         shutil.rmtree(out)
@@ -85,7 +88,7 @@ def main() -> int:
 
         hold(160, 0)
         time.sleep(a.fill)
-        for name, y, pitch, _ in VIEWS:
+        for name, y, pitch, _ in views:
             hold(y, pitch)
             time.sleep(a.settle)
             g.call("screenshot", str(shots / f"{name}.png"), timeout=60)
