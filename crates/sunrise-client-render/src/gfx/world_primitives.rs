@@ -196,7 +196,11 @@ pub(super) struct PrimitivePipelines {
 
 #[derive(Clone, Copy)]
 pub(super) enum PreparedPass<'a> {
-    World,
+    /// The engine's own world pass. `skip`: slots a shader pack draws itself (they would
+    /// otherwise draw twice, the second copy's depth hiding the pack's own).
+    World {
+        skip: &'a [usize],
+    },
     Oit(super::oit::Stage),
     Pack {
         pipelines: &'a PrimitivePipelines,
@@ -208,7 +212,8 @@ impl<'a> PreparedPass<'a> {
     pub(super) fn skip_slots(self) -> &'a [usize] {
         match self {
             Self::Pack { bound_slots, .. } => bound_slots,
-            Self::World | Self::Oit(_) => &[],
+            Self::World { skip } => skip,
+            Self::Oit(_) => &[],
         }
     }
 }
@@ -961,8 +966,14 @@ impl WorldPrimitives {
                 .iter()
                 .filter(|d| !d.pipeline_runs.is_empty())
                 .map(|d| d.pipeline_runs.clone());
-            self.pipelines
-                .draw_prepared_runs(pass, &self.indices, ranges, PreparedPass::World);
+            self.pipelines.draw_prepared_runs(
+                pass,
+                &self.indices,
+                ranges,
+                PreparedPass::World {
+                    skip: &self.bound_mod_slots,
+                },
+            );
         }
         let ranges: Vec<std::ops::Range<u32>> = draws
             .iter()
@@ -1014,7 +1025,12 @@ impl WorldPrimitives {
     ) -> bool {
         self.draw_prepared_ranges(
             pass,
-            oit.map_or(PreparedPass::World, PreparedPass::Oit),
+            oit.map_or(
+                PreparedPass::World {
+                    skip: &self.bound_mod_slots,
+                },
+                PreparedPass::Oit,
+            ),
             draws,
         )
     }
@@ -1383,7 +1399,7 @@ impl WorldPrimitives {
         draws: &[DrawRanges],
     ) -> bool {
         let primitives = match target {
-            PreparedPass::World => Some(&self.pipelines_standard),
+            PreparedPass::World { .. } => Some(&self.pipelines_standard),
             PreparedPass::Oit(stage) => self.oit_pipelines.as_ref().map(|p| &p[stage as usize]),
             PreparedPass::Pack { pipelines, .. } => Some(pipelines),
         };
