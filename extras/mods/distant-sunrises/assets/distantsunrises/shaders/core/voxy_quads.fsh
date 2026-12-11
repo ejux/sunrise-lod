@@ -62,7 +62,10 @@ void main() {
         // Only where vanilla can still show its terrain: past its render distance in 3D (looking
         // down from high up) vanilla is fogged out, and masking there left holes to the sky.
         float vanilla_reach = (vanilla_mask_chunks + 1.0) * 16.0;
-        if (dot(chunk_delta, chunk_delta) < vanilla_mask_chunks * vanilla_mask_chunks
+        // Translucent LOD (water) hides over the whole loaded disc, margin chunk included: over
+        // vanilla's own last ring both water layers blend, a darker seam band.
+        float mask = translucent ? vanilla_mask_chunks + 1.0 : vanilla_mask_chunks;
+        if (dot(chunk_delta, chunk_delta) < mask * mask
             && dot(rel_pos, rel_pos) < vanilla_reach * vanilla_reach) {
             discard;
         }
