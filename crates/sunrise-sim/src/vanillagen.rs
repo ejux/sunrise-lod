@@ -1740,4 +1740,6 @@ mod default_block_entity_tests {
 }
 
 #[cfg(test)]
+mod detached_area_tests;
+#[cfg(test)]
 mod saved_biome_tests;
