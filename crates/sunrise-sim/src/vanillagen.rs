@@ -935,6 +935,36 @@ impl VanillaTerrain {
                 .collect(),
         ))
     }
+    /// Far-terrain surface estimates ([`GeneratorWorker::surface_level_grid`]) with client biome
+    /// ids. Returns `Ok(None)` for custom mod-terrain dimensions that do not use the noise pipeline.
+    #[allow(clippy::type_complexity)]
+    pub fn detached_surface_grid(
+        &self,
+        worker: &mut GeneratorWorker,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> std::result::Result<
+        Option<Vec<Option<(f32, u16)>>>,
+        sunrise_world::worldgen::generator::GeneratorError,
+    > {
+        if self.mod_terrain {
+            return Ok(None);
+        }
+        let samples = worker.surface_level_grid(origin, step, side, band_limit)?;
+        Ok(Some(
+            samples
+                .into_iter()
+                .map(|s| {
+                    s.map(|(height, biome)| {
+                        let id = self.biome_map.get(biome.0 as usize).copied().unwrap_or(0);
+                        (height, id)
+                    })
+                })
+                .collect(),
+        ))
+    }
     /// Generate one detached chunk purely in memory up to `stage` using a caller-owned worker,
     /// without touching `World`, `Streaming`, or `SaveDir`. Returns `(chunk, has_light)`.
     pub fn detached_chunk(

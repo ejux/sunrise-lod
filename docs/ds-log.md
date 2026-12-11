@@ -756,3 +756,17 @@ setting needed: without a pack the bound list is empty, so nothing changes. Shot
 - Fluxxy benches `pk-isempty`/`pk-flux1` never completed: my outer `timeout 900` killed them
   (fill under Fluxxy runs to the 600 s cap), leaving the game orphaned; I stopped it. Redo later
   with `--fill-cap 180` and no outer timeout.
+
+## 2026-12-11 evening: takeover, far ring merged, frame pacing code
+
+- Takeover state: ds-perf clean. Far ring (helper work) had uncommitted 2x2 sub-sampling, one
+  failing and one non-compiling test (old tile layout): fixed, 245 tests pass, merged (6227633cd1).
+- Far ring fill, CPU: coarse-first, workers = cores - 2. Fill after /tp 100000 (`ff-A3`):
+  coarse levels 5-6 in about 4 s, levels 2-6 about 13 s, all 1,652 tiles about 32 s. First build
+  showed sky holes (a coarse level was cut out where a finer, still empty level draws) and an
+  empty zone inside the LOD reach (the ring faded out there): holes now need a complete finer
+  level, and the ring draws everywhere under the LOD. Details in docs/ds-far-ring.md.
+- Frame pacing (bc320cf3e3), not benched yet: `begin_render_frame`, `render_fog` and
+  `submit_pack_uniforms` use `try_lock` on `rt.inner` and fall back to the last frame's params
+  (skips counted as `render_lock_skips` in `/ds status`); the IO drain waits for the next frame.
+  Per-frame section uploads: 16 sections, 1 ms budget (was 4 / 400 us).

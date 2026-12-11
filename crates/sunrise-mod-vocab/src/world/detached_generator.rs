@@ -267,6 +267,98 @@ impl ColumnGrid {
     }
 }
 
+/// A `side * side` grid of far-terrain surface estimates `step` blocks apart from `origin`, in
+/// row-major (`dz * side + dx`) order, from [`DetachedChunkGenerator::sample_surface_grid`].
+// no wire: returned only by the in-process `DetachedChunkGenerator::sample_surface_grid`.
+// exhaustive: opaque grid value with private storage; constructed only by the engine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceGrid {
+    origin: [i32; 2],
+    step: i32,
+    side: usize,
+    biomes: Vec<BiomeKey>,
+    samples: Vec<Option<(f32, u32)>>,
+}
+
+/// Validate and assemble a [`SurfaceGrid`] from `(height, index into biomes)` samples.
+/// Engine-only (`mod_api::__private`).
+// hidden: engine-only constructor; exposed solely under `mod_api::__private`.
+#[doc(hidden)]
+pub fn build_surface_grid(
+    origin: [i32; 2],
+    step: i32,
+    side: usize,
+    biomes: Vec<BiomeKey>,
+    samples: Vec<Option<(f32, u32)>>,
+) -> Result<SurfaceGrid, GenerationError> {
+    let total = side.checked_mul(side).ok_or(GenerationError::InvalidPos)?;
+    if step <= 0 || side == 0 || samples.len() != total {
+        return Err(GenerationError::Failed(
+            "invalid surface grid dimensions".to_owned(),
+        ));
+    }
+    if samples
+        .iter()
+        .flatten()
+        .any(|&(_, b)| b as usize >= biomes.len())
+    {
+        return Err(GenerationError::Failed(
+            "surface grid biome index out of range".to_owned(),
+        ));
+    }
+    Ok(SurfaceGrid {
+        origin,
+        step,
+        side,
+        biomes,
+        samples,
+    })
+}
+
+impl SurfaceGrid {
+    /// World block `[x, z]` of sample `(0, 0)`.
+    pub fn origin(&self) -> [i32; 2] {
+        self.origin
+    }
+
+    /// Block spacing between adjacent samples along X and Z.
+    pub fn step(&self) -> i32 {
+        self.step
+    }
+
+    /// Number of samples along each horizontal axis.
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
+    /// Deduplicated biome palette referenced by [`Self::biome_index`].
+    pub fn biomes(&self) -> &[BiomeKey] {
+        &self.biomes
+    }
+
+    fn sample(&self, dx: usize, dz: usize) -> Option<(f32, u32)> {
+        (dx < self.side && dz < self.side)
+            .then(|| self.samples[dz * self.side + dx])
+            .flatten()
+    }
+
+    /// Estimated surface height (blocks) at `(dx, dz)`: the noise router's `chunk_surface_level`
+    /// (vanilla's preliminary surface), or `None` where sampling failed.
+    pub fn height(&self, dx: usize, dz: usize) -> Option<f32> {
+        self.sample(dx, dz).map(|(h, _)| h)
+    }
+
+    /// Index into [`Self::biomes`] of the noise biome at `(dx, dz)` and that height.
+    pub fn biome_index(&self, dx: usize, dz: usize) -> Option<u32> {
+        self.sample(dx, dz).map(|(_, b)| b)
+    }
+
+    /// Noise biome at `(dx, dz)` and that height.
+    pub fn biome(&self, dx: usize, dz: usize) -> Option<&BiomeKey> {
+        self.biomes.get(self.biome_index(dx, dz)? as usize)
+    }
+}
+
 // hidden: engine-only backend trait; mods interact with `DetachedChunkGenerator`.
 #[doc(hidden)]
 pub trait DetachedGeneratorBackend: Send + Sync + 'static {
@@ -290,6 +382,17 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
         side: usize,
         quality: ColumnGridQuality,
     ) -> Result<ColumnGrid, GenerationError>;
+
+    fn sample_surface_grid(
+        &self,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<SurfaceGrid, GenerationError> {
+        let _ = (origin, step, side, band_limit);
+        Err(GenerationError::Unavailable)
+    }
 }
 
 /// Thread-safe, read-only handle to a server level's world generator.
@@ -383,6 +486,31 @@ impl DetachedChunkGenerator {
     ) -> Result<ColumnGrid, GenerationError> {
         self.backend.sample_column_grid(origin, step, side, quality)
     }
+
+    /// Samples a `side * side` grid of surface estimates at
+    /// `(origin[0] + dx * step, origin[1] + dz * step)`: the noise router's 2D
+    /// `chunk_surface_level` and the noise biome at that height, without the 3D density, surface
+    /// rules, aquifers or carvers. Far cheaper than [`Self::sample_column_grid`], for terrain
+    /// seen from very far away (it can be off by a few blocks, misses overhangs and jagged peaks).
+    ///
+    /// With `band_limit`, noise detail finer than the grid can resolve (above `0.5 / step`
+    /// cycles per block) is faded out rather than aliased, so coarse grids show the large-scale
+    /// shape of the land. Not vanilla: only for far previews.
+    ///
+    /// - Rejects `step <= 0`, `side == 0` or coordinate overflow with
+    ///   `Err(GenerationError::InvalidPos)`.
+    /// - Returns `Err(GenerationError::Unavailable)` once the level closes or for generators
+    ///   without a noise router.
+    pub fn sample_surface_grid(
+        &self,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<SurfaceGrid, GenerationError> {
+        self.backend
+            .sample_surface_grid(origin, step, side, band_limit)
+    }
 }
 
 impl fmt::Debug for DetachedChunkGenerator {
@@ -404,6 +532,7 @@ mod tests {
         assert_send_sync::<ColumnGrid>();
         assert_send_sync::<ColumnGridQuality>();
         assert_send_sync::<ColumnSpan>();
+        assert_send_sync::<SurfaceGrid>();
         assert_send_sync::<GenerationStage>();
         assert_send_sync::<GenerationError>();
     }
