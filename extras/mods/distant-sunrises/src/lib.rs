@@ -1830,9 +1830,20 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
                     let block_id = *block_id_cache
                         .entry(block_key)
                         .or_insert_with(|| block_key.id(host).unwrap_or("minecraft:stone"));
+                    let water = grid.column_water_y(dx, dz);
+                    // Stand-in canopy, as the octree levels draw it (`canopy.rs`): a covered
+                    // cell's top is its leaves, so forests read darker out to the far edge.
+                    let (ox, oz) = res.pos.block_origin();
+                    let canopy = crate::canopy::canopy_for_biome(biome_name)
+                        .filter(|_| water.is_none_or(|wy| wy <= height))
+                        .and_then(|kind| {
+                            let (bx, bz) = (ox + cx as i32 * step, oz + cz as i32 * step);
+                            crate::canopy::canopy_run(kind, bx, bz, step, height)
+                                .map(|(_, y1)| (kind.leaves, y1))
+                        });
+                    let (block_id, height) = canopy.unwrap_or((block_id, height));
                     let solid_rgb = block_color(block_id, biome_name, 0);
                     let fluid_rgb = water_surface_color(biome_name, 0);
-                    let water = grid.column_water_y(dx, dz);
                     // Water attenuates sky light by 1 per block of depth (vanilla `WaterFluid.getLightBlock = 1`).
                     let solid_sky = match water {
                         Some(wy) if wy > height => 15u8.saturating_sub((wy - height).min(15) as u8),
