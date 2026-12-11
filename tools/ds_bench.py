@@ -76,9 +76,13 @@ class Game:
     def start(self) -> None:
         a = self.args
         env = dict(os.environ, SUNRISE_NO_AUDIO="1")
-        if getattr(a, "frame_log", False):
-            # DS's per-frame diagnostic rows (extras/mods/distant-sunrises/src/frame_log.rs).
+        if a.mode == "ds" or getattr(a, "frame_log", False):
+            # DS's diagnostic rows (extras/mods/distant-sunrises/src/frame_log.rs). DS's fill and
+            # latency metrics come from this log, so a DS run always writes it: lean by default
+            # (a row per 250 ms, no lock timing), a row per frame with --frame-log.
             env["DS_FRAME_LOG"] = str(self.home / "ds-frames.csv")
+            if not getattr(a, "frame_log", False):
+                env["DS_FRAME_LOG_EVERY_MS"] = "250"
         for kv in getattr(a, "env", None) or []:
             k, _, v = kv.partition("=")
             env[k] = v
@@ -126,9 +130,10 @@ class Game:
 
 def write_settings(home: Path, a: argparse.Namespace) -> None:
     home.mkdir(parents=True, exist_ok=True)
-    # Same options file as tools/perf_bench.py: unlimited frame rate, VSync off, no pause without focus.
+    # As tools/perf_bench.py (VSync off, no pause without focus), but with a frame cap the game
+    # reaches (--max-fps), so the render thread's share of the CPU is the same from run to run.
     (home / "options.txt").write_text(
-        f"renderDistance:{a.rd}\nsimulationDistance:12\nmaxFps:260\nenableVsync:false\nfov:0.0\n"
+        f"renderDistance:{a.rd}\nsimulationDistance:12\nmaxFps:{a.max_fps}\nenableVsync:false\nfov:0.0\n"
         "pauseOnLostFocus:false\ninactivityFpsLimit:minimized\n",
         encoding="utf-8",
     )
@@ -273,13 +278,21 @@ def far_rates(home: Path, mode: str, t0: float, t1: float) -> dict:
             for r in csv.DictReader(f):
                 try:
                     if t0 <= int(r["t_unix_us"]) / 1e6 <= t1:
-                        ms.append(int(r["latency_ms"]))
+                        ms.append((int(r["latency_ms"]), r.get("src") or ""))
                 except (KeyError, ValueError, TypeError):
                     pass
+        def stats(v: list[int]) -> dict:
+            v = sorted(v)
+            q = lambda p: v[min(len(v) - 1, int(p * len(v)))]
+            return {"n": len(v), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99)}
+
         if ms:
-            ms.sort()
-            q = lambda p: ms[min(len(ms) - 1, int(p * len(ms)))]
-            out["latency_ms"] = {"n": len(ms), "p50": q(0.5), "p90": q(0.9), "p99": q(0.99)}
+            out["latency_ms"] = stats([m for m, _ in ms])
+            # By data source: `g` = DS's generation workers, `v` = chunks vanilla loaded.
+            for tag in ("g", "v"):
+                part = [m for m, src in ms if src == tag]
+                if part:
+                    out[f"latency_{tag}_ms"] = stats(part)
     return out
 
 
@@ -348,7 +361,7 @@ def run(a: argparse.Namespace) -> dict:
         shutil.rmtree(home)
     write_settings(home, a)
     g = Game(a, home)
-    summary: dict = {"label": a.label, "mode": a.mode, "exe": a.exe, "pack": a.pack}
+    summary: dict = {"label": a.label, "mode": a.mode, "exe": a.exe, "pack": a.pack, "args": vars(a)}
     g.start()
     trace = FillTrace(g, a.mode)
     poller = None
@@ -484,6 +497,8 @@ def main() -> int:
     p.add_argument("--rd", type=int, default=12)
     p.add_argument("--seed", type=int, default=1234, help="world seed (1234 = the usual route)")
     p.add_argument("--far", type=int, default=128)
+    p.add_argument("--max-fps", type=int, default=144,
+                   help="frame cap (vanilla maxFps; 260 = unlimited). Pick one the game reaches")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--frame-log", action="store_true",

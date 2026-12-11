@@ -197,7 +197,9 @@ impl KeptSections {
         if candidates.is_empty() {
             return Vec::new();
         }
-        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // Nearest first; a column's stacked sections tie on distance, so ties go by position
+        // (map order is per process and would change which rows come back first).
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         candidates.truncate(limit);
         let mut out = Vec::with_capacity(candidates.len());
         for (pos, _) in candidates {

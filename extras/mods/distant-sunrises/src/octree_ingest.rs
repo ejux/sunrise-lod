@@ -433,18 +433,30 @@ impl OctreeIngestStore {
             return Vec::new();
         }
         let max_sq = evict_dists.map(|d| d * d);
-        let candidates: Vec<OctreeSectionPos> = self
+        // Farthest first, ties by position: the same sections leave in every run (map order is
+        // per process), and the ones the camera is least likely to come back to go first.
+        let mut candidates: Vec<(f64, OctreeSectionPos)> = self
             .sections
             .keys()
             .copied()
-            .filter(|&pos| {
-                !self.dirty.contains(&pos)
-                    && !skip(pos)
-                    && crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z)
-                        > max_sq[(pos.detail as usize).min(4)]
+            .filter_map(|pos| {
+                let d_sq = crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z);
+                (d_sq > max_sq[(pos.detail as usize).min(4)]
+                    && !self.dirty.contains(&pos)
+                    && !skip(pos))
+                .then_some((d_sq, pos))
             })
-            .take(limit)
             .collect();
+        let farthest_first =
+            |a: &(f64, OctreeSectionPos), b: &(f64, OctreeSectionPos)| {
+                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+            };
+        if candidates.len() > limit {
+            candidates.select_nth_unstable_by(limit, farthest_first);
+            candidates.truncate(limit);
+        }
+        candidates.sort_unstable_by(farthest_first);
+        let candidates: Vec<OctreeSectionPos> = candidates.into_iter().map(|(_, p)| p).collect();
         let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
         for pos in candidates {

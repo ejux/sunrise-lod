@@ -72,6 +72,25 @@ pub fn enabled() -> bool {
     writer().is_some()
 }
 
+/// `DS_FRAME_LOG_EVERY_MS=<n>`: the lean log the flight bench uses by default. One row per `n` ms
+/// instead of per frame (counters still sum over the row's interval), and no lock timing, so the
+/// log barely perturbs the run it measures. Unset or 0: a row per frame with lock waits and holds.
+fn row_every() -> Option<Duration> {
+    static EVERY: OnceLock<Option<Duration>> = OnceLock::new();
+    *EVERY.get_or_init(|| {
+        std::env::var("DS_FRAME_LOG_EVERY_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&ms| ms > 0)
+            .map(Duration::from_millis)
+    })
+}
+
+/// Whether DS's lock waits and holds are timed: the per-frame log only.
+fn lock_timing() -> bool {
+    enabled() && row_every().is_none()
+}
+
 const HEADER: &str = "t_unix_us,frame_us,cam_x,cam_y,cam_z,\
 render_wait_us,render_wait_max_us,render_wait_site,\
 hold_max_us,hold_site,hold_thread,\
@@ -160,7 +179,7 @@ fn record_hold(at: Site, held: Duration) {
 /// `PENDING_SECTIONS`); a plain `lock()` when the log is off.
 #[track_caller]
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    if !enabled() {
+    if !lock_timing() {
         return m.lock().unwrap();
     }
     let at = Location::caller();
@@ -178,10 +197,15 @@ pub fn mark_frame(camera: [f64; 3]) {
     };
     IS_RENDER.with(|r| r.set(true));
     let now = Instant::now();
-    let prev = LAST
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace(Stamp { at: now });
+    let prev = {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(every), Some(prev)) = (row_every(), last.as_ref())
+            && now - prev.at < every
+        {
+            return;
+        }
+        last.replace(Stamp { at: now })
+    };
     let Some(prev) = prev else {
         // First frame: nothing to report yet; start every counter from here.
         take_counters();
@@ -313,9 +337,19 @@ pub enum Ctr {
     MeshDispatchCalls,
     MeshJobsDispatched,
     MeshEmptyPops,
+    /// Ingest actor: microseconds asleep waiting for queue work, and the waits that began while
+    /// sections were waiting to mesh and the meshers had free slots (dispatch left undone).
+    ActorWaitUs,
+    ActorWaitWithWork,
+    /// Ingest actor: microseconds on control commands, on eviction and bring-back, on status
+    /// publishing, and in all (busy time per iteration, every phase included).
+    ActorCtrlUs,
+    ActorEvictUs,
+    ActorPublishUs,
+    ActorWorkUs,
 }
 
-const CTR_NAMES: [&str; 38] = [
+const CTR_NAMES: [&str; 44] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -354,8 +388,14 @@ const CTR_NAMES: [&str; 38] = [
     "mesh_dispatch_calls",
     "mesh_jobs_dispatched",
     "mesh_empty_pops",
+    "actor_wait_us",
+    "actor_wait_with_work",
+    "actor_ctrl_us",
+    "actor_evict_us",
+    "actor_publish_us",
+    "actor_work_us",
 ];
-static CTRS: [AtomicU64; 38] = [const { AtomicU64::new(0) }; 38];
+static CTRS: [AtomicU64; 44] = [const { AtomicU64::new(0) }; 44];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
@@ -380,9 +420,12 @@ pub enum Gauge {
     ColumnYs,
     LegacySections,
     LegacyBytes,
+    /// Columns first shown at full detail beyond the render distance whose detail-0 upload was
+    /// never matched to their data (no latency row written for them).
+    LatUnmatched,
 }
 
-const GAUGE_NAMES: [&str; 15] = [
+const GAUGE_NAMES: [&str; 16] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
@@ -398,8 +441,9 @@ const GAUGE_NAMES: [&str; 15] = [
     "g_column_ys",
     "g_legacy_sections",
     "g_legacy_bytes",
+    "g_lat_unmatched",
 ];
-static GAUGES: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+static GAUGES: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {
@@ -459,11 +503,30 @@ static CHUNKS_LOADED_TOTAL: AtomicU64 = AtomicU64::new(0);
 enum CoverageMsg {
     /// Resident `(detail, x, z)` keys, the camera's chunk column and the vanilla render distance.
     Keys(Vec<(u8, i32, i32)>, (i32, i32), i32),
-    /// Chunk columns whose real (detail-0) data just became available to DS.
-    Available(Vec<(i32, i32)>, Instant),
+    /// Chunk columns whose real (detail-0) data became available to DS at the instant, and where
+    /// it came from.
+    Available(Vec<(i32, i32)>, Instant, Source),
     /// A detail-0 section (32-block x, z) was uploaded and flushed: drawn from the next frame.
     Shown((i32, i32), Instant),
 }
+/// Where a column's detail-0 data came from, written with each latency row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    /// DS's own generation workers (generated or read from the save): `g`.
+    Generated,
+    /// A chunk the game loaded for vanilla terrain: `v`.
+    Vanilla,
+}
+
+impl Source {
+    fn tag(self) -> char {
+        match self {
+            Source::Generated => 'g',
+            Source::Vanilla => 'v',
+        }
+    }
+}
+
 static COVERAGE: OnceLock<Option<mpsc::Sender<CoverageMsg>>> = OnceLock::new();
 /// Vanilla render distance in chunks, for the beyond-render-distance filter.
 pub static VANILLA_RD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(12);
@@ -511,7 +574,17 @@ pub fn coverage(keys: Vec<(u8, i32, i32)>, camera: [f64; 3]) {
 
 /// Chunk columns whose real data just reached DS (generated, saved or loaded chunks): the start
 /// of the chunk-to-screen latency.
-pub fn chunks_available(columns: impl IntoIterator<Item = [i32; 2]>) {
+pub fn chunks_available(columns: impl IntoIterator<Item = [i32; 2]>, source: Source) {
+    chunks_available_at(columns, source, Instant::now());
+}
+
+/// [`chunks_available`] with the instant the data was ready, for producers that hold results
+/// back (the generation workers' throttle sleep) before handing them on.
+pub fn chunks_available_at(
+    columns: impl IntoIterator<Item = [i32; 2]>,
+    source: Source,
+    at: Instant,
+) {
     if !enabled() {
         return;
     }
@@ -520,7 +593,7 @@ pub fn chunks_available(columns: impl IntoIterator<Item = [i32; 2]>) {
         return;
     }
     if let Some(tx) = coverage_tx() {
-        let _ = tx.send(CoverageMsg::Available(cols, Instant::now()));
+        let _ = tx.send(CoverageMsg::Available(cols, at, source));
     }
 }
 
@@ -539,11 +612,14 @@ fn coverage_thread(rx: &mpsc::Receiver<CoverageMsg>) {
     let mut prev: HashSet<(i32, i32)> = HashSet::new();
     let mut ever_any: HashSet<(i32, i32)> = HashSet::new();
     let mut ever_full: HashSet<(i32, i32)> = HashSet::new();
-    let mut available: HashMap<(i32, i32), Instant> = HashMap::new();
+    let mut available: HashMap<(i32, i32), (Instant, Source)> = HashMap::new();
     // Per chunk column: the first detail-0 upload of its section after its data became available.
     let mut drawn: HashMap<(i32, i32), Instant> = HashMap::new();
     // Per column first shown at full detail beyond the render distance:
-    // `t_unix_us,latency_ms` (data available -> first upload of its section).
+    // `t_unix_us,latency_ms,src` (data available -> first upload of its section; `src` is the
+    // data's [`Source`] tag). A column with no matching upload gets no row: it is counted in the
+    // `g_lat_unmatched` gauge instead of being given a made-up latency.
+    let mut unmatched = 0u64;
     let mut lat_out = std::env::var_os("DS_FRAME_LOG")
         .map(|p| {
             let mut p = std::path::PathBuf::from(p);
@@ -553,25 +629,24 @@ fn coverage_thread(rx: &mpsc::Receiver<CoverageMsg>) {
         .and_then(|p| std::fs::File::create(p).ok())
         .map(std::io::BufWriter::new);
     if let Some(out) = lat_out.as_mut() {
-        let _ = writeln!(out, "t_unix_us,latency_ms");
+        let _ = writeln!(out, "t_unix_us,latency_ms,src");
     }
     while let Ok(msg) = rx.recv() {
         match msg {
-            CoverageMsg::Available(cols, at) => {
+            CoverageMsg::Available(cols, at, source) => {
                 for c in cols {
-                    available.entry(c).or_insert(at);
+                    available.entry(c).or_insert((at, source));
                 }
             }
             CoverageMsg::Shown((sx, sz), at) => {
                 for c in [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dx, dz)| (sx * 2 + dx, sz * 2 + dz))
                 {
-                    if available.get(&c).is_some_and(|a| *a <= at) {
+                    if available.get(&c).is_some_and(|(a, _)| *a <= at) {
                         drawn.entry(c).or_insert(at);
                     }
                 }
             }
             CoverageMsg::Keys(keys, (cx, cz), rd) => {
-                let now = Instant::now();
                 let keys: HashSet<_> = keys.into_iter().collect();
                 // DS sections are 32 blocks wide at detail 0: 2x2 chunk columns.
                 let (any, full) = chunk_coverage(&keys, 2);
@@ -590,16 +665,24 @@ fn coverage_thread(rx: &mpsc::Receiver<CoverageMsg>) {
                     .map_or(0, |d| d.as_micros());
                 for &c in &full {
                     if beyond(c) && ever_full.insert(c) {
-                        let drawn = drawn.get(&c).copied().unwrap_or(now);
-                        if let (Some(at), Some(out)) = (available.get(&c), lat_out.as_mut()) {
+                        let Some(&(at, source)) = available.get(&c) else {
+                            continue;
+                        };
+                        let Some(drawn) = drawn.get(&c) else {
+                            unmatched += 1;
+                            continue;
+                        };
+                        if let Some(out) = lat_out.as_mut() {
                             let _ = writeln!(
                                 out,
-                                "{t_unix_us},{}",
-                                drawn.saturating_duration_since(*at).as_millis()
+                                "{t_unix_us},{},{}",
+                                drawn.saturating_duration_since(at).as_millis(),
+                                source.tag()
                             );
                         }
                     }
                 }
+                gauge(Gauge::LatUnmatched, unmatched);
                 if let Some(out) = lat_out.as_mut() {
                     let _ = out.flush();
                 }
@@ -698,7 +781,7 @@ impl<T> TimedMutex<T> {
 
     #[track_caller]
     pub fn lock(&self) -> LockResult<TimedGuard<'_, T>> {
-        if !enabled() {
+        if !lock_timing() {
             return wrap(self.inner.lock(), None);
         }
         let at = Location::caller();

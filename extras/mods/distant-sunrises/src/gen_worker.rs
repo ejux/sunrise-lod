@@ -800,6 +800,8 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 busy_start.elapsed().as_micros() as u64,
             );
         }
+        // The data is ready now: the throttle sleep below is part of its chunk-to-screen latency.
+        let ready_at = std::time::Instant::now();
         if ratio < 1.0 {
             thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
         }
@@ -809,11 +811,13 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
             continue;
         }
 
-        crate::frame_log::chunks_available(
+        crate::frame_log::chunks_available_at(
             saved_chunks
                 .iter()
                 .chain(generated_chunks.iter())
                 .map(|(pos, _)| *pos),
+            crate::frame_log::Source::Generated,
+            ready_at,
         );
         if job.pos.detail == 0 && grid.is_some() && crate::frame_log::enabled() {
             // A detail-0 grid (Surface stage, or chunks that couldn't be generated) is full-detail
@@ -822,7 +826,11 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 .iter()
                 .map(|&(cx, cz)| [(ox + cx as i32) >> 4, (oz + cz as i32) >> 4])
                 .collect();
-            crate::frame_log::chunks_available(chunks);
+            crate::frame_log::chunks_available_at(
+                chunks,
+                crate::frame_log::Source::Generated,
+                ready_at,
+            );
         }
         shared
             .done

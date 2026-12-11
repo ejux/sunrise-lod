@@ -479,3 +479,42 @@ map to:
   identical runs) to fix before small A/Bs; slow dirty-queue drain while meshers idle; coarse
   generation cost (84% of gen time, step 3); per-hop latency stamps (step 6); ~430 MiB
   unaccounted RSS; Surface-Only Beyond default still undecided.
+
+## 2026-12-10 — Bench made repeatable (Phase 1)
+- Causes of the old ~5x latency swings, checked in code and data:
+  - The 1.5 s "outlier" (`evict4k2`) ran at 1920x1080; every other run was 2560x1440.
+  - Latency rows with no matched detail-0 upload fell back to "now" (sample time minus first
+    availability): a lost match became a long latency.
+  - The swings between same-resolution runs (out p50 5.4-10.6 s) are a state flip 30-60 s into
+    the out-flight. In slow runs the ingest actor reaches mesh dispatch ~3 times/s (12 jobs each,
+    the mesher cap) and the meshers idle; in fast runs 10-15 times/s.
+  - Ruled out: DS region files surviving between runs (they live in the run folder, deleted each
+    run); `gpu_arena` roots truncation (roots are one per 512-block column, cap >= nodes/2);
+    `section_uploaded` (a byte counter, not a latency stamp).
+- Measurement fixes: no "now" fallback (unmatched columns counted in `g_lat_unmatched`, 2-3 per
+  run); generation data stamped available before the worker's throttle sleep; latency rows tagged
+  `g` (DS-generated) or `v` (vanilla-loaded); a lean frame log (`DS_FRAME_LOG_EVERY_MS=250`, no
+  lock timing), now the bench default (`--frame-log` gives per-frame rows); a fixed frame cap
+  (`--max-fps`, default 144); the run's arguments in summary.json; `tools/ds_bench_spread.py`
+  refuses runs with different arguments or renderer size.
+- Determinism: eviction takes the farthest out-of-range sections first, ties by position (was hash
+  order); kept bring-back breaks distance ties by position.
+- New actor counters: wait time, waits with mesh work pending, and time on control commands,
+  eviction, status publishing and in all.
+- Result, 5 identical runs of `bin-m2` (seed 1234, RD 12, far 128, 2560x1440, cap 144):
+
+  | run | out lat p50 ms | g p50 | v p50 | full/s | any/s | out P99 ms |
+  |---|---|---|---|---|---|---|
+  | m2r1 | 13252 | 12152 | 14870 | 15.4 | 272.9 | 19.9 |
+  | m2r2 | 13576 | 13841 | 12920 | 16.3 | 274.7 | 19.9 |
+  | m2r3 | 12462 | 12429 | 12511 | 15.2 | 272.0 | 18.0 |
+  | m2r4 | 14419 | 16050 | 13769 | 15.8 | 257.7 | 18.8 |
+  | m2r5 | 13933 | 13932 | 15448 | 15.2 | 271.5 | 18.1 |
+  | median / spread | 13576 / 14% | 13841 / 28% | 13769 / 21% | 15.4 / 7% | 272.0 / 6% | 18.8 / 10% |
+
+  Phase 2 keeps a change only if it beats this by more than the spread (latency 14%, full/s 7%).
+- Every run now sits in the old "slow mode": the actor never waits during the out-flight (busy
+  20 s of 20 s), of which control commands take 7-8 s and eviction 3 s. Levels are not comparable
+  with earlier rows (cap, lean log, and the machine now runs on a virtual 1280x720 display).
+- The fps cap didn't cause the slower fill: one uncapped run (`m1u1`) was no faster (11.5 full/s).
+  The cap costs flight P99 (about 19 vs 14 ms uncapped).

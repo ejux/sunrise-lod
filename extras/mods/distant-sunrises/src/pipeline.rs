@@ -1297,6 +1297,11 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
     const COVERAGE_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
 
     loop {
+        // Diagnostic: whether sections wait to mesh while the meshers have free slots, computed
+        // before the queue lock so no new lock order is introduced.
+        let mesh_work_waiting = crate::frame_log::enabled()
+            && p.dirty.values().any(|q| !q.is_empty())
+            && MESH_WORKER.pending_len() < max_pending_mesh_jobs();
         // Pop one fair round-robin slice: immediate control first; then up to 1 evict, a burst of
         // chunks, a burst of distant grids, and 1 mesh dispatch (so evict/mesh never starve
         // ingest). `DrainCmd::Barrier` / `DrainSavesAll` fire as soon as all items with
@@ -1304,7 +1309,15 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         let (ctrl, evict, chunk_batch, distant_batch, dropped_distant, mesh_req, drain_cmd) = {
             let (lock, cv) = &*queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut counted_wait = false;
             while q.is_empty() {
+                if !counted_wait {
+                    counted_wait = true;
+                    crate::frame_log::count(
+                        crate::frame_log::Ctr::ActorWaitWithWork,
+                        u64::from(mesh_work_waiting),
+                    );
+                }
                 INGEST_QUEUE_DEPTH.store(0, Ordering::Relaxed);
                 let elapsed = window_start.elapsed();
                 if elapsed >= Duration::from_secs(1) {
@@ -1313,7 +1326,12 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     window_start = Instant::now();
                     busy_ns = 0;
                 }
+                let wait_at = Instant::now();
                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                crate::frame_log::count(
+                    crate::frame_log::Ctr::ActorWaitUs,
+                    wait_at.elapsed().as_micros() as u64,
+                );
             }
             let ctrl = q.control.pop_front().map(|(_, c)| c);
             let evict = if ctrl.is_none() {
@@ -1590,6 +1608,11 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        let evict_at = Instant::now();
+        crate::frame_log::count(
+            crate::frame_log::Ctr::ActorCtrlUs,
+            (evict_at - work_start).as_micros() as u64,
+        );
         if let Some((dim, req)) = evict
             && is_epoch_current(&dim, req.epoch)
         {
@@ -1703,6 +1726,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        crate::frame_log::count(
+            crate::frame_log::Ctr::ActorEvictUs,
+            evict_at.elapsed().as_micros() as u64,
+        );
         crate::frame_log::count(crate::frame_log::Ctr::ActorIters, 1);
         if !chunk_batch.is_empty() {
             let phase_at = Instant::now();
@@ -1841,6 +1868,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        let publish_at = Instant::now();
         let flush_coverage = !coverage_dirty.is_empty()
             && (drain_cmd.is_some()
                 || last_coverage_publish.elapsed() >= COVERAGE_PUBLISH_INTERVAL);
@@ -1851,6 +1879,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             last_coverage_publish = Instant::now();
         }
 
+        crate::frame_log::count(
+            crate::frame_log::Ctr::ActorPublishUs,
+            publish_at.elapsed().as_micros() as u64,
+        );
         if let Some(cmd) = drain_cmd {
             match cmd {
                 DrainCmd::DrainSavesAll { .. } => {
@@ -1868,6 +1900,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             }
         }
 
+        crate::frame_log::count(
+            crate::frame_log::Ctr::ActorWorkUs,
+            work_start.elapsed().as_micros() as u64,
+        );
         busy_ns += work_start.elapsed().as_nanos();
         let elapsed = window_start.elapsed();
         if elapsed >= Duration::from_secs(1) {

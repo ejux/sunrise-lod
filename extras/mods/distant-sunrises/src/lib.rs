@@ -998,6 +998,7 @@ fn ingest_chunk_snapshots(
             .iter()
             .filter(|(_, s)| s.is_some())
             .map(|(pos, _)| *pos),
+        frame_log::Source::Vanilla,
     );
     queue.extend(
         snapshots
