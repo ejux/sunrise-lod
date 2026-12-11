@@ -979,10 +979,16 @@ mod tests {
             let mut sec = LodSection::new(SectionPos::new(5, 0, 0));
             assert!(sec.set_cell(1, 1, col(70, SOURCE_BLUEMAP)));
             assert!(sec.set_cell(1, 1, col(80, real)), "real replaces BlueMap");
-            assert!(!sec.set_cell(1, 1, col(90, SOURCE_BLUEMAP)), "BlueMap never replaces real");
+            assert!(
+                !sec.set_cell(1, 1, col(90, SOURCE_BLUEMAP)),
+                "BlueMap never replaces real"
+            );
             assert_eq!(sec.get(1, 1).solid_top_y, 80);
             assert!(sec.set_cell(2, 2, col(60, SOURCE_BLUEMAP)));
-            assert!(sec.set_cell(2, 2, col(61, SOURCE_BLUEMAP)), "a newer tile replaces its own");
+            assert!(
+                sec.set_cell(2, 2, col(61, SOURCE_BLUEMAP)),
+                "a newer tile replaces its own"
+            );
         }
         let parent = downsample_quad([
             col(70, SOURCE_BLUEMAP),

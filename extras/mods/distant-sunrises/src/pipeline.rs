@@ -207,6 +207,44 @@ fn resolve_states_via_mapper(
     resolved
 }
 
+/// This session's block ids of `names` (each one's default state; 0: no such block) and biome
+/// ids of `biomes`, for sections built outside a chunk or generator (`bluemap_feed`).
+pub(crate) fn mapper_ids(host: &dyn Host, names: &[&str], biomes: &[&str]) -> (Vec<u32>, Vec<u16>) {
+    let states: Vec<Option<BlockState>> = names
+        .iter()
+        .map(|name| {
+            host.block_key(name)
+                .and_then(|key| resolve_default_state(host, key))
+        })
+        .collect();
+    let ids = resolve_states_via_mapper(host, states.iter().flatten().copied());
+    let blocks = states
+        .iter()
+        .map(|s| s.and_then(|s| ids.get(&s).copied()).unwrap_or(0))
+        .collect();
+    let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
+    let biomes = biomes.iter().map(|b| mapper.biome(b)).collect();
+    (blocks, biomes)
+}
+
+/// Hand BlueMap sections to the ingest actor, which stores each only where nothing else holds
+/// its position, then meshes it like any other.
+pub(crate) fn submit_bluemap_sections(dim: &str, sections: Vec<OctreeSection>) {
+    if sections.is_empty() {
+        return;
+    }
+    let epoch = current_epoch(dim);
+    INGEST_ACTOR.with_queue(|q| {
+        for section in sections {
+            q.push_control(ControlCmd::BlueMapSection(SyncSectionReq {
+                epoch,
+                dim: dim.to_owned(),
+                section,
+            }));
+        }
+    });
+}
+
 /// Translate a section whose ids come from another mapping (a file, a server) into this session's
 /// ids by name, without holding `MAPPER`'s lock across host calls or voxel remapping.
 fn remap_section_via_mapper(
@@ -751,6 +789,9 @@ enum ControlCmd {
     QueueAll,
     AdoptLoaded(Vec<((u64, u64), String, OctreeSection, bool)>),
     SyncSection(SyncSectionReq),
+    /// A section drawn from a server's BlueMap: stored only where nothing else is
+    /// (`OctreeIngestStore::put_bluemap_section`).
+    BlueMapSection(SyncSectionReq),
     SyncLost(String, OctreeSectionPos),
     /// Non-blocking incremental save drain during ticks.
     DrainSavesBudget(usize),
@@ -1553,6 +1594,23 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .entry(dim.clone())
                             .or_default()
                             .replace_section(section);
+                        p.queue(&dim, [pos]);
+                        publish_dim_status_delta(&p, &dim, &[pos], &[], false);
+                        coverage_dirty.insert(dim);
+                    }
+                }
+                ControlCmd::BlueMapSection(SyncSectionReq {
+                    epoch,
+                    dim,
+                    section,
+                }) => {
+                    let pos = section.pos;
+                    if is_epoch_current(&dim, epoch)
+                        && p.stores
+                            .entry(dim.clone())
+                            .or_default()
+                            .put_bluemap_section(section)
+                    {
                         p.queue(&dim, [pos]);
                         publish_dim_status_delta(&p, &dim, &[pos], &[], false);
                         coverage_dirty.insert(dim);
