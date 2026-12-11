@@ -72,6 +72,12 @@ pub trait ChunkSnapshotBackend: Send + Sync + 'static {
         }
         true
     }
+
+    /// An identity for the storage behind one section, or `None` when the backend cannot tell.
+    /// See [`SectionSnapshot::storage_id`] for when two equal ids prove equal content.
+    fn section_storage_id(&self, _section_index: usize) -> Option<usize> {
+        None
+    }
 }
 
 /// An immutable, thread-safe snapshot of a chunk column's blocks, 3D quart biomes, sky/block
@@ -259,6 +265,15 @@ impl<'a> SectionSnapshot<'a> {
     /// All 4,096 light values at once: `out[(ly << 8) | (lz << 4) | lx]` = `sky << 4 | block`.
     pub fn light_into(&self, out: &mut [u8; 4096]) -> bool {
         self.backend.section_light_into(self.index, out)
+    }
+
+    /// Identity of the storage this section reads from (blocks, biomes and light together), or
+    /// `None` when the backend cannot tell. Storage is copy-on-write: while a reader keeps an
+    /// earlier snapshot alive, any later edit of the section gets new storage, so the same id in a
+    /// newer snapshot of the same chunk proves the section unchanged. Ids are only comparable
+    /// while that earlier snapshot is still held (freed storage can be reused).
+    pub fn storage_id(&self) -> Option<usize> {
+        self.backend.section_storage_id(self.index)
     }
 
     /// Registered biome stored at section-local quart coordinates `(qx, qy, qz)` (`0..4` on each

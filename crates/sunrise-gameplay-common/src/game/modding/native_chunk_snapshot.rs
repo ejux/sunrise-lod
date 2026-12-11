@@ -265,6 +265,13 @@ impl mod_api::__private::ChunkSnapshotBackend for EngineChunkSnapshot {
         Some(palette)
     }
 
+    fn section_storage_id(&self, section_index: usize) -> Option<usize> {
+        // Live edits go through `Arc::make_mut`, which copies a section another snapshot shares.
+        self.sections
+            .get(section_index)
+            .map(|section| Arc::as_ptr(section) as usize)
+    }
+
     fn section_light_into(&self, section_index: usize, out: &mut [u8; 4096]) -> bool {
         let Some(section) = self.sections.get(section_index) else {
             return false;

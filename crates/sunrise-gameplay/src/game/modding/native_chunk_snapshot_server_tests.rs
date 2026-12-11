@@ -98,6 +98,20 @@ fn chunk_snapshot_shares_cow_sections_and_isolates_blocks_biomes_and_light() {
             pre_sec4_ptr, post_sec4_ptr,
             "live edit to a shared section must copy-on-write"
         );
+        // A newer snapshot, taken while the first is held, keeps the storage id of every section
+        // the edit left alone and changes it for the edited one.
+        let snap2 = game
+            .chunk(level, [2, -3])
+            .unwrap()
+            .snapshot(game)
+            .expect("second snapshot");
+        let id = |s: &mod_api::ChunkSnapshot, i: usize| s.section(i).unwrap().storage_id();
+        assert!(id(&snap, 4).is_some());
+        assert_ne!(id(&snap, 4), id(&snap2, 4), "edited section");
+        for unchanged in [0usize, 5, 6, 23] {
+            assert_eq!(id(&snap, unchanged), id(&snap2, unchanged), "section {unchanged}");
+        }
+        drop(snap2);
 
         // Move snapshot to a background worker thread and verify all reads off-thread.
         let worker_snap = snap.clone();
