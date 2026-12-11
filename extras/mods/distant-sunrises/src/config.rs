@@ -22,6 +22,8 @@ pub const KEY_DISTANT_GENERATION: &str = "distant_generation";
 pub const KEY_DISTANT_GENERATION_STAGE: &str = "distant_generation_stage";
 pub const KEY_FOG_ENABLED: &str = "fog_enabled";
 pub const KEY_FAR_TERRAIN_DETAIL: &str = "far_terrain_detail";
+/// Largest LOD render distance the slider and `/ds radius` allow (32768 blocks).
+pub const MAX_RENDER_DISTANCE_CHUNKS: u32 = 2048;
 pub const KEY_SURFACE_ONLY_BEYOND: &str = "surface_only_beyond_chunks";
 pub const KEY_OVERDRAW_PREVENTION: &str = "overdraw_prevention";
 pub const KEY_SHADING_ENABLED: &str = "shading_enabled";
@@ -222,10 +224,11 @@ impl DhConfig {
         self.distant_generation_stage.feature_stage()
     }
 
-    /// The surface-only distance in chunks: the setting, or render distance + 4 when it's 0.
+    /// The surface-only distance in chunks: the setting, or render distance + 32 when it's 0
+    /// (real trees 32 chunks past vanilla: +33% fill time to 90%, no frame-time cost).
     pub fn surface_only_beyond(&self, vanilla_rd_chunks: i32) -> i32 {
         if self.surface_only_beyond_chunks == 0 {
-            vanilla_rd_chunks + 4
+            vanilla_rd_chunks + 32
         } else {
             self.surface_only_beyond_chunks as i32
         }
@@ -321,7 +324,7 @@ impl DhConfig {
                 KEY_RENDER_DISTANCE,
                 "distantsunrises.setting.render_distance_chunks",
                 32.0,
-                512.0,
+                MAX_RENDER_DISTANCE_CHUNKS as f64,
                 8.0,
                 128.0,
             )
@@ -437,7 +440,7 @@ impl DhConfig {
         Self {
             enabled: read_bool(KEY_ENABLED, def.enabled),
             render_distance_chunks: read_f64(KEY_RENDER_DISTANCE)
-                .map(|v| (v.round() as u32).clamp(32, 512))
+                .map(|v| (v.round() as u32).clamp(32, MAX_RENDER_DISTANCE_CHUNKS))
                 .unwrap_or(def.render_distance_chunks),
             horizontal_quality: read_choice(KEY_HORIZONTAL_QUALITY, def.horizontal_quality),
             distant_generation: read_bool(KEY_DISTANT_GENERATION, def.distant_generation),
@@ -477,9 +480,9 @@ mod tests {
     fn surface_past_the_surface_only_distance() {
         let feat = Some(mod_api::GenerationStage::Features);
         let mut cfg = DhConfig::default();
-        // Default: Surface, auto distance = render distance + 4.
-        assert_eq!(cfg.feature_stage_at(16, 12), feat);
-        assert_eq!(cfg.feature_stage_at(17, 12), None);
+        // Default: Surface, auto distance = render distance + 32.
+        assert_eq!(cfg.feature_stage_at(44, 12), feat);
+        assert_eq!(cfg.feature_stage_at(45, 12), None);
         cfg.surface_only_beyond_chunks = 40;
         assert_eq!(cfg.feature_stage_at(40, 12), feat);
         assert_eq!(cfg.feature_stage_at(41, 12), None);
