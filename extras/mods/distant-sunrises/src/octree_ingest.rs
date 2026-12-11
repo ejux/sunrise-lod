@@ -78,6 +78,72 @@ pub trait ChunkVoxelSource {
     ) -> Option<Vec<Option<Self::Block>>> {
         None
     }
+    /// Whether the source carries real light (`false`: every light read is a stand-in).
+    fn has_light(&self) -> bool {
+        true
+    }
+    /// Identity of section `index`'s storage, or `None` when the source cannot tell. Only
+    /// comparable between two snapshots of one chunk while the older one is still held
+    /// ([`mod_api::SectionSnapshot::storage_id`]).
+    fn section_storage_id(&self, _index: usize) -> Option<usize> {
+        None
+    }
+}
+
+/// Which sections of `next` may differ from `prev`, two snapshots of the same loaded chunk with
+/// `prev` held since it was taken. `None` when the chunk's shape or light flag changed (everything
+/// may differ). A section with no storage id counts as changed.
+pub fn changed_sections<S: ChunkVoxelSource>(prev: &S, next: &S) -> Option<Vec<bool>> {
+    if prev.min_y() != next.min_y()
+        || prev.section_count() != next.section_count()
+        || prev.has_light() != next.has_light()
+    {
+        return None;
+    }
+    Some(
+        (0..next.section_count())
+            .map(|i| match (prev.section_storage_id(i), next.section_storage_id(i)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            })
+            .collect(),
+    )
+}
+
+/// A loaded-chunk re-ingest that may skip sections: `seq` names this snapshot, and `base` (when
+/// given) is the earlier snapshot `changed` is relative to (see [`changed_sections`]). Sections
+/// are only skipped when the store still holds what `base`'s ingest wrote.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadedReuse<'a> {
+    pub seq: u64,
+    pub base: Option<(u64, &'a [bool])>,
+}
+
+/// Sections written and skipped by one chunk ingest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IngestCounts {
+    pub written: usize,
+    pub skipped: usize,
+}
+
+/// What the store wrote for a loaded chunk's last ingest: the snapshot's `seq` and, per vanilla
+/// section, the open-sky columns going in and out (top-down), as 256-bit masks. A section can
+/// be skipped only when its storage and its incoming open-sky mask are both unchanged.
+struct LoadedMemo {
+    seq: u64,
+    open: Vec<([u64; 4], [u64; 4])>,
+}
+
+fn open_bits(open: &[bool; VANILLA_SECTION * VANILLA_SECTION]) -> [u64; 4] {
+    let mut bits = [0u64; 4];
+    for (i, &o) in open.iter().enumerate() {
+        bits[i / 64] |= u64::from(o) << (i % 64);
+    }
+    bits
+}
+
+fn open_from_bits(bits: [u64; 4]) -> [bool; VANILLA_SECTION * VANILLA_SECTION] {
+    std::array::from_fn(|i| bits[i / 64] & (1 << (i % 64)) != 0)
 }
 
 // NOTE: the section accessors used here (`section_count`, `section`, `SectionSnapshot::is_empty`
@@ -114,6 +180,14 @@ impl ChunkVoxelSource for mod_api::ChunkSnapshot {
         } else {
             (15, 0)
         }
+    }
+
+    fn has_light(&self) -> bool {
+        mod_api::ChunkSnapshot::has_light(self)
+    }
+
+    fn section_storage_id(&self, index: usize) -> Option<usize> {
+        self.section(index)?.storage_id()
     }
 
     fn section_bulk(
@@ -168,6 +242,9 @@ pub struct OctreeIngestStore {
     /// world `(bx, bz)` column, stored inline without per-column heap allocation.
     distant_column_ys: HashMap<(i32, i32), (i16, i16)>,
     dirty: HashSet<OctreeSectionPos>,
+    /// Last loaded-chunk ingest per chunk, for skipping unchanged sections on a re-ingest.
+    /// Dropped whenever something else may have changed what that ingest wrote.
+    loaded_memos: HashMap<[i32; 2], LoadedMemo>,
 }
 
 pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize) -> bool {
@@ -284,6 +361,7 @@ impl OctreeIngestStore {
         if self.y_bounds.replace(bounds) == Some(bounds) {
             return;
         }
+        self.loaded_memos.clear();
         let finished: Vec<_> = self
             .partial_column_stacks
             .iter()
@@ -425,8 +503,24 @@ impl OctreeIngestStore {
         if complete {
             self.complete_sections.insert(pos, CompleteKind::Direct);
         }
+        self.forget_loaded_in(pos);
         self.sections.insert(pos, section);
         true
+    }
+
+    /// Drops the loaded-chunk memo of `chunk` (it unloaded): its next ingest writes every section.
+    pub fn forget_loaded_chunk(&mut self, chunk: [i32; 2]) {
+        self.loaded_memos.remove(&chunk);
+    }
+
+    /// Drops the loaded-chunk memos of the four chunks under a detail-0 section whose content
+    /// changed by other means than their own ingest.
+    fn forget_loaded_in(&mut self, pos: OctreeSectionPos) {
+        if pos.detail == 0 && !self.loaded_memos.is_empty() {
+            for (cx, cz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                self.loaded_memos.remove(&[pos.x * 2 + cx, pos.z * 2 + cz]);
+            }
+        }
     }
 
     /// Replace a section with a newer copy from the server, which carries no coverage proof.
@@ -437,6 +531,7 @@ impl OctreeIngestStore {
         self.covered_subchunks.remove(&pos);
         self.partial_column_stacks
             .remove(&(pos.detail, pos.x, pos.z));
+        self.forget_loaded_in(pos);
         self.sections.insert(pos, section);
     }
 
@@ -495,6 +590,7 @@ impl OctreeIngestStore {
             if pos.detail == 0 {
                 evicted_d0.push(pos);
             }
+            self.forget_loaded_in(pos);
             if let Some(section) = self.sections.remove(&pos) {
                 out.push((section, complete));
             }
@@ -1167,16 +1263,85 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
     block_id: &mut dyn FnMut(S::Block) -> u32,
     biome_id: &mut dyn FnMut(&str) -> u16,
 ) -> bool {
+    ingest_chunk_inner(
+        store,
+        chunk,
+        snap,
+        src,
+        cull_distant_underground,
+        None,
+        block_id,
+        biome_id,
+    )
+    .is_some()
+}
+
+/// G1 re-ingest of a loaded chunk that skips the sections `reuse` proves unchanged since the
+/// chunk's last ingest (same storage, same open sky coming in from above), when the store still
+/// holds what that ingest wrote. Records this ingest for the next one. `None` when refused.
+pub fn ingest_loaded_chunk_reusing<S: ChunkVoxelSource>(
+    store: &mut OctreeIngestStore,
+    chunk: [i32; 2],
+    snap: &S,
+    reuse: LoadedReuse<'_>,
+    block_id: &mut dyn FnMut(S::Block) -> u32,
+    biome_id: &mut dyn FnMut(&str) -> u16,
+) -> Option<IngestCounts> {
+    ingest_chunk_inner(
+        store,
+        chunk,
+        snap,
+        IngestSource::Loaded,
+        false,
+        Some(reuse),
+        block_id,
+        biome_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_chunk_inner<S: ChunkVoxelSource>(
+    store: &mut OctreeIngestStore,
+    chunk: [i32; 2],
+    snap: &S,
+    src: IngestSource,
+    cull_distant_underground: bool,
+    reuse: Option<LoadedReuse<'_>>,
+    block_id: &mut dyn FnMut(S::Block) -> u32,
+    biome_id: &mut dyn FnMut(&str) -> u16,
+) -> Option<IngestCounts> {
     let count = snap.section_count();
+    // The memo describes what this chunk's last loaded ingest wrote; it holds only while that
+    // ingest still owns the chunk and nothing else has written there since (see its removals).
+    let owned_by_loaded = store.chunk_sources.get(&chunk) == Some(&IngestSource::Loaded);
     if count == 0 || !store.accept(chunk, src) {
-        return false;
+        return None;
     }
+    let min_y = snap.min_y();
+    // Clears every memo when the build height changes.
+    store.set_y_bounds((min_y, min_y + (count * VANILLA_SECTION) as i32));
+    let memo = store.loaded_memos.remove(&chunk);
+    let prior = match (reuse, memo) {
+        (Some(LoadedReuse { base: Some((base, changed)), .. }), Some(memo))
+            if owned_by_loaded
+                && memo.seq == base
+                && changed.len() == count
+                && memo.open.len() == count =>
+        {
+            Some((changed, memo.open))
+        }
+        _ => None,
+    };
+    let mut counts = IngestCounts::default();
+    let mut open_record: Vec<([u64; 4], [u64; 4])> = if reuse.is_some() {
+        vec![([0; 4], [0; 4]); count]
+    } else {
+        Vec::new()
+    };
     let edge = SECTION_EDGE as i32;
     let (ox, oz) = (chunk[0] * 16, chunk[1] * 16);
     let (sx, sz) = (ox.div_euclid(edge), oz.div_euclid(edge));
     let (off_x, off_z) = (ox.rem_euclid(edge) as usize, oz.rem_euclid(edge) as usize);
-    let min_y = snap.min_y();
-    store.set_y_bounds((min_y, min_y + (count * VANILLA_SECTION) as i32));
 
     // Top-down: air above a column's highest block sees the open sky, whatever lighting says (a
     // chunk that is not lit yet reads 0, which draws every face beside it black).
@@ -1206,6 +1371,94 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
             (*covered | outside) == u8::MAX
         };
 
+        let open_in = if reuse.is_some() {
+            open_bits(&open)
+        } else {
+            [0; 4]
+        };
+        let skip_to = prior.as_ref().and_then(|(changed, memo_open)| {
+            let (memo_in, memo_out) = memo_open[index];
+            (!changed[index] && memo_in == open_in && store.sections.contains_key(&pos))
+                .then_some(memo_out)
+        });
+        if let Some(open_out) = skip_to {
+            // Same voxels as last time: only the write's proof bookkeeping is left.
+            if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
+                store.dirty.insert(pos);
+            }
+            open = open_from_bits(open_out);
+            counts.skipped += 1;
+        } else {
+            counts.written += 1;
+            write_vanilla_section(
+                store,
+                snap,
+                index,
+                pos,
+                [off_x, off_y, off_z],
+                y0,
+                preserve_complete,
+                &mut open,
+                &mut seen_biomes,
+                &mut bulk_ids,
+                &mut bulk_light,
+                block_id,
+                biome_id,
+            );
+        }
+        if reuse.is_some() {
+            open_record[index] = (open_in, open_bits(&open));
+        }
+        if newly_complete {
+            store.covered_subchunks.remove(&pos);
+            store.complete_sections.insert(pos, CompleteKind::Direct);
+            store.dirty.insert(pos);
+        } else if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
+            // Sampled air may take the no-write path but still replaces part of the proof.
+            store.dirty.insert(pos);
+        }
+    }
+    if let Some(reuse) = reuse {
+        store.loaded_memos.insert(
+            chunk,
+            LoadedMemo {
+                seq: reuse.seq,
+                open: open_record,
+            },
+        );
+    }
+    // Every column of the chunk is now known, so a stack that mixes chunk-ingested and sampled
+    // columns can complete (`ingest_column_grid` marks the sampled ones). After the writes, which
+    // strip proofs; skipped for a stack that is already complete (a live chunk re-ingest).
+    if store.partial_column_stacks.contains_key(&(0, sx, sz)) || !store.d0_stack_complete(sx, sz) {
+        for lz in 0..VANILLA_SECTION {
+            for lx in 0..VANILLA_SECTION {
+                store.mark_column_known(0, sx, sz, off_x + lx, off_z + lz);
+            }
+        }
+    }
+    Some(counts)
+}
+
+/// Writes vanilla section `index` of `snap` into the 16³ slab at `off` of octree section `pos`,
+/// top-down, updating the open-sky columns `open`.
+#[allow(clippy::too_many_arguments)]
+fn write_vanilla_section<S: ChunkVoxelSource>(
+    store: &mut OctreeIngestStore,
+    snap: &S,
+    index: usize,
+    pos: OctreeSectionPos,
+    [off_x, off_y, off_z]: [usize; 3],
+    y0: i32,
+    preserve_complete: bool,
+    open: &mut [bool; VANILLA_SECTION * VANILLA_SECTION],
+    seen_biomes: &mut Vec<(*const str, u16)>,
+    bulk_ids: &mut [u16; 4096],
+    bulk_light: &mut [u8; 4096],
+    block_id: &mut dyn FnMut(S::Block) -> u32,
+    biome_id: &mut dyn FnMut(&str) -> u16,
+) {
+    {
         let uniform = snap.section_uniform_block(index);
         let uniform_id = uniform.map(&mut *block_id);
         if uniform_id == Some(0) {
@@ -1254,7 +1507,7 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
             // Bulk form when the source has one: the palette is mapped to octree ids once, and
             // the loop below reads plain arrays instead of two lookups per voxel.
             let bulk = snap
-                .section_bulk(index, &mut bulk_ids, &mut bulk_light)
+                .section_bulk(index, bulk_ids, bulk_light)
                 .map(|palette| {
                     palette
                         .into_iter()
@@ -1302,26 +1555,7 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
                 }
             });
         }
-        if newly_complete {
-            store.covered_subchunks.remove(&pos);
-            store.complete_sections.insert(pos, CompleteKind::Direct);
-            store.dirty.insert(pos);
-        } else if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
-            // Sampled air may take the no-write path but still replaces part of the proof.
-            store.dirty.insert(pos);
-        }
     }
-    // Every column of the chunk is now known, so a stack that mixes chunk-ingested and sampled
-    // columns can complete (`ingest_column_grid` marks the sampled ones). After the writes, which
-    // strip proofs; skipped for a stack that is already complete (a live chunk re-ingest).
-    if store.partial_column_stacks.contains_key(&(0, sx, sz)) || !store.d0_stack_complete(sx, sz) {
-        for lz in 0..VANILLA_SECTION {
-            for lx in 0..VANILLA_SECTION {
-                store.mark_column_known(0, sx, sz, off_x + lx, off_z + lz);
-            }
-        }
-    }
-    true
 }
 
 /// G1: ingest a loaded chunk's `ChunkSnapshot`.
@@ -1485,6 +1719,148 @@ mod tests {
             }
             Some(palette)
         }
+    }
+
+    /// A [`MockChunk`] whose sections carry storage ids and whose light is 0 (so open-sky
+    /// columns, which read 15, are visible in the output).
+    struct IdChunk {
+        inner: MockChunk,
+        ids: Vec<usize>,
+    }
+
+    impl ChunkVoxelSource for IdChunk {
+        type Block = u32;
+        fn min_y(&self) -> i32 {
+            self.inner.min_y()
+        }
+        fn section_count(&self) -> usize {
+            self.inner.section_count()
+        }
+        fn section_uniform_block(&self, index: usize) -> Option<u32> {
+            self.inner.section_uniform_block(index)
+        }
+        fn block(&self, lx: usize, y: i32, lz: usize) -> Option<u32> {
+            self.inner.block(lx, y, lz)
+        }
+        fn biome(&self, lx: usize, y: i32, lz: usize) -> Option<&str> {
+            self.inner.biome(lx, y, lz)
+        }
+        fn light(&self, _: usize, _: i32, _: usize) -> (u8, u8) {
+            (0, 0)
+        }
+        fn section_storage_id(&self, index: usize) -> Option<usize> {
+            self.ids.get(index).copied()
+        }
+    }
+
+    fn terrain_chunk() -> IdChunk {
+        let mut c = MockChunk::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..20 {
+                    c.put(x, y, z, if y == 19 { DIRT } else { STONE });
+                }
+            }
+        }
+        // A leaf roof in the top section covers part of the columns.
+        for x in 0..8 {
+            for z in 0..16 {
+                c.put(x, 50, z, LEAVES);
+            }
+        }
+        IdChunk { inner: c, ids: vec![10, 11, 12, 13] }
+    }
+
+    fn reuse_ingest(
+        store: &mut OctreeIngestStore,
+        c: &IdChunk,
+        seq: u64,
+        base: Option<(u64, &[bool])>,
+    ) -> IngestCounts {
+        ingest_loaded_chunk_reusing(store, [0, 0], c, LoadedReuse { seq, base }, &mut |b| b, &mut |_| 7)
+            .expect("accepted")
+    }
+
+    fn same_voxels(a: &OctreeIngestStore, b: &OctreeIngestStore) {
+        for x in 0..16 {
+            for y in 0..64 {
+                for z in 0..16 {
+                    assert_eq!(a.voxel_at(x, y, z), b.voxel_at(x, y, z), "{x} {y} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reingest_skips_unchanged_sections_and_matches_a_full_ingest() {
+        let first = terrain_chunk();
+        let mut reused = OctreeIngestStore::new();
+        let c = reuse_ingest(&mut reused, &first, 1, None);
+        assert_eq!((c.written, c.skipped), (4, 0));
+
+        // Same storage everywhere: nothing is rewritten.
+        let changed = changed_sections(&first, &first).unwrap();
+        assert_eq!(changed, vec![false; 4]);
+        let c = reuse_ingest(&mut reused, &first, 2, Some((1, &changed)));
+        assert_eq!((c.written, c.skipped), (0, 4));
+
+        // Edit one block in section 1 (the column was already closed by terrain below): only it rewrites.
+        let mut next = terrain_chunk();
+        next.inner.put(12, 25, 3, STONE);
+        next.ids[1] = 99;
+        let changed = changed_sections(&first, &next).unwrap();
+        assert_eq!(changed, vec![false, true, false, false]);
+        let c = reuse_ingest(&mut reused, &next, 3, Some((2, &changed)));
+        assert_eq!((c.written, c.skipped), (1, 3), "only the edited section");
+        let mut scratch = OctreeIngestStore::new();
+        reuse_ingest(&mut scratch, &next, 1, None);
+        same_voxels(&reused, &scratch);
+    }
+
+    #[test]
+    fn reingest_rewrites_sections_whose_open_sky_changed() {
+        let first = terrain_chunk();
+        let mut reused = OctreeIngestStore::new();
+        reuse_ingest(&mut reused, &first, 1, None);
+        // The roof goes: only the top section's storage changes, but every section below sees
+        // different open sky above its columns and must not be skipped as stale.
+        let mut next = terrain_chunk();
+        for x in 0..8 {
+            for z in 0..16 {
+                next.inner.blocks.remove(&(x, 50, z));
+            }
+        }
+        next.ids[3] = 77;
+        let changed = changed_sections(&first, &next).unwrap();
+        assert_eq!(changed, vec![false, false, false, true]);
+        let c = reuse_ingest(&mut reused, &next, 2, Some((1, &changed)));
+        assert!(c.written >= 3, "{c:?}");
+        let mut scratch = OctreeIngestStore::new();
+        reuse_ingest(&mut scratch, &next, 1, None);
+        same_voxels(&reused, &scratch);
+    }
+
+    #[test]
+    fn reingest_without_a_matching_base_or_after_another_writer_rewrites_everything() {
+        let c0 = terrain_chunk();
+        let none = vec![false; 4];
+        let mut store = OctreeIngestStore::new();
+        reuse_ingest(&mut store, &c0, 1, None);
+        // The base names a snapshot the store never ingested.
+        let c = reuse_ingest(&mut store, &c0, 5, Some((4, &none)));
+        assert_eq!(c.skipped, 0);
+        // A changed shape or light flag gives no change list at all.
+        let mut tall = terrain_chunk();
+        tall.inner.section_count = 3;
+        assert!(changed_sections(&c0, &tall).is_none());
+        // A section with no storage id counts as changed.
+        let mut no_ids = terrain_chunk();
+        no_ids.ids.clear();
+        assert_eq!(changed_sections(&c0, &no_ids).unwrap(), vec![true; 4]);
+        // A loaded ingest without reuse info leaves no memo for the next one to trust.
+        reuse_ingest(&mut store, &c0, 6, None);
+        let c = reuse_ingest(&mut store, &c0, 7, Some((5, &none)));
+        assert_eq!(c.skipped, 0);
     }
 
     #[test]

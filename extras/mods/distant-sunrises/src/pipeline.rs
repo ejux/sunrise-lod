@@ -689,6 +689,10 @@ struct QueuedChunk {
     source: SnapshotSource,
     blocks: HashMap<BlockState, u32>,
     biomes: HashMap<String, u16>,
+    /// Loaded chunks: this snapshot's number in `LOADED_PREV` (0 for other sources) and, for a
+    /// re-ingest, the earlier snapshot's number with the sections changed since it.
+    seq: u64,
+    delta: Option<(u64, Vec<bool>)>,
 }
 
 struct QueuedDistant {
@@ -743,6 +747,8 @@ struct SyncSectionReq {
 enum ControlCmd {
     ClearDim(String),
     ClearAll,
+    /// A loaded chunk unloaded: drop its re-ingest memo.
+    ForgetLoaded(String, [i32; 2]),
     SetYBounds(String, (i32, i32)),
     InvalidateCoarse(String, SectionPos),
     RequeueDim(String),
@@ -867,6 +873,8 @@ impl IngestQueue {
                 if item.epoch != e.get().1.epoch
                     || source_rank(item.source) >= source_rank(e.get().1.source)
                 {
+                    let mut item = item;
+                    coalesce_loaded(&mut item, &e.get().1);
                     e.insert((seq, item));
                 }
             }
@@ -1473,6 +1481,11 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&dim);
                 }
+                ControlCmd::ForgetLoaded(dim, chunk) => {
+                    if let Some(store) = p.stores.get_mut(&dim) {
+                        store.forget_loaded_chunk(chunk);
+                    }
+                }
                 ControlCmd::ClearAll => {
                     p.clear_all();
                     MESH_WORKER.clear_all();
@@ -1784,13 +1797,25 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     |state: BlockState| item.blocks.get(&state).copied().unwrap_or(0);
                 let mut biome_fn = |name: &str| item.biomes.get(name).copied().unwrap_or(0);
                 let accepted = match item.source {
-                    SnapshotSource::Loaded => ingest_chunk_snapshot(
-                        store,
-                        item.chunk,
-                        &item.snapshot,
-                        &mut block_fn,
-                        &mut biome_fn,
-                    ),
+                    SnapshotSource::Loaded => {
+                        let counts = crate::octree_ingest::ingest_loaded_chunk_reusing(
+                            store,
+                            item.chunk,
+                            &item.snapshot,
+                            crate::octree_ingest::LoadedReuse {
+                                seq: item.seq,
+                                base: item.delta.as_ref().map(|(b, c)| (*b, c.as_slice())),
+                            },
+                            &mut block_fn,
+                            &mut biome_fn,
+                        );
+                        if let Some(counts) = counts {
+                            use crate::frame_log::{Ctr, count};
+                            count(Ctr::OctSectionsWritten, counts.written as u64);
+                            count(Ctr::OctSectionsSkipped, counts.skipped as u64);
+                        }
+                        counts.is_some()
+                    }
                     SnapshotSource::Saved => ingest_saved_chunk(
                         store,
                         item.chunk,
@@ -1968,11 +1993,75 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
     }
 }
 
+/// `item` replaces the queued `old` for the same chunk before the actor saw `old`. When `item` is
+/// a loaded re-ingest relative to `old`, it becomes relative to what `old` was relative to (the
+/// union of both change masks; a full ingest when `old` was one). Either way it takes `old`'s
+/// resolved states and biomes, which cover the sections `item` did not resolve itself.
+fn coalesce_loaded(item: &mut QueuedChunk, old: &QueuedChunk) {
+    if item.source != SnapshotSource::Loaded || old.source != SnapshotSource::Loaded {
+        return;
+    }
+    for (&state, &id) in &old.blocks {
+        item.blocks.entry(state).or_insert(id);
+    }
+    for (name, &id) in &old.biomes {
+        item.biomes.entry(name.clone()).or_insert(id);
+    }
+    if let Some((base, changed)) = item.delta.take()
+        && base == old.seq
+    {
+        item.delta = old.delta.as_ref().map(|(old_base, old_changed)| {
+            let union = changed
+                .iter()
+                .zip(old_changed)
+                .map(|(&a, &b)| a || b)
+                .collect();
+            (*old_base, union)
+        });
+    }
+}
+
+/// The last snapshot ingested of each loaded chunk (server thread), its number, and the states
+/// and biomes resolved for it. Held so the next snapshot's section `storage_id`s can be compared
+/// against it (ids are only comparable while the older snapshot lives); holding it costs one
+/// copy-on-write section copy per section edited before the next ingest. Dropped when the chunk
+/// unloads ([`forget_loaded_chunk`]) or its dimension clears.
+struct LoadedPrev {
+    seq: u64,
+    snapshot: ChunkSnapshot,
+    blocks: HashMap<BlockState, u32>,
+    biomes: HashMap<String, u16>,
+}
+static LOADED_PREV: LazyLock<Mutex<HashMap<(String, [i32; 2]), LoadedPrev>>> =
+    LazyLock::new(Default::default);
+static LOADED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The loaded chunk `chunk` of `dim` unloaded: its next snapshot is ingested whole.
+pub fn forget_loaded_chunk(dim: &str, chunk: [i32; 2]) {
+    let removed = LOADED_PREV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(dim.to_owned(), chunk))
+        .is_some();
+    if removed {
+        INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::ForgetLoaded(dim.to_owned(), chunk)));
+    }
+}
+
 /// Resolve all unique `BlockState`s and `BiomeKey`s in `snapshot` into `MAPPER` without holding
 /// any lock during the snapshot scan or across `ServerHost` calls.
 fn premap_chunk(
     host: &dyn ServerHost,
     snapshot: &ChunkSnapshot,
+) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
+    premap_chunk_sections(host, snapshot, None)
+}
+
+/// [`premap_chunk`] over the sections `only` marks (all when `None`).
+fn premap_chunk_sections(
+    host: &dyn ServerHost,
+    snapshot: &ChunkSnapshot,
+    only: Option<&[bool]>,
 ) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
     let mut unique_states = HashSet::<BlockState>::new();
     // Keys are the snapshot's registry entries: a chunk has a handful, so compare addresses and
@@ -1985,6 +2074,9 @@ fn premap_chunk(
     }
     let mut ids = Box::new([0u16; 4096]);
     for s_idx in 0..snapshot.section_count() {
+        if only.is_some_and(|only| !only.get(s_idx).copied().unwrap_or(true)) {
+            continue;
+        }
         let Some(sec) = snapshot.section(s_idx) else {
             continue;
         };
@@ -2416,7 +2508,12 @@ pub fn ingest_chunk(
 ) -> bool {
     let epoch = current_epoch(dim);
     count_octree_chunks(source, 1);
-    let (blocks, biomes) = premap_chunk(host, snapshot);
+    let (blocks, biomes, seq, delta) = if source == SnapshotSource::Loaded {
+        premap_loaded(host, dim, chunk, snapshot)
+    } else {
+        let (blocks, biomes) = premap_chunk(host, snapshot);
+        (blocks, biomes, 0, None)
+    };
     let item = QueuedChunk {
         epoch,
         dim: dim.to_owned(),
@@ -2425,9 +2522,65 @@ pub fn ingest_chunk(
         source,
         blocks,
         biomes,
+        seq,
+        delta,
     };
     INGEST_ACTOR.with_queue(|q| q.push_chunk(item));
     true
+}
+
+/// Resolves a loaded chunk's states and biomes, only for the sections changed since its last
+/// snapshot when there is one (the rest come from that snapshot's), and records this snapshot
+/// as the chunk's last. Returns the maps, this snapshot's number and the change mask.
+#[allow(clippy::type_complexity)]
+fn premap_loaded(
+    host: &dyn ServerHost,
+    dim: &str,
+    chunk: [i32; 2],
+    snapshot: &ChunkSnapshot,
+) -> (
+    HashMap<BlockState, u32>,
+    HashMap<String, u16>,
+    u64,
+    Option<(u64, Vec<bool>)>,
+) {
+    let key = (dim.to_owned(), chunk);
+    let prev = LOADED_PREV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key);
+    let seq = LOADED_SEQ.fetch_add(1, Ordering::Relaxed);
+    let delta = prev.as_ref().and_then(|prev| {
+        crate::octree_ingest::changed_sections(&prev.snapshot, snapshot)
+            .map(|changed| (prev.seq, changed))
+    });
+    let (mut blocks, mut biomes) =
+        premap_chunk_sections(host, snapshot, delta.as_ref().map(|(_, c)| c.as_slice()));
+    if delta.is_some()
+        && let Some(prev) = prev
+    {
+        crate::frame_log::count(crate::frame_log::Ctr::OctLoadedRepeat, 1);
+        // Unchanged sections hold the states the previous snapshot resolved.
+        for (state, id) in prev.blocks {
+            blocks.entry(state).or_insert(id);
+        }
+        for (name, id) in prev.biomes {
+            biomes.entry(name).or_insert(id);
+        }
+    }
+    LOADED_PREV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            key,
+            LoadedPrev {
+                seq,
+                snapshot: snapshot.clone(),
+                blocks: blocks.clone(),
+                biomes: biomes.clone(),
+            },
+        );
+    (blocks, biomes, seq, delta)
 }
 
 /// Enqueue several chunk snapshots (one finished distant job) onto the background ingest actor
@@ -2455,6 +2608,8 @@ pub fn ingest_chunks_batch(
                 source,
                 blocks,
                 biomes,
+                seq: 0,
+                delta: None,
             }
         })
         .collect();
@@ -2471,6 +2626,10 @@ pub fn ingest_chunks_batch(
 /// its dimension epoch so any stale work still in flight is discarded.
 pub fn clear_dimension(dim: &str) {
     bump_dim_epoch(dim);
+    LOADED_PREV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(d, _), _| d != dim);
     INGEST_ACTOR.with_queue(|q| q.push_clear_dim(dim.to_owned()));
     STATUS.lock().unwrap_or_else(|e| e.into_inner()).remove(dim);
     REQUESTED_DISK
@@ -2512,6 +2671,7 @@ pub fn requeue_dimension(dim: &str) -> usize {
 /// epoch and waiting for the ingest actor to process the clear barrier before returning.
 pub fn clear_all() {
     bump_world_epoch();
+    LOADED_PREV.lock().unwrap_or_else(|e| e.into_inner()).clear();
     INGEST_ACTOR.with_queue(IngestQueue::push_clear_all);
     let _ = INGEST_ACTOR.barrier();
     MESH_WORKER.clear_all();
