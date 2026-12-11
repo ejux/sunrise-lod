@@ -37,8 +37,11 @@ use std::time::{Duration, Instant};
 const BAKES_PER_TICK: usize = 64;
 /// Mesher jobs kept queued per mesher thread. Dispatch tops the queue up to this on every mesh
 /// request and every completed job (docs/ds-fill-recon.md, fix 1), so threads never wait for the
-/// next client tick; a short queue keeps priorities fresh and RAM bounded.
-const MESH_JOBS_PER_THREAD: usize = 4;
+/// next client tick. Dispatch only runs between ingest-actor iterations, so the queue must cover
+/// a long iteration (propagation bursts) or the meshers sit idle while sections wait: at 4 per
+/// thread the dirty backlog averaged 359 and chunk-to-screen p50 was 829 ms, at 12 it was 129
+/// and 395 ms.
+const MESH_JOBS_PER_THREAD: usize = 12;
 
 /// Mesher threads wanted by the CPU profile (0 = not set yet).
 static WANTED_MESH_THREADS: AtomicUsize = AtomicUsize::new(0);

@@ -581,3 +581,18 @@ Single 180 s fill runs (`--fill-cap 180`, seed 1234, RD 12, far 128), per phase.
   latency p50 88 → 829 ms (g 174 → 843, v 59 → 326). The p50 rise comes with 2.3× more samples
   and has not been explained yet; next to check is whether the mesh/upload queue is now the limit
   with more resident coarse sections.
+
+## Latency rise after the eviction fix explained; mesher queue 4 → 12 per thread (kept)
+
+The g3 → g4 p50 rise (88 → 829 ms) was not a measurement effect: latency samples are only
+detail-0 columns beyond the render distance (`frame_log.rs` coverage thread), coarse sections are
+never sampled. With the generation workers no longer busy regenerating coarse terrain, they
+produced far more detail-0 columns ahead of vanilla (out phase: generated samples 907 → 5920,
+vanilla 1865 → 521). Mesh throughput stayed ~1000 meshes/s while the dirty queue grew (mean
+59 → 359, max 678 → 1856). The meshers were not saturated (busy ~1.0 s/s) and pending averaged 4
+of 12: dispatch only refills between actor iterations, and propagation (247 → 406 ms/s) made
+iterations longer, so the meshers ran dry.
+
+`MESH_JOBS_PER_THREAD` 4 → 12, g4 → g5 (single 180 s runs): latency p50 829 → 395 ms
+(out/g p50 843 → 414, p90 1871 → 771; out/v p50 326 → 208); dirty queue mean 359 → 129;
+meshes/s 997 → 1161; uploads/s 594 → 713; full/s 51.4 → 51.4; out P99 frame 17.0 → 16.1 ms.
