@@ -1623,8 +1623,8 @@ impl LodIoWorker {
         self.shared.state.lock().unwrap().pending_octree_loads.len()
     }
 
-    /// Scheduler leaves (`SectionPos`) that currently have at least one `.dhoct` disk load
-    /// queued for `dimension`, so generation skips only those leaves instead of stalling globally.
+    /// Scheduler leaves (`SectionPos`) that currently have at least one `.dhoct` or `.dhreg`
+    /// disk load queued for `dimension`, so generation skips only those leaves instead of stalling globally.
     pub(crate) fn pending_octree_leaf_set(
         &self,
         dimension: &str,
@@ -1636,6 +1636,13 @@ impl LodIoWorker {
             .map(|(_, (_, _, pos))| {
                 SectionPos::new(pos.detail, pos.x.div_euclid(2), pos.z.div_euclid(2))
             })
+            // Queued `.dhreg` loads (d5/d6) hold their leaf back the same way.
+            .chain(
+                st.pending_loads
+                    .iter()
+                    .filter(|(_, _, dim, _)| dim == dimension)
+                    .map(|&(_, _, _, pos)| pos),
+            )
             .collect()
     }
 

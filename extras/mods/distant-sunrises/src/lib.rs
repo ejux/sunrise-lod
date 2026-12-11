@@ -457,6 +457,17 @@ impl Hooks for DistantHorizonsMod {
 
     fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
         let world_dir = host.world_dir();
+        // `DS_CLEAR_DISK_CACHE=1`: start cold (benches), deleting this world's saved far terrain
+        // before anything loads it. Only DS's own folder; the world's chunks are untouched.
+        if std::env::var("DS_CLEAR_DISK_CACHE").is_ok_and(|v| v == "1")
+            && let Some(dir) = world_dir.as_ref().map(|w| w.join("distant_sunrises"))
+            && dir.is_dir()
+        {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => log::info!("distantsunrises: cleared the disk cache {}", dir.display()),
+                Err(e) => log::warn!("distantsunrises: could not clear {}: {e}", dir.display()),
+            }
+        }
         let rt = runtime();
         rt.gen_pool.shutdown_and_join();
         rt.gen_pool.ensure_started();
@@ -1360,6 +1371,16 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
     skipped: &mut u64,
 ) -> Option<(SectionPos, DistantTarget)> {
     let limit = cache.list.len().min(disk_probed_limit);
+    // d5/d6 leaves reload from `.dhreg` on their own cursor (`next_legacy_disk_load`): one it
+    // hasn't reached yet may be on disk, so don't generate it yet.
+    let legacy_limit = if disk_probed_limit == usize::MAX {
+        usize::MAX
+    } else {
+        cache.disk_cursor
+    };
+    let unprobed_legacy = |scan: usize, pos: SectionPos| {
+        pos.detail > MAX_OCTREE_DETAIL && scan >= legacy_limit
+    };
     if cache.coarse.skip_detail0 {
         // Detail-0 generation is paused this tick: scan the coarse-only index instead
         // (docs/ds-fill-recon.md, fix 4). Same order and coverage rules as below.
@@ -1370,7 +1391,7 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
                 break;
             }
             let pos = cache.list[scan];
-            if has_self_or_ancestor(pos, in_flight) {
+            if has_self_or_ancestor(pos, in_flight) || unprobed_legacy(scan, pos) {
                 continue;
             }
             if let Some(target) = leaf_target(pos, legacy, &custom, octree) {
@@ -1385,7 +1406,7 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
     }
     for scan in cache.sample_cursor..limit {
         let pos = cache.list[scan];
-        if has_self_or_ancestor(pos, in_flight) {
+        if has_self_or_ancestor(pos, in_flight) || unprobed_legacy(scan, pos) {
             continue;
         }
         if let Some(target) = leaf_target(pos, legacy, &custom, octree) {
@@ -1935,6 +1956,40 @@ mod tests {
         assert_eq!(pick(&mut cache, &HashSet::from([d1])), Some(d2));
         cache.coarse.skip_detail0 = false;
         assert_eq!(pick(&mut cache, &HashSet::new()), Some(d0));
+    }
+
+    #[test]
+    fn d5_leaf_waits_for_its_disk_reload_check() {
+        let d5 = SectionPos {
+            detail: 5,
+            x: 1,
+            z: 0,
+        };
+        let mut cache = DesiredCache {
+            center: [0, 0],
+            config: DhConfig::default(),
+            vanilla_rd_chunks: 8,
+            zoom: None,
+            split: HashSet::new(),
+            list: vec![d5].into(),
+            disk_cursor: 0,
+            octree_disk_cursor: 1,
+            sample_cursor: 0,
+            coarse: Default::default(),
+        };
+        let legacy = DimensionLodStore::default();
+        let store = crate::octree_ingest::OctreeIngestStore::default();
+        let pick = |cache: &mut DesiredCache, limit| {
+            pick_distant_target_within(cache, &legacy, None, &HashSet::new(), Some(&store), limit)
+                .map(|(p, _)| p)
+        };
+        // With a save root: not before the legacy cursor has requested its load.
+        assert_eq!(pick(&mut cache, 1), None);
+        cache.disk_cursor = 1;
+        assert_eq!(pick(&mut cache, 1), Some(d5));
+        // Without one there is nothing to wait for.
+        cache.disk_cursor = 0;
+        assert_eq!(pick(&mut cache, usize::MAX), Some(d5));
     }
 
     #[test]
