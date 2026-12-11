@@ -372,3 +372,9 @@ Done on ds-perf before the helpers: e9f0a7e6b1 Fluxxy water (engine), 91d308c42d
 2cbc40e754 disk cache clear + d5/d6 reload wait, f47be7bc27 2D canopy, c3fc9dfae3 biome dedupe. 233 DS tests pass.
 Upstream check: DS was never on upstream main; c1098d99b6 (merged in 172342a) deleted the engine's old far
 terrain; DS would ship as a separate native mod (.smod in sunrise-native-mods/, built by the launcher).
+
+**16:18 usage cut (Daniel: "chill out with the subagents its eating my usage").** Only far terrain
+(ds-far-ring) and BlueMap (ds-bluemap) keep running. Paused with WIP commits on their branches: area trees
+(ds-area-trees), seam/edges (ds-seam-edges), auto detail (ds-auto-detail), storage id/height (ds-ingest-engine).
+Not started: review (ds-review), coverage (ds-coverage, has uncommitted tests in its worktree). Resume later by
+messaging each helper; benches still paused.
