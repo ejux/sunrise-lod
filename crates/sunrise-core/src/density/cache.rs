@@ -82,6 +82,9 @@ impl CachingDensitySampler {
     }
 }
 impl DensitySampler for CachingDensitySampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        e.child(&self.input)
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }

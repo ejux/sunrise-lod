@@ -34,6 +34,16 @@ struct ShiftBSampler {
     noise: Arc<dyn Noise>,
 }
 impl DensitySampler for ShiftBSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let (first, count) = e.noise_layers(self.noise.as_ref(), 0.25, 0.25)?;
+        let aux = e.aux_words(&[export::NONE; 3]);
+        Some(e.push(
+            export::op::NOISE,
+            [first, count, export::NOISE_SWAP, 0.25f32.to_bits(), 4.0f32.to_bits(), aux],
+            &[],
+            false,
+        ))
+    }
     fn sample_value(
         &self,
         _: &mut SamplerContext,

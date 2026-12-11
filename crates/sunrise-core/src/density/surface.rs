@@ -55,6 +55,16 @@ impl FindTopSurfaceSampler {
     }
 }
 impl DensitySampler for FindTopSurfaceSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let upper = e.child(&self.upper_bound)?;
+        let density = e.with_free_y(self.cell_height, |e| e.child(&self.density))?;
+        Some(e.push(
+            export::op::FINDTOP,
+            [density, upper, self.lower_bound as u32, self.cell_height as u32, 0, 0],
+            &[density, upper],
+            false,
+        ))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

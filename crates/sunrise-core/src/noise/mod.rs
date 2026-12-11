@@ -14,7 +14,7 @@ pub use normal::{
 };
 pub use perlin::{PerlinNoise, SmearedPerlinNoise};
 pub use simplex::SimplexNoise;
-pub use stack::{Noise, NoiseLayer, NoiseStack, NoiseStackBuilder};
+pub use stack::{Noise, NoiseLayer, NoiseStack, NoiseStackBuilder, PerlinLayer};
 pub use volume::{DensityError, DensityVolume};
 
 use crate::random::RandomSource;

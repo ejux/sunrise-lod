@@ -93,6 +93,10 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        // Far sampling binds no world fields: the fallback.
+        e.child(&self.fallback)
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -115,6 +119,10 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        // No blender: the input itself.
+        e.child(&self.input)
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

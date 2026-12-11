@@ -2174,6 +2174,10 @@ trait SeededPipeline: Send + Sync {
         side: usize,
         band_limit: bool,
     ) -> Result<Vec<Option<(f32, BiomeId)>>, GeneratorError>;
+    /// The far-terrain surface sampler flattened for the GPU, if this generator allows it.
+    fn gpu_surface_program(&self) -> Option<sunrise_core::density::export::SurfaceProgram> {
+        None
+    }
     fn structure_starts(
         &self,
         worker: &mut WorkerState,
@@ -2640,6 +2644,68 @@ where
                 out.push(biome.filter(|_| level.is_finite()).map(|b| (level, b)));
             }
             Ok(out)
+        })
+    }
+    fn gpu_surface_program(&self) -> Option<sunrise_core::density::export::SurfaceProgram> {
+        use sunrise_core::density::export::{Exporter, SurfaceProgram};
+        if self.flat.is_some() || self.mod_terrain.is_some() {
+            return None;
+        }
+        let ResolvedBiomeSource::MultiNoise(source) = self.source.as_ref() else {
+            return None;
+        };
+        let mut e = Exporter::new();
+        e.begin_set();
+        let surface_root = e.child(&self.preliminary);
+        if let Some(failure) = e.failure {
+            eprintln!("gpu surface export: unsupported sampler {failure}");
+        }
+        let surface_root = surface_root?;
+        let surface_set = e.end_set();
+        e.begin_set();
+        let mut climate_roots = [0u32; 6];
+        for (root, sampler) in climate_roots.iter_mut().zip(self.climate.samplers()) {
+            let Some(id) = e.child(sampler) else {
+                eprintln!("gpu surface export: unsupported sampler {:?}", e.failure);
+                return None;
+            };
+            *root = id;
+        }
+        let climate_set = e.end_set();
+        if e.failed() {
+            return None;
+        }
+        let mut biomes: Vec<String> = Vec::new();
+        let mut entries = Vec::new();
+        for (point, name) in source.parameters().entries() {
+            let index = match biomes.iter().position(|b| b == name) {
+                Some(i) => i,
+                None => {
+                    biomes.push(name.clone());
+                    biomes.len() - 1
+                }
+            };
+            let clampi = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let mut row = [0i32; 14];
+            for (i, p) in point.coordinates.iter().enumerate() {
+                row[i * 2] = clampi(p.min);
+                row[i * 2 + 1] = clampi(p.max);
+            }
+            row[12] = clampi(point.offset);
+            row[13] = index as i32;
+            entries.push(row);
+        }
+        let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
+        Some(SurfaceProgram {
+            words: e.finish(),
+            surface_set,
+            surface_root,
+            climate_set,
+            climate_roots,
+            clamp_y: [min, min + height - 1],
+            zoom_seed: self.zoom.seed(),
+            entries,
+            biomes,
         })
     }
     fn lod_grid(
@@ -3330,6 +3396,10 @@ impl GeneratorWorker {
         self.pipeline
             .lod_grid(&mut self.state, x, z, width, side, approximate)
     }
+    /// [`SeededPipeline::gpu_surface_program`].
+    pub fn gpu_surface_program(&self) -> Option<sunrise_core::density::export::SurfaceProgram> {
+        self.pipeline.gpu_surface_program()
+    }
     /// Far-terrain preview of a `side * side` grid `step` blocks apart from `origin`: the router's
     /// `chunk_surface_level` (vanilla's preliminary surface, no carving or jaggedness) and the
     /// noise biome there, `None` where either fails. With `band_limit`, noise detail finer than
@@ -3959,6 +4029,23 @@ mod tests {
             }
         }
         assert!(successes > 0 && failures > 0);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn gpu_surface_program_exports_the_overworld() {
+        let data = prepared_data();
+        let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
+        let worker = generator.worker();
+        let program = worker.gpu_surface_program().expect("exportable");
+        eprintln!(
+            "words {} surface {:?} climate {:?} entries {} biomes {}",
+            program.words.len(),
+            program.surface_set,
+            program.climate_set,
+            program.entries.len(),
+            program.biomes.len()
+        );
     }
 
     #[test]
