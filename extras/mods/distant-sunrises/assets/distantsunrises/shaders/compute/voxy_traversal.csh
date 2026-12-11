@@ -38,6 +38,10 @@ layout(std430) buffer RenderQueue {
     uint section_ids[];
 } render_queue;
 
+// Largest on-screen area, as a multiple of minSSS, at which a section is still drawn in place of
+// finer detail that is not there yet (16 = an edge about 4x what the threshold asks for).
+const float FALLBACK_MAX_AREA = 16.0;
+
 ivec3 section_pos(uvec2 p) {
     int y = (int(p.x) << 4) >> 24;
     int x = (int(p.y) << 4) >> 8;
@@ -133,12 +137,16 @@ void main() {
     bool has_geom = section_id != 0xFFFFFFFFu;
     bool has_children = child_mask != 0u && child_base != 0xFFFFFFFFu;
     bool can_enqueue = has_children && is_last_iter == 0u;
-    bool should_descend = detail > 0u && screen_size(mn, edge) > minSSS;
+    float sss = screen_size(mn, edge);
+    bool should_descend = detail > 0u && sss > minSSS;
 
     if (should_descend) {
         if (can_enqueue) {
             enqueue_children(child_base, child_mask, max_q);
-        } else if (has_geom) {
+        } else if (has_geom && sss <= minSSS * FALLBACK_MAX_AREA) {
+            // A stand-in for missing finer detail is drawn only if it is at most about two levels
+            // too coarse; a coarser one shows as giant cubes, so the spot stays empty until
+            // finer terrain arrives.
             // When descent is wanted but unavailable, match Voxy's furthestPointToCamera
             // and add its 16*16*16 buffer to the squared horizontal distance.
             vec2 far_xz = vec2(mx.x < 0.0 ? mn.x : mx.x, mx.z < 0.0 ? mn.z : mx.z);

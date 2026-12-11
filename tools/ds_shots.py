@@ -57,6 +57,9 @@ def main() -> int:
         frame_log=False, env=[], seed=1234,
     )
     ds_bench.write_settings(out, ns)
+    # Clouds off: from high up they look like sky-coloured holes in the terrain.
+    with (out / "options.txt").open("a", encoding="utf-8") as f:
+        f.write('renderClouds:"false"\n')
     g = ds_bench.Game(ns, out)
     shots = out / "shots"
     shots.mkdir()
