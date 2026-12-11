@@ -19,7 +19,7 @@ Judge changes by 1% / 0.1% lows, worst frame, stutter count, memory (`ds_bench.p
 | 1b coarse-first, cores-2 | **done** (e0a8ff28e8). Coarse view about 2 s after /tp 100000, all levels about 32 s (CPU, 14 threads) |
 | 1c GPU generation | helper running on ds-far-ring (worktree agent-a531c6f1b05b703f0) |
 | 2 frame pacing | code committed (bc320cf3e3): render thread try_lock, 1 ms upload budget; **A/B bench pending** (needs no other game running) |
-| 3 finish and merge | helper running through ds-auto-detail, ds-ingest-engine, ds-seam-edges, ds-area-trees, ds-bluemap (each on its branch; lead merges) |
+| 3 finish and merge | **merged** into ds-perf, 280 tests pass; in-game shots/benches still to do (BlueMap shots, seam stone edges, area-trees DS switch) |
 | 4, 5, 6 | not started |
 
 **2026-12-11 22:45 note via another session (Daniel: "yes please, also add the optimizations"):** the far ring

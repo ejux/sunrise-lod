@@ -770,3 +770,18 @@ setting needed: without a pack the bound list is empty, so nothing changes. Shot
   `submit_pack_uniforms` use `try_lock` on `rt.inner` and fall back to the last frame's params
   (skips counted as `render_lock_skips` in `/ds status`); the IO drain waits for the next frame.
   Per-frame section uploads: 16 sections, 1 ms budget (was 4 / 400 us).
+
+## 2026-12-11 night: item 3 merged into ds-perf
+
+Merged one at a time, `cargo test --profile fast -p distantsunrises --lib` after each: ds-auto-detail
+(257 pass), ds-ingest-engine (260), ds-seam-edges (260), ds-area-trees (261; counter-array conflict in
+frame_log.rs, both sets kept), ds-bluemap (280; conflicts in config.rs and octree_ingest.rs, both kept).
+Per-branch notes are in docs/ds-auto-detail.md, ds-ingest-engine.md, ds-seam-edges.md, ds-area-trees.md,
+ds-bluemap.md. Open items, none measured in game yet (no bench numbers on any branch):
+- seam: translucent LOD now hides over the whole loaded disc (water seam improved in shots, a faint
+  straight brightness step remains); stone at open section edges NOT fixed, needs a fill-time view.
+- ingest: storage-id skip works with tests; the coarse-top height search gains only ~20% on narrow
+  tiles (keep or drop is under Open in its doc).
+- area trees: `generate_area` fixes trees missing at chunk borders (parity tests pass); DS switch has no
+  in-game shots or bench yet.
+- BlueMap: stand-in-server shots not taken (`tools/ds_bluemap_shots.py`, binary `bin-bm`).
