@@ -368,6 +368,13 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
         stage: GenerationStage,
     ) -> Result<ChunkSnapshot, GenerationError>;
 
+    fn generate_area(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        stage: GenerationStage,
+    ) -> Result<Vec<ChunkSnapshot>, GenerationError>;
+
     fn sample_column_grid(
         &self,
         origin: [i32; 2],
@@ -427,6 +434,37 @@ impl DetachedChunkGenerator {
     ) -> Result<ChunkSnapshot, GenerationError> {
         self.backend.generate_chunk(pos, stage)
     }
+
+    /// Generates the `size[0] x size[1]` chunks from chunk `origin` up to `stage` purely in
+    /// memory on the caller's thread and returns every one of them, row-major (z outer, x
+    /// inner): chunk `(origin[0] + dx, origin[1] + dz)` is at index `dz * size[0] + dx`.
+    ///
+    /// The same guarantees as [`Self::generate_chunk`] apply, with one difference for
+    /// [`GenerationStage::Features`] and [`GenerationStage::Light`]: the area is decorated
+    /// together, as live worldgen decorates loaded chunks. Every chunk of the area and the ring
+    /// around it is decorated with its own 3x3 neighbourhood, so each returned chunk carries its
+    /// own features and the ones its eight neighbours place into it (a tree across a chunk
+    /// border is whole, inside the area and at its edge), and the work around the area is shared:
+    /// `(size[0] + 4) * (size[1] + 4)` chunks are generated to `Carvers` for
+    /// `size[0] * size[1]` returned, against nine for each [`Self::generate_chunk`] call. The
+    /// result is the live world's for the same decoration order (x outer, z inner over the area
+    /// and its ring); decoration is order dependent, so it is not guaranteed identical to a saved
+    /// world, which other chunks decorated first.
+    ///
+    /// - Each side of `size` must be `1..=`[`Self::MAX_AREA_SIDE`], and every chunk of the area
+    ///   and its two-chunk margin must be valid, or `Err(GenerationError::InvalidPos)`.
+    /// - Returns `Err(GenerationError::Unavailable)` once the level closes.
+    pub fn generate_area(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        stage: GenerationStage,
+    ) -> Result<Vec<ChunkSnapshot>, GenerationError> {
+        self.backend.generate_area(origin, size, stage)
+    }
+
+    /// The largest side, in chunks, [`Self::generate_area`] accepts.
+    pub const MAX_AREA_SIDE: usize = 16;
 
     /// Samples an aligned `side * side` grid of vertical terrain columns at
     /// `(origin[0] + dx * step, origin[1] + dz * step)` purely in memory on the caller's thread,

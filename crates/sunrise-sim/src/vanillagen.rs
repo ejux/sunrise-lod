@@ -74,6 +74,47 @@ impl DecorationDependencies for OuterColumns<'_> {
     }
 }
 
+/// The decorated chunks of a detached area's window, read as resident columns in the `FEATURES`
+/// `STRUCTURE_STARTS` dependency ring ([`VanillaTerrain::detached_area`]): the streamer's light
+/// views of decorated proto chunks. Undecorated chunks, the region being decorated (taken out
+/// of the window) and chunks outside it read as absent.
+struct AreaDependencies<'a> {
+    grid: &'a [Option<ProtoChunk>],
+    decorated: &'a [bool],
+    base: [i32; 2],
+    size: (i32, i32),
+}
+
+impl AreaDependencies<'_> {
+    fn chunk(&self, cx: i32, cz: i32) -> Option<&ProtoChunk> {
+        let (dx, dz) = (cx.wrapping_sub(self.base[0]), cz.wrapping_sub(self.base[1]));
+        if !(0..self.size.0).contains(&dx) || !(0..self.size.1).contains(&dz) {
+            return None;
+        }
+        let i = (dz * self.size.0 + dx) as usize;
+        if !self.decorated[i] {
+            return None;
+        }
+        self.grid[i].as_ref()
+    }
+}
+
+impl DecorationDependencies for AreaDependencies<'_> {
+    fn resident_block(&self, [x, y, z]: [i32; 3]) -> Option<BlockStateId> {
+        let chunk = self.chunk(x >> 4, z >> 4)?;
+        // A light view holds air outside the proto chunk's generated range.
+        let (lo, hi) = (
+            chunk.terrain.min_y(),
+            chunk.terrain.min_y() + chunk.terrain.height(),
+        );
+        Some(if (lo..hi).contains(&y) {
+            chunk.block(x, y, z)
+        } else {
+            BlockStateId(0)
+        })
+    }
+}
+
 impl VanillaTerrain {
     fn decorate_region(
         &self,
@@ -998,6 +1039,146 @@ impl VanillaTerrain {
         center.lit = true;
         Ok((center, true))
     }
+    /// Generate the `size[0] x size[1]` chunks from chunk `origin` purely in memory up to
+    /// `stage`, with a caller-owned worker, and return every one of them: row-major, z outer and
+    /// x inner, so chunk `(origin[0] + dx, origin[1] + dz)` is at `dz * size[0] + dx`. Returns
+    /// `(chunks, has_light)`.
+    ///
+    /// Up to `Carvers` each chunk is generated once on its own. For `Features` and `Light` the
+    /// area shares its neighbourhood, as the chunk streamer does: proto chunks for the area and
+    /// two rings around it are generated once each, then every chunk of the area and the first
+    /// ring is decorated with its own 3x3 region (x outer, z inner, `ChunkGenerationTask`'s
+    /// order), so each kept chunk carries its own features and its eight neighbours' (a tree
+    /// across a border, inside the area or at its edge, is whole). Decoration reads the other
+    /// decorated chunks of the window as the resident `STRUCTURE_STARTS` dependency ring, as
+    /// [`ChunkGenerator::decorate_with_outer`] does with the streamer's light views.
+    /// `(size[0] + 4) * (size[1] + 4)` proto chunks and `(size[0] + 2) * (size[1] + 2)`
+    /// decorations for `size[0] * size[1]` kept chunks, where [`Self::detached_chunk`] spends 9
+    /// proto chunks and one decoration on each (and keeps only the centre's own features).
+    ///
+    /// `Light` lights each kept chunk against its eight decorated neighbours, as
+    /// [`Self::detached_chunk`] does.
+    pub fn detached_area(
+        &self,
+        worker: &mut GeneratorWorker,
+        origin: [i32; 2],
+        size: [usize; 2],
+        stage: mod_api::GenerationStage,
+        light_tables: &crate::light::LightTables,
+        sky_light: bool,
+    ) -> std::result::Result<(Vec<Chunk>, bool), String> {
+        use mod_api::GenerationStage;
+        use sunrise_world::worldgen::generator::ProtoStage;
+
+        let [sx, sz] = size.map(|s| i32::try_from(s).unwrap_or(i32::MAX));
+        if sx <= 0 || sz <= 0 || sx > 1 << 10 || sz > 1 << 10 {
+            return Err("detached area size out of range".to_owned());
+        }
+        let proto_stage = match stage {
+            GenerationStage::Biomes => Some(ProtoStage::Biomes),
+            GenerationStage::Noise => Some(ProtoStage::Noise),
+            GenerationStage::Surface => Some(ProtoStage::Surface),
+            GenerationStage::Carvers => Some(ProtoStage::Carvers),
+            GenerationStage::Features | GenerationStage::Light => None,
+            _ => return Err("unsupported generation stage".to_owned()),
+        };
+        if let Some(proto_stage) = proto_stage {
+            let mut out = Vec::with_capacity(size[0] * size[1]);
+            for dz in 0..sz {
+                for dx in 0..sx {
+                    let p = ChunkPos::new(origin[0].wrapping_add(dx), origin[1].wrapping_add(dz));
+                    let proto = worker
+                        .generate_proto_stage(p, proto_stage)
+                        .map_err(|e| e.to_string())?;
+                    out.push(self.column(&proto));
+                }
+            }
+            return Ok((out, false));
+        }
+
+        // The window: the area and two rings. Decorating the first ring needs its own 3x3.
+        const PAD: i32 = 2;
+        let (w, h) = (sx + 2 * PAD, sz + 2 * PAD);
+        let base = [origin[0].wrapping_sub(PAD), origin[1].wrapping_sub(PAD)];
+        let at = |dx: i32, dz: i32| (dz * w + dx) as usize;
+        let mut grid: Vec<Option<ProtoChunk>> = Vec::with_capacity((w * h) as usize);
+        for dz in 0..h {
+            for dx in 0..w {
+                let p = ChunkPos::new(base[0].wrapping_add(dx), base[1].wrapping_add(dz));
+                grid.push(Some(
+                    worker
+                        .generate_proto_stage(p, ProtoStage::Carvers)
+                        .map_err(|e| e.to_string())?,
+                ));
+            }
+        }
+        let mut decorated = vec![false; grid.len()];
+        for dx in 1..w - 1 {
+            for dz in 1..h - 1 {
+                // Row-major (dz, dx) around the centre, as `GeneratorWorker::decorate` takes it.
+                let keys: [usize; 9] =
+                    std::array::from_fn(|i| at(dx + i as i32 % 3 - 1, dz + i as i32 / 3 - 1));
+                let mut region: [ProtoChunk; 9] = std::array::from_fn(|i| {
+                    grid[keys[i]]
+                        .take()
+                        .expect("each window chunk is in one region at a time")
+                });
+                let result = {
+                    let outer = AreaDependencies {
+                        grid: &grid,
+                        decorated: &decorated,
+                        base,
+                        size: (w, h),
+                    };
+                    worker.decorate_with_dependencies(&mut region, Some(&outer))
+                };
+                for (key, chunk) in keys.into_iter().zip(region) {
+                    grid[key] = Some(chunk);
+                }
+                result.map_err(|e| e.to_string())?;
+                decorated[at(dx, dz)] = true;
+            }
+        }
+        let proto = |dx: i32, dz: i32| grid[at(dx, dz)].as_ref().expect("back in the window");
+        let mut out = Vec::with_capacity(size[0] * size[1]);
+        for dz in PAD..PAD + sz {
+            for dx in PAD..PAD + sx {
+                out.push(self.column(proto(dx, dz)));
+            }
+        }
+        if stage == GenerationStage::Features {
+            return Ok((out, false));
+        }
+
+        // Light: each kept chunk against its eight decorated neighbours' blocks.
+        let (vw, vh) = (sx + 2, sz + 2);
+        let mut views: Vec<Option<Chunk>> = Vec::with_capacity((vw * vh) as usize);
+        for dz in 0..vh {
+            for dx in 0..vw {
+                let kept = (1..=sx).contains(&dx) && (1..=sz).contains(&dz);
+                views.push((!kept).then(|| self.block_column(proto(dx + 1, dz + 1))));
+            }
+        }
+        // Lighting reads the kept chunks unlit, so light from copies of them.
+        let unlit = out.clone();
+        let view = |dx: i32, dz: i32| -> Option<&Chunk> {
+            if (1..=sx).contains(&dx) && (1..=sz).contains(&dz) {
+                unlit.get(((dz - 1) * sx + dx - 1) as usize)
+            } else {
+                views[(dz * vw + dx) as usize].as_ref()
+            }
+        };
+        for (i, chunk) in out.iter_mut().enumerate() {
+            let (cx, cz) = (i as i32 % sx + 1, i as i32 / sx + 1);
+            let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|r| {
+                std::array::from_fn(|c| view(cx + c as i32 - 1, cz + r as i32 - 1))
+            });
+            let lights = crate::light::light_chunk(&region, light_tables, sky_light);
+            crate::light::apply_lighting(chunk, lights);
+            chunk.lit = true;
+        }
+        Ok((out, true))
+    }
     /// `/place jigsaw`: `JigsawPlacement.addPieces`.
     pub fn jigsaw_pieces(
         &self,
@@ -1588,5 +1769,7 @@ mod default_block_entity_tests {
     }
 }
 
+#[cfg(test)]
+mod detached_area_tests;
 #[cfg(test)]
 mod saved_biome_tests;
