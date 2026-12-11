@@ -835,8 +835,8 @@ static FRAME_UPLOAD_CTX: Mutex<Option<(Option<String>, Option<(i32, i32)>)>> = M
 /// Sections uploaded per frame from `prepare_draws`, and the time cap for them. Spreading the
 /// 20 Hz batch across frames keeps each frame's queued writes small; the tick drains the rest
 /// and does everything that needs a mutable host (creating and growing the arena, tables).
-const FRAME_UPLOAD_SECTIONS: usize = 4;
-const FRAME_UPLOAD_BUDGET: std::time::Duration = std::time::Duration::from_micros(400);
+const FRAME_UPLOAD_SECTIONS: usize = 16;
+const FRAME_UPLOAD_BUDGET: std::time::Duration = std::time::Duration::from_micros(1_000);
 
 /// `DS_FRAME_UPLOADS=0` keeps every upload in the tick (A/B benches).
 fn frame_uploads_on() -> bool {
@@ -1767,9 +1767,12 @@ pub fn submit_pack_uniforms(
     if !host.shader_pack_active() {
         return;
     }
-    let (cfg, vanilla_far_blocks) = {
-        let st = runtime().inner.lock().unwrap();
-        (st.config, st.vanilla_far_blocks)
+    let (cfg, vanilla_far_blocks) = match runtime().inner.try_lock() {
+        Some(st) => (st.config, st.vanilla_far_blocks),
+        None => match last_render_params() {
+            Some(last) => last,
+            None => return,
+        },
     };
     if !cfg.enabled {
         return;
@@ -2062,7 +2065,38 @@ pub fn runtime() -> &'static Arc<DhRuntime> {
 /// Drains background IO results into the section store and returns this frame's parameters.
 pub fn begin_render_frame(camera: [f64; 3]) -> RenderFrameParams {
     let rt = runtime();
-    let mut st = rt.inner.lock().unwrap();
+    // The render thread never waits on the server's lock: when it is held, this frame reuses the
+    // last frame's parameters and the IO drain waits for the next frame.
+    let Some(mut st) = rt.inner.try_lock() else {
+        RENDER_LOCK_SKIPS.fetch_add(1, Ordering::Relaxed);
+        if let Some(last) = LAST_PARAMS.lock().unwrap().clone() {
+            return last;
+        }
+        let mut st = rt.inner.lock().unwrap();
+        return begin_render_frame_locked(rt, &mut st, camera);
+    };
+    begin_render_frame_locked(rt, &mut st, camera)
+}
+
+/// Frames that reused the previous frame's parameters because the server held `rt.inner`.
+pub static RENDER_LOCK_SKIPS: AtomicU64 = AtomicU64::new(0);
+/// The last parameters [`begin_render_frame`] built, for frames that skip the lock.
+static LAST_PARAMS: Mutex<Option<RenderFrameParams>> = Mutex::new(None);
+
+/// The render thread's last-known `(config, vanilla_far_blocks)`, for hooks that skip the lock.
+pub fn last_render_params() -> Option<(DhConfig, f32)> {
+    LAST_PARAMS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|p| (p.config, p.vanilla_far_blocks))
+}
+
+fn begin_render_frame_locked(
+    rt: &DhRuntime,
+    st: &mut DhState,
+    camera: [f64; 3],
+) -> RenderFrameParams {
     st.camera_pos = camera;
     st.has_camera = true;
 
@@ -2088,14 +2122,16 @@ pub fn begin_render_frame(camera: [f64; 3]) -> RenderFrameParams {
         }
     };
 
-    RenderFrameParams {
+    let params = RenderFrameParams {
         enabled: st.config.enabled,
         active_dimension: st.active_dimension.clone(),
         config: st.config,
         fog_color: st.fog_color,
         vanilla_far_blocks: st.vanilla_far_blocks,
         vanilla_loaded_radius_chunks,
-    }
+    };
+    *LAST_PARAMS.lock().unwrap() = Some(params.clone());
+    params
 }
 
 /// Called by `record_stage` at the end of a frame.

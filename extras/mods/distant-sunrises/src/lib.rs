@@ -452,7 +452,22 @@ impl Hooks for DistantHorizonsMod {
             return;
         }
         let rt = runtime();
-        let mut st = rt.inner.lock().unwrap();
+        let Some(mut st) = rt.inner.try_lock() else {
+            // Server holds the lock: keep last frame's fog colour and distance, and still
+            // apply the vanilla-fog cut from the last known config.
+            render_bridge::RENDER_LOCK_SKIPS.fetch_add(1, Ordering::Relaxed);
+            if let Some((cfg, _)) = render_bridge::last_render_params()
+                && cfg.enabled
+                && cfg.disable_vanilla_fog
+                && event.fog_type == FogType::Atmospheric
+            {
+                event.fog.environmental_start = 1e9;
+                event.fog.environmental_end = 2e9;
+                event.fog.render_distance_start = 1e9;
+                event.fog.render_distance_end = 2e9;
+            }
+            return;
+        };
         st.fog_color = event.fog.color;
         // Vanilla render distance in blocks (matches DH `MinecraftClientWrapper.getRenderDistance()` * 16).
         // Do NOT read `event.fog.render_distance_end`, which becomes `2e9` when Sunrise fog is disabled
