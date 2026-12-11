@@ -700,6 +700,8 @@ struct QueuedDistant {
     grid_cell_origin: (usize, usize),
     block_ids: Vec<u32>,
     biome_ids: Vec<u16>,
+    /// Per grid biome: the stand-in canopy and its leaf block id (`canopy.rs`).
+    canopy: Vec<Option<(crate::canopy::CanopyKind, u32)>>,
     water_block: u32,
     outcome: GenOutcome,
 }
@@ -1848,6 +1850,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             item.grid_cell_origin,
                             &item.block_ids,
                             &item.biome_ids,
+                            &item.canopy,
                             item.water_block,
                             &|id| opacity_from_table(&opacities, id),
                         );
@@ -2981,6 +2984,7 @@ pub(crate) fn ingest_distant(
                     grid_cell_origin,
                     block_ids: Vec::new(),
                     biome_ids: Vec::new(),
+                    canopy: Vec::new(),
                     water_block: 0,
                     outcome,
                 });
@@ -3004,9 +3008,23 @@ pub(crate) fn ingest_distant(
         .iter()
         .map(|state| resolve_default_state(host, state.block()))
         .collect();
+    let canopy_kinds: Vec<Option<crate::canopy::CanopyKind>> = grid
+        .biomes()
+        .iter()
+        .map(|key| crate::canopy::canopy_for_biome(key.identifier().as_str()))
+        .collect();
+    let leaf_states: HashMap<&'static str, BlockState> = canopy_kinds
+        .iter()
+        .flatten()
+        .filter_map(|k| {
+            let key = host.block_key(&format!("minecraft:{}", k.leaves))?;
+            Some((k.leaves, resolve_default_state(host, key)?))
+        })
+        .collect();
     let unique_states: HashSet<BlockState> = water_state
         .into_iter()
         .chain(palette_states.iter().copied().flatten())
+        .chain(leaf_states.values().copied())
         .collect();
     let state_ids = resolve_states_via_mapper(host, unique_states);
     let water_block = water_state
@@ -3015,6 +3033,14 @@ pub(crate) fn ingest_distant(
     let block_ids: Vec<u32> = palette_states
         .into_iter()
         .map(|s| s.and_then(|st| state_ids.get(&st).copied()).unwrap_or(0))
+        .collect();
+    let canopy: Vec<Option<(crate::canopy::CanopyKind, u32)>> = canopy_kinds
+        .into_iter()
+        .map(|k| {
+            let k = k?;
+            let id = state_ids.get(leaf_states.get(k.leaves)?).copied()?;
+            Some((k, id))
+        })
         .collect();
     let biome_ids: Vec<u16> = {
         let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
@@ -3052,6 +3078,7 @@ pub(crate) fn ingest_distant(
             grid_cell_origin,
             block_ids,
             biome_ids,
+            canopy,
             water_block,
             outcome,
         });
@@ -3489,7 +3516,7 @@ mod tests {
             return DistantCoverage::Incomplete;
         };
         let store = p.stores.entry(dim.to_owned()).or_default();
-        store.ingest_column_grid(pos, cells, grid, (0, 0), &[0, 1, 2, 3], &[0], 0, &|_| 15);
+        store.ingest_column_grid(pos, cells, grid, (0, 0), &[0, 1, 2, 3], &[0], &[], 0, &|_| 15);
         let complete = store.coarse_coverage(pos) == [[u64::MAX; 16]; 4];
         {
             let op = p.mapper.opacities_snapshot();
@@ -3988,6 +4015,7 @@ mod tests {
             (0, 0),
             &[0, 1, 2, 3],
             &[0],
+            &[],
             0,
             &|_| 15,
         );
@@ -4876,6 +4904,7 @@ mod tests {
             grid_cell_origin: (0, 0),
             block_ids: Vec::new(),
             biome_ids: Vec::new(),
+            canopy: Vec::new(),
             water_block: 0,
             outcome,
         }
@@ -5190,6 +5219,7 @@ mod tests {
                 grid_cell_origin: (0, 0),
                 block_ids: vec![1],
                 biome_ids: vec![0],
+                canopy: Vec::new(),
                 water_block: 0,
                 outcome: GenOutcome::Complete,
             });

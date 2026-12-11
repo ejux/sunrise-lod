@@ -617,10 +617,20 @@ impl OctreeIngestStore {
         grid_cell_origin: (usize, usize),
         block_ids: &[u32],
         biome_ids: &[u16],
+        canopy: &[Option<(crate::canopy::CanopyKind, u32)>],
         water_block: u32,
         opacity: &dyn Fn(u32) -> u8,
     ) -> usize {
         let level = pos.detail;
+        // Stand-in leaves over a land column of a forest biome: `(leaf id, [y0, y1))` in blocks.
+        let canopy_at = |dx: usize, dz: usize, bx: i32, bz: i32, step: i32, top: Option<i32>| {
+            let top = top?;
+            if grid.column_water_y(dx, dz).is_some_and(|w| w >= top) {
+                return None;
+            }
+            let (kind, leaf) = canopy.get(grid.column_biome_index(dx, dz)? as usize).copied()??;
+            Some((leaf, crate::canopy::canopy_run(kind, bx, bz, step, top)?))
+        };
         let edge = SECTION_EDGE as i32;
         let origin = pos.block_origin();
         let step = pos.cell_size();
@@ -708,6 +718,11 @@ impl OctreeIngestStore {
                     } else {
                         fill_d0(y0, y1, Voxel::new(id, biome, 15, 0));
                     }
+                }
+                let top = spans.last().map(|s| s.y1).filter(|_| min_y <= max_y);
+                if let Some((leaf, (y0, y1))) = canopy_at(dx, dz, bx, bz, 1, top) {
+                    fill_d0(y0, y1, Voxel::new(leaf, biome, 15, 0));
+                    max_y = max_y.max(y1);
                 }
                 if min_y > max_y {
                     self.mark_column_known(0, sx, sz, lx, lz);
@@ -868,6 +883,16 @@ impl OctreeIngestStore {
                             fill_span(vy0, vy1, Voxel::new(id, biome, 15, 0));
                         }
                         cursor = cursor.max(vy1);
+                    }
+                    let top = spans.last().map(|s| s.y1);
+                    if let Some((leaf, (y0, y1))) = canopy_at(dx, dz, bx, bz, step, top) {
+                        let (vy0, vy1) = (y0 >> level, ((y1 - 1) >> level) + 1);
+                        let vy0 = vy0.max(cursor);
+                        if vy0 < vy1 {
+                            fill_span(cursor, vy0, Voxel::air_with_light(15, 0));
+                            fill_span(vy0, vy1, Voxel::new(leaf, biome, 15, 0));
+                            cursor = vy1;
+                        }
                     }
                     let sky_top = cursor + edge;
                     fill_span(cursor, sky_top, Voxel::air_with_light(15, 0));
@@ -1474,6 +1499,7 @@ mod tests {
             cell,
             &TEST_BLOCKS,
             &[biome],
+            &[],
             WATER,
             &|_| 15,
         )
@@ -1826,6 +1852,7 @@ mod tests {
                 (32, 32),
                 &TEST_BLOCKS,
                 &[0],
+                &[],
                 WATER,
                 &|_| 15,
             );
@@ -2017,6 +2044,7 @@ mod tests {
                 (4, 6),
                 &TEST_BLOCKS,
                 &[5],
+                &[],
                 WATER,
                 &|_| 15,
             ),
@@ -2054,6 +2082,7 @@ mod tests {
                 (0, 0),
                 &TEST_BLOCKS,
                 &[5],
+                &[],
                 WATER,
                 &|_| 15,
             ),
@@ -2167,6 +2196,7 @@ mod tests {
             (0, 0),
             &[STONE],
             &[],
+            &[],
             WATER,
             &|_| 15,
         );
@@ -2176,6 +2206,7 @@ mod tests {
             &grid,
             (32, 0),
             &[STONE],
+            &[],
             &[],
             WATER,
             &|_| 15,
@@ -2237,6 +2268,7 @@ mod tests {
             (0, 0),
             &TEST_BLOCKS,
             &[0],
+            &[],
             WATER,
             &|_| 15,
         );

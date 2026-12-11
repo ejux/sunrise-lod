@@ -16,6 +16,7 @@
 
 pub mod api;
 pub mod bakery;
+pub mod canopy;
 pub mod colors;
 pub mod commands;
 pub mod config;

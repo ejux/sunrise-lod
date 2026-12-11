@@ -185,7 +185,7 @@ fn dispatch_client_command(host: &mut dyn ClientHost, sub: &str, arg: Option<&st
         }
         "radius" | "distance" => match arg.and_then(|s| s.parse::<u32>().ok()) {
             Some(chunks) => {
-                let clamped = chunks.clamp(32, 512);
+                let clamped = chunks.clamp(32, crate::config::MAX_RENDER_DISTANCE_CHUNKS);
                 write_setting(
                     host,
                     KEY_RENDER_DISTANCE,
