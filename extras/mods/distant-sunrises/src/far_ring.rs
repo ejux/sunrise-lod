@@ -136,32 +136,70 @@ impl Sample {
     }
 }
 
-/// A sampled tile before colouring: heights and biome palette indices (`u16::MAX`: none).
+/// Sub-samples per sample along each axis: each sample averages the `SUPER x SUPER` points
+/// at the centres of its footprint's quarters, so its colour and height are the ground it
+/// covers rather than one point of it (no speckle or moire from single-point sampling).
+pub const SUPER: i32 = 2;
+/// Sub-samples per tile side.
+pub const SUB_SIDE: i32 = TILE * SUPER;
+
+/// A sampled tile before colouring: `SUB_SIDE x SUB_SIDE` sub-sample heights (`NAN`: none) and
+/// biome palette indices (`u8::MAX`: none), row-major.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawTile {
     pub palette: Vec<String>,
     pub heights: Vec<f32>,
-    pub biomes: Vec<u16>,
+    pub biomes: Vec<u8>,
 }
 
 impl RawTile {
     const MAGIC: &'static [u8; 4] = b"DSFR";
-    const VERSION: u8 = 1;
+    const VERSION: u8 = 2;
+    const CELLS: usize = (SUB_SIDE * SUB_SIDE) as usize;
 
+    pub fn empty() -> Self {
+        Self {
+            palette: Vec::new(),
+            heights: vec![f32::NAN; Self::CELLS],
+            biomes: vec![u8::MAX; Self::CELLS],
+        }
+    }
+
+    /// Sets sub-sample `idx`; false when the tile's palette is full (255 biomes).
+    pub fn put(&mut self, idx: usize, height: f32, biome: &str) -> bool {
+        let id = match self.palette.iter().position(|b| b == biome) {
+            Some(i) => i,
+            None if self.palette.len() < usize::from(u8::MAX) => {
+                self.palette.push(biome.to_owned());
+                self.palette.len() - 1
+            }
+            None => return false,
+        };
+        self.heights[idx] = height;
+        self.biomes[idx] = id as u8;
+        true
+    }
+
+    /// Disk bytes: "DSFR", version, palette, then per sub-sample a u16 height
+    /// ([`encode_height`], `0xFFFF` none) and a u8 biome.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + self.heights.len() * 6);
+        let mut out = Vec::with_capacity(8 + Self::CELLS * 3);
         out.extend_from_slice(Self::MAGIC);
         out.push(Self::VERSION);
-        out.extend_from_slice(&(self.palette.len() as u16).to_le_bytes());
+        out.push(self.palette.len() as u8);
         for name in &self.palette {
             let b = name.as_bytes();
             out.push(b.len().min(255) as u8);
             out.extend_from_slice(&b[..b.len().min(255)]);
         }
-        out.extend_from_slice(&(self.heights.len() as u32).to_le_bytes());
         for (h, b) in self.heights.iter().zip(&self.biomes) {
-            out.extend_from_slice(&h.to_le_bytes());
-            out.extend_from_slice(&b.to_le_bytes());
+            let enc = if *b == u8::MAX || !h.is_finite() {
+                0xFFFF
+            } else {
+                encode_height(*h).min(0xFFFE) as u16
+            };
+            out.extend_from_slice(&enc.to_le_bytes());
+            out.push(*b);
         }
         out
     }
@@ -176,30 +214,32 @@ impl RawTile {
         if take(4)? != Self::MAGIC || take(1)?[0] != Self::VERSION {
             return None;
         }
-        let names = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
+        let names = take(1)?[0] as usize;
         let mut palette = Vec::with_capacity(names);
         for _ in 0..names {
             let len = take(1)?[0] as usize;
             palette.push(String::from_utf8(take(len)?.to_vec()).ok()?);
         }
-        let count = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-        if count != (TILE * TILE) as usize {
-            return None;
-        }
-        let (mut heights, mut biomes) = (Vec::with_capacity(count), Vec::with_capacity(count));
-        for _ in 0..count {
-            heights.push(f32::from_le_bytes(take(4)?.try_into().ok()?));
-            let b = u16::from_le_bytes(take(2)?.try_into().ok()?);
-            if b != u16::MAX && b as usize >= palette.len() {
+        let mut raw = Self {
+            palette,
+            ..Self::empty()
+        };
+        for idx in 0..Self::CELLS {
+            let h = u16::from_le_bytes(take(2)?.try_into().ok()?);
+            let b = take(1)?[0];
+            if h == 0xFFFF || b == u8::MAX {
+                continue;
+            }
+            if usize::from(b) >= raw.palette.len() {
                 return None;
             }
-            biomes.push(b);
+            raw.heights[idx] = decode_height(u32::from(h));
+            raw.biomes[idx] = b;
         }
-        Some(Self {
-            palette,
-            heights,
-            biomes,
-        })
+        if take(1).is_some() {
+            return None;
+        }
+        Some(raw)
     }
 }
 
@@ -294,24 +334,51 @@ pub fn color_sample(level: usize, x: i64, z: i64, height: f32, biome: &str) -> S
     )
 }
 
-/// Colours a raw tile of level `level` whose sample `(0, 0)` is world sample `(i0, j0)`.
+/// World offset of sub-sample `a` (0..SUPER) from its sample, in blocks: the centres of the
+/// footprint's `SUPER` equal parts, `s * ((a + 0.5) / SUPER - 0.5)`.
+pub fn sub_offset(s: i64, a: i32) -> i64 {
+    (s * i64::from(2 * a + 1 - SUPER)).div_euclid(2 * i64::from(SUPER))
+}
+
+/// Colours a raw tile of level `level` whose sample `(0, 0)` is world sample `(i0, j0)`: each
+/// sample is the mean of its coloured sub-samples (colour and shown height, water counting as
+/// y = 63), water when most of them are, canopy when any is.
 pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> {
     let s = spacing(level);
+    let sub = SUPER as usize;
     (0..(TILE * TILE) as usize)
         .map(|n| {
-            let (di, dj) = ((n % TILE as usize) as i64, (n / TILE as usize) as i64);
-            let b = raw.biomes[n];
-            let h = raw.heights[n];
-            if b == u16::MAX || !h.is_finite() {
+            let (di, dj) = (n % TILE as usize, n / TILE as usize);
+            let (mut h, mut rgb, mut count, mut water, mut flags) = (0.0f32, [0.0f32; 3], 0, 0, 0);
+            for b in 0..sub {
+                for a in 0..sub {
+                    let idx = (dj * sub + b) * SUB_SIDE as usize + di * sub + a;
+                    let biome = raw.biomes[idx];
+                    let height = raw.heights[idx];
+                    if biome == u8::MAX || !height.is_finite() {
+                        continue;
+                    }
+                    let x = (i0 + di as i64) * s + sub_offset(s, a as i32);
+                    let z = (j0 + dj as i64) * s + sub_offset(s, b as i32);
+                    let one = color_sample(level, x, z, height, &raw.palette[biome as usize]);
+                    let f = one.rgbf >> 24;
+                    h += one.height;
+                    for (c, v) in rgb.iter_mut().enumerate() {
+                        *v += ((one.rgbf >> (8 * c)) & 0xFF) as f32;
+                    }
+                    count += 1;
+                    water += usize::from(f & FLAG_WATER != 0);
+                    flags |= f & FLAG_CANOPY;
+                }
+            }
+            if count == 0 {
                 return Sample::MISSING;
             }
-            color_sample(
-                level,
-                (i0 + di) * s,
-                (j0 + dj) * s,
-                h,
-                &raw.palette[b as usize],
-            )
+            let k = count as f32;
+            if water * 2 > count {
+                flags |= FLAG_WATER;
+            }
+            Sample::new(h / k, rgb.map(|v| (v / k).round() as u8), flags)
         })
         .collect()
 }
@@ -378,11 +445,12 @@ pub fn needed_tiles(level: usize, center: [i64; 2], hole: Option<[i64; 4]>) -> V
     for tz in tz0..=tz1 {
         for tx in tx0..=tx1 {
             let (i0, j0) = (tx * t, tz * t);
+            // Only vertices strictly inside the hole serve no cell outside it.
             if let Some([hx0, hz0, hx1, hz1]) = hole
-                && i0 >= hx0
-                && i0 + t - 1 <= hx1
-                && j0 >= hz0
-                && j0 + t - 1 <= hz1
+                && i0 > hx0
+                && i0 + t - 1 < hx1
+                && j0 > hz0
+                && j0 + t - 1 < hz1
             {
                 continue;
             }
@@ -737,20 +805,36 @@ fn row_bytes(level: &Level, origin: [i64; 2], row: usize) -> Vec<u8> {
     bytes
 }
 
-/// Status: per level `(tiles held, samples taken, ms spent sampling, tiles read from disk)`.
-pub fn level_stats() -> Vec<(usize, u64, u64, u64)> {
+/// `far_ring=<levels active>/<levels> far_tiles=<held>/<needed> far_queue=<missing>
+/// far_sampled=<samples> far_ms=<sampling ms> far_disk=<tiles from disk>` for `ds status`
+/// (per level: `far_levels=k:held/needed:ms,...`).
+pub fn status_line() -> String {
     let st = shared().state.lock().unwrap();
-    st.levels
-        .iter()
-        .map(|l| {
-            (
-                l.tiles.len(),
-                l.sampled,
-                l.sample_ns / 1_000_000,
-                l.from_disk,
-            )
-        })
-        .collect()
+    let levels = st.view.as_ref().map_or(0, |v| v.levels);
+    let (mut held, mut needed, mut sampled, mut ms, mut disk, mut active) = (0, 0, 0, 0, 0, 0);
+    let mut per = Vec::new();
+    for (k, l) in st.levels.iter().enumerate() {
+        let Some(c) = l.center.filter(|_| l.active) else {
+            continue;
+        };
+        active += 1;
+        let want = needed_tiles(k, c, l.hole);
+        let have = want.iter().filter(|t| l.tiles.contains_key(t)).count();
+        held += have;
+        needed += want.len();
+        sampled += l.sampled;
+        ms += l.sample_ns / 1_000_000;
+        disk += l.from_disk;
+        per.push(format!(
+            "{k}:{have}/{}:{}",
+            want.len(),
+            l.sample_ns / 1_000_000
+        ));
+    }
+    format!(
+        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} far_levels={}",
+        per.join(",")
+    )
 }
 
 /// The next tile to fetch: finest active level first, nearest the camera within it.
@@ -788,60 +872,48 @@ fn tile_path(dir: &std::path::Path, key: TileKey) -> PathBuf {
         .join(format!("{}_{}.bin", key.1, key.2))
 }
 
-/// Samples one tile: the whole tile in one call when it lies inside the world, point by point
-/// when it straddles the border.
+/// Samples one tile's sub-samples: in one call when the tile lies inside the world, point by
+/// point when it straddles the border. Band-limited at the sub-sample spacing from 128-block
+/// levels up, so the 2 x 2 mean is a proper prefilter of the footprint.
 fn sample_tile(generator: &DetachedChunkGenerator, key: TileKey) -> Option<RawTile> {
     let level = key.0 as usize;
     let s = spacing(level);
+    let sub_step = s / i64::from(SUPER);
     let t = i64::from(TILE);
     let (i0, j0) = (i64::from(key.1) * t, i64::from(key.2) * t);
     let band = BASE_SHIFT + level as u32 >= BAND_LIMIT_SHIFT;
-    let inside = |i: i64| (i * s).abs() <= WORLD_LIMIT && ((i + t - 1) * s).abs() <= WORLD_LIMIT;
-    let n = (TILE * TILE) as usize;
-    let mut raw = RawTile {
-        palette: Vec::new(),
-        heights: vec![f32::NAN; n],
-        biomes: vec![u16::MAX; n],
-    };
-    let mut names: HashMap<String, u16> = HashMap::new();
-    let mut put = |raw: &mut RawTile, idx: usize, h: f32, biome: &str| {
-        let id = *names.entry(biome.to_owned()).or_insert_with(|| {
-            raw.palette.push(biome.to_owned());
-            (raw.palette.len() - 1) as u16
-        });
-        raw.heights[idx] = h;
-        raw.biomes[idx] = id;
-    };
-    if inside(i0) && inside(j0) {
+    let (x0, z0) = (i0 * s + sub_offset(s, 0), j0 * s + sub_offset(s, 0));
+    let last = i64::from(SUB_SIDE - 1) * sub_step;
+    let inside = |v: i64| v.abs() <= WORLD_LIMIT && (v + last).abs() <= WORLD_LIMIT;
+    let side = SUB_SIDE as usize;
+    let mut raw = RawTile::empty();
+    if inside(x0) && inside(z0) {
         let grid = match generator.sample_surface_grid(
-            [(i0 * s) as i32, (j0 * s) as i32],
-            s as i32,
-            TILE as usize,
+            [x0 as i32, z0 as i32],
+            sub_step as i32,
+            side,
             band,
         ) {
             Ok(g) => g,
             Err(GenerationError::Unavailable) => return None,
             Err(_) => return Some(raw),
         };
-        for idx in 0..n {
-            let (dx, dz) = (idx % TILE as usize, idx / TILE as usize);
-            if let (Some(h), Some(b)) = (grid.height(dx, dz), grid.biome(dx, dz)) {
-                put(&mut raw, idx, h, b.identifier().as_str());
+        for idx in 0..side * side {
+            if let (Some(h), Some(b)) = (grid.height(idx % side, idx / side), grid.biome(idx % side, idx / side)) {
+                raw.put(idx, h, b.identifier().as_str());
             }
         }
     } else {
-        for idx in 0..n {
-            let (x, z) = (
-                (i0 + (idx % TILE as usize) as i64) * s,
-                (j0 + (idx / TILE as usize) as i64) * s,
-            );
+        for idx in 0..side * side {
+            let x = x0 + (idx % side) as i64 * sub_step;
+            let z = z0 + (idx / side) as i64 * sub_step;
             if x.abs() > WORLD_LIMIT || z.abs() > WORLD_LIMIT {
                 continue;
             }
-            match generator.sample_surface_grid([x as i32, z as i32], s as i32, 1, band) {
+            match generator.sample_surface_grid([x as i32, z as i32], sub_step as i32, 1, band) {
                 Ok(g) => {
                     if let (Some(h), Some(b)) = (g.height(0, 0), g.biome(0, 0)) {
-                        put(&mut raw, idx, h, b.identifier().as_str());
+                        raw.put(idx, h, b.identifier().as_str());
                     }
                 }
                 Err(GenerationError::Unavailable) => return None,
@@ -932,7 +1004,7 @@ fn worker_loop(sh: &Shared) {
         if from_disk {
             lvl.from_disk += 1;
         } else {
-            lvl.sampled += (TILE * TILE) as u64;
+            lvl.sampled += (SUB_SIDE * SUB_SIDE) as u64;
             lvl.sample_ns += took.as_nanos() as u64;
         }
         let Some(center) = lvl.center else { continue };
@@ -1067,15 +1139,18 @@ mod tests {
 
     #[test]
     fn raw_tiles_round_trip_through_disk_bytes() {
-        let n = (TILE * TILE) as usize;
-        let raw = RawTile {
-            palette: vec!["minecraft:forest".into(), "minecraft:ocean".into()],
-            heights: (0..n).map(|i| i as f32 * 0.5).collect(),
-            biomes: (0..n)
-                .map(|i| if i % 7 == 0 { u16::MAX } else { (i % 2) as u16 })
-                .collect(),
-        };
-        assert_eq!(RawTile::from_bytes(&raw.to_bytes()), Some(raw.clone()));
+        let mut raw = RawTile::empty();
+        for i in 0..RawTile::CELLS {
+            if i % 7 != 0 {
+                let name = if i % 2 == 0 { "minecraft:forest" } else { "minecraft:ocean" };
+                assert!(raw.put(i, (i % 300) as f32 * 0.125 - 10.0, name));
+            }
+        }
+        // Missing cells hold NaN, so compare through the bytes.
+        let back = RawTile::from_bytes(&raw.to_bytes()).expect("round trip");
+        assert_eq!(back.to_bytes(), raw.to_bytes());
+        assert_eq!(back.palette, raw.palette);
+        assert_eq!(back.biomes, raw.biomes);
         let mut bad = raw.to_bytes();
         bad[4] = 99;
         assert_eq!(RawTile::from_bytes(&bad), None);
@@ -1127,8 +1202,8 @@ mod tests {
             0,
             &RawTile {
                 palette: vec!["minecraft:plains".into()],
-                heights: vec![70.0; (TILE * TILE) as usize],
-                biomes: vec![0; (TILE * TILE) as usize],
+                heights: vec![70.0; RawTile::CELLS],
+                biomes: vec![0; RawTile::CELLS],
             },
         );
         assert!(overlay_real_lod(0, 0, 0, &mut samples, &store.sections));
