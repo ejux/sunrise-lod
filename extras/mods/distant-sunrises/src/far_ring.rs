@@ -341,15 +341,16 @@ pub fn sub_offset(s: i64, a: i32) -> i64 {
 }
 
 /// Colours a raw tile of level `level` whose sample `(0, 0)` is world sample `(i0, j0)`: each
-/// sample is the mean of its coloured sub-samples (colour and shown height, water counting as
-/// y = 63), water when most of them are, canopy when any is.
+/// cell takes the most common coloured sub-sample under it (the first on a tie), never a mean of
+/// colours, so a cell is one block-like colour; its height is the mean of the sub-samples of
+/// that colour. Water cells are flat at y = 63.
 pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> {
     let s = spacing(level);
     let sub = SUPER as usize;
     (0..(TILE * TILE) as usize)
         .map(|n| {
             let (di, dj) = (n % TILE as usize, n / TILE as usize);
-            let (mut h, mut rgb, mut count, mut water, mut flags) = (0.0f32, [0.0f32; 3], 0, 0, 0);
+            let mut found: Vec<(Sample, u32, f32)> = Vec::with_capacity(sub * sub);
             for b in 0..sub {
                 for a in 0..sub {
                     let idx = (dj * sub + b) * SUB_SIDE as usize + di * sub + a;
@@ -361,24 +362,30 @@ pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> 
                     let x = (i0 + di as i64) * s + sub_offset(s, a as i32);
                     let z = (j0 + dj as i64) * s + sub_offset(s, b as i32);
                     let one = color_sample(level, x, z, height, &raw.palette[biome as usize]);
-                    let f = one.rgbf >> 24;
-                    h += one.height;
-                    for (c, v) in rgb.iter_mut().enumerate() {
-                        *v += ((one.rgbf >> (8 * c)) & 0xFF) as f32;
+                    match found.iter_mut().find(|(f, _, _)| f.rgbf == one.rgbf) {
+                        Some(entry) => {
+                            entry.1 += 1;
+                            entry.2 += one.height;
+                        }
+                        None => found.push((one, 1, one.height)),
                     }
-                    count += 1;
-                    water += usize::from(f & FLAG_WATER != 0);
-                    flags |= f & FLAG_CANOPY;
                 }
             }
-            if count == 0 {
-                return Sample::MISSING;
+            let mut best: Option<&(Sample, u32, f32)> = None;
+            for entry in &found {
+                if best.is_none_or(|b| entry.1 > b.1) {
+                    best = Some(entry);
+                }
             }
-            let k = count as f32;
-            if water * 2 > count {
-                flags |= FLAG_WATER;
+            match best {
+                None => Sample::MISSING,
+                Some((sample, count, sum)) => {
+                    let f = sample.rgbf >> 24;
+                    let rgb = std::array::from_fn(|c| ((sample.rgbf >> (8 * c)) & 0xFF) as u8);
+                    let height = if f & FLAG_WATER != 0 { SEA_TOP } else { sum / *count as f32 };
+                    Sample::new(height, rgb, f)
+                }
             }
-            Sample::new(h / k, rgb.map(|v| (v / k).round() as u8), flags)
         })
         .collect()
 }
@@ -860,7 +867,8 @@ pub fn status_line() -> String {
         ));
     }
     format!(
-        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} far_levels={}",
+        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} {} far_levels={}",
+        crate::far_gen_gpu::status(),
         per.join(",")
     )
 }
@@ -904,7 +912,8 @@ fn tile_path(dir: &std::path::Path, key: TileKey) -> PathBuf {
 /// Samples one tile's sub-samples: in one call when the tile lies inside the world, point by
 /// point when it straddles the border. Band-limited at the sub-sample spacing from 128-block
 /// levels up, so the 2 x 2 mean is a proper prefilter of the footprint.
-fn sample_tile(generator: &DetachedChunkGenerator, key: TileKey) -> Option<RawTile> {
+fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
+    let generator = &source.generator;
     let level = key.0 as usize;
     let s = spacing(level);
     let sub_step = s / i64::from(SUPER);
@@ -917,6 +926,16 @@ fn sample_tile(generator: &DetachedChunkGenerator, key: TileKey) -> Option<RawTi
     let side = SUB_SIDE as usize;
     let mut raw = RawTile::empty();
     if inside(x0) && inside(z0) {
+        if let Some(raw) = crate::far_gen_gpu::sample(
+            generator,
+            &source.dimension,
+            key,
+            [x0 as i32, z0 as i32],
+            sub_step as i32,
+            band,
+        ) {
+            return Some(raw);
+        }
         let grid = match generator.sample_surface_grid(
             [x0 as i32, z0 as i32],
             sub_step as i32,
@@ -1002,7 +1021,7 @@ fn worker_loop(sh: &Shared) {
             .and_then(|b| RawTile::from_bytes(&b));
         let from_disk = cached.is_some();
         let started = std::time::Instant::now();
-        let raw = cached.or_else(|| sample_tile(&source.generator, key));
+        let raw = cached.or_else(|| sample_tile(&source, key));
         let took = started.elapsed();
         let Some(raw) = raw else {
             // The level closed: wait for a new source.

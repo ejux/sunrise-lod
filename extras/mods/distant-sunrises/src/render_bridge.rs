@@ -156,12 +156,12 @@ pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>)
 }
 
 /// Traversal, indirect command generation, translucent sorting, and SSAO.
-fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
+fn compute_pipelines() -> Vec<mod_api::ComputePipeline> {
     use mod_api::{
         BindGroupLayout, ComputePipeline, Sampler, SamplerAddress, SamplerFilter,
         StorageImageAccess,
     };
-    [
+    let mut all = vec![
         ComputePipeline::builder(id("distantsunrises:voxy_traversal"), id(SHADER_TRAVERSAL))
             .bind_group_layout(
                 BindGroupLayout::builder()
@@ -244,7 +244,9 @@ fn compute_pipelines() -> impl IntoIterator<Item = mod_api::ComputePipeline> {
                     .expect("static ssao layout"),
             )
             .build(),
-    ]
+    ];
+    all.extend(crate::far_gen_gpu::pipelines());
+    all
 }
 
 fn register_compute(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
@@ -1282,6 +1284,8 @@ pub fn setup_compute(
     // Early returns and routes without plain SSAO leave this frame unwritten.
     SSAO_WRITTEN.store(false, Ordering::Release);
     COMPUTE_DISPATCHES.store(0, Ordering::Relaxed);
+    // Far-ring tile generation runs whatever the LOD arena is doing.
+    crate::far_gen_gpu::setup(host, graph, OPAQUE_STAGE);
     let Some(frame) = FRAME.lock().unwrap().clone() else {
         return;
     };
