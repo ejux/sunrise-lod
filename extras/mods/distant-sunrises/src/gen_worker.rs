@@ -59,8 +59,9 @@ struct GenJob {
     pos: SectionPos,
     generator: DetachedChunkGenerator,
     saved_reader: Option<SavedChunkReader>,
-    /// When set on a `detail == 0` job, unsaved chunks run `generate_chunk(chunk, stage)` so
-    /// near/mid distant terrain gets real vanilla trees, foliage, and surface features.
+    /// When set on a `detail == 0` job, the unsaved chunks run together as one
+    /// `generate_area(origin, size, stage)` so near/mid distant terrain gets real vanilla trees,
+    /// foliage, and surface features, whole across chunk borders.
     feature_stage: Option<GenerationStage>,
     cells: Vec<(usize, usize)>,
 }
@@ -670,47 +671,81 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
             let mut fallback_cells: Vec<(usize, usize)> = Vec::with_capacity(job.cells.len());
 
             // G3 + G4 full 3D chunks for detail-0 (4x4 chunks): read saved Anvil chunks first,
-            // then generate unsaved chunks at `feature_stage` (`Features`/`Light`) so near/mid
-            // terrain carries real vanilla trees and foliage. Coarser rings stay on fast column
-            // grid sampling.
+            // then generate the unsaved ones together at `feature_stage` (`Features`/`Light`) as
+            // one area, so near/mid terrain carries real vanilla trees and foliage, whole across
+            // chunk borders, and the chunks share their generation neighbourhood. Coarser rings
+            // stay on fast column grid sampling.
             if job.pos.detail == 0 && (job.saved_reader.is_some() || job.feature_stage.is_some()) {
-                let mut chunk_state: HashMap<[i32; 2], bool> = HashMap::new();
+                let mut chunks: Vec<[i32; 2]> = Vec::new();
                 for &(cx, cz) in &job.cells {
                     let chunk = [(ox + cx as i32) >> 4, (oz + cz as i32) >> 4];
-                    let covered = match chunk_state.get(&chunk) {
-                        Some(&known) => known,
-                        None => {
-                            if !is_job_valid(&shared, &job) {
-                                return (
-                                    None,
-                                    (0, 0),
-                                    saved_chunks,
-                                    generated_chunks,
-                                    Vec::new(),
-                                    GenOutcome::Cancelled,
-                                );
+                    if !chunks.contains(&chunk) {
+                        chunks.push(chunk);
+                    }
+                }
+                let mut covered: HashSet<[i32; 2]> = HashSet::new();
+                let mut unsaved: Vec<[i32; 2]> = Vec::new();
+                for &chunk in &chunks {
+                    if !is_job_valid(&shared, &job) {
+                        return (
+                            None,
+                            (0, 0),
+                            saved_chunks,
+                            generated_chunks,
+                            Vec::new(),
+                            GenOutcome::Cancelled,
+                        );
+                    }
+                    if let Some(reader) = job.saved_reader.as_ref()
+                        && let Ok(Some(snap)) = reader.read(chunk)
+                    {
+                        saved_chunks.push((chunk, snap));
+                        covered.insert(chunk);
+                    } else {
+                        unsaved.push(chunk);
+                    }
+                }
+                if let Some(stage) = job.feature_stage
+                    && let Some((origin, size)) = area_bounds(&unsaved)
+                {
+                    if !is_job_valid(&shared, &job) {
+                        return (
+                            None,
+                            (0, 0),
+                            saved_chunks,
+                            generated_chunks,
+                            Vec::new(),
+                            GenOutcome::Cancelled,
+                        );
+                    }
+                    if shared.near_loading.load(Ordering::Relaxed) {
+                        thread::yield_now();
+                    }
+                    if let Ok(snaps) = job.generator.generate_area(origin, size, stage) {
+                        crate::frame_log::count(
+                            crate::frame_log::Ctr::GenAreaChunks,
+                            snaps.len() as u64,
+                        );
+                        crate::frame_log::count(
+                            crate::frame_log::Ctr::GenAreaWindow,
+                            ((size[0] + 4) * (size[1] + 4)) as u64,
+                        );
+                        for (i, snap) in snaps.into_iter().enumerate() {
+                            let chunk = [
+                                origin[0] + (i % size[0]) as i32,
+                                origin[1] + (i / size[0]) as i32,
+                            ];
+                            // A saved chunk inside the area's bounds keeps its saved data.
+                            if unsaved.contains(&chunk) {
+                                generated_chunks.push((chunk, snap));
+                                covered.insert(chunk);
                             }
-                            let mut found = false;
-                            if let Some(reader) = job.saved_reader.as_ref()
-                                && let Ok(Some(snap)) = reader.read(chunk)
-                            {
-                                saved_chunks.push((chunk, snap));
-                                found = true;
-                            }
-                            if !found && let Some(stage) = job.feature_stage {
-                                if shared.near_loading.load(Ordering::Relaxed) {
-                                    thread::yield_now();
-                                }
-                                if let Ok(snap) = job.generator.generate_chunk(chunk, stage) {
-                                    generated_chunks.push((chunk, snap));
-                                    found = true;
-                                }
-                            }
-                            chunk_state.insert(chunk, found);
-                            found
                         }
-                    };
-                    if !covered {
+                    }
+                }
+                for &(cx, cz) in &job.cells {
+                    let chunk = [(ox + cx as i32) >> 4, (oz + cz as i32) >> 4];
+                    if !covered.contains(&chunk) {
                         fallback_cells.push((cx, cz));
                     }
                 }
@@ -858,6 +893,22 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
     }
 }
 
+/// The smallest chunk rectangle holding `chunks`, as `(origin, size)` for
+/// `DetachedChunkGenerator::generate_area`, or `None` when there are none.
+fn area_bounds(chunks: &[[i32; 2]]) -> Option<([i32; 2], [usize; 2])> {
+    let first = *chunks.first()?;
+    let (mut min, mut max) = (first, first);
+    for &[x, z] in chunks {
+        min = [min[0].min(x), min[1].min(z)];
+        max = [max[0].max(x), max[1].max(z)];
+    }
+    let size = [
+        (max[0] - min[0]) as usize + 1,
+        (max[1] - min[1]) as usize + 1,
+    ];
+    Some((min, size))
+}
+
 /// Map a `sample_column_grid` failure to a worker outcome.
 /// `Unavailable` on a still-valid job means the dimension has no noise column pipeline (custom
 /// terrain): report `Complete` with `grid = None` so `pipeline::ingest_distant` marks the coarse
@@ -890,6 +941,19 @@ mod tests {
             classify_grid_error(&GenerationError::InvalidPos, true),
             GenOutcome::Error
         );
+    }
+
+    #[test]
+    fn area_bounds_covers_the_unsaved_chunks() {
+        assert_eq!(area_bounds(&[]), None);
+        assert_eq!(area_bounds(&[[3, -2]]), Some(([3, -2], [1, 1])));
+        // A detail-0 section's 4x4 chunks, one of them saved (absent here).
+        let unsaved: Vec<[i32; 2]> = (0..4)
+            .flat_map(|z| (0..4).map(move |x| [8 + x, -4 + z]))
+            .filter(|&c| c != [8, -4])
+            .collect();
+        assert_eq!(area_bounds(&unsaved), Some(([8, -4], [4, 4])));
+        assert_eq!(area_bounds(&[[1, 5], [2, 4]]), Some(([1, 4], [2, 2])));
     }
 
     #[test]

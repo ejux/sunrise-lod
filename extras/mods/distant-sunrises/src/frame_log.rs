@@ -359,9 +359,13 @@ pub enum Ctr {
     GenRegenCoarse,
     GenCellsCoarse,
     GenSampledCoarse,
+    /// Detail-0 chunks `generate_area` returned, and the chunks it generated for them (the area
+    /// and two rings around it, `DetachedChunkGenerator::generate_area`).
+    GenAreaChunks,
+    GenAreaWindow,
 }
 
-const CTR_NAMES: [&str; 52] = [
+const CTR_NAMES: [&str; 54] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -414,8 +418,10 @@ const CTR_NAMES: [&str; 52] = [
     "gen_regen_coarse",
     "gen_cells_coarse",
     "gen_sampled_coarse",
+    "gen_area_chunks",
+    "gen_area_window",
 ];
-static CTRS: [AtomicU64; 52] = [const { AtomicU64::new(0) }; 52];
+static CTRS: [AtomicU64; 54] = [const { AtomicU64::new(0) }; 54];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {
