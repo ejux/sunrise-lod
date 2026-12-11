@@ -651,7 +651,7 @@ Idea: floating cave walls early in a fill come from meshing low sections before 
 above them. Sorted `Pipeline::queue` input highest-first. The 25 s shots were identical to
 before (`early-topdown`), so it was not the cause. Reverted.
 
-## Fluxxy LOD water missing from high up (cause found, fix needs an engine OK)
+## Fluxxy LOD water missing from high up (first cause was wrong; see the fix below)
 
 Reproduced with `ds_shots.py --pack fluxxy` (`run/ds-shots/water-fluxxy`): from y=300 and y=600
 the ocean over the loaded vanilla area shows bare seabed; Daniel's 00.13.14 shot shows a
@@ -720,3 +720,39 @@ rd + 32 at any RD. The ring is now rd + 32 (bfce7f4c35), so those columns are ge
 real chunks and the exact sampler is not reached by default. Coarse columns use Approximate,
 which already samples only a band around the surface (coarse 64-block pass). Worth revisiting
 only if someone sets a small `surface_only_beyond` or the Surface generation stage.
+
+## Fluxxy LOD water: real cause and engine fix (2026-12-11)
+
+The entry above blamed vanilla seabed. Wrong: vanilla limits sections vertically to camera ±
+render distance, so from y=300 it draws nothing near sea level. Debug copies of Fluxxy's
+`DH_translucent.fsh` (`scratchpad/fluxdbg*.zip`, shots `run/ds-shots/water-fluxdbg*`) showed
+`depthtex0 < 1.0` under every LOD water pixel, near and far, at a depth in front of the water.
+Skipping DS's opaque draw left it; the depth came from DS's own water.
+
+Cause: under a pack, the engine's native world pass drew every prepared mod draw, including
+pipelines the pack binds itself (`dh_water`). So DS water drew twice: natively (writing world
+depth, which the pack's world blit copies into `depthtex0`) and as `dh_water`, which then hid
+itself at Fluxxy's `depthtex0 < 1.0` test. Fix (engine, `world_primitives.rs`):
+`PreparedPass::World` now skips the pack-bound slots, as the pack pass already did. No
+setting needed: without a pack the bound list is empty, so nothing changes. Shots
+`water-flux1` (stock Fluxxy): LOD ocean with reflections from y=300 and y=600; near water fine.
+
+## 2026-12-11 morning: items 4-6 and 2D canopy (benches paused by Daniel)
+
+- **Parallel propagation (91d308c42d).** `propagate_dirty` was 43.9 s of 121.7 s actor work in
+  the `isempty` bench (36%). Parents of a level are independent (read children + own old
+  section; apply writes parents only), so plans run on up to 4 scoped threads, applied in order.
+  Test `parallel_map_keeps_order`. Bench `prop` built, not run (benches paused).
+- **Disk cache (2cbc40e754).** Already existed (`storage.rs`, `<world>/distant_sunrises/`). Bench
+  runs use a fresh world, so they were cold anyway. Added `DS_CLEAR_DISK_CACHE=1`. Confirmed the
+  d5/d6 gap: generation was gated only by the octree disk cursor, and queued `.dhreg` loads were
+  not in flight, so a saved d5/d6 leaf could be generated again. Fixed + test.
+- **2D canopy (f47be7bc27).** Answer to "does the canopy fill 2048 chunks": it did not. On medium
+  quality d5 starts at 6,144 blocks (384 chunks) and d5/d6 are the 2D column store, which had no
+  canopy. Now covered cells top out in leaves there too. Screenshot pending.
+- **Biome reads (c3fc9dfae3).** `premap_chunk` on the server thread allocated + hashed a String
+  per biome quart (1,536 per chunk). Deduped by key address; the actor's ingest caches by name
+  address. No engine change needed (engine stores slots already).
+- Fluxxy benches `pk-isempty`/`pk-flux1` never completed: my outer `timeout 900` killed them
+  (fill under Fluxxy runs to the 600 s cap), leaving the game orphaned; I stopped it. Redo later
+  with `--fill-cap 180` and no outer timeout.

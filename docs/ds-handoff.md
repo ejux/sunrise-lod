@@ -4,6 +4,24 @@ Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full 
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
+## Queue from 08:38 (2026-12-11), Daniel via another session: work top to bottom
+
+Same rules: local on ds-perf, one commit + one 180 s bench per item, verify before building,
+log reverts, note items needing Daniel and move on.
+1. Fluxxy water: engine skips vanilla sections past RD in 3D when DS + pack are on, behind an OFF-by-default setting.
+2. Skip uniform sections: already done (0ed9ebc mesher, f2d42d122c downsample, ingest uniform-air skip).
+3. Bitmask meshing: already done (1302d60).
+4. Parallel parent rebuilds (propagation) across worker threads.
+5. Far-terrain disk cache + a clear-cache option for cold benches; check d5/d6 wait for disk reload.
+6. Engine: bulk biome reads as ids, storage id (caa24c741c exists, DS not using it), surface-only height search.
+7. Fake far ring: low-res seed heightmap past the voxel LOD, biome colour + darker tint for trees, fog blend.
+8. BlueMap far-terrain source (port from R/bluemap.rs before 172342a).
+Progress (10:20): 1 e9f0a7e6b1, 4 91d308c42d, 5 2cbc40e754, 6-biome c3fc9dfae3, 2D canopy
+f47be7bc27. Benches paused by Daniel (redo later). Next: parallel helpers in worktrees, one
+branch each (see ds-log "parallel helpers").
+Also answer: does the canopy fill all 2048 chunks (screenshot). Extras if time: water seam,
+stone at section edges, memory limit setting, shot set as regression check, another seed/RD bench.
+
 ## Update 02:05 (2026-12-11): visual fixes done
 
 | Commit | What |
