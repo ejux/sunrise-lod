@@ -596,3 +596,14 @@ iterations longer, so the meshers ran dry.
 `MESH_JOBS_PER_THREAD` 4 → 12, g4 → g5 (single 180 s runs): latency p50 829 → 395 ms
 (out/g p50 843 → 414, p90 1871 → 771; out/v p50 326 → 208); dirty queue mean 359 → 129;
 meshes/s 997 → 1161; uploads/s 594 → 713; full/s 51.4 → 51.4; out P99 frame 17.0 → 16.1 ms.
+
+## Mip downsample: no dense copies, uniform children in one step, memoized footprints (kept)
+
+`downsample_2x2x2_onto` expanded every child into a 32,768-voxel Vec and ran `mip_voxels` plus a
+palette intern for every parent voxel. Now: children are read through their packed indices, a
+uniform child is mipped once and written with `fill_column`, a run of identical 2×2×2 footprints
+reuses the last mip, and writes go through `set_cached`. Output is checked voxel-for-voxel against
+the old function (`downsample_matches_the_reference`, 12 randomized cases incl. uniform, empty and
+existing parents). g5 → g6 (single 180 s runs): actor propagate fill 111 → 72 ms/s, out
+384 → 256 ms/s; latency p50 395 → 193 ms (g 414 → 209, v 208 → 80); dirty queue mean out
+129 → 62; full/s 51.4 → 51.4; out P99 frame 16.1 → 15.1 ms.

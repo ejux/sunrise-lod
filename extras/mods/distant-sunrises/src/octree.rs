@@ -1006,6 +1006,68 @@ pub fn downsample_2x2x2_onto(
     children: &[Option<&OctreeSection>; 8],
     opacity: &dyn Fn(u32) -> u8,
 ) -> OctreeSection {
+    const HALF: usize = SECTION_EDGE / 2;
+    let mut out = existing
+        .cloned()
+        .unwrap_or_else(|| OctreeSection::new(parent_pos));
+    let mut last_write = (Voxel::AIR, u16::MAX);
+    for cy in 0..2 {
+        for cz in 0..2 {
+            for cx in 0..2 {
+                let Some(child) = children[child_index(cx, cy, cz)] else {
+                    continue;
+                };
+                let (ox, oy, oz) = (cx * HALF, cy * HALF, cz * HALF);
+                if child.indices.is_none() {
+                    // Uniform child: one mip, written a column at a time.
+                    let v = mip_voxels([child.palette[0]; 8], opacity);
+                    for pz in 0..HALF {
+                        for px in 0..HALF {
+                            out.fill_column(ox + px, oz + pz, oy, oy + HALF, v);
+                        }
+                    }
+                    continue;
+                }
+                // Runs of identical 2x2x2 footprints (solid ground, open air) reuse the last mip.
+                let mut memo: Option<([Voxel; 8], Voxel)> = None;
+                for py in 0..HALF {
+                    for pz in 0..HALF {
+                        for px in 0..HALF {
+                            let (bx, by, bz) = (px * 2, py * 2, pz * 2);
+                            let kids: [Voxel; 8] = std::array::from_fn(|i| {
+                                child.get_linear(voxel_index(
+                                    bx + (i >> 2),
+                                    by + ((i >> 1) & 1),
+                                    bz + (i & 1),
+                                ))
+                            });
+                            let m = match memo {
+                                Some((k, m)) if k == kids => m,
+                                _ => {
+                                    let m = mip_voxels(kids, opacity);
+                                    memo = Some((kids, m));
+                                    m
+                                }
+                            };
+                            out.set_cached(ox + px, oy + py, oz + pz, m, &mut last_write);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.revision = existing.map_or(1, |e| e.revision.wrapping_add(1));
+    out
+}
+
+/// The per-voxel form [`downsample_2x2x2_onto`] replaced, kept to check it against.
+#[cfg(test)]
+pub(crate) fn downsample_2x2x2_onto_reference(
+    parent_pos: OctreeSectionPos,
+    existing: Option<&OctreeSection>,
+    children: &[Option<&OctreeSection>; 8],
+    opacity: &dyn Fn(u32) -> u8,
+) -> OctreeSection {
     let dense: Vec<Option<Vec<Voxel>>> = children.iter().map(|c| c.map(|s| s.to_dense())).collect();
     let mut out = existing
         .cloned()
@@ -1159,6 +1221,75 @@ pub fn lod_section_to_octree(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn downsample_matches_the_reference() {
+        use super::*;
+        let mut seed = 0x51_7cc1_b727_220a_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let opacity = |id: u32| (id % 3) as u8 * 7;
+        for case in 0..12 {
+            let mut kids: Vec<OctreeSection> = Vec::new();
+            for i in 0..8 {
+                let pos = OctreeSectionPos::new(0, i, case, 0);
+                let mut s = OctreeSection::new(pos);
+                match next(4) {
+                    0 => {} // empty air
+                    1 => {
+                        // uniform non-air (every voxel written)
+                        let v = Voxel::new(1 + next(5) as u32, 0, next(16) as u8, 0);
+                        for y in 0..32 {
+                            for z in 0..32 {
+                                s.fill_column(0, z, 0, 32, v);
+                                for x in 1..32 {
+                                    s.set(x, y, z, v);
+                                }
+                            }
+                        }
+                        s.compact();
+                    }
+                    _ => {
+                        let kinds = 1 + next(12);
+                        for _ in 0..next(6000) {
+                            let v = if next(3) == 0 {
+                                Voxel::air_with_light(next(16) as u8, next(16) as u8)
+                            } else {
+                                Voxel::new(next(kinds) as u32, next(2) as u16, 15, 0)
+                            };
+                            let (y, z, x0) = (next(32) as usize, next(32) as usize, next(32) as usize);
+                            for x in x0..(x0 + 1 + next(10) as usize).min(32) {
+                                s.set(x, y, z, v);
+                            }
+                        }
+                    }
+                }
+                kids.push(s);
+            }
+            let refs: [Option<&OctreeSection>; 8] =
+                std::array::from_fn(|i| (next(5) != 0).then(|| &kids[i]));
+            let parent = OctreeSectionPos::new(1, 0, case, 0);
+            let existing = (case % 2 == 1).then(|| {
+                let mut e = OctreeSection::new(parent);
+                for _ in 0..500 {
+                    e.set(
+                        next(32) as usize,
+                        next(32) as usize,
+                        next(32) as usize,
+                        Voxel::new(9, 0, 15, 0),
+                    );
+                }
+                e
+            });
+            let a = downsample_2x2x2_onto(parent, existing.as_ref(), &refs, &opacity);
+            let b = downsample_2x2x2_onto_reference(parent, existing.as_ref(), &refs, &opacity);
+            assert!(a.same_voxels(&b), "case {case}");
+        }
+    }
+
     #[test]
     fn set_cached_matches_set() {
         use super::*;
