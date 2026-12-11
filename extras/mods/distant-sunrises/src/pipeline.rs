@@ -1975,20 +1975,27 @@ fn premap_chunk(
     snapshot: &ChunkSnapshot,
 ) -> (HashMap<BlockState, u32>, HashMap<String, u16>) {
     let mut unique_states = HashSet::<BlockState>::new();
-    let mut unique_biomes = HashSet::<String>::new();
+    // Keys are the snapshot's registry entries: a chunk has a handful, so compare addresses and
+    // allocate each name once instead of once per quart.
+    let mut unique_biomes: Vec<&mod_api::BiomeKey> = Vec::new();
+    fn add<'a>(keys: &mut Vec<&'a mod_api::BiomeKey>, key: &'a mod_api::BiomeKey) {
+        if !keys.iter().any(|k| std::ptr::eq(*k, key)) {
+            keys.push(key);
+        }
+    }
     let mut ids = Box::new([0u16; 4096]);
     for s_idx in 0..snapshot.section_count() {
         let Some(sec) = snapshot.section(s_idx) else {
             continue;
         };
         if let Some(key) = sec.uniform_biome() {
-            unique_biomes.insert(key.identifier().as_str().to_owned());
+            add(&mut unique_biomes, key);
         } else {
             for qy in 0..4u8 {
                 for qz in 0..4u8 {
                     for qx in 0..4u8 {
                         if let Some(key) = sec.biome_quart(qx, qy, qz) {
-                            unique_biomes.insert(key.identifier().as_str().to_owned());
+                            add(&mut unique_biomes, key);
                         }
                     }
                 }
@@ -2020,7 +2027,8 @@ fn premap_chunk(
         let mut mapper = MAPPER.lock().unwrap_or_else(|e| e.into_inner());
         unique_biomes
             .into_iter()
-            .map(|b| {
+            .map(|k| {
+                let b = k.identifier().as_str().to_owned();
                 let id = mapper.biome(&b);
                 (b, id)
             })

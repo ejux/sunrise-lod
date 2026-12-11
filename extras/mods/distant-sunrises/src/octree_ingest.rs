@@ -1183,6 +1183,7 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
     let mut open = [true; VANILLA_SECTION * VANILLA_SECTION];
     let mut bulk_ids = [0u16; 4096];
     let mut bulk_light = [0u8; 4096];
+    let mut seen_biomes: Vec<(*const str, u16)> = Vec::new();
     for index in (0..count).rev() {
         let y0 = min_y + (index * VANILLA_SECTION) as i32;
         if src == IngestSource::Distant
@@ -1234,7 +1235,18 @@ pub fn ingest_chunk_culled<S: ChunkVoxelSource>(
                     for qx in 0..QUART {
                         biomes[(qy * QUART + qz) * QUART + qx] = snap
                             .biome(qx * 4, y0 + (qy * 4) as i32, qz * 4)
-                            .map_or(0, &mut *biome_id);
+                            .map_or(0, |name| {
+                                // Names are the snapshot's registry strings: match by address
+                                // before hashing (a chunk has a handful of biomes).
+                                match seen_biomes.iter().find(|(p, _)| std::ptr::eq(*p, name)) {
+                                    Some(&(_, id)) => id,
+                                    None => {
+                                        let id = biome_id(name);
+                                        seen_biomes.push((name as *const str, id));
+                                        id
+                                    }
+                                }
+                            });
                     }
                 }
             }
