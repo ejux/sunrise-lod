@@ -151,6 +151,7 @@ pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>)
         .pack_binding(crate::shader_pack::DhPackSlot::Shadow.pack_binding())
         .optional(),
     );
+    crate::far_ring_gpu::register(event);
     register_compute(event);
 }
 
@@ -294,7 +295,8 @@ impl Std140 {
 }
 
 /// `QuadParams` (128 bytes), shared by `voxy_quads.vsh` / `.fsh`.
-/// `fog_and_clip` holds fog start, fog end, vanilla clip distance, and spherical fog (0/1).
+/// `fog_and_clip` holds fog start, fog end, vanilla clip distance, and spherical fog (0/1); with
+/// the far ring on, height-fog density, falloff, clip distance and minus the LOD's reach.
 /// `vanilla_mask_chunks`: LOD fragments in chunks closer than this (chunk distance from the
 /// camera's chunk) are discarded, so LOD never draws over loaded vanilla terrain; 0 disables.
 pub fn quad_params_bytes(
@@ -1524,6 +1526,25 @@ pub fn prepare_draws(
             crate::gen_worker::record_frame(now - prev);
         }
     }
+    let far_ring_on = far_ring_drawn(&frame, host.shader_pack_active());
+    if far_ring_on {
+        let mut prepared = Vec::new();
+        crate::far_ring_gpu::prepare(
+            host,
+            camera,
+            &crate::far_ring_gpu::FrameInputs {
+                fog_color: frame.fog_color,
+                fog_enabled: frame.config.fog_enabled,
+                shading: frame.config.shading_enabled,
+                lod_reach: frame.config.render_distance_blocks(),
+                curvature: frame.config.far_terrain_curvature,
+            },
+            OPAQUE_STAGE,
+            context,
+            &mut prepared,
+        );
+        PREPARED.lock().unwrap().extend(prepared);
+    }
     let mut guard = crate::frame_log::lock(&ARENA);
     let Some(state) = guard.as_mut() else {
         drop(guard);
@@ -1567,16 +1588,29 @@ pub fn prepare_draws(
     } else {
         (far_dh * 4.0, far_dh * 8.0)
     };
-    let quad_params = quad_params_bytes(
-        view_proj,
-        camera.position,
-        camera.near,
+    // With the far ring, the LOD takes its height fog and dithers out over the seam
+    // (`fog_and_clip.w < 0` carries the LOD's reach).
+    let fog_and_clip = if far_ring_on {
+        let (density, falloff) = crate::far_ring_gpu::fog_params(frame.config.fog_enabled);
+        [
+            density,
+            falloff,
+            clip_dist,
+            -frame.config.render_distance_blocks(),
+        ]
+    } else {
         [
             fog_start,
             fog_end,
             clip_dist,
             f32::from(frame.config.fog_spherical),
-        ],
+        ]
+    };
+    let quad_params = quad_params_bytes(
+        view_proj,
+        camera.position,
+        camera.near,
+        fog_and_clip,
         frame.fog_color,
         frame.config.shading_enabled,
         vanilla_mask_chunks(&frame, clip_dist),
@@ -1714,6 +1748,12 @@ pub fn prepare_draws(
         Some((drawn_sections, drawn_quads)) => record_frame_stats(drawn_sections, drawn_quads),
         None => clear_frame_stats(),
     }
+}
+
+/// Whether this frame draws the far ring: on in the settings, no shader pack (whose programs
+/// it does not feed yet) and DS enabled.
+fn far_ring_drawn(frame: &RenderFrameParams, shader_pack_active: bool) -> bool {
+    frame.enabled && !shader_pack_active && frame.config.far_terrain_blocks > 0
 }
 
 /// Submits per-frame DH shader-pack uniforms (`dhProjection`, `dhProjectionInverse`,
@@ -2251,6 +2291,31 @@ mod tests {
                 1.0f32, 2.0, 3.0, 0.25, 256.0, 512.0, 64.0, 1.0, 0.5, 0.75, 1.0, 0.0,
             ];
             assert_eq!(&bytes[80..], remaining.map(f32::to_le_bytes).as_flattened());
+        }
+    }
+
+    #[test]
+    fn far_ring_uniforms_match_both_shader_blocks() {
+        let layout = crate::far_ring_gpu::layout();
+        for name in ["FarFrame", "FarLevel"] {
+            let entry = layout
+                .entries()
+                .iter()
+                .find(|entry| entry.name.as_str() == name)
+                .unwrap();
+            let BindingKind::UniformBuffer { min_size, .. } = entry.kind else {
+                panic!("{name} must be a uniform buffer");
+            };
+            for source in [
+                include_str!("../assets/distantsunrises/shaders/core/ds_far_ring.vsh"),
+                include_str!("../assets/distantsunrises/shaders/core/ds_far_ring.fsh"),
+            ] {
+                assert_eq!(
+                    glsl_buffer_min_sizes("ds_far_ring", source)[name],
+                    (true, min_size),
+                    "{name}"
+                );
+            }
         }
     }
 
