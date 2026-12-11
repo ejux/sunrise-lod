@@ -26,6 +26,8 @@ const REPLAN_STEP: f64 = 64.0;
 const RETRY_WAITING: Duration = Duration::from_secs(5);
 /// Pause after each section handed over, so the actor's control queue never floods.
 const SECTION_GAP: Duration = Duration::from_millis(15);
+/// Set (to anything) to feed on a server running Distant Sunrises' sync too. For tests only.
+const WITH_SYNC_ENV: &str = "DS_BLUEMAP_WITH_SYNC";
 
 /// The 2D sections (at most octree detail) a desired leaf covers.
 pub fn octree_sized(leaf: SectionPos) -> Vec<SectionPos> {
@@ -151,7 +153,10 @@ pub fn tick(
         .filter(|s| !s.integrated_local)
         .and_then(|s| s.address)
         .map(str::to_owned);
-    let synced = host.has_channel(&crate::network::octree_sync::octree_sync_channel_id());
+    // `DS_BLUEMAP_WITH_SYNC` (testing only): feed even on a Distant Sunrises server, the only
+    // remote kind a local Sunrise server can be for a client running DS (tools/ds_bluemap_shots.py).
+    let synced = host.has_channel(&crate::network::octree_sync::octree_sync_channel_id())
+        && std::env::var_os(WITH_SYNC_ENV).is_none();
     let (Some(address), Some(camera)) = (address, camera) else {
         reset();
         return;

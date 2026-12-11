@@ -51,7 +51,8 @@ class RemoteGame(ds_bench.Game):
 
     def start(self) -> None:
         a = self.args
-        env = dict(os.environ, SUNRISE_NO_AUDIO="1")
+        # The server runs DS (see above), whose sync would stop the feed: feed anyway.
+        env = dict(os.environ, SUNRISE_NO_AUDIO="1", DS_BLUEMAP_WITH_SYNC="1")
         argv = [
             str(Path(a.exe).resolve()),
             "--resources", str(Path(a.resources).resolve()),
@@ -83,10 +84,10 @@ def main() -> int:
     a = p.parse_args()
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
-        shutil.rmtree(out)
+        shutil.rmtree(out, ignore_errors=True)
     client, server, tiles, shots = out / "client", out / "server", out / "map", out / "shots"
     for d in (client, server, tiles, shots):
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
     record: dict = {"label": a.label, "exe": a.exe, "off": a.off, "steps": []}
     procs: list[subprocess.Popen] = []
     g = None
@@ -106,9 +107,11 @@ def main() -> int:
         (server / "server.properties").write_text(
             f"online-mode=false\nserver-port={a.game_port}\nserver-ip=127.0.0.1\ngamemode=creative\n"
             "level-seed=1234\nspawn-protection=0\nallow-flight=true\nview-distance=8\n"
-            "enforce-secure-profile=false\n",
+            "enforce-secure-profile=false\nwhite-list=false\n",
             encoding="utf-8",
         )
+        # A Sunrise server refuses a client whose mods differ, so it runs DS too.
+        (server / "sunrise-mods.txt").write_text("mod.distantsunrises:true\n", encoding="utf-8")
         sp = subprocess.Popen(
             [str(Path(a.exe).resolve()), "--resources", str(Path(a.resources).resolve()), "--dedicated",
              "--nogui", "--port", str(a.game_port), "--world", "world"],
