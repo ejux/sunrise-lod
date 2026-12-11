@@ -121,6 +121,9 @@ pub fn screen_view() -> Option<ScreenView> {
 /// window must not flip the tiles sitting on its edge back and forth.
 pub const AUTO_SPLIT_HYSTERESIS: f64 = 1.10;
 
+/// Look for a server's BlueMap the player didn't name in `bluemap::SERVERS_FILE` (off: only named
+/// maps are fetched).
+pub const KEY_BLUEMAP_AUTO_DETECT: &str = "bluemap_auto_detect";
 pub const KEY_FAR_TERRAIN_DISTANCE: &str = "far_terrain_distance";
 pub const KEY_FAR_TERRAIN_CURVATURE: &str = "far_terrain_curvature";
 
@@ -600,6 +603,12 @@ impl DhConfig {
                 ThreadPreset::Balanced as usize,
             )
             .tooltip("distantsunrises.setting.thread_preset.tooltip"),
+            SettingSpec::toggle(
+                KEY_BLUEMAP_AUTO_DETECT,
+                "distantsunrises.setting.bluemap_auto_detect",
+                false,
+            )
+            .tooltip("distantsunrises.setting.bluemap_auto_detect.tooltip"),
             SettingSpec::choice(
                 KEY_FAR_TERRAIN_DISTANCE,
                 "distantsunrises.setting.far_terrain_distance",

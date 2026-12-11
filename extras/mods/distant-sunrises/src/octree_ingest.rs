@@ -245,6 +245,9 @@ pub struct OctreeIngestStore {
     /// Last loaded-chunk ingest per chunk, for skipping unchanged sections on a re-ingest.
     /// Dropped whenever something else may have changed what that ingest wrote.
     loaded_memos: HashMap<[i32; 2], LoadedMemo>,
+    /// Sections drawn from a server's BlueMap (`put_bluemap_section`): the lowest source. Any
+    /// other write takes the position over and drops the mark.
+    bluemap: HashSet<OctreeSectionPos>,
 }
 
 pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize) -> bool {
@@ -474,6 +477,10 @@ impl OctreeIngestStore {
         preserve_complete: bool,
         f: impl FnOnce(&mut OctreeSection),
     ) {
+        // Real data starts from nothing, not from BlueMap's voxels.
+        if self.bluemap.remove(&pos) {
+            self.sections.remove(&pos);
+        }
         let lost_proof = !preserve_complete && self.complete_sections.remove(&pos).is_some();
         let section = self
             .sections
@@ -490,7 +497,8 @@ impl OctreeIngestStore {
     /// Not marked dirty: the caller queues it for meshing.
     pub fn adopt_section(&mut self, section: OctreeSection, complete: bool) -> bool {
         let pos = section.pos;
-        if self.sections.contains_key(&pos)
+        // A saved record is real data: it takes a BlueMap position over.
+        if (self.sections.contains_key(&pos) && !self.bluemap.contains(&pos))
             || self.complete_sections.contains_key(&pos)
             || (pos.detail >= 1
                 && self
@@ -504,6 +512,7 @@ impl OctreeIngestStore {
             self.complete_sections.insert(pos, CompleteKind::Direct);
         }
         self.forget_loaded_in(pos);
+        self.bluemap.remove(&pos);
         self.sections.insert(pos, section);
         true
     }
@@ -527,12 +536,34 @@ impl OctreeIngestStore {
     /// Not marked dirty: the caller queues it for meshing.
     pub fn replace_section(&mut self, section: OctreeSection) {
         let pos = section.pos;
+        self.bluemap.remove(&pos);
         self.complete_sections.remove(&pos);
         self.covered_subchunks.remove(&pos);
         self.partial_column_stacks
             .remove(&(pos.detail, pos.x, pos.z));
         self.forget_loaded_in(pos);
         self.sections.insert(pos, section);
+    }
+
+    /// Insert a section drawn from a server's BlueMap where nothing else holds its position (or
+    /// an older BlueMap section does): real, generated, saved or synced data always wins, and
+    /// takes the position over when it comes (`write`, `replace_section`, propagation). Never
+    /// marked dirty, so never saved: the caller queues it for meshing. `false`: not taken.
+    pub fn put_bluemap_section(&mut self, section: OctreeSection) -> bool {
+        let pos = section.pos;
+        let ours = self.bluemap.contains(&pos);
+        if !ours && (self.sections.contains_key(&pos) || self.complete_sections.contains_key(&pos))
+        {
+            return false;
+        }
+        self.bluemap.insert(pos);
+        self.sections.insert(pos, section);
+        true
+    }
+
+    /// Whether `pos` holds BlueMap data (`put_bluemap_section`).
+    pub fn is_bluemap(&self, pos: OctreeSectionPos) -> bool {
+        self.bluemap.contains(&pos)
     }
 
     /// Remove up to `limit` clean (already saved / non-dirty) sections whose horizontal distance
@@ -591,6 +622,7 @@ impl OctreeIngestStore {
                 evicted_d0.push(pos);
             }
             self.forget_loaded_in(pos);
+            self.bluemap.remove(&pos);
             if let Some(section) = self.sections.remove(&pos) {
                 out.push((section, complete));
             }
@@ -1109,6 +1141,7 @@ impl OctreeIngestStore {
                 let parent = plan.parent;
                 let was_complete = self.complete_sections.get(&parent).copied();
                 if let Some(merged) = plan.merged {
+                    self.bluemap.remove(&parent);
                     self.sections.insert(parent, merged);
                 }
                 if plan.overwrites_sampled_columns {
@@ -1584,6 +1617,49 @@ pub fn ingest_saved_chunk<S: ChunkVoxelSource>(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// BlueMap fills only empty positions, refreshes its own, and any real write, saved record or
+    /// synced section takes the position over, starting from nothing.
+    #[test]
+    fn bluemap_sections_fill_gaps_and_give_way_to_real_data() {
+        let bluemap = |pos: OctreeSectionPos, id: u32| {
+            let mut s = OctreeSection::new(pos);
+            s.set(1, 1, 1, Voxel::new(id, 0, 15, 0));
+            s.set(2, 2, 2, Voxel::new(id, 0, 15, 0));
+            s
+        };
+        let mut store = OctreeIngestStore::default();
+        let a = OctreeSectionPos::new(2, 0, 0, 0);
+        assert!(store.put_bluemap_section(bluemap(a, 7)));
+        assert!(store.is_bluemap(a));
+        assert!(
+            store.put_bluemap_section(bluemap(a, 8)),
+            "a newer tile refreshes its own"
+        );
+        assert_eq!(store.section(a).unwrap().get(1, 1, 1).block_id(), 8);
+        // Real voxels arrive: BlueMap's are gone, and it can't come back.
+        store.write(a, false, |s| {
+            s.set(1, 1, 1, Voxel::new(3, 0, 15, 0));
+        });
+        assert!(!store.is_bluemap(a));
+        assert_eq!(store.section(a).unwrap().get(1, 1, 1).block_id(), 3);
+        assert!(store.section(a).unwrap().get(2, 2, 2).is_air());
+        assert!(!store.put_bluemap_section(bluemap(a, 9)));
+        assert_eq!(store.section(a).unwrap().get(1, 1, 1).block_id(), 3);
+        // A saved record and a synced section win too.
+        let b = OctreeSectionPos::new(3, 1, 0, 0);
+        assert!(store.put_bluemap_section(bluemap(b, 7)));
+        assert!(store.adopt_section(OctreeSection::new(b), false));
+        assert!(!store.is_bluemap(b) && !store.put_bluemap_section(bluemap(b, 7)));
+        let c = OctreeSectionPos::new(3, 2, 0, 0);
+        assert!(store.put_bluemap_section(bluemap(c, 7)));
+        store.replace_section(OctreeSection::new(c));
+        assert!(!store.put_bluemap_section(bluemap(c, 7)));
+        // BlueMap sections are never marked dirty, so never saved.
+        let mut fresh = OctreeIngestStore::default();
+        assert!(fresh.put_bluemap_section(bluemap(a, 7)));
+        assert!(fresh.dirty.is_empty());
+    }
 
     #[test]
     fn parallel_map_keeps_order() {

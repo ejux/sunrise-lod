@@ -1114,11 +1114,13 @@ pub struct LodVoxelKind {
 /// Adapter from the legacy heightmap `LodSection` to octree sections, so the existing storage,
 /// network and generation paths can feed the 3D mesher. Each cell's solid span
 /// `[solid_bottom_y, solid_top_y)`, fluid span `[solid_top_y, fluid_top_y)` and every
-/// `ExtraSpan` become voxel runs at the section's detail (a voxel covers `1 << detail` blocks).
-/// `block_for` maps a kind to a non-zero block id (a zero result is skipped).
+/// `ExtraSpan` become voxel runs at the section's detail (a voxel covers `1 << detail` blocks),
+/// with one section-height of sky-lit air over each column's top (as distant ingest writes it,
+/// so top faces read the sky's light). `block_for` maps a kind to a `(block id, biome id)` pair
+/// (a zero block id is skipped).
 pub fn lod_section_to_octree(
     lod: &LodSection,
-    block_for: &mut dyn FnMut(LodVoxelKind) -> u32,
+    block_for: &mut dyn FnMut(LodVoxelKind) -> (u32, u16),
 ) -> Vec<OctreeSection> {
     let detail = lod.pos.detail.min(LOD_MAX_DETAIL);
     let per = SECTION_SIZE / SECTION_EDGE;
@@ -1133,13 +1135,13 @@ pub fn lod_section_to_octree(
                top: i32,
                rgba: [u8; 4],
                kind: LodVoxelKind,
-               block_for: &mut dyn FnMut(LodVoxelKind) -> u32| {
-        let block = block_for(kind);
+               block_for: &mut dyn FnMut(LodVoxelKind) -> (u32, u16)| {
+        let (block, biome) = block_for(kind);
         if block == 0 || top <= bottom {
             return;
         }
         let light = rgba[3];
-        let voxel = Voxel::new(block, 0, (light >> 4) & 0xF, light & 0xF);
+        let voxel = Voxel::new(block, biome, (light >> 4) & 0xF, light & 0xF);
         let v0 = bottom.div_euclid(size);
         let v1 = (top + size - 1).div_euclid(size).max(v0 + 1);
         let ox = lod.pos.x * per as i32 + (cx / SECTION_EDGE) as i32;
@@ -1160,6 +1162,13 @@ pub fn lod_section_to_octree(
             if col.is_empty() {
                 continue;
             }
+            let column_top = (col.solid_top_y.max(col.fluid_top_y) as i32).max(
+                lod.extra_spans_at(cx, cz)
+                    .iter()
+                    .map(|s| s.top_y as i32)
+                    .max()
+                    .unwrap_or(i32::MIN),
+            );
             if col.has_solid() {
                 let top = col.solid_top_y as i32;
                 let bottom = if col.solid_bottom_y == EMPTY_Y || col.solid_bottom_y as i32 >= top {
@@ -1218,6 +1227,24 @@ pub fn lod_section_to_octree(
                     },
                     &mut *block_for,
                 );
+            }
+            // Sky-lit air over the top, where nothing else is.
+            let ox = lod.pos.x * per as i32 + (cx / SECTION_EDGE) as i32;
+            let oz = lod.pos.z * per as i32 + (cz / SECTION_EDGE) as i32;
+            let v_top = (column_top + size - 1).div_euclid(size);
+            for vy in v_top..v_top + edge {
+                let (oy, ly) = (vy.div_euclid(edge), vy.rem_euclid(edge) as usize);
+                let sec = out.entry((ox, oy, oz)).or_insert_with(|| {
+                    OctreeSection::new(OctreeSectionPos::new(detail, ox, oy, oz))
+                });
+                if sec.get(cx % SECTION_EDGE, ly, cz % SECTION_EDGE).is_air() {
+                    sec.set(
+                        cx % SECTION_EDGE,
+                        ly,
+                        cz % SECTION_EDGE,
+                        Voxel::air_with_light(15, 0),
+                    );
+                }
             }
         }
     }
@@ -1649,10 +1676,10 @@ mod tests {
         let mut next = 10;
         let secs = lod_section_to_octree(&lod, &mut |k| {
             if k.fluid {
-                WATER
+                (WATER, 0)
             } else {
                 next += 1;
-                next
+                (next, 0)
             }
         });
         // Extra span y 20..30 is in section y=0, solid y 60..70 spans sections y=1 and y=2, water
@@ -1665,6 +1692,11 @@ mod tests {
         assert!(!find(2).get(3, 4, 4).is_air() && find(2).get(3, 4, 4).block_id() != WATER); // y = 68
         assert_eq!(find(2).get(3, 6, 4).block_id(), WATER); // y = 70
         assert!(find(2).get(3, 10, 4).is_air()); // y = 74 exclusive
+        // Sky-lit air over the top, a section high (74..106); none at the next column over.
+        assert_eq!(find(2).get(3, 10, 4), Voxel::air_with_light(15, 0));
+        assert_eq!(find(3).get(3, 9, 4), Voxel::air_with_light(15, 0)); // y = 105
+        assert_eq!(find(3).get(3, 10, 4), Voxel::AIR); // y = 106
+        assert_eq!(find(2).get(4, 10, 4), Voxel::AIR);
     }
 
     #[test]

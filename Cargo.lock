@@ -1125,8 +1125,11 @@ dependencies = [
  "crc32fast",
  "log",
  "lz4_flex",
+ "png",
  "ruzstd",
+ "serde_json",
  "sunrise-mod-api",
+ "ureq",
  "xz4rust",
 ]
 
