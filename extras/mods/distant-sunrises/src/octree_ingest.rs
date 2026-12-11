@@ -474,10 +474,9 @@ impl OctreeIngestStore {
                 .then_some((d_sq, pos))
             })
             .collect();
-        let farthest_first =
-            |a: &(f64, OctreeSectionPos), b: &(f64, OctreeSectionPos)| {
-                b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
-            };
+        let farthest_first = |a: &(f64, OctreeSectionPos), b: &(f64, OctreeSectionPos)| {
+            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+        };
         if candidates.len() > limit {
             candidates.select_nth_unstable_by(limit, farthest_first);
             candidates.truncate(limit);
@@ -628,7 +627,9 @@ impl OctreeIngestStore {
             if grid.column_water_y(dx, dz).is_some_and(|w| w >= top) {
                 return None;
             }
-            let (kind, leaf) = canopy.get(grid.column_biome_index(dx, dz)? as usize).copied()??;
+            let (kind, leaf) = canopy
+                .get(grid.column_biome_index(dx, dz)? as usize)
+                .copied()??;
             Some((leaf, crate::canopy::canopy_run(kind, bx, bz, step, top)?))
         };
         let edge = SECTION_EDGE as i32;
@@ -983,82 +984,51 @@ impl OctreeIngestStore {
     /// Early exit: a parent whose rebuilt voxels and completeness proof are both unchanged is
     /// neither touched (remeshed) nor propagated further, so a block change that doesn't alter a
     /// mip stops at the first level it doesn't alter.
-    pub fn propagate_dirty(&mut self, opacity: &dyn Fn(u32) -> u8) -> Vec<OctreeSectionPos> {
+    pub fn propagate_dirty(
+        &mut self,
+        opacity: &(dyn Fn(u32) -> u8 + Sync),
+    ) -> Vec<OctreeSectionPos> {
         let mut touched: BTreeSet<_> = self.dirty.drain().collect();
         let mut dirty: BTreeSet<_> = touched.iter().copied().filter(|p| p.detail == 0).collect();
         for _ in 1..=MAX_OCTREE_DETAIL {
             if dirty.is_empty() {
                 break;
             }
-            let parents: BTreeSet<_> = dirty.iter().filter_map(|pos| pos.parent()).collect();
+            let parents: Vec<_> = dirty
+                .iter()
+                .filter_map(|pos| pos.parent())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            // A level's parents read only their children and their own old section, and the
+            // apply step writes only parents: plan them in parallel, apply in the old order.
+            let plans = {
+                let this = &*self;
+                let dirty = &dirty;
+                let plan = |parent: &OctreeSectionPos| this.plan_parent(*parent, dirty, opacity);
+                parallel_map(&parents, plan)
+            };
             let mut updated = BTreeSet::new();
-            for parent in parents {
-                // Sampled coarse columns (a Direct proof, or a stack still being sampled) are only
-                // replaced by complete children: merging a partial child would wipe the sampled
-                // columns' proof, and the parent could then never hand off to its children.
-                let preserve = self.complete_sections.get(&parent) == Some(&CompleteKind::Direct)
-                    || self.partial_column_stacks.contains_key(&(
-                        parent.detail,
-                        parent.x,
-                        parent.z,
-                    ));
-                let children = parent.children().unwrap();
-                let outside = children.map(|child| {
-                    self.y_bounds
-                        .is_some_and(|b| is_out_of_build_height(child, b))
-                });
-                let complete: [bool; 8] =
-                    std::array::from_fn(|i| outside[i] || self.is_section_complete(children[i]));
-                let use_child: [bool; 8] = std::array::from_fn(|i| {
-                    !outside[i] && (!preserve || (dirty.contains(&children[i]) && complete[i]))
-                });
-                if preserve && !use_child.into_iter().any(|use_it| use_it) {
-                    continue; // No complete dirty child can replace any of the fallback bytes.
-                }
-                let rebuild_all = (0..8).all(|i| outside[i] || (use_child[i] && complete[i]));
+            for plan in plans.into_iter().flatten() {
+                let parent = plan.parent;
                 let was_complete = self.complete_sections.get(&parent).copied();
-                // Touched as before unless the rebuild below proves an existing section unchanged.
-                let mut content_changed = true;
-                let existing = self.sections.get(&parent);
-                let air = existing.map(|_| OctreeSection::new(parent));
-                let refs = std::array::from_fn(|i| {
-                    if use_child[i] {
-                        self.sections
-                            .get(&children[i])
-                            .or(air.as_ref().filter(|_| complete[i]))
-                    } else if outside[i] && (!preserve || rebuild_all) {
-                        air.as_ref()
-                    } else {
-                        None
-                    }
-                });
-                if refs.iter().any(Option::is_some) {
-                    let overwrites_sampled_columns = refs
-                        .iter()
-                        .zip(complete)
-                        .any(|(child, complete)| child.is_some() && !complete);
-                    let merged = downsample_2x2x2_onto(parent, existing, &refs, opacity);
-                    // Only an existing section rebuilt identical is skipped: a first build is
-                    // always touched (its mesh and the arena's empty-region marks follow from it).
-                    content_changed = existing.is_none_or(|e| !e.same_voxels(&merged));
-                    // An identical rebuild keeps the stored section and its revision (the
-                    // revision is also the section's sync timestamp for remote clients).
-                    if content_changed && (!merged.is_empty() || existing.is_some()) {
-                        self.sections.insert(parent, merged);
-                    }
-                    if overwrites_sampled_columns {
-                        // A partial child can replace sampled columns with unknown voxels.
-                        self.partial_column_stacks
-                            .remove(&(parent.detail, parent.x, parent.z));
-                    }
+                if let Some(merged) = plan.merged {
+                    self.sections.insert(parent, merged);
+                }
+                if plan.overwrites_sampled_columns {
+                    // A partial child can replace sampled columns with unknown voxels.
+                    self.partial_column_stacks
+                        .remove(&(parent.detail, parent.x, parent.z));
                 }
                 // Retained direct octants do not acquire a new mip proof.
-                if rebuild_all && !outside.iter().all(|&o| o) {
+                if plan.mip_proof {
                     self.complete_sections.insert(parent, CompleteKind::Mip);
-                } else if !preserve {
+                } else if !plan.preserve {
                     self.complete_sections.remove(&parent);
                 }
-                if content_changed || self.complete_sections.get(&parent).copied() != was_complete {
+                if plan.content_changed
+                    || self.complete_sections.get(&parent).copied() != was_complete
+                {
                     updated.insert(parent);
                 }
             }
@@ -1067,6 +1037,107 @@ impl OctreeIngestStore {
         }
         touched.into_iter().collect()
     }
+
+    /// The read-only half of one parent's rebuild in [`Self::propagate_dirty`]; `None` when no
+    /// complete dirty child can replace a preserved parent's sampled bytes.
+    fn plan_parent(
+        &self,
+        parent: OctreeSectionPos,
+        dirty: &BTreeSet<OctreeSectionPos>,
+        opacity: &(dyn Fn(u32) -> u8 + Sync),
+    ) -> Option<ParentPlan> {
+        // Sampled coarse columns (a Direct proof, or a stack still being sampled) are only
+        // replaced by complete children: merging a partial child would wipe the sampled
+        // columns' proof, and the parent could then never hand off to its children.
+        let preserve = self.complete_sections.get(&parent) == Some(&CompleteKind::Direct)
+            || self
+                .partial_column_stacks
+                .contains_key(&(parent.detail, parent.x, parent.z));
+        let children = parent.children().unwrap();
+        let outside = children.map(|child| {
+            self.y_bounds
+                .is_some_and(|b| is_out_of_build_height(child, b))
+        });
+        let complete: [bool; 8] =
+            std::array::from_fn(|i| outside[i] || self.is_section_complete(children[i]));
+        let use_child: [bool; 8] = std::array::from_fn(|i| {
+            !outside[i] && (!preserve || (dirty.contains(&children[i]) && complete[i]))
+        });
+        if preserve && !use_child.into_iter().any(|use_it| use_it) {
+            return None;
+        }
+        let rebuild_all = (0..8).all(|i| outside[i] || (use_child[i] && complete[i]));
+        let mut plan = ParentPlan {
+            parent,
+            preserve,
+            merged: None,
+            // Touched as before unless the rebuild below proves an existing section unchanged.
+            content_changed: true,
+            overwrites_sampled_columns: false,
+            mip_proof: rebuild_all && !outside.iter().all(|&o| o),
+        };
+        let existing = self.sections.get(&parent);
+        let air = existing.map(|_| OctreeSection::new(parent));
+        let refs = std::array::from_fn(|i| {
+            if use_child[i] {
+                self.sections
+                    .get(&children[i])
+                    .or(air.as_ref().filter(|_| complete[i]))
+            } else if outside[i] && (!preserve || rebuild_all) {
+                air.as_ref()
+            } else {
+                None
+            }
+        });
+        if refs.iter().any(Option::is_some) {
+            plan.overwrites_sampled_columns = refs
+                .iter()
+                .zip(complete)
+                .any(|(child, complete)| child.is_some() && !complete);
+            let merged = downsample_2x2x2_onto(parent, existing, &refs, opacity);
+            // Only an existing section rebuilt identical is skipped: a first build is
+            // always touched (its mesh and the arena's empty-region marks follow from it).
+            plan.content_changed = existing.is_none_or(|e| !e.same_voxels(&merged));
+            // An identical rebuild keeps the stored section and its revision (the
+            // revision is also the section's sync timestamp for remote clients).
+            if plan.content_changed && (!merged.is_empty() || existing.is_some()) {
+                plan.merged = Some(merged);
+            }
+        }
+        Some(plan)
+    }
+}
+
+/// One parent's rebuild, planned by [`OctreeIngestStore::plan_parent`] and applied in order.
+struct ParentPlan {
+    parent: OctreeSectionPos,
+    preserve: bool,
+    merged: Option<OctreeSection>,
+    content_changed: bool,
+    overwrites_sampled_columns: bool,
+    mip_proof: bool,
+}
+
+/// `items.iter().map(f)`, split across up to 4 scoped threads when there are enough items to
+/// pay for them (a level of a burst usually has tens to hundreds of parents).
+fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    const MIN_PER_THREAD: usize = 8;
+    let threads = (items.len() / MIN_PER_THREAD).clamp(1, 4);
+    if threads == 1 {
+        return items.iter().map(f).collect();
+    }
+    let chunk = items.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let f = &f;
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("propagate worker"))
+            .collect()
+    })
 }
 
 /// Ingest one chunk (G1 when `src == Loaded`, G3 when `Saved`) at chunk coordinate `chunk`.
@@ -1268,6 +1339,17 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn parallel_map_keeps_order() {
+        for n in [0usize, 1, 15, 16, 33, 100, 1000] {
+            let items: Vec<usize> = (0..n).collect();
+            assert_eq!(
+                parallel_map(&items, |x| x * 3),
+                items.iter().map(|x| x * 3).collect::<Vec<_>>()
+            );
+        }
+    }
+
     const STONE: u32 = 1;
     const LOG: u32 = 2;
     const LEAVES: u32 = 3;
@@ -1340,7 +1422,10 @@ mod tests {
 
     impl LitChunk {
         fn lit(lx: usize, y: i32, lz: usize) -> (u8, u8) {
-            (((lx + lz) % 16) as u8, (y.rem_euclid(16) as u8) ^ (lx as u8 & 7))
+            (
+                ((lx + lz) % 16) as u8,
+                (y.rem_euclid(16) as u8) ^ (lx as u8 & 7),
+            )
         }
     }
 
@@ -1410,17 +1495,34 @@ mod tests {
             inner: c,
             bulk: false,
         };
-        assert!(ingest_chunk(&mut a, [1, 2], &per_voxel, IngestSource::Loaded, &mut |b| b, &mut |_| 7));
+        assert!(ingest_chunk(
+            &mut a,
+            [1, 2],
+            &per_voxel,
+            IngestSource::Loaded,
+            &mut |b| b,
+            &mut |_| 7
+        ));
         let bulk = LitChunk {
             inner: per_voxel.inner,
             bulk: true,
         };
-        assert!(ingest_chunk(&mut b, [1, 2], &bulk, IngestSource::Loaded, &mut |b| b, &mut |_| 7));
+        assert!(ingest_chunk(
+            &mut b,
+            [1, 2],
+            &bulk,
+            IngestSource::Loaded,
+            &mut |b| b,
+            &mut |_| 7
+        ));
         let keys: Vec<_> = a.sections.keys().copied().collect();
         assert!(!keys.is_empty());
         assert_eq!(keys.len(), b.sections.len());
         for pos in keys {
-            assert!(a.section(pos).unwrap().same_voxels(b.section(pos).unwrap()), "{pos:?}");
+            assert!(
+                a.section(pos).unwrap().same_voxels(b.section(pos).unwrap()),
+                "{pos:?}"
+            );
         }
     }
 
