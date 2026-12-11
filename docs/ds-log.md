@@ -607,3 +607,11 @@ the old function (`downsample_matches_the_reference`, 12 randomized cases incl. 
 existing parents). g5 → g6 (single 180 s runs): actor propagate fill 111 → 72 ms/s, out
 384 → 256 ms/s; latency p50 395 → 193 ms (g 414 → 209, v 208 → 80); dirty queue mean out
 129 → 62; full/s 51.4 → 51.4; out P99 frame 16.1 → 15.1 ms.
+
+## Eviction scan gated on camera movement (reverted)
+
+Skip `take_evictable_out_of_range` while the camera moved < 16 blocks, radii unchanged, last scan
+not capped, < 1 s since the last scan. g6 → g7 (single 180 s runs): actor evict fill 4.6 → 0.4
+ms/s, out 29.8 → 21.6, hold 13.6 → 6.7; actor work out 584 → 584 ms/s (unchanged); latency p50
+193 → 261 ms (g 209 → 280, v 80 → 74), full/s 51.4 → 51.0. Saves under 1 % of actor time and the
+latency moved the wrong way (inside single-run noise, but not neutral evidence): reverted.
