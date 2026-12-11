@@ -14,7 +14,7 @@ summary and the to-do list.
 | 1bbcc0e166 | Stand-in forest canopy past the tree ring (`canopy.rs`) |
 | 4659c874b2 | Fluxxy LOD water: cause logged; fix needs an engine OK (see ds-log) |
 
-Numbers: see ds-log (tree ring +12 s to 90% fill, no frame cost; 2048 doubles peak RSS to 5.6 GB,
+Numbers: see ds-log (tree ring +12 s to 90% fill, no frame cost; 2048 costs +330 MB live heap / +830 MB committed,
 P99 fine). Play build: `run/ds-play-tonight/play.bat` -> `bin-canopy`. Screenshots in
 `run/ds-shots/` (`canopy`, `far2048`, `water-fluxxy`, `water-fluxA`, `early-*`).
 Reverted: top-down mesh order (no visible effect).
