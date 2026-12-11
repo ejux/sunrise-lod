@@ -31,6 +31,96 @@ pub const KEY_SSAO_ENABLED: &str = "ssao_enabled";
 pub const KEY_DISABLE_VANILLA_FOG: &str = "disable_vanilla_fog";
 pub const KEY_FOG_SPHERICAL: &str = "fog_spherical";
 pub const KEY_THREAD_PRESET: &str = "thread_preset";
+pub const KEY_DETAIL_DISTANCES: &str = "detail_distances";
+pub const KEY_SHARPNESS: &str = "sharpness_pixels";
+/// Sharpness slider bounds and default, in on-screen pixels of allowed error.
+pub const MIN_SHARPNESS_PX: u8 = 1;
+pub const MAX_SHARPNESS_PX: u8 = 8;
+pub const DEFAULT_SHARPNESS_PX: u8 = 2;
+
+/// How the detail rings are sized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DetailDistances {
+    /// From the render height, the FOV option and Sharpness: a cell never covers more than
+    /// Sharpness pixels on screen where it starts (docs/ds-auto-detail.md).
+    #[default]
+    Auto,
+    /// From Horizontal Quality, as DH does.
+    Manual,
+}
+
+/// The render height and base FOV (the FOV option, not sprint or potion zoom) Auto sizes the
+/// rings from, as last accepted by [`ScreenTracker`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenView {
+    pub height_px: u32,
+    pub fov_degrees: f32,
+}
+
+/// `k` in blocks: the distance at which one block covers `error_px` pixels on a screen
+/// `height_px` tall with vertical FOV `fov_degrees`. A cell `2^n` blocks wide covers `error_px`
+/// pixels at `2^n * k`.
+pub fn auto_detail_k(height_px: f64, fov_degrees: f64, error_px: f64) -> f64 {
+    let tan_half = (fov_degrees.clamp(1.0, 179.0).to_radians() * 0.5).tan();
+    height_px.max(1.0) / (2.0 * tan_half * error_px.max(0.1))
+}
+
+/// Relative change of height or FOV that Auto ignores (5%), so a window dragged by a few
+/// pixels or a nudged FOV slider doesn't replan every ring.
+pub const SCREEN_CHANGE_THRESHOLD: f64 = 0.05;
+
+/// Keeps the [`ScreenView`] Auto uses, accepting a new one only once height or FOV moved more
+/// than [`SCREEN_CHANGE_THRESHOLD`] from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenTracker {
+    current: Option<ScreenView>,
+}
+
+impl ScreenTracker {
+    /// Offers this frame's height and FOV option; returns `true` when the accepted view changed.
+    pub fn observe(&mut self, height_px: u32, fov_degrees: f32) -> bool {
+        if height_px == 0 || !fov_degrees.is_finite() || fov_degrees <= 0.0 {
+            return false;
+        }
+        let moved = |old: f64, new: f64| ((new - old) / old).abs() > SCREEN_CHANGE_THRESHOLD;
+        let accept = self.current.is_none_or(|cur| {
+            moved(f64::from(cur.height_px), f64::from(height_px))
+                || moved(f64::from(cur.fov_degrees), f64::from(fov_degrees))
+        });
+        if accept {
+            self.current = Some(ScreenView {
+                height_px,
+                fov_degrees,
+            });
+        }
+        accept
+    }
+
+    pub fn current(&self) -> Option<ScreenView> {
+        self.current
+    }
+}
+
+static SCREEN: std::sync::Mutex<ScreenTracker> =
+    std::sync::Mutex::new(ScreenTracker { current: None });
+
+/// Called by the client tick with the window height and the FOV option.
+pub fn observe_screen(height_px: u32, fov_degrees: f32) -> bool {
+    SCREEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe(height_px, fov_degrees)
+}
+
+/// The view Auto sizes from, `None` until a client frame reported one.
+pub fn screen_view() -> Option<ScreenView> {
+    SCREEN.lock().unwrap_or_else(|e| e.into_inner()).current()
+}
+
+/// Split hysteresis while Auto sizes the rings (10%): a ring that grows or shrinks with the
+/// window must not flip the tiles sitting on its edge back and forth.
+pub const AUTO_SPLIT_HYSTERESIS: f64 = 1.10;
+
 pub const KEY_FAR_TERRAIN_DISTANCE: &str = "far_terrain_distance";
 pub const KEY_FAR_TERRAIN_CURVATURE: &str = "far_terrain_curvature";
 
@@ -161,6 +251,9 @@ impl ThreadPreset {
     }
 }
 
+/// Largest detail level Auto scales `k` by (`MAX_DETAIL`).
+const MAX_AUTO_DETAIL: u8 = crate::lod::MAX_DETAIL;
+
 /// Maximum extra vertical spans retained per column beneath the primary surface.
 pub const DEFAULT_MAX_EXTRA_SPANS: usize = 2;
 
@@ -231,13 +324,56 @@ impl DhConfig {
         self.distant_generation_stage.feature_stage()
     }
 
-    /// The surface-only distance in chunks: the setting, or render distance + 32 when it's 0
-    /// (real trees 32 chunks past vanilla: +33% fill time to 90%, no frame-time cost).
+    /// The surface-only distance in chunks (how far the full-detail tree ring reaches).
+    /// - Auto: where one block drops below Sharpness pixels, `k` blocks, at least the vanilla
+    ///   render distance.
+    /// - Manual: the setting; 0 is off, no full-detail ring at all (-1, so every distance is
+    ///   past it).
+    /// - Auto before a client frame reported the screen: render distance + 32, the old default.
     pub fn surface_only_beyond(&self, vanilla_rd_chunks: i32) -> i32 {
-        if self.surface_only_beyond_chunks == 0 {
-            vanilla_rd_chunks + 32
+        if let Some(k) = self.raw_auto_k() {
+            return ((k / 16.0).ceil() as i32).max(vanilla_rd_chunks);
+        }
+        match (self.detail_distances, self.surface_only_beyond_chunks) {
+            (DetailDistances::Manual, 0) => -1,
+            (DetailDistances::Auto, 0) => vanilla_rd_chunks + 32,
+            (_, chunks) => chunks as i32,
+        }
+    }
+
+    /// `k` from the screen and Sharpness, before any clamp; `None` in Manual or before the
+    /// screen is known.
+    pub fn raw_auto_k(&self) -> Option<f64> {
+        if self.detail_distances != DetailDistances::Auto {
+            return None;
+        }
+        let screen = self.screen?;
+        Some(auto_detail_k(
+            f64::from(screen.height_px),
+            f64::from(screen.fov_degrees),
+            f64::from(self.sharpness_px.clamp(MIN_SHARPNESS_PX, MAX_SHARPNESS_PX)),
+        ))
+    }
+
+    /// The `k` the rings use in Auto: [`Self::raw_auto_k`], raised so the detail-1 ring is never
+    /// inside the vanilla floor (`vanilla_rd_chunks + 12` chunks, as in Manual).
+    pub fn auto_k(&self, vanilla_rd_chunks: u32) -> Option<f64> {
+        let k = self.raw_auto_k()?;
+        let floor_d1 = if vanilla_rd_chunks > 0 {
+            f64::from(vanilla_rd_chunks + 12) * 16.0
         } else {
-            self.surface_only_beyond_chunks as i32
+            0.0
+        };
+        Some(k.max(floor_d1 * 0.5))
+    }
+
+    /// Split hysteresis factor for nodes split in the previous plan: 10% in Auto, DH's 5%
+    /// (`20/19`) in Manual.
+    pub fn split_hysteresis(&self) -> f64 {
+        if self.raw_auto_k().is_some() {
+            AUTO_SPLIT_HYSTERESIS
+        } else {
+            crate::lod::SPLIT_HYSTERESIS_NUM / crate::lod::SPLIT_HYSTERESIS_DEN
         }
     }
 }
@@ -252,8 +388,13 @@ pub struct DhConfig {
     pub distant_generation: bool,
     pub distant_generation_stage: DistantGenerationStage,
     pub far_terrain_detail: FarTerrainDetail,
-    /// 0 = vanilla render distance + 4.
+    /// 0 = vanilla render distance + 32.
     pub surface_only_beyond_chunks: u32,
+    pub detail_distances: DetailDistances,
+    /// Allowed on-screen error in pixels for Auto, 1..=8.
+    pub sharpness_px: u8,
+    /// Accepted render height and FOV option ([`screen_view`]); `None` until a client frame.
+    pub screen: Option<ScreenView>,
     pub fog_enabled: bool,
     pub overdraw_prevention: f32,
     pub shading_enabled: bool,
@@ -278,6 +419,9 @@ impl Default for DhConfig {
             distant_generation_stage: DistantGenerationStage::Features,
             far_terrain_detail: FarTerrainDetail::Surface,
             surface_only_beyond_chunks: 0,
+            detail_distances: DetailDistances::Auto,
+            sharpness_px: DEFAULT_SHARPNESS_PX,
+            screen: None,
             fog_enabled: true,
             overdraw_prevention: 0.9,
             shading_enabled: true,
@@ -296,8 +440,12 @@ impl DhConfig {
         (self.render_distance_chunks as f32) * 16.0
     }
 
-    /// Distance in blocks at which `detail` (0..=6) should subdivide to `detail - 1`, matching
-    /// DH `EDhApiHorizontalQuality` (`EDhApiHorizontalQuality.java:39-42`) and
+    /// Distance in blocks at which `detail` (0..=6) should subdivide to `detail - 1`.
+    ///
+    /// Auto (once the screen is known): `2^detail * k` ([`Self::auto_k`], so detail 1 is never
+    /// inside the vanilla floor), at most the LOD render distance.
+    ///
+    /// Manual: matching DH `EDhApiHorizontalQuality` (`EDhApiHorizontalQuality.java:39-42`) and
     /// `LodQuadTree.calcDetailLevelFromDistance` (`LodQuadTree.java:1237-1259`):
     /// `distanceUnitInBlocks * 16 * quadraticBase^detail`, with `detail == 1` floored at
     /// `vanilla_rd_chunks + 12` chunks so detail 0 always extends cleanly past the vanilla edge.
@@ -308,6 +456,10 @@ impl DhConfig {
     ) -> f32 {
         if detail == 0 {
             return 0.0;
+        }
+        if let Some(k) = self.auto_k(vanilla_rd_chunks) {
+            let split = k * f64::from(1u32 << detail.min(MAX_AUTO_DETAIL));
+            return split.min(f64::from(self.render_distance_blocks())) as f32;
         }
         let (quadratic_base, unit_chunks): (f32, f32) = match self.horizontal_quality {
             0 => (2.0, 8.0),  // EDhApiHorizontalQuality.LOW
@@ -329,6 +481,13 @@ impl DhConfig {
         self.detail_split_distance_blocks_with_vanilla(detail, 0)
     }
 
+    /// The detail rings in blocks, `[d1, d2, .., d6]` split distances, for `/ds` and logs.
+    pub fn split_distances_blocks(self, vanilla_rd_chunks: u32) -> [f32; 6] {
+        std::array::from_fn(|i| {
+            self.detail_split_distance_blocks_with_vanilla(i as u8 + 1, vanilla_rd_chunks)
+        })
+    }
+
     pub fn register_settings(registrar: &mut dyn Registrar) {
         let specs = [
             SettingSpec::toggle(KEY_ENABLED, "distantsunrises.setting.enabled", true)
@@ -342,6 +501,25 @@ impl DhConfig {
                 128.0,
             )
             .tooltip("distantsunrises.setting.render_distance_chunks.tooltip"),
+            SettingSpec::choice(
+                KEY_DETAIL_DISTANCES,
+                "distantsunrises.setting.detail_distances",
+                [
+                    "distantsunrises.setting.detail_distances.auto",
+                    "distantsunrises.setting.detail_distances.manual",
+                ],
+                0,
+            )
+            .tooltip("distantsunrises.setting.detail_distances.tooltip"),
+            SettingSpec::range(
+                KEY_SHARPNESS,
+                "distantsunrises.setting.sharpness_pixels",
+                f64::from(MIN_SHARPNESS_PX),
+                f64::from(MAX_SHARPNESS_PX),
+                1.0,
+                f64::from(DEFAULT_SHARPNESS_PX),
+            )
+            .tooltip("distantsunrises.setting.sharpness_pixels.tooltip"),
             SettingSpec::choice(
                 KEY_HORIZONTAL_QUALITY,
                 "distantsunrises.setting.horizontal_quality",
@@ -488,6 +666,19 @@ impl DhConfig {
             surface_only_beyond_chunks: read_f64(KEY_SURFACE_ONLY_BEYOND)
                 .map(|v| v.round().clamp(0.0, 512.0) as u32)
                 .unwrap_or(def.surface_only_beyond_chunks),
+            detail_distances: match read_choice(KEY_DETAIL_DISTANCES, 0) {
+                1 => DetailDistances::Manual,
+                _ => DetailDistances::Auto,
+            },
+            sharpness_px: read_f64(KEY_SHARPNESS)
+                .filter(|v| v.is_finite())
+                .map(|v| {
+                    v.round()
+                        .clamp(f64::from(MIN_SHARPNESS_PX), f64::from(MAX_SHARPNESS_PX))
+                        as u8
+                })
+                .unwrap_or(def.sharpness_px),
+            screen: screen_view(),
             fog_enabled: read_bool(KEY_FOG_ENABLED, def.fog_enabled),
             overdraw_prevention: read_f64(KEY_OVERDRAW_PREVENTION)
                 .map(|v| (v as f32).clamp(0.0, 1.0))
@@ -530,6 +721,147 @@ mod tests {
         cfg.far_terrain_detail = FarTerrainDetail::Surface;
         cfg.distant_generation_stage = DistantGenerationStage::Surface;
         assert_eq!(cfg.feature_stage_at(0, 12), None);
+    }
+
+    fn auto(height_px: u32, fov_degrees: f32, sharpness_px: u8) -> DhConfig {
+        DhConfig {
+            render_distance_chunks: MAX_RENDER_DISTANCE_CHUNKS,
+            sharpness_px,
+            screen: Some(ScreenView {
+                height_px,
+                fov_degrees,
+            }),
+            ..DhConfig::default()
+        }
+    }
+
+    #[test]
+    fn auto_k_matches_the_pixel_error_formula() {
+        // 1080 / (2 * tan(35 deg) * 2) = 385.6 blocks.
+        let k = auto_detail_k(1080.0, 70.0, 2.0);
+        assert!((k - 385.6).abs() < 0.1, "{k}");
+        // Doubling the height or halving the error doubles k.
+        assert!((auto_detail_k(2160.0, 70.0, 2.0) - 2.0 * k).abs() < 1e-6);
+        assert!((auto_detail_k(1080.0, 70.0, 1.0) - 2.0 * k).abs() < 1e-6);
+        // A wider FOV shrinks it.
+        assert!(auto_detail_k(1080.0, 110.0, 2.0) < k);
+        assert_eq!(auto(1080, 70.0, 2).raw_auto_k(), Some(k));
+        // Manual or no screen yet: no k.
+        let manual = DhConfig {
+            detail_distances: DetailDistances::Manual,
+            ..auto(1080, 70.0, 2)
+        };
+        assert_eq!(manual.raw_auto_k(), None);
+        assert_eq!(DhConfig::default().raw_auto_k(), None);
+    }
+
+    #[test]
+    fn surface_only_beyond_follows_auto_k_and_manual() {
+        // Auto with a screen: ceil(385.6 / 16) = 25 chunks, never below the vanilla distance.
+        assert_eq!(auto(1080, 70.0, 2).surface_only_beyond(12), 25);
+        assert_eq!(auto(1080, 70.0, 2).surface_only_beyond(30), 30);
+        // Auto before a screen is known: the old rd + 32.
+        assert_eq!(DhConfig::default().surface_only_beyond(12), 44);
+        // Manual: the setting, 0 means no full-detail ring.
+        let manual = |chunks| DhConfig {
+            detail_distances: DetailDistances::Manual,
+            surface_only_beyond_chunks: chunks,
+            ..auto(1080, 70.0, 2)
+        };
+        assert_eq!(manual(0).surface_only_beyond(12), -1);
+        assert_eq!(manual(40).surface_only_beyond(12), 40);
+    }
+
+    #[test]
+    fn auto_split_distances_double_per_level() {
+        let cfg = auto(1080, 70.0, 2);
+        let k = cfg.raw_auto_k().unwrap();
+        // Level n splits to n - 1 inside 2^n * k; no vanilla floor at render distance 0.
+        for n in 1..=6u8 {
+            let want = (k * f64::from(1u32 << n)) as f32;
+            assert_eq!(cfg.detail_split_distance_blocks_with_vanilla(n, 0), want);
+        }
+        assert_eq!(cfg.detail_split_distance_blocks_with_vanilla(0, 12), 0.0);
+        assert!((cfg.split_distances_blocks(12)[0] - 771.2).abs() < 0.1);
+        // Sharpness 8 at 720p: k = 64, rings closer than Medium.
+        let coarse = auto(720, 70.0, 8);
+        assert!((coarse.raw_auto_k().unwrap() - 64.3).abs() < 0.1);
+    }
+
+    #[test]
+    fn auto_split_distances_clamp_to_vanilla_and_lod_distance() {
+        // k = 64 at 720p / 8 px, but detail 1 never starts inside (rd + 12) chunks, and every
+        // ring keeps its factor of two above it.
+        let cfg = auto(720, 70.0, 8);
+        assert_eq!(cfg.detail_split_distance_blocks_with_vanilla(1, 12), 384.0);
+        assert_eq!(cfg.detail_split_distance_blocks_with_vanilla(2, 12), 768.0);
+        assert_eq!(cfg.detail_split_distance_blocks_with_vanilla(1, 32), 704.0);
+        // Never past the LOD render distance (128 chunks = 2048 blocks here).
+        let near = DhConfig {
+            render_distance_chunks: 128,
+            ..auto(2160, 70.0, 1)
+        };
+        assert_eq!(
+            near.detail_split_distance_blocks_with_vanilla(1, 12),
+            2048.0
+        );
+        assert_eq!(
+            near.detail_split_distance_blocks_with_vanilla(6, 12),
+            2048.0
+        );
+    }
+
+    #[test]
+    fn manual_and_unknown_screen_keep_quality_distances() {
+        let medium = DhConfig::default();
+        let manual = DhConfig {
+            detail_distances: DetailDistances::Manual,
+            ..auto(2160, 70.0, 1)
+        };
+        for n in 0..=6 {
+            for rd in [0, 12, 32] {
+                let want = medium.detail_split_distance_blocks_with_vanilla(n, rd);
+                assert_eq!(
+                    manual.detail_split_distance_blocks_with_vanilla(n, rd),
+                    want
+                );
+            }
+        }
+        assert_eq!(
+            medium.detail_split_distance_blocks_with_vanilla(1, 0),
+            384.0
+        );
+        assert!((manual.split_hysteresis() - 20.0 / 19.0).abs() < 1e-12);
+        assert_eq!(
+            auto(1080, 70.0, 2).split_hysteresis(),
+            AUTO_SPLIT_HYSTERESIS
+        );
+    }
+
+    #[test]
+    fn screen_tracker_ignores_changes_under_five_percent() {
+        let mut t = ScreenTracker::default();
+        assert!(!t.observe(0, 70.0));
+        assert!(!t.observe(1080, f32::NAN));
+        assert_eq!(t.current(), None);
+        assert!(t.observe(1080, 70.0));
+        assert!(!t.observe(1080, 70.0));
+        // 4% taller, 4% wider FOV: ignored.
+        assert!(!t.observe(1123, 72.8));
+        // Creeping by 4% steps never drifts: each step is measured from the accepted view.
+        assert!(!t.observe(1100, 70.0));
+        assert!(t.observe(1140, 70.0)); // 5.6% over 1080
+        assert_eq!(t.current().unwrap().height_px, 1140);
+        assert!(t.observe(1140, 80.0));
+        assert!(t.observe(1440, 80.0));
+        assert!(t.observe(1300, 80.0)); // shrinking counts too
+    }
+
+    #[test]
+    fn detail_distance_settings_default_to_auto_and_two_pixels() {
+        let cfg = DhConfig::default();
+        assert_eq!(cfg.detail_distances, DetailDistances::Auto);
+        assert_eq!(cfg.sharpness_px, 2);
     }
 
     #[test]

@@ -41,6 +41,18 @@ fn detail0_dispatch_paused(done_chunks: usize, unfinished_jobs: usize, workers: 
     done_chunks >= MAX_DONE_CHUNKS || unfinished_jobs >= workers.max(1) * 2
 }
 
+/// Where a detail-0 job sits in the coarse-first fill (docs/ds-auto-detail.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TreePass {
+    /// No full-detail stage involved: surface-only ring, coarse levels, custom stages.
+    #[default]
+    Normal,
+    /// Surface sampled now; the full-detail stage it wants waits for the upgrade pass.
+    Deferred,
+    /// The background upgrade: the full-detail stage over a leaf that was surface sampled.
+    Upgrade,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenOutcome {
     Complete,
@@ -62,6 +74,7 @@ struct GenJob {
     /// When set on a `detail == 0` job, unsaved chunks run `generate_chunk(chunk, stage)` so
     /// near/mid distant terrain gets real vanilla trees, foliage, and surface features.
     feature_stage: Option<GenerationStage>,
+    tree: TreePass,
     cells: Vec<(usize, usize)>,
 }
 
@@ -81,6 +94,8 @@ pub struct GenResult {
     /// Chunks generated at `Features`/`Light` stage (G4 full 3D chunks with trees).
     pub generated_chunks: Vec<([i32; 2], ChunkSnapshot)>,
     pub outcome: GenOutcome,
+    /// The job's [`TreePass`].
+    pub tree: TreePass,
 }
 
 struct Shared {
@@ -343,6 +358,7 @@ impl GenWorkerPool {
         generator: DetachedChunkGenerator,
         saved_reader: Option<SavedChunkReader>,
         feature_stage: Option<GenerationStage>,
+        tree: TreePass,
         cells: Vec<(usize, usize)>,
     ) -> bool {
         if cells.is_empty() {
@@ -391,6 +407,7 @@ impl GenWorkerPool {
             generator,
             saved_reader,
             feature_stage,
+            tree,
             cells,
         });
         self.shared.cv.notify_one();
@@ -854,6 +871,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 saved_chunks,
                 generated_chunks,
                 outcome,
+                tree: job.tree,
             });
     }
 }
@@ -992,6 +1010,7 @@ mod tests {
                 saved_chunks: Vec::new(),
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
+                tree: TreePass::Normal,
             });
             done.push(GenResult {
                 job_id: 11,
@@ -1005,6 +1024,7 @@ mod tests {
                 saved_chunks: Vec::new(),
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
+                tree: TreePass::Normal,
             });
         }
 
@@ -1025,6 +1045,7 @@ mod tests {
                 saved_chunks: Vec::new(),
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
+                tree: TreePass::Normal,
             });
         }
 

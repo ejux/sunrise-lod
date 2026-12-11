@@ -56,7 +56,7 @@ pub const MANIFEST_TOML: &str = include_str!("../sunrise-mod.toml");
 pub fn mod_hooks() -> Box<dyn mod_api::Hooks> {
     hooks()
 }
-use crate::gen_worker::GenOutcome;
+use crate::gen_worker::{GenOutcome, TreePass};
 use crate::lod::{
     DimensionLodStore, LodColumn, SECTION_CELLS, SECTION_SIZE, SOURCE_DISTANT_SURFACE,
     SOURCE_LOADED_CHUNK, SectionPos, ZoomCone,
@@ -319,7 +319,20 @@ impl Hooks for DistantHorizonsMod {
             pipeline::client_tick(host, active_dim);
         }
         let rt = runtime();
+        // Auto detail distances: the window's height and the FOV option (not sprint or potion
+        // zoom). No render scale is exposed to mods, so the window height is the render height.
+        let screen_changed = host
+            .window_size()
+            .is_some_and(|[_, height]| config::observe_screen(height, host.graphics_options().fov));
         let cfg = DhConfig::read_from_host(host);
+        if screen_changed && let Some(k) = cfg.raw_auto_k() {
+            let vanilla_rd = host.graphics_options().render_distance.max(2) as u32;
+            log::info!(
+                "distantsunrises: auto detail k = {k:.0} blocks, rings {:?}, full detail to {} chunks",
+                cfg.split_distances_blocks(vanilla_rd).map(|d| d.round()),
+                cfg.surface_only_beyond(vanilla_rd as i32),
+            );
+        }
         rt.enabled_flag.store(cfg.enabled, Ordering::Relaxed);
 
         if host.playing() {
@@ -1552,6 +1565,14 @@ fn sample_distant_sections(
         let cache = st_ref.desired_cache.get_mut(&cache_key).unwrap();
         let store = st_ref.dimensions.entry(dim.to_owned()).or_default();
 
+        if !store.tree_upgrades_loaded {
+            store.tree_upgrades_loaded = true;
+            if let Some(ref dir) = save_root {
+                store
+                    .tree_upgrades
+                    .extend(storage::load_tree_upgrades(dir, dim));
+            }
+        }
         if let Some(ref dir) = save_root {
             let custom_range = custom.as_ref().map(|(_, range)| range);
             for _ in 0..8 {
@@ -1591,6 +1612,8 @@ fn sample_distant_sections(
     let budget_start = std::time::Instant::now();
     let mut ran_any = false;
     let mut detached_gen: Option<Option<mod_api::DetachedChunkGenerator>> = None;
+    // Set once the picker has nothing left to dispatch: only then may the upgrade pass run.
+    let mut surface_exhausted = false;
     let pending_disk_leaves = if has_save_root {
         rt.io.pending_octree_leaf_set(dim)
     } else {
@@ -1636,6 +1659,7 @@ fn sample_distant_sections(
         };
 
         let Some((pos, target)) = target_section else {
+            surface_exhausted = true;
             break;
         };
 
@@ -1696,17 +1720,9 @@ fn sample_distant_sections(
         };
 
         let saved_reader = host.level(dim).and_then(|l| l.saved_chunk_reader(host));
-        // Surface past the surface-only distance (nearest point of the section, in chunks).
-        let feature_stage = {
-            let (bx, bz) = pos.block_origin();
-            let size = pos.block_span();
-            let near = |c: f64, lo: i32| {
-                let lo = f64::from(lo);
-                (lo - c).max(c - (lo + f64::from(size))).max(0.0)
-            };
-            let dist = (near(cam[0], bx).max(near(cam[2], bz)) / 16.0).floor() as i32;
-            cfg.feature_stage_at(dist, vanilla_rd)
-        };
+        // Coarse first: the surface everywhere now, the full-detail stage later.
+        let (feature_stage, tree) =
+            coarse_first_stage(pos.detail, leaf_feature_stage(pos, cam, cfg, vanilla_rd));
         let n_cells = cells.len() as u64;
         if rt.gen_pool.enqueue(
             dim.to_owned(),
@@ -1715,6 +1731,7 @@ fn sample_distant_sections(
             gen_handle,
             saved_reader,
             feature_stage,
+            tree,
             cells,
         ) {
             if pos.detail > 0 && frame_log::enabled() {
@@ -1744,11 +1761,174 @@ fn sample_distant_sections(
         }
     }
 
+    if surface_exhausted && !near_loading && !detail0_blocked {
+        ran_any |= dispatch_tree_upgrades(
+            host,
+            dim,
+            player_key,
+            cam,
+            cfg,
+            vanilla_rd,
+            &pending_disk_leaves,
+            &mut detached_gen,
+        );
+    }
+
     if ran_any {
         SampleOutcome::Sampled
     } else {
         SampleOutcome::Exhausted
     }
+}
+
+/// The full-detail stage a leaf wants from its nearest point's Chebyshev distance in chunks:
+/// `distant_generation_stage` inside the surface-only distance, `None` past it.
+fn leaf_feature_stage(
+    pos: SectionPos,
+    cam: [f64; 3],
+    cfg: DhConfig,
+    vanilla_rd: i32,
+) -> Option<mod_api::GenerationStage> {
+    let (bx, bz) = pos.block_origin();
+    let size = pos.block_span();
+    let near = |c: f64, lo: i32| {
+        let lo = f64::from(lo);
+        (lo - c).max(c - (lo + f64::from(size))).max(0.0)
+    };
+    let dist = (near(cam[0], bx).max(near(cam[2], bz)) / 16.0).floor() as i32;
+    cfg.feature_stage_at(dist, vanilla_rd)
+}
+
+/// Coarse-first fill: a detail-0 leaf that wants a full-detail stage is surface sampled first
+/// and remembered for the upgrade pass, so trees never hold up the surface anywhere.
+/// Returns the stage to run now and the job's [`TreePass`].
+fn coarse_first_stage(
+    detail: u8,
+    wanted: Option<mod_api::GenerationStage>,
+) -> (Option<mod_api::GenerationStage>, TreePass) {
+    match wanted {
+        Some(_) if detail == 0 => (None, TreePass::Deferred),
+        _ => (wanted, TreePass::Normal),
+    }
+}
+
+/// Books a finished job's [`TreePass`] in the dimension's pending upgrades: a deferred leaf that
+/// surface sampled anything (`sampled`) waits for its upgrade; an upgrade that completed, or
+/// failed, leaves the set (a failure isn't retried forever). Cancelled jobs change nothing.
+fn note_tree_pass(
+    pending: &mut HashSet<SectionPos>,
+    pos: SectionPos,
+    tree: TreePass,
+    outcome: GenOutcome,
+    sampled: bool,
+) {
+    match (tree, outcome) {
+        (TreePass::Deferred, GenOutcome::Complete) if sampled => {
+            pending.insert(pos);
+        }
+        (TreePass::Upgrade, GenOutcome::Complete | GenOutcome::Error) => {
+            pending.remove(&pos);
+        }
+        _ => {}
+    }
+}
+
+/// The next pending upgrade in desired-list order (seam first, then nearest), among leaves
+/// still inside the full-detail ring (`wants_detail`) and not in flight.
+fn pick_tree_upgrade(
+    list: &[SectionPos],
+    pending: &HashSet<SectionPos>,
+    in_flight: &HashSet<SectionPos>,
+    wants_detail: impl Fn(SectionPos) -> bool,
+) -> Option<SectionPos> {
+    if pending.is_empty() {
+        return None;
+    }
+    list.iter().copied().find(|&pos| {
+        pos.detail == 0
+            && pending.contains(&pos)
+            && !has_self_or_ancestor(pos, in_flight)
+            && wants_detail(pos)
+    })
+}
+
+/// Upgrade jobs may hold at most half the workers (at least one), so a surface leaf that turns
+/// up while they run (the player moved) still finds a free worker soon.
+fn max_tree_upgrades_in_flight(workers: usize) -> usize {
+    (workers / 2).max(1)
+}
+
+/// Background upgrade pass of the coarse-first fill: once the surface picker has nothing left,
+/// re-request surface-sampled detail-0 leaves at their full-detail stage. Returns whether it
+/// enqueued anything.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_tree_upgrades(
+    host: &dyn ServerHost,
+    dim: &str,
+    player_key: u128,
+    cam: [f64; 3],
+    cfg: DhConfig,
+    vanilla_rd: i32,
+    pending_disk_leaves: &HashSet<SectionPos>,
+    detached_gen: &mut Option<Option<mod_api::DetachedChunkGenerator>>,
+) -> bool {
+    let rt = runtime();
+    let cap = max_tree_upgrades_in_flight(rt.gen_pool.worker_count());
+    let mut enqueued = false;
+    while rt.gen_pool.has_capacity() {
+        let mut in_flight = rt.gen_pool.in_flight_sections(dim);
+        let picked = {
+            let mut st = rt.inner.lock().unwrap();
+            if st.disabled_builtin_gen.contains(dim) {
+                return enqueued;
+            }
+            let st_ref = &mut *st;
+            let Some(cache) = st_ref.desired_cache.get(&(dim.to_owned(), player_key)) else {
+                return enqueued;
+            };
+            let Some(store) = st_ref.dimensions.get(dim) else {
+                return enqueued;
+            };
+            let running = in_flight
+                .iter()
+                .filter(|p| store.tree_upgrades.contains(p))
+                .count();
+            if running >= cap {
+                return enqueued;
+            }
+            in_flight.extend(pending_disk_leaves.iter().copied());
+            pick_tree_upgrade(&cache.list, &store.tree_upgrades, &in_flight, |pos| {
+                leaf_feature_stage(pos, cam, cfg, vanilla_rd).is_some()
+            })
+        };
+        let Some(pos) = picked else {
+            return enqueued;
+        };
+        let Some(gen_handle) = detached_gen
+            .get_or_insert_with(|| host.level(dim).and_then(|l| l.detached_generator(host)))
+            .clone()
+        else {
+            return enqueued;
+        };
+        let saved_reader = host.level(dim).and_then(|l| l.saved_chunk_reader(host));
+        let cells = (0..SECTION_SIZE)
+            .flat_map(|z| (0..SECTION_SIZE).map(move |x| (x, z)))
+            .collect();
+        if !rt.gen_pool.enqueue(
+            dim.to_owned(),
+            player_key,
+            pos,
+            gen_handle,
+            saved_reader,
+            leaf_feature_stage(pos, cam, cfg, vanilla_rd),
+            TreePass::Upgrade,
+            cells,
+        ) {
+            return enqueued;
+        }
+        enqueued = true;
+    }
+    enqueued
 }
 
 /// Ingest completed off-thread `DetachedChunkGenerator` section results on the server thread.
@@ -1826,6 +2006,13 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
             // takes this lock every frame (docs/ds-stutter.md).
             let mut st = rt.inner.lock().unwrap();
             let store = st.dimensions.entry(dim.to_owned()).or_default();
+            note_tree_pass(
+                &mut store.tree_upgrades,
+                res.pos,
+                res.tree,
+                res.outcome,
+                res.grid.is_some(),
+            );
             if (1..=MAX_OCTREE_DETAIL).contains(&res.pos.detail) {
                 store.generated_columns = store.generated_columns.saturating_add(written as u64);
                 had_error |= match res.outcome {
@@ -1948,7 +2135,11 @@ fn clear_closed_world_state() {
 
 fn flush_dirty_sections(world_dir: Option<std::path::PathBuf>) {
     let rt = runtime();
-    if let Some(dir) = world_dir.or_else(|| rt.inner.lock().unwrap().world_dir.clone()) {
+    let world_dir = world_dir.or_else(|| rt.inner.lock().unwrap().world_dir.clone());
+    if let Some(dir) = world_dir.as_ref() {
+        save_tree_upgrades(dir);
+    }
+    if let Some(dir) = world_dir {
         loop {
             match pipeline::flush_saves(&rt.io, &dir, usize::MAX) {
                 Ok(0) => break,
@@ -1967,9 +2158,112 @@ fn flush_dirty_sections(world_dir: Option<std::path::PathBuf>) {
     rt.io.flush();
 }
 
+/// Writes every loaded dimension's pending tree upgrades beside its regions.
+fn save_tree_upgrades(world_dir: &std::path::Path) {
+    let sets: Vec<(String, Vec<SectionPos>)> = {
+        let st = runtime().inner.lock().unwrap();
+        st.dimensions
+            .iter()
+            .filter(|(_, store)| store.tree_upgrades_loaded)
+            .map(|(dim, store)| {
+                let mut leaves: Vec<SectionPos> = store.tree_upgrades.iter().copied().collect();
+                leaves.sort_unstable();
+                (dim.clone(), leaves)
+            })
+            .collect()
+    };
+    for (dim, leaves) in sets {
+        if let Err(e) = storage::save_tree_upgrades(world_dir, &dim, &leaves) {
+            log::warn!("distantsunrises: could not save pending tree upgrades for {dim}: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coarse_first_defers_only_detail0_full_detail_stages() {
+        use mod_api::GenerationStage::{Features, Light};
+        assert!(matches!(
+            coarse_first_stage(0, Some(Features)),
+            (None, TreePass::Deferred)
+        ));
+        assert!(matches!(
+            coarse_first_stage(0, Some(Light)),
+            (None, TreePass::Deferred)
+        ));
+        assert!(matches!(
+            coarse_first_stage(0, None),
+            (None, TreePass::Normal)
+        ));
+        assert!(matches!(
+            coarse_first_stage(2, Some(Features)),
+            (Some(Features), TreePass::Normal)
+        ));
+    }
+
+    #[test]
+    fn tree_passes_book_pending_upgrades() {
+        let pos = SectionPos::new(0, 3, -2);
+        let mut pending = HashSet::new();
+        // A deferred leaf served wholly from saved chunks sampled nothing: no upgrade.
+        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Complete, false);
+        assert!(pending.is_empty());
+        // Cancelled or failed deferred jobs are retried by the surface pass instead.
+        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Cancelled, true);
+        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Error, true);
+        assert!(pending.is_empty());
+        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Complete, true);
+        assert!(pending.contains(&pos));
+        // A cancelled upgrade (player moved) stays pending; a finished one leaves.
+        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Cancelled, false);
+        assert!(pending.contains(&pos));
+        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Complete, false);
+        assert!(pending.is_empty());
+        pending.insert(pos);
+        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Error, false);
+        assert!(pending.is_empty());
+        // Normal jobs never touch the set.
+        pending.insert(pos);
+        note_tree_pass(&mut pending, pos, TreePass::Normal, GenOutcome::Complete, true);
+        assert!(pending.contains(&pos));
+    }
+
+    #[test]
+    fn tree_upgrades_follow_the_desired_order_inside_the_ring() {
+        let mut cfg = DhConfig::default();
+        cfg.surface_only_beyond_chunks = 20; // full detail to 20 chunks, inside the detail-0 ring
+        let cam = [0.5, 70.0, 0.5];
+        let list = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
+            cam[0], cam[2], cfg, 12,
+        );
+        let wants = |pos| leaf_feature_stage(pos, cam, cfg, 12).is_some();
+        let d0: Vec<SectionPos> = list.iter().copied().filter(|p| p.detail == 0).collect();
+        let inside: Vec<SectionPos> = d0.iter().copied().filter(|&p| wants(p)).collect();
+        let outside = d0.iter().copied().find(|&p| !wants(p)).expect("surface-only d0");
+        assert!(inside.len() > 3);
+        let none = HashSet::new();
+        // Nothing pending: nothing to upgrade, whatever is uncovered.
+        assert_eq!(pick_tree_upgrade(&list, &none, &none, wants), None);
+        // Pending leaves come back in list order (seam first), skipping in-flight ones and
+        // those now past the full-detail ring.
+        let pending: HashSet<SectionPos> = [inside[3], inside[1], outside].into();
+        assert_eq!(pick_tree_upgrade(&list, &pending, &none, wants), Some(inside[1]));
+        let busy: HashSet<SectionPos> = [inside[1]].into();
+        assert_eq!(pick_tree_upgrade(&list, &pending, &busy, wants), Some(inside[3]));
+        let busy: HashSet<SectionPos> = [inside[1], inside[3]].into();
+        assert_eq!(pick_tree_upgrade(&list, &pending, &busy, wants), None);
+        // A coarse ancestor in flight holds the leaf back too.
+        let parent: HashSet<SectionPos> = [inside[1].parent().unwrap()].into();
+        assert_ne!(pick_tree_upgrade(&list, &pending, &parent, wants), Some(inside[1]));
+        // Upgrades leave at least half the workers to the surface.
+        assert_eq!(max_tree_upgrades_in_flight(0), 1);
+        assert_eq!(max_tree_upgrades_in_flight(1), 1);
+        assert_eq!(max_tree_upgrades_in_flight(5), 2);
+        assert_eq!(max_tree_upgrades_in_flight(10), 5);
+    }
 
     #[test]
     fn paused_detail0_picks_coarse_from_its_own_cursor() {
