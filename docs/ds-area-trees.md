@@ -20,7 +20,7 @@ Area 4x4 at chunk (-480,160), seed 12345 (a forest, found by scanning origins; o
 Fixed a bug in the reference helper (it consumed protos it still needed for neighbour light views).
 
 ## Tests
-DS lib 246 pass; mod-vocab lib 605 pass; sunrise-sim detached_area 3 pass; gameplay native_detached run (see Open).
+DS lib 246 pass; mod-vocab lib 605 pass; sunrise-sim detached_area 3 pass; gameplay native_detached 3 pass (ignored "daily", with resources).
 
 ## Open
 - No in-game shots or fill-time bench with the switch (not run). Expected: fewer generated chunks per kept chunk
