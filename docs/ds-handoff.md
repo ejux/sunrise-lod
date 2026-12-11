@@ -30,6 +30,25 @@ only LGPL/MIT sources (DH, Nvidium, Bobby, Turbo, BlueMap, cubiomes) may be port
 are not open source. **Before release (item 6): confirm no Voxy code was copied** (the base README calls the renderer
 "Voxy-style" with Voxy's quad layout and voxy_* shaders; Voxy is all rights reserved).
 
+**PAUSED 2026-12-11 night at Daniel's request (usage nearly out). All helpers stopped, nothing running.**
+State of ds-perf (HEAD ba7c902535 + this note): items 1 (far ring: sharper ring, coarse-first CPU fill, GPU generation
+merged; coarse view ~3 s after /tp, all tiles 9.6 s on GPU) and 3 (five branches) merged, 283 tests pass.
+Resume list, in order:
+1. Frame pacing A/B bench (item 2 code is in bc320cf3e3, unbenched): build before/after binaries, `--fill-cap 180`, compare
+   low1_fps / low01_fps / stutters / max. Also the GPU-ring fill showed 1% low 25 fps and worst frames 200-250 ms after /tp
+   (p99 20.0 vs 17.3 ms CPU): investigate before trusting the GPU default.
+2. Item 1 leftovers: sharpness item 2 (finest ring cell = coarsest LOD cell, one source per spot), item 6 (surface rules /
+   steep stone / badlands bands), compressed disk cache, "start two levels coarser", coarse view 3 s -> 1 s.
+3. Item 4 (not started; helper was just beginning): area-averaged colour without blur, long-range shadows, no white haze band,
+   far caves off by default via GPU 3D density. Branch ds-far-ring (worktree agent-a531c6f1b05b703f0), clean.
+4. Item 5 memory pass: branch ds-memory (worktree .claude/worktrees/ds-memory), 3 commits (batched quad uploads, narrow
+   palette indices, memory cap + VRAM report + F3 overlay) plus a WIP commit 0b073d0149 (untested, uncommitted work saved).
+   No A/B numbers yet. Merge into ds-perf only after tests + numbers.
+5. Item 3 leftovers: BlueMap stand-in shots (`tools/ds_bluemap_shots.py`, bin-bm), seam stone-edge fix, area-trees DS switch
+   shots; ds-coverage worktree has a WIP commit (98f27a121d, tests, untested).
+6. Item 6: review, tests, `ds-release` branch (no other mod/project names, no personal info, GitHub noreply email, 3-way bench
+   with charts, README, zip). Confirm no Voxy code was copied.
+
 Game lock: helpers create `run/game.lock` (mkdir) around any game run; only one game at a time.
 Older helpers' pause (below) is superseded: those branches are being finished by the item-3 helper.
 
