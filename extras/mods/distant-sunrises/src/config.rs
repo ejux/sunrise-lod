@@ -34,6 +34,13 @@ pub const KEY_THREAD_PRESET: &str = "thread_preset";
 /// Look for a server's BlueMap the player didn't name in `bluemap::SERVERS_FILE` (off: only named
 /// maps are fetched).
 pub const KEY_BLUEMAP_AUTO_DETECT: &str = "bluemap_auto_detect";
+pub const KEY_FAR_TERRAIN_DISTANCE: &str = "far_terrain_distance";
+pub const KEY_FAR_TERRAIN_CURVATURE: &str = "far_terrain_curvature";
+
+/// Reach of the far ring (`far_ring.rs`) past the LOD, in blocks, per choice index: off, then
+/// 65,536 to the world border. The default (262,144) is the 7 finest clipmap levels.
+pub const FAR_TERRAIN_DISTANCES: [u32; 6] = [0, 65_536, 262_144, 1_048_576, 4_194_304, 30_000_000];
+const FAR_TERRAIN_DEFAULT: u32 = 2;
 
 /// What a [`ThreadPreset`] sets, scaled to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +265,10 @@ pub struct DhConfig {
     pub fog_spherical: bool,
     /// Worldgen/ingest thread preset (`EDhApiThreadPreset`).
     pub thread_preset: ThreadPreset,
+    /// Far ring reach in blocks (0 = off), one of [`FAR_TERRAIN_DISTANCES`].
+    pub far_terrain_blocks: u32,
+    /// Bend the far ring down with distance, as on a planet.
+    pub far_terrain_curvature: bool,
 }
 
 impl Default for DhConfig {
@@ -277,6 +288,8 @@ impl Default for DhConfig {
             disable_vanilla_fog: true,
             fog_spherical: false,
             thread_preset: ThreadPreset::Balanced,
+            far_terrain_blocks: FAR_TERRAIN_DISTANCES[FAR_TERRAIN_DEFAULT as usize],
+            far_terrain_curvature: false,
         }
     }
 }
@@ -418,6 +431,26 @@ impl DhConfig {
                 false,
             )
             .tooltip("distantsunrises.setting.bluemap_auto_detect.tooltip"),
+            SettingSpec::choice(
+                KEY_FAR_TERRAIN_DISTANCE,
+                "distantsunrises.setting.far_terrain_distance",
+                [
+                    "distantsunrises.setting.far_terrain_distance.off",
+                    "distantsunrises.setting.far_terrain_distance.64k",
+                    "distantsunrises.setting.far_terrain_distance.256k",
+                    "distantsunrises.setting.far_terrain_distance.1m",
+                    "distantsunrises.setting.far_terrain_distance.4m",
+                    "distantsunrises.setting.far_terrain_distance.border",
+                ],
+                FAR_TERRAIN_DEFAULT as usize,
+            )
+            .tooltip("distantsunrises.setting.far_terrain_distance.tooltip"),
+            SettingSpec::toggle(
+                KEY_FAR_TERRAIN_CURVATURE,
+                "distantsunrises.setting.far_terrain_curvature",
+                false,
+            )
+            .tooltip("distantsunrises.setting.far_terrain_curvature.tooltip"),
         ];
         let mut registered = HashMap::with_capacity(specs.len());
         for spec in specs {
@@ -476,6 +509,11 @@ impl DhConfig {
                 KEY_THREAD_PRESET,
                 def.thread_preset as u32,
             )),
+            far_terrain_blocks: FAR_TERRAIN_DISTANCES
+                .get(read_choice(KEY_FAR_TERRAIN_DISTANCE, FAR_TERRAIN_DEFAULT) as usize)
+                .copied()
+                .unwrap_or(def.far_terrain_blocks),
+            far_terrain_curvature: read_bool(KEY_FAR_TERRAIN_CURVATURE, def.far_terrain_curvature),
         }
     }
 }

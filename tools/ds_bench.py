@@ -347,8 +347,18 @@ def frame_stats(reply: dict) -> dict:
         "p50": pct(frames, 50),
         "p95": pct(frames, 95),
         "p99": pct(frames, 99),
+        "p999": pct(frames, 99.9),
         "max": max(frames) if frames else None,
     }
+    if frames:
+        # 1% / 0.1% lows as fps of the mean of the worst 1% / 0.1% frames; a stutter is a frame
+        # over twice the median (and over 16 ms).
+        worst = sorted(frames, reverse=True)
+        for name, frac in (("low1_fps", 0.01), ("low01_fps", 0.001)):
+            top = worst[: max(1, int(len(worst) * frac))]
+            out[name] = round(1000.0 / (sum(top) / len(top)), 1)
+        med = out["p50"] or 0.0
+        out["stutters"] = sum(1 for f in frames if f > max(2 * med, 16.0))
     gpu = reply.get("gpu") or {}
     out["gpu_p50"] = gpu.get("p50_ms")
     out["gpu_p99"] = gpu.get("p99_ms")

@@ -166,7 +166,7 @@ pub fn update_throttle(server_has_time: bool) -> u8 {
 
 /// Lowers the calling worker below normal priority, so the main, render and server threads win
 /// a contended core. Windows only; elsewhere a no-op.
-fn lower_current_thread_priority() {
+pub(crate) fn lower_current_thread_priority() {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]

@@ -2164,6 +2164,16 @@ trait SeededPipeline: Send + Sync {
         side: usize,
         approximate: bool,
     ) -> Result<Vec<LodColumn>, GeneratorError>;
+    /// Far-terrain preview: the router's `chunk_surface_level` and the noise biome there, at a
+    /// `side * side` grid `step` blocks apart ([`GeneratorWorker::surface_level_grid`]).
+    fn surface_level_grid(
+        &self,
+        worker: &mut WorkerState,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<Vec<Option<(f32, BiomeId)>>, GeneratorError>;
     fn structure_starts(
         &self,
         worker: &mut WorkerState,
@@ -2567,6 +2577,69 @@ where
             state,
             water: scan.water,
             biome,
+        })
+    }
+    fn surface_level_grid(
+        &self,
+        worker: &mut WorkerState,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<Vec<Option<(f32, BiomeId)>>, GeneratorError> {
+        if step <= 0 || side == 0 {
+            return Err(resource("far sample dimensions"));
+        }
+        let total = side
+            .checked_mul(side)
+            .ok_or_else(|| resource("far sample dimensions"))?;
+        let span = i32::try_from(side - 1)
+            .ok()
+            .and_then(|s| s.checked_mul(step))
+            .ok_or_else(|| resource("far sample dimensions"))?;
+        origin[0]
+            .checked_add(span)
+            .and_then(|_| origin[1].checked_add(span))
+            .ok_or_else(|| resource("far sample dimensions"))?;
+        // A superflat world is the same everywhere.
+        if self.flat.is_some() {
+            let sample = SeededPipeline::surface_sample(self, worker, origin[0], origin[1], None)
+                .map(|s| (s.height as f32, s.biome));
+            return Ok(vec![sample; total]);
+        }
+        let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
+        let mut context = SamplerContext::default();
+        let mut resolver = self.source.resolver(
+            &self.climate,
+            self.router.get(RouterField::Erosion).as_ref(),
+        );
+        let mut biome_context = SamplerContext::default();
+        let limit = if band_limit {
+            0.5 / f64::from(step)
+        } else {
+            0.0
+        };
+        sunrise_core::density::with_band_limit(limit, || {
+            let mut out = Vec::with_capacity(total);
+            for index in 0..total {
+                let x = origin[0] + (index % side) as i32 * step;
+                let z = origin[1] + (index / side) as i32 * step;
+                let level = self
+                    .preliminary
+                    .sample_value(&mut context, [x, 0, z])
+                    .map_err(stage("far surface level"))?;
+                let y = (level as i32).clamp(min, min + height - 1);
+                let biome = resolve_biome(
+                    &self.data,
+                    &mut resolver,
+                    &mut biome_context,
+                    None,
+                    self.zoom.quart_at_block(BlockPos::new(x, y, z)),
+                )
+                .ok();
+                out.push(biome.filter(|_| level.is_finite()).map(|b| (level, b)));
+            }
+            Ok(out)
         })
     }
     fn lod_grid(
@@ -3256,6 +3329,20 @@ impl GeneratorWorker {
     ) -> Result<Vec<LodColumn>, GeneratorError> {
         self.pipeline
             .lod_grid(&mut self.state, x, z, width, side, approximate)
+    }
+    /// Far-terrain preview of a `side * side` grid `step` blocks apart from `origin`: the router's
+    /// `chunk_surface_level` (vanilla's preliminary surface, no carving or jaggedness) and the
+    /// noise biome there, `None` where either fails. With `band_limit`, noise detail finer than
+    /// the grid resolves is left out instead of aliasing ([`sunrise_core::density::with_band_limit`]).
+    pub fn surface_level_grid(
+        &mut self,
+        origin: [i32; 2],
+        step: i32,
+        side: usize,
+        band_limit: bool,
+    ) -> Result<Vec<Option<(f32, BiomeId)>>, GeneratorError> {
+        self.pipeline
+            .surface_level_grid(&mut self.state, origin, step, side, band_limit)
     }
     pub fn noise_biomes(&mut self, quarts: &[[i32; 3]]) -> Vec<Option<String>> {
         self.pipeline.noise_biomes(&mut self.state, quarts)
