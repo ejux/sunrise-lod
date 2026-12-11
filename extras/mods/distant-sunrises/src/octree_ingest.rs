@@ -1721,6 +1721,148 @@ mod tests {
         }
     }
 
+    /// A [`MockChunk`] whose sections carry storage ids and whose light is 0 (so open-sky
+    /// columns, which read 15, are visible in the output).
+    struct IdChunk {
+        inner: MockChunk,
+        ids: Vec<usize>,
+    }
+
+    impl ChunkVoxelSource for IdChunk {
+        type Block = u32;
+        fn min_y(&self) -> i32 {
+            self.inner.min_y()
+        }
+        fn section_count(&self) -> usize {
+            self.inner.section_count()
+        }
+        fn section_uniform_block(&self, index: usize) -> Option<u32> {
+            self.inner.section_uniform_block(index)
+        }
+        fn block(&self, lx: usize, y: i32, lz: usize) -> Option<u32> {
+            self.inner.block(lx, y, lz)
+        }
+        fn biome(&self, lx: usize, y: i32, lz: usize) -> Option<&str> {
+            self.inner.biome(lx, y, lz)
+        }
+        fn light(&self, _: usize, _: i32, _: usize) -> (u8, u8) {
+            (0, 0)
+        }
+        fn section_storage_id(&self, index: usize) -> Option<usize> {
+            self.ids.get(index).copied()
+        }
+    }
+
+    fn terrain_chunk() -> IdChunk {
+        let mut c = MockChunk::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..20 {
+                    c.put(x, y, z, if y == 19 { DIRT } else { STONE });
+                }
+            }
+        }
+        // A leaf roof in the top section covers part of the columns.
+        for x in 0..8 {
+            for z in 0..16 {
+                c.put(x, 50, z, LEAVES);
+            }
+        }
+        IdChunk { inner: c, ids: vec![10, 11, 12, 13] }
+    }
+
+    fn reuse_ingest(
+        store: &mut OctreeIngestStore,
+        c: &IdChunk,
+        seq: u64,
+        base: Option<(u64, &[bool])>,
+    ) -> IngestCounts {
+        ingest_loaded_chunk_reusing(store, [0, 0], c, LoadedReuse { seq, base }, &mut |b| b, &mut |_| 7)
+            .expect("accepted")
+    }
+
+    fn same_voxels(a: &OctreeIngestStore, b: &OctreeIngestStore) {
+        for x in 0..16 {
+            for y in 0..64 {
+                for z in 0..16 {
+                    assert_eq!(a.voxel_at(x, y, z), b.voxel_at(x, y, z), "{x} {y} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reingest_skips_unchanged_sections_and_matches_a_full_ingest() {
+        let first = terrain_chunk();
+        let mut reused = OctreeIngestStore::new();
+        let c = reuse_ingest(&mut reused, &first, 1, None);
+        assert_eq!((c.written, c.skipped), (4, 0));
+
+        // Same storage everywhere: nothing is rewritten.
+        let changed = changed_sections(&first, &first).unwrap();
+        assert_eq!(changed, vec![false; 4]);
+        let c = reuse_ingest(&mut reused, &first, 2, Some((1, &changed)));
+        assert_eq!((c.written, c.skipped), (0, 4));
+
+        // Edit one block in section 1 (the column was already closed by terrain below): only it rewrites.
+        let mut next = terrain_chunk();
+        next.inner.put(12, 25, 3, STONE);
+        next.ids[1] = 99;
+        let changed = changed_sections(&first, &next).unwrap();
+        assert_eq!(changed, vec![false, true, false, false]);
+        let c = reuse_ingest(&mut reused, &next, 3, Some((2, &changed)));
+        assert_eq!((c.written, c.skipped), (1, 3), "only the edited section");
+        let mut scratch = OctreeIngestStore::new();
+        reuse_ingest(&mut scratch, &next, 1, None);
+        same_voxels(&reused, &scratch);
+    }
+
+    #[test]
+    fn reingest_rewrites_sections_whose_open_sky_changed() {
+        let first = terrain_chunk();
+        let mut reused = OctreeIngestStore::new();
+        reuse_ingest(&mut reused, &first, 1, None);
+        // The roof goes: only the top section's storage changes, but every section below sees
+        // different open sky above its columns and must not be skipped as stale.
+        let mut next = terrain_chunk();
+        for x in 0..8 {
+            for z in 0..16 {
+                next.inner.blocks.remove(&(x, 50, z));
+            }
+        }
+        next.ids[3] = 77;
+        let changed = changed_sections(&first, &next).unwrap();
+        assert_eq!(changed, vec![false, false, false, true]);
+        let c = reuse_ingest(&mut reused, &next, 2, Some((1, &changed)));
+        assert!(c.written >= 3, "{c:?}");
+        let mut scratch = OctreeIngestStore::new();
+        reuse_ingest(&mut scratch, &next, 1, None);
+        same_voxels(&reused, &scratch);
+    }
+
+    #[test]
+    fn reingest_without_a_matching_base_or_after_another_writer_rewrites_everything() {
+        let c0 = terrain_chunk();
+        let none = vec![false; 4];
+        let mut store = OctreeIngestStore::new();
+        reuse_ingest(&mut store, &c0, 1, None);
+        // The base names a snapshot the store never ingested.
+        let c = reuse_ingest(&mut store, &c0, 5, Some((4, &none)));
+        assert_eq!(c.skipped, 0);
+        // A changed shape or light flag gives no change list at all.
+        let mut tall = terrain_chunk();
+        tall.inner.section_count = 3;
+        assert!(changed_sections(&c0, &tall).is_none());
+        // A section with no storage id counts as changed.
+        let mut no_ids = terrain_chunk();
+        no_ids.ids.clear();
+        assert_eq!(changed_sections(&c0, &no_ids).unwrap(), vec![true; 4]);
+        // A loaded ingest without reuse info leaves no memo for the next one to trust.
+        reuse_ingest(&mut store, &c0, 6, None);
+        let c = reuse_ingest(&mut store, &c0, 7, Some((5, &none)));
+        assert_eq!(c.skipped, 0);
+    }
+
     #[test]
     fn bulk_section_reads_ingest_the_same_voxels() {
         let mut c = MockChunk::new();
