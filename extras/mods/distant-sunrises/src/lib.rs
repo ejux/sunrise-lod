@@ -315,7 +315,20 @@ impl Hooks for DistantHorizonsMod {
             pipeline::client_tick(host, active_dim);
         }
         let rt = runtime();
+        // Auto detail distances: the window's height and the FOV option (not sprint or potion
+        // zoom). No render scale is exposed to mods, so the window height is the render height.
+        let screen_changed = host
+            .window_size()
+            .is_some_and(|[_, height]| config::observe_screen(height, host.graphics_options().fov));
         let cfg = DhConfig::read_from_host(host);
+        if screen_changed && let Some(k) = cfg.raw_auto_k() {
+            let vanilla_rd = host.graphics_options().render_distance.max(2) as u32;
+            log::info!(
+                "distantsunrises: auto detail k = {k:.0} blocks, rings {:?}, full detail to {} chunks",
+                cfg.split_distances_blocks(vanilla_rd).map(|d| d.round()),
+                cfg.surface_only_beyond(vanilla_rd as i32),
+            );
+        }
         rt.enabled_flag.store(cfg.enabled, Ordering::Relaxed);
 
         if host.playing() {

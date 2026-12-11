@@ -920,7 +920,7 @@ fn collect_leaf_nodes(
         split_dist *= cone.boost();
     }
     if previous_splits.contains(&pos) {
-        split_dist *= SPLIT_HYSTERESIS_NUM / SPLIT_HYSTERESIS_DEN;
+        split_dist *= config.split_hysteresis();
     }
     if pos.detail > 0
         && dist < split_dist
@@ -1159,6 +1159,29 @@ mod tests {
         // Move camera past 384 * 20/19 = 404.2 (min dist 410) -> finally coarsens.
         let p_far = DimensionLodStore::plan_desired_sections(-26.0, 64.0, cfg, 0, &p0.split, None);
         assert!(!p_far.split.contains(&target));
+    }
+
+    #[test]
+    fn auto_split_hysteresis_holds_ten_percent_past_ring() {
+        let cfg = DhConfig {
+            render_distance_chunks: 512,
+            screen: Some(crate::config::ScreenView {
+                height_px: 1080,
+                fov_degrees: 70.0,
+            }),
+            ..DhConfig::default()
+        };
+        // k = 385.6, so detail 1 splits inside 771.2 blocks and is held to 848.3.
+        let target = SectionPos::new(1, 7, 0); // x = [896, 1024)
+        let plan = |cam_x: f64, prev: &HashSet<SectionPos>| {
+            DimensionLodStore::plan_desired_sections(cam_x, 64.0, cfg, 0, prev, None)
+        };
+        let p0 = plan(125.0, &HashSet::new()); // 771 blocks away
+        assert!(p0.split.contains(&target));
+        assert!(!plan(100.0, &HashSet::new()).split.contains(&target)); // 796
+        assert!(plan(100.0, &p0.split).split.contains(&target));
+        assert!(plan(60.0, &p0.split).split.contains(&target)); // 836, past Manual's 5%
+        assert!(!plan(40.0, &p0.split).split.contains(&target)); // 856
     }
 
     #[test]

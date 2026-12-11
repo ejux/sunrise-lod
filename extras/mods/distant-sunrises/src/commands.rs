@@ -386,6 +386,16 @@ fn quality_label_key(q: u32) -> &'static str {
     }
 }
 
+/// Choosing a Horizontal Quality by command means Manual detail distances: in Auto it would
+/// change nothing.
+fn use_manual_detail_distances(host: &mut dyn ClientHost) {
+    write_setting(
+        host,
+        crate::config::KEY_DETAIL_DISTANCES,
+        SettingValue::Choice(1),
+    );
+}
+
 fn refresh_config(host: &dyn ClientHost) -> DhConfig {
     let cfg = DhConfig::read_from_host(host);
     let rt = runtime();
@@ -405,6 +415,7 @@ fn toggle_enabled(host: &mut dyn ClientHost) -> bool {
 fn cycle_horizontal_quality(host: &mut dyn ClientHost) -> u32 {
     let cur = DhConfig::read_from_host(host).horizontal_quality;
     let next = (cur + 1) % 4;
+    use_manual_detail_distances(host);
     write_setting(
         host,
         KEY_HORIZONTAL_QUALITY,
@@ -414,6 +425,7 @@ fn cycle_horizontal_quality(host: &mut dyn ClientHost) -> u32 {
 }
 
 fn set_quality(host: &mut dyn ClientHost, preset: u32) {
+    use_manual_detail_distances(host);
     write_setting(
         host,
         KEY_HORIZONTAL_QUALITY,
@@ -445,6 +457,7 @@ fn apply_preset(host: &mut dyn ClientHost, p: QualityPreset) {
         SettingValue::Choice(p.h_qual as usize),
     );
     write_setting(host, KEY_SSAO_ENABLED, SettingValue::Toggle(p.ssao_on));
+    use_manual_detail_distances(host);
     refresh_config(host);
     let _ = host.chat_line(Text::translate(
         "distantsunrises.command.preset_set",
