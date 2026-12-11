@@ -192,3 +192,37 @@ L5 65,057, L6 74,949. Level 0 alone is a third of all CPU time: 0.7 s a tile, 17
 CPU before (helper's first build, 1x1 sampling, 2 threads): 1.53M samples, 41.9 s summed
 sampling. CPU after (2x2 sub-samples, 14 threads): 6.77M sub-samples, about 32 s wall, about
 800 s summed. The GPU fill is next.
+
+## GPU tile generation (2026-12-11, ds-far-ring)
+
+`DS_FAR_GEN=cpu|gpu|auto` (default auto: GPU when the generator exports a program and compute is
+available, CPU otherwise or on any failure). `DS_FAR_GEN_TILES` caps tiles per frame (default 24);
+`DS_FAR_GEN_VERIFY=1` re-samples every GPU tile on the CPU and prints
+`parity=<level>:<samples>/<height misses>/<biome misses>` in `ds status`.
+
+**What runs on the GPU.** `sample_tile` first asks `far_gen_gpu::sample`. The sampling thread
+queues a request (origin, step, band flag) and blocks (8 s timeout, then CPU). Each frame the
+render thread, in a compute pass, dispatches as many queued tiles as the pacing allows
+(`ds_far_gen.csh`, 4,096 threads per tile), keeps up to 48 output slots in flight, polls the
+read-back tickets, and answers the thread with a `RawTile` built like the CPU's, so colouring,
+the disk cache and uploads are unchanged. The shader evaluates the flattened density graph:
+surface level (find-top-surface search from the upper bound down in 8-block steps, clamped), then
+the biome (BiomeZoom jitter with 64-bit LCG emulation, six climate fields at the quart position,
+linear multi-noise search over 7,594 entries, strict-minimum tie-break). Band limiting follows the
+CPU: octave weight `clamp(2 - f/M, 0, 1)` on levels at 128-block spacing and up.
+
+**Not ported / limits.** Only the plain overworld (multi-noise biome source, vanilla noise
+router). Superflat, mod terrain, mod biome regions and any sampler the exporter does not know
+(it reports the type) fall back to the CPU. The GPU path matches the CPU on 16-block lattice
+positions only (the ring's); unaligned positions would not be band-limited the same way (the CPU
+band-limits only pointwise samples). No f64 on the GPU, so noise uses fixed-point coordinates and
+f32 elsewhere (differences of about 1e-6 in climate values, rare biome border flips).
+
+**Parity** (mirror, `cargo test -p sunrise-world --lib gpu_ -- --ignored` with
+`SUNRISE_TEST_RESOURCES`): 0/3,328 height misses, 1/3,328 biome misses; climate fields agree to
+4e-6. In game on the GPU kernel itself (12.7M samples over levels 0-6): height misses 132 of 2.30M
+(level 0) to 5 of 1.16M (level 6); biome misses 0.05% (level 0) to 0.016% (level 6).
+
+**Timings** (y=300 after `/tp`, 1,652 tiles, 14-thread CPU vs RTX 3070): coarse view 6.1 s CPU,
+3.0 s GPU; all tiles 30.3 s CPU, 9.6 s GPU. 1% low 29 vs 25 fps, p99 17.3 vs 20.0 ms.
+See `docs/ds-log.md` (2026-12-11 afternoon).

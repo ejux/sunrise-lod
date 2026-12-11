@@ -29,6 +29,10 @@ pub struct SliceSampler {
     pub axes: SliceAxes,
 }
 impl DensitySampler for SliceSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let fixed = self.axes.coordinates();
+        e.with_fixed(fixed, |e| e.child(&self.input))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }

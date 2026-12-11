@@ -466,6 +466,29 @@ fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
     first + alpha * (second - first)
 }
 impl DensitySampler for InterpolatedSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        // Only Y positions on the cell lattice (then the Y blend is the lower corner alone).
+        let cy = self.cell_size[1];
+        let aligned = match e.fixed_y() {
+            Some(y) => y.rem_euclid(cy) == 0,
+            None => e.y_step.is_some_and(|s| s % cy == 0),
+        };
+        if !aligned {
+            return e.fail::<Self>();
+        }
+        let cells = [self.cell_size[0], self.cell_size[2]];
+        let mut corners = [0u32; 4];
+        for (n, corner) in corners.iter_mut().enumerate() {
+            let off = [(n & 1) as i32, (n >> 1) as i32];
+            *corner = e.with_corner(cells, off, |e| e.child(&self.input))??;
+        }
+        Some(e.push(
+            export::op::INTERP,
+            [corners[0], corners[1], corners[2], corners[3], cells[0] as u32, cells[1] as u32],
+            &corners,
+            false,
+        ))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

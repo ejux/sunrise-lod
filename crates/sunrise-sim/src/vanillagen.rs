@@ -935,6 +935,16 @@ impl VanillaTerrain {
                 .collect(),
         ))
     }
+    /// The far-terrain sampler flattened for the GPU, `None` for mod terrain or when it cannot be.
+    pub fn detached_surface_program(
+        &self,
+        worker: &mut GeneratorWorker,
+    ) -> Option<sunrise_core::density::export::SurfaceProgram> {
+        if self.mod_terrain {
+            return None;
+        }
+        worker.gpu_surface_program()
+    }
     /// Far-terrain surface estimates ([`GeneratorWorker::surface_level_grid`]) with client biome
     /// ids. Returns `Ok(None)` for custom mod-terrain dimensions that do not use the noise pipeline.
     #[allow(clippy::type_complexity)]

@@ -55,6 +55,23 @@ pub struct RoundSampler {
     pub multiple: Option<Arc<dyn DensitySampler>>,
 }
 impl DensitySampler for RoundSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let input = e.child(&self.input)?;
+        let (multiple, mut children) = match &self.multiple {
+            Some(m) => {
+                let m = e.child(m)?;
+                (m, vec![input, m])
+            }
+            None => (export::NONE, vec![input]),
+        };
+        children.dedup();
+        Some(e.push(
+            export::op::ROUND,
+            [input, multiple, self.mode as u32, 0, 0, 0],
+            &children,
+            false,
+        ))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

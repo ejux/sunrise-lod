@@ -2,7 +2,7 @@ pub use world::chunk_request::{ChunkRequestRef, CompletedChunkRequest};
 pub use world::chunk_snapshot::{ChunkSnapshot, SectionSnapshot};
 pub use world::detached_generator::{
     ColumnGrid, ColumnGridQuality, ColumnSpan, DetachedChunkGenerator, GenerationError,
-    GenerationStage, SurfaceGrid,
+    GenerationStage, SurfaceGrid, SurfaceProgram,
 };
 pub use world::saved_chunk::{SavedChunkError, SavedChunkReader};
 mod __private {

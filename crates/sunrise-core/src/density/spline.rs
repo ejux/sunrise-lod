@@ -289,6 +289,14 @@ impl SplineSampler {
     }
 }
 impl DensitySampler for SplineSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let mut coords = Vec::with_capacity(self.coordinates.len());
+        for c in &self.coordinates {
+            coords.push(e.child(c)?);
+        }
+        let at = e.spline(&self.spline, &coords)?;
+        Some(e.push(export::op::SPLINE, [at, 0, 0, 0, 0, 0], &coords, false))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(self.coordinates.iter().collect())
     }

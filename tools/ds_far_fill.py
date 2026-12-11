@@ -28,6 +28,7 @@ def main() -> int:
     p.add_argument("--y", type=int, default=300)
     p.add_argument("--watch", type=int, default=60, help="seconds to poll after the tp")
     p.add_argument("--shots", default="1,3,10,30", help="seconds after the tp")
+    p.add_argument("--frame-log", action="store_true", help="a DS_FRAME_LOG row per frame (for 1%%/0.1%% lows)")
     p.add_argument("--no-poll", action="store_true", help="shots only (status chat covers the view)")
     p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
     p.add_argument("--ds-setting", action="append", default=[])
@@ -40,7 +41,7 @@ def main() -> int:
         exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
         mode="ds", label=a.label, out=str(out.parent), pack=None, graphics=None, rd=12,
         far=128, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
-        frame_log=False, env=[], seed=1234,
+        frame_log=a.frame_log, env=[], seed=1234,
     )
     ds_bench.write_settings(out, ns)
     with (out / "options.txt").open("a", encoding="utf-8") as f:

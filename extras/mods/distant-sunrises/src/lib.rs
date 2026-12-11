@@ -23,6 +23,7 @@ pub mod colors;
 pub mod commands;
 pub mod config;
 pub mod dh_v2;
+pub mod far_gen_gpu;
 pub mod far_ring;
 pub mod far_ring_gpu;
 pub mod fill_trace;

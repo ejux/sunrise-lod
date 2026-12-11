@@ -29,6 +29,17 @@ impl RangeChoiceSampler {
     }
 }
 impl DensitySampler for RangeChoiceSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let input = e.child(&self.input)?;
+        let inside = e.child(&self.when_in_range)?;
+        let outside = e.child(&self.when_out_of_range)?;
+        Some(e.push(
+            export::op::CHOICE,
+            [input, inside, outside, self.min_inclusive.to_bits(), self.max_exclusive.to_bits(), 0],
+            &[input, inside, outside],
+            false,
+        ))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -172,6 +183,16 @@ fn interpolate(alpha: f32, first: f32, second: f32) -> f32 {
     }
 }
 impl DensitySampler for LerpSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let alpha = e.child(&self.alpha)?;
+        let value = |v: &DensityValue, e: &mut export::Exporter| match v {
+            DensityValue::Constant(c) => Some(e.constant(*c)),
+            DensityValue::Sampler(s) => e.child(s),
+        };
+        let first = value(&self.first, e)?;
+        let second = value(&self.second, e)?;
+        Some(e.push(export::op::LERP, [alpha, first, second, 0, 0, 0], &[alpha, first, second], false))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,
@@ -275,6 +296,19 @@ impl IntervalSelectSampler {
     }
 }
 impl DensitySampler for IntervalSelectSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let input = e.child(&self.input)?;
+        let mut children = vec![input];
+        let mut words = vec![self.thresholds.len() as u32];
+        words.extend(self.thresholds.iter().map(|t| t.to_bits()));
+        for branch in &self.branches {
+            let id = e.child(branch)?;
+            children.push(id);
+            words.push(id);
+        }
+        let aux = e.aux_words(&words);
+        Some(e.push(export::op::INTERVAL, [input, aux, 0, 0, 0, 0], &children, false))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

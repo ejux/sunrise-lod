@@ -14,6 +14,8 @@ pub use beardifier::{
     TerrainAdjustment, TerrainKernel,
 };
 mod cache;
+pub mod export;
+pub mod export_eval;
 mod world_fields;
 pub use world_fields::{
     BlendDensitySampler, ContextBoundSampler, DensityBlender, EmptyBlender, WorldField, WorldFields,
@@ -198,6 +200,11 @@ pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         None
     }
+    /// Adds this sampler to a GPU export ([`export::Exporter`]) and returns its node; `None`
+    /// (recording the type) when it cannot be exported.
+    fn export(&self, exporter: &mut export::Exporter) -> Option<u32> {
+        exporter.fail::<Self>()
+    }
 }
 /// Whether every sampler reachable from `root` is pointwise.
 pub fn is_pointwise(root: &Arc<dyn DensitySampler>) -> bool {
@@ -294,6 +301,9 @@ fn visit(
 #[derive(Clone, Copy, Debug)]
 pub struct ConstantSampler(pub f32);
 impl DensitySampler for ConstantSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        Some(e.constant(self.0))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
@@ -377,6 +387,23 @@ impl GradientSampler {
     }
 }
 impl DensitySampler for GradientSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let tiling = self.tiling as u32;
+        let axis = self.axis as u32;
+        Some(e.push(
+            export::op::GRAD,
+            [
+                axis,
+                tiling,
+                self.from as u32,
+                self.to as u32,
+                self.value.to_bits(),
+                self.factor.to_bits(),
+            ],
+            &[],
+            axis == 1,
+        ))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
@@ -464,6 +491,23 @@ pub struct NoiseSampler {
     pub y_scale: f64,
 }
 impl DensitySampler for NoiseSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let (first, count) = e.noise_layers(self.noise.as_ref(), self.xz_scale, self.y_scale)?;
+        let aux = e.aux_words(&[export::NONE; 3]);
+        Some(e.push(
+            export::op::NOISE,
+            [
+                first,
+                count,
+                export::NOISE_BAND,
+                (self.xz_scale.abs() as f32).to_bits(),
+                1.0f32.to_bits(),
+                aux,
+            ],
+            &[],
+            self.y_scale != 0.0,
+        ))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
@@ -518,6 +562,37 @@ pub struct ShiftedNoiseSampler {
     pub shift_z: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for ShiftedNoiseSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let sx = e.child(&self.shift_x)?;
+        let sy = match &self.shift_y {
+            Some(s) => e.child(s)?,
+            None => export::NONE,
+        };
+        let sz = e.child(&self.shift_z)?;
+        let (first, count) = e.noise_layers(
+            self.source.noise.as_ref(),
+            self.source.xz_scale,
+            self.source.y_scale,
+        )?;
+        let aux = e.aux_words(&[sx, sy, sz]);
+        let mut children = vec![sx, sz];
+        if sy != export::NONE {
+            children.push(sy);
+        }
+        Some(e.push(
+            export::op::NOISE,
+            [
+                first,
+                count,
+                export::NOISE_BAND,
+                (self.source.xz_scale.abs() as f32).to_bits(),
+                1.0f32.to_bits(),
+                aux,
+            ],
+            &children,
+            self.source.y_scale != 0.0,
+        ))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(
             [

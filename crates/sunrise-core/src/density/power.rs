@@ -7,6 +7,11 @@ pub struct PowerSampler {
     pub exponent: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for PowerSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let base = e.child(&self.base)?;
+        let exponent = e.child(&self.exponent)?;
+        Some(e.push(export::op::POWER, [base, exponent, 0, 0, 0, 0], &[base, exponent], false))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

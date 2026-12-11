@@ -15,6 +15,11 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
         let _ = max_frequency;
         self.get3(x, y, z)
     }
+    /// Appends this noise as flat Perlin layers (for the GPU export); false when it is not made
+    /// of plain Perlin octaves, in which case nothing may be relied on.
+    fn perlin_layers(&self, _out: &mut Vec<PerlinLayer>) -> bool {
+        false
+    }
     fn add_to_volume(
         &self,
         buffer: &mut [f32],
@@ -56,7 +61,26 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
     }
 }
 
+/// One Perlin octave as the GPU export sees it: the permutation table, the offsets, and the
+/// layer's frequency and amplitude within its stack.
+#[derive(Clone, Debug)]
+pub struct PerlinLayer {
+    pub permutations: [u8; 256],
+    pub offsets: [f64; 3],
+    pub frequency: f64,
+    pub amplitude: f32,
+}
+
 impl Noise for PerlinNoise {
+    fn perlin_layers(&self, out: &mut Vec<PerlinLayer>) -> bool {
+        out.push(PerlinLayer {
+            permutations: *self.table().permutations(),
+            offsets: *self.table().offsets(),
+            frequency: 1.0,
+            amplitude: 1.0,
+        });
+        true
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         Ok(PerlinNoise::range(self))
     }
@@ -159,6 +183,20 @@ impl NoiseStack {
     }
 }
 impl Noise for NoiseStack {
+    fn perlin_layers(&self, out: &mut Vec<PerlinLayer>) -> bool {
+        for layer in &self.layers {
+            let mut inner = Vec::new();
+            // A nested stack would need the product of band weights: not exported.
+            if !layer.noise.perlin_layers(&mut inner) || inner.len() != 1 {
+                return false;
+            }
+            let mut one = inner.remove(0);
+            one.frequency *= layer.frequency;
+            one.amplitude *= layer.amplitude;
+            out.push(one);
+        }
+        true
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         Ok(self.range)
     }

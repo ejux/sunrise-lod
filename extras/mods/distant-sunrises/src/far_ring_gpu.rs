@@ -71,22 +71,24 @@ pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
 }
 
 /// The shared index buffer: ring cells, then centre cells. Returns `(bytes, ring indices)`.
+/// Each cell is three quads (top, wall towards +u, wall towards +v) over the vertex ids
+/// `cell * 12 + part * 4 + corner` that `ds_far_ring.vsh` expands.
 pub fn index_bytes() -> (Vec<u8>, u32) {
-    let cells = SIDE - 1;
     let center = |c: usize| (CENTER_LO..CENTER_HI).contains(&c);
-    let mut ring = Vec::with_capacity(cells * cells * 6);
+    let mut ring = Vec::with_capacity(SIDE * SIDE * 18);
     let mut inner = Vec::new();
-    for v in 0..cells {
-        for u in 0..cells {
-            let a = (v * SIDE + u) as u32;
-            let (b, c) = (a + 1, a + SIDE as u32);
-            let d = c + 1;
+    for v in 0..SIDE {
+        for u in 0..SIDE {
+            let base = ((v * SIDE + u) * 12) as u32;
             let out = if center(u) && center(v) {
                 &mut inner
             } else {
                 &mut ring
             };
-            out.extend_from_slice(&[a, c, b, b, c, d]);
+            for part in 0..3u32 {
+                let a = base + part * 4;
+                out.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+            }
         }
     }
     let ring_count = ring.len() as u32;
@@ -214,7 +216,13 @@ pub fn prepare(
     ]);
     let sun = sun_direction(DAY_TIME.load(std::sync::atomic::Ordering::Relaxed));
     f32s(&[sun[0], sun[1], sun[2], falloff]);
-    f32s(&[f32::from(u8::from(inputs.shading)), 0.6, 0.0, 0.0]);
+    let far = draws
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.active)
+        .map(|(k, _)| 255.0 * far_ring::spacing(k) as f32)
+        .fold(0.0f32, f32::max);
+    f32s(&[f32::from(u8::from(inputs.shading)), 0.6, far, 0.0]);
     let side = SIDE as i64;
     for (k, draw) in draws.iter().enumerate() {
         let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {
@@ -313,16 +321,17 @@ mod tests {
     fn index_buffer_puts_the_centre_last() {
         let (bytes, ring) = index_bytes();
         let all = (bytes.len() / 4) as u32;
-        let cells = (SIDE - 1) * (SIDE - 1);
-        assert_eq!(all as usize, cells * 6);
+        let cells = SIDE * SIDE;
+        assert_eq!(all as usize, cells * 18);
         let center = (CENTER_HI - CENTER_LO) * (CENTER_HI - CENTER_LO);
-        assert_eq!(ring as usize, (cells - center) * 6);
+        assert_eq!(ring as usize, (cells - center) * 18);
         let idx: &[u32] = bytemuck::cast_slice(&bytes);
-        assert!(idx.iter().all(|&i| (i as usize) < SIDE * SIDE));
+        assert!(idx.iter().all(|&i| (i as usize) < SIDE * SIDE * 12));
         // Every centre index lies inside the always-hidden square.
         for &i in &idx[ring as usize..] {
-            let (u, v) = (i as usize % SIDE, i as usize / SIDE);
-            assert!((CENTER_LO..=CENTER_HI).contains(&u) && (CENTER_LO..=CENTER_HI).contains(&v));
+            let cell = i as usize / 12;
+            let (u, v) = (cell % SIDE, cell / SIDE);
+            assert!((CENTER_LO..CENTER_HI).contains(&u) && (CENTER_LO..CENTER_HI).contains(&v));
         }
     }
 

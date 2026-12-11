@@ -60,6 +60,9 @@ pub struct ClimateSampler {
     samplers: [Arc<dyn DensitySampler>; 6],
 }
 impl ClimateSampler {
+    pub fn samplers(&self) -> &[Arc<dyn DensitySampler>; 6] {
+        &self.samplers
+    }
     /// Temperature, humidity, continentalness, erosion, depth, weirdness.
     pub fn new(samplers: [Arc<dyn DensitySampler>; 6]) -> Self {
         Self { samplers }

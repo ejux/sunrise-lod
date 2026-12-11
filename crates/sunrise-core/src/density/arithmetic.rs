@@ -217,7 +217,49 @@ pub struct UnarySampler {
     pub input: Arc<dyn DensitySampler>,
     pub operation: UnaryOp,
 }
+impl UnaryOp {
+    /// (kind, params) for the GPU export.
+    fn export_code(self) -> (u32, [f32; 4]) {
+        match self {
+            Self::Abs => (0, [0.0; 4]),
+            Self::Negate => (1, [0.0; 4]),
+            Self::Square => (2, [0.0; 4]),
+            Self::Cube => (3, [0.0; 4]),
+            Self::Sqrt => (4, [0.0; 4]),
+            Self::Log => (5, [0.0; 4]),
+            Self::PowerBase(b) => (6, [b as f32, 0.0, 0.0, 0.0]),
+            Self::PowerExponent(x) => (7, [x as f32, 0.0, 0.0, 0.0]),
+            Self::Reciprocal => (8, [0.0; 4]),
+            Self::Sign => (9, [0.0; 4]),
+            Self::Squeeze => (10, [0.0; 4]),
+            Self::LeakyRelu(f) => (11, [f, 0.0, 0.0, 0.0]),
+            Self::Add(v) => (12, [v, 0.0, 0.0, 0.0]),
+            Self::SubtractFrom(v) => (13, [v, 0.0, 0.0, 0.0]),
+            Self::Multiply(v) => (14, [v, 0.0, 0.0, 0.0]),
+            Self::DivideInto(v) => (15, [v, 0.0, 0.0, 0.0]),
+            Self::Minimum(v) => (16, [v, 0.0, 0.0, 0.0]),
+            Self::Maximum(v) => (17, [v, 0.0, 0.0, 0.0]),
+            Self::ConstantRangeChoice {
+                min_inclusive,
+                max_exclusive,
+                inside,
+                outside,
+            } => (18, [min_inclusive, max_exclusive, inside, outside]),
+            Self::Clamp { min, max } => (19, [min, max, 0.0, 0.0]),
+        }
+    }
+}
 impl DensitySampler for UnarySampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let input = e.child(&self.input)?;
+        let (kind, p) = self.operation.export_code();
+        Some(e.push(
+            export::op::UNARY,
+            [input, kind, p[0].to_bits(), p[1].to_bits(), p[2].to_bits(), p[3].to_bits()],
+            &[input],
+            false,
+        ))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }
@@ -314,6 +356,19 @@ pub struct BinarySampler {
     pub operation: BinaryOp,
 }
 impl DensitySampler for BinarySampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let left = e.child(&self.left)?;
+        let right = e.child(&self.right)?;
+        let kind = match self.operation {
+            BinaryOp::Add => 0,
+            BinaryOp::Subtract => 1,
+            BinaryOp::Multiply => 2,
+            BinaryOp::Divide => 3,
+            BinaryOp::Minimum { .. } => 4,
+            BinaryOp::Maximum { .. } => 5,
+        };
+        Some(e.push(export::op::BINARY, [left, right, kind, 0, 0, 0], &[left, right], false))
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.left, &self.right])
     }
