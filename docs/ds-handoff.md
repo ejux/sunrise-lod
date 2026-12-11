@@ -22,6 +22,14 @@ Judge changes by 1% / 0.1% lows, worst frame, stutter count, memory (`ds_bench.p
 | 3 finish and merge | helper running through ds-auto-detail, ds-ingest-engine, ds-seam-edges, ds-area-trees, ds-bluemap (each on its branch; lead merges) |
 | 4, 5, 6 | not started |
 
+**2026-12-11 22:45 note via another session (Daniel: "yes please, also add the optimizations"):** the far ring
+looks blurry; sharpness and speed list forwarded to the far-ring helper (flat nearest-filtered cells with one id
+per cell, mode not average, finest ring cell = coarsest LOD cell and one source per spot, flat water layer, cliff
+skirts + border overdraw, per-face shading, AO fade past 600 blocks, two-levels-coarser-first fill). Write own code;
+only LGPL/MIT sources (DH, Nvidium, Bobby, Turbo, BlueMap, cubiomes) may be ported, keeping notices; Voxy and SeedGen
+are not open source. **Before release (item 6): confirm no Voxy code was copied** (the base README calls the renderer
+"Voxy-style" with Voxy's quad layout and voxy_* shaders; Voxy is all rights reserved).
+
 Game lock: helpers create `run/game.lock` (mkdir) around any game run; only one game at a time.
 Older helpers' pause (below) is superseded: those branches are being finished by the item-3 helper.
 
