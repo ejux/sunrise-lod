@@ -106,5 +106,7 @@ void main() {
         }
     }
     float ao = clamp(1.0 - (occ / 8.0) * 1.4, 0.58, 1.0);
+    // Screen-space occlusion fades out past 600 blocks (far terrain shows it as dark blotches).
+    ao = mix(ao, 1.0, smoothstep(300.0, 600.0, z0));
     imageStore(SsaoOut, px, vec4(float(mask) + ao * 0.5, 0.0, 0.0, 1.0));
 }
