@@ -629,7 +629,14 @@ impl OctreeSection {
 
     /// `true` when every voxel is air (light may still differ).
     pub fn is_empty(&self) -> bool {
-        self.non_air_count() == 0
+        // Stops at the first non-air voxel; `non_air_count` walks all 32768.
+        match &self.indices {
+            None => self.palette[0].is_air(),
+            Some(ix) => {
+                !self.palette.iter().any(|v| !v.is_air())
+                    || (0..SECTION_VOLUME).all(|i| self.palette[ix.get(i) as usize].is_air())
+            }
+        }
     }
 
     pub fn palette_len(&self) -> usize {
@@ -1421,6 +1428,11 @@ mod tests {
         assert_eq!(s.get(1, 2, 3).block_id(), STONE);
         assert!(s.get(0, 0, 0).is_air());
         assert_eq!(s.non_air_count(), 1);
+        assert!(!s.is_empty());
+        // Stone stays in the palette after it is overwritten: still empty.
+        s.set(1, 2, 3, Voxel::air_with_light(15, 0));
+        assert!(s.is_empty());
+        s.set(1, 2, 3, Voxel::new(STONE, 1, 15, 0));
         assert!(!s.set(32, 0, 0, Voxel::new(STONE, 0, 0, 0)));
         assert!(s.get(40, 0, 0).is_air());
     }
