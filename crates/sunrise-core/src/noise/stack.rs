@@ -7,6 +7,14 @@ pub trait Noise: std::fmt::Debug + Send + Sync {
     fn range(&self) -> Result<[f32; 2], NanRange>;
     fn get2(&self, x: f64, z: f64) -> f32;
     fn get3(&self, x: f64, y: f64, z: f64) -> f32;
+    /// [`Noise::get3`] without detail finer than `max_frequency` cycles per input unit, for
+    /// samples spaced too far apart to resolve it (far-terrain previews). Stacks fade out each
+    /// layer whose frequency lies between `max_frequency` and twice it, and drop the ones above;
+    /// a single octave has nothing to drop.
+    fn get3_band(&self, x: f64, y: f64, z: f64, max_frequency: f64) -> f32 {
+        let _ = max_frequency;
+        self.get3(x, y, z)
+    }
     fn add_to_volume(
         &self,
         buffer: &mut [f32],
@@ -169,6 +177,25 @@ impl Noise for NoiseStack {
                     x * layer.frequency,
                     y * layer.frequency,
                     z * layer.frequency,
+                );
+        }
+        value
+    }
+    fn get3_band(&self, x: f64, y: f64, z: f64, max_frequency: f64) -> f32 {
+        let mut value = 0.0;
+        for layer in &self.layers {
+            // Weight 1 up to `max_frequency`, fading to 0 at twice it.
+            let weight = (2.0 - layer.frequency / max_frequency).clamp(0.0, 1.0) as f32;
+            if weight == 0.0 {
+                continue;
+            }
+            value += weight
+                * layer.amplitude
+                * layer.noise.get3_band(
+                    x * layer.frequency,
+                    y * layer.frequency,
+                    z * layer.frequency,
+                    max_frequency / layer.frequency,
                 );
         }
         value

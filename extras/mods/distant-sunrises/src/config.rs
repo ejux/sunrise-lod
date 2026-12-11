@@ -121,6 +121,14 @@ pub fn screen_view() -> Option<ScreenView> {
 /// window must not flip the tiles sitting on its edge back and forth.
 pub const AUTO_SPLIT_HYSTERESIS: f64 = 1.10;
 
+pub const KEY_FAR_TERRAIN_DISTANCE: &str = "far_terrain_distance";
+pub const KEY_FAR_TERRAIN_CURVATURE: &str = "far_terrain_curvature";
+
+/// Reach of the far ring (`far_ring.rs`) past the LOD, in blocks, per choice index: off, then
+/// 65,536 to the world border. The default (262,144) is the 7 finest clipmap levels.
+pub const FAR_TERRAIN_DISTANCES: [u32; 6] = [0, 65_536, 262_144, 1_048_576, 4_194_304, 30_000_000];
+const FAR_TERRAIN_DEFAULT: u32 = 2;
+
 /// What a [`ThreadPreset`] sets, scaled to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuProfile {
@@ -316,13 +324,20 @@ impl DhConfig {
         self.distant_generation_stage.feature_stage()
     }
 
-    /// The surface-only distance in chunks: the setting, or render distance + 32 when it's 0
-    /// (real trees 32 chunks past vanilla: +33% fill time to 90%, no frame-time cost).
+    /// The surface-only distance in chunks (how far the full-detail tree ring reaches).
+    /// - Auto: where one block drops below Sharpness pixels, `k` blocks, at least the vanilla
+    ///   render distance.
+    /// - Manual: the setting; 0 is off, no full-detail ring at all (-1, so every distance is
+    ///   past it).
+    /// - Auto before a client frame reported the screen: render distance + 32, the old default.
     pub fn surface_only_beyond(&self, vanilla_rd_chunks: i32) -> i32 {
-        if self.surface_only_beyond_chunks == 0 {
-            vanilla_rd_chunks + 32
-        } else {
-            self.surface_only_beyond_chunks as i32
+        if let Some(k) = self.raw_auto_k() {
+            return ((k / 16.0).ceil() as i32).max(vanilla_rd_chunks);
+        }
+        match (self.detail_distances, self.surface_only_beyond_chunks) {
+            (DetailDistances::Manual, 0) => -1,
+            (DetailDistances::Auto, 0) => vanilla_rd_chunks + 32,
+            (_, chunks) => chunks as i32,
         }
     }
 
@@ -388,6 +403,10 @@ pub struct DhConfig {
     pub fog_spherical: bool,
     /// Worldgen/ingest thread preset (`EDhApiThreadPreset`).
     pub thread_preset: ThreadPreset,
+    /// Far ring reach in blocks (0 = off), one of [`FAR_TERRAIN_DISTANCES`].
+    pub far_terrain_blocks: u32,
+    /// Bend the far ring down with distance, as on a planet.
+    pub far_terrain_curvature: bool,
 }
 
 impl Default for DhConfig {
@@ -410,6 +429,8 @@ impl Default for DhConfig {
             disable_vanilla_fog: true,
             fog_spherical: false,
             thread_preset: ThreadPreset::Balanced,
+            far_terrain_blocks: FAR_TERRAIN_DISTANCES[FAR_TERRAIN_DEFAULT as usize],
+            far_terrain_curvature: false,
         }
     }
 }
@@ -579,6 +600,26 @@ impl DhConfig {
                 ThreadPreset::Balanced as usize,
             )
             .tooltip("distantsunrises.setting.thread_preset.tooltip"),
+            SettingSpec::choice(
+                KEY_FAR_TERRAIN_DISTANCE,
+                "distantsunrises.setting.far_terrain_distance",
+                [
+                    "distantsunrises.setting.far_terrain_distance.off",
+                    "distantsunrises.setting.far_terrain_distance.64k",
+                    "distantsunrises.setting.far_terrain_distance.256k",
+                    "distantsunrises.setting.far_terrain_distance.1m",
+                    "distantsunrises.setting.far_terrain_distance.4m",
+                    "distantsunrises.setting.far_terrain_distance.border",
+                ],
+                FAR_TERRAIN_DEFAULT as usize,
+            )
+            .tooltip("distantsunrises.setting.far_terrain_distance.tooltip"),
+            SettingSpec::toggle(
+                KEY_FAR_TERRAIN_CURVATURE,
+                "distantsunrises.setting.far_terrain_curvature",
+                false,
+            )
+            .tooltip("distantsunrises.setting.far_terrain_curvature.tooltip"),
         ];
         let mut registered = HashMap::with_capacity(specs.len());
         for spec in specs {
@@ -650,6 +691,11 @@ impl DhConfig {
                 KEY_THREAD_PRESET,
                 def.thread_preset as u32,
             )),
+            far_terrain_blocks: FAR_TERRAIN_DISTANCES
+                .get(read_choice(KEY_FAR_TERRAIN_DISTANCE, FAR_TERRAIN_DEFAULT) as usize)
+                .copied()
+                .unwrap_or(def.far_terrain_blocks),
+            far_terrain_curvature: read_bool(KEY_FAR_TERRAIN_CURVATURE, def.far_terrain_curvature),
         }
     }
 }
@@ -707,6 +753,23 @@ mod tests {
         };
         assert_eq!(manual.raw_auto_k(), None);
         assert_eq!(DhConfig::default().raw_auto_k(), None);
+    }
+
+    #[test]
+    fn surface_only_beyond_follows_auto_k_and_manual() {
+        // Auto with a screen: ceil(385.6 / 16) = 25 chunks, never below the vanilla distance.
+        assert_eq!(auto(1080, 70.0, 2).surface_only_beyond(12), 25);
+        assert_eq!(auto(1080, 70.0, 2).surface_only_beyond(30), 30);
+        // Auto before a screen is known: the old rd + 32.
+        assert_eq!(DhConfig::default().surface_only_beyond(12), 44);
+        // Manual: the setting, 0 means no full-detail ring.
+        let manual = |chunks| DhConfig {
+            detail_distances: DetailDistances::Manual,
+            surface_only_beyond_chunks: chunks,
+            ..auto(1080, 70.0, 2)
+        };
+        assert_eq!(manual(0).surface_only_beyond(12), -1);
+        assert_eq!(manual(40).surface_only_beyond(12), 40);
     }
 
     #[test]

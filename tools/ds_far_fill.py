@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Far-ring fill timing: fly to y=300 at spawn, wait for the ring, /tp to --tp-x, then poll
+`ds status` and shoot at fixed delays. Writes run/ds-shots/<label>/farfill.json.
+
+  python tools/ds_far_fill.py --exe run/ds-bench/bin-<b>/sunrise-official.exe --label <label>
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ds_bench  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--exe", required=True)
+    p.add_argument("--label", required=True)
+    p.add_argument("--tp-x", type=int, default=100000)
+    p.add_argument("--y", type=int, default=300)
+    p.add_argument("--watch", type=int, default=60, help="seconds to poll after the tp")
+    p.add_argument("--shots", default="1,3,10,30", help="seconds after the tp")
+    p.add_argument("--no-poll", action="store_true", help="shots only (status chat covers the view)")
+    p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
+    p.add_argument("--ds-setting", action="append", default=[])
+    a = p.parse_args()
+    out = ROOT / "run/ds-shots" / a.label
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    ns = argparse.Namespace(
+        exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
+        mode="ds", label=a.label, out=str(out.parent), pack=None, graphics=None, rd=12,
+        far=128, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
+        frame_log=False, env=[], seed=1234,
+    )
+    ds_bench.write_settings(out, ns)
+    with (out / "options.txt").open("a", encoding="utf-8") as f:
+        f.write('renderClouds:"false"\n')
+    g = ds_bench.Game(ns, out)
+    shots = out / "shots"
+    shots.mkdir()
+    rec: dict = {"label": a.label, "tp_x": a.tp_x, "polls": [], "shots": []}
+    g.start()
+    try:
+        deadline = time.time() + 300
+        while not g.sock.exists() and time.time() < deadline:
+            time.sleep(1)
+        g.call("wait-ready", timeout=600)
+        for c in ("gamerule advance_time false", "gamerule advance_weather false", "weather clear"):
+            g.call("command", c)
+        g.call("time", "6000")
+        def status() -> str:
+            st = g.call("command", "ds status").get("chat") or ""
+            return " ".join(map(str, st)) if isinstance(st, list) else str(st)
+
+        # Spawn fill first: wait until every held tile count equals its need.
+        for _ in range(120):
+            m = re.search(r"far_tiles=(\d+)/(\d+)", status())
+            if m and m.group(1) == m.group(2) and int(m.group(2)) > 0:
+                break
+            time.sleep(2)
+        time.sleep(15)  # let the chat overlay fade
+        g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+        g.call("fly", str(a.tp_x), str(a.y), "0", str(a.tp_x), str(a.y), "1", "1", "15", timeout=120)
+        t0 = time.time()
+        shot_at = sorted(int(v) for v in a.shots.split(",") if v)
+        while (dt := time.time() - t0) < a.watch:
+            if a.no_poll:
+                st = ""
+            else:
+                st = status()
+            m = re.search(r"far_tiles=(\S+) far_sampled=(\d+) far_ms=(\d+) .*?far_levels=(\S+)", st)
+            rec["polls"].append({"t": round(dt, 2), "tiles": m and m.group(1), "sampled": m and int(m.group(2)),
+                                 "levels": m and m.group(4)})
+            while shot_at and dt >= shot_at[0]:
+                n = shot_at.pop(0)
+                g.call("screenshot", str(shots / f"tp{n:03d}s.png"), timeout=60)
+                rec["shots"].append({"want": n, "got": round(time.time() - t0, 2)})
+            time.sleep(0.25 if a.no_poll else 0.5)
+    finally:
+        g.stop()
+    (out / "farfill.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
+    print(json.dumps(rec["polls"][-1] if rec["polls"] else {}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
