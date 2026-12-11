@@ -668,3 +668,24 @@ Our engine matches vanilla, so Iris + DH + Fluxxy likely does the same. Fix opti
 (a) engine: when DS and a shader pack are active, skip vanilla sections past the render distance
 in 3D (LOD then draws seabed and water there); (b) leave it as pack behaviour. Not done: (a) is
 an engine change beyond the approved ones.
+
+## Trees: ring to render distance + 32, stand-in canopy past it (kept, bfce7f4c35, 1bbcc0e166)
+
+Real trees come from Features-stage generation inside `surface_only_beyond` (auto was RD + 4,
+which is why trees stopped right past vanilla). Auto is now RD + 32. Single 180 s fills
+(`t0` vs `t32`): time to 90% 36.9 -> 49.1 s, out P99 16.9 -> 15.7 ms, peak RSS 2.82 -> 2.78 GB.
+Past that, `canopy.rs` puts leaf crowns in forest biomes (biome table -> leaf block, spacing,
+crown height); coarse columns use crown coverage as a probability. Cost: one hash per sampled
+column. Visible in `run/ds-shots/canopy` (y=2000: forests read as forest, not flat grass).
+
+## Far cap 2048 chunks (kept, no new detail levels)
+
+Slider, config clamp and `/ds radius` now allow 2048 (the `/ds radius` clamp landed in
+1bbcc0e166 by mistake, the rest in bfce7f4c35). No new octree levels: the lod planner already
+goes to d6, and d4 sections carry the far ring. One 180 s fill at 2048 (`f2048b`) vs 128
+(`f2048`, same build): peak RSS 2.76 -> 5.58 GB, arena 69 -> 108 MB, d4 sections 28 -> 3796
+(still filling at the cap), t90 47 -> 76 s, out P99 19.0 -> 17.0 ms, hold P99 7.7 -> 7.7 ms.
+Frame time is fine; memory doubles. If that matters, the next step is octree d5/d6 roots
+(MAX_OCTREE_DETAIL 4 -> 6; ~9 `[_; 5]` arrays, traversal iterations, mesh queue classes).
+Note: `ds_bench.py --far` only applies to `--mode old`; DS needs
+`--ds-setting render_distance_chunks=N`.
