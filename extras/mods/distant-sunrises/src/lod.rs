@@ -17,6 +17,20 @@ pub const EMPTY_Y: i16 = i16::MIN;
 pub const SOURCE_EMPTY: u8 = 0;
 pub const SOURCE_DISTANT_SURFACE: u8 = 1;
 pub const SOURCE_LOADED_CHUNK: u8 = 2;
+/// A server's BlueMap web map (`bluemap`): below every other source, so it only fills cells
+/// nothing real or generated reached. A new number (not renumbering the others, which are
+/// saved), placed by [`source_rank`].
+pub const SOURCE_BLUEMAP: u8 = 3;
+
+/// Priority of a column source: a lower rank never overwrites a higher one.
+pub const fn source_rank(source: u8) -> u8 {
+    match source {
+        SOURCE_EMPTY => 0,
+        SOURCE_BLUEMAP => 1,
+        SOURCE_DISTANT_SURFACE => 2,
+        _ => 3,
+    }
+}
 
 /// Unique key for one `64 x 64` cell section at a given detail level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,7 +155,8 @@ pub struct LodColumn {
     pub fluid_top_y: i16,
     /// Fluid RGB + packed light byte.
     pub fluid_rgba: [u8; 4],
-    /// `SOURCE_EMPTY`, `SOURCE_DISTANT_SURFACE`, or `SOURCE_LOADED_CHUNK`.
+    /// `SOURCE_EMPTY`, `SOURCE_BLUEMAP`, `SOURCE_DISTANT_SURFACE`, or `SOURCE_LOADED_CHUNK`
+    /// (ordered by [`source_rank`]).
     pub source: u8,
     /// Iris / Distant Sunrises 4-bit material ID (`DH_BLOCK_*`, `0..=15`) for solid terrain.
     pub material_id: u8,
@@ -384,12 +399,14 @@ impl LodSection {
         self.extra_spans.get(&idx).map_or(&[], Vec::as_slice)
     }
 
-    /// Sets cell `(cx, cz)` if `col.source >= existing.source`. Returns `true` if modified.
+    /// Sets cell `(cx, cz)` unless the existing column's source ranks higher ([`source_rank`]).
+    /// Returns `true` if modified.
     pub fn set_cell(&mut self, cx: usize, cz: usize, col: LodColumn) -> bool {
         self.set_cell_with_spans(cx, cz, col, Vec::new())
     }
 
-    /// Sets cell `(cx, cz)` and its lower vertical spans if `col.source >= existing.source`.
+    /// Sets cell `(cx, cz)` and its lower vertical spans unless the existing column's source
+    /// ranks higher ([`source_rank`]).
     pub fn set_cell_with_spans(
         &mut self,
         cx: usize,
@@ -402,7 +419,7 @@ impl LodSection {
         }
         let idx = Self::index(cx, cz);
         let cur = self.columns[idx];
-        if cur.source > col.source {
+        if source_rank(cur.source) > source_rank(col.source) {
             return false;
         }
         let key = idx as u16;
@@ -502,7 +519,9 @@ pub fn downsample_quad(samples: [LodColumn; 4]) -> LodColumn {
         if col.is_empty() {
             continue;
         }
-        best_source = best_source.max(col.source);
+        if source_rank(col.source) > source_rank(best_source) {
+            best_source = col.source;
+        }
         if col.has_solid() {
             solid_count += 1;
             top_sum += col.solid_top_y as i32;
@@ -948,6 +967,34 @@ fn collect_leaf_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BlueMap columns fill only what nothing else reached: generated or loaded terrain
+    /// replaces them, never the reverse, and a parent cell keeps the best child's source.
+    #[test]
+    fn bluemap_columns_rank_below_real_and_generated_ones() {
+        let col = |top: i32, source: u8| {
+            LodColumn::from_solid_and_fluid(top, top - 8, [90, 90, 90], None, [0; 3], 15, 0, source)
+        };
+        for real in [SOURCE_DISTANT_SURFACE, SOURCE_LOADED_CHUNK] {
+            let mut sec = LodSection::new(SectionPos::new(5, 0, 0));
+            assert!(sec.set_cell(1, 1, col(70, SOURCE_BLUEMAP)));
+            assert!(sec.set_cell(1, 1, col(80, real)), "real replaces BlueMap");
+            assert!(!sec.set_cell(1, 1, col(90, SOURCE_BLUEMAP)), "BlueMap never replaces real");
+            assert_eq!(sec.get(1, 1).solid_top_y, 80);
+            assert!(sec.set_cell(2, 2, col(60, SOURCE_BLUEMAP)));
+            assert!(sec.set_cell(2, 2, col(61, SOURCE_BLUEMAP)), "a newer tile replaces its own");
+        }
+        let parent = downsample_quad([
+            col(70, SOURCE_BLUEMAP),
+            col(70, SOURCE_DISTANT_SURFACE),
+            LodColumn::EMPTY,
+            col(70, SOURCE_BLUEMAP),
+        ]);
+        assert_eq!(parent.source, SOURCE_DISTANT_SURFACE);
+        let parent = downsample_quad([col(70, SOURCE_BLUEMAP); 4]);
+        assert_eq!(parent.source, SOURCE_BLUEMAP);
+        assert!(source_rank(SOURCE_BLUEMAP) > source_rank(SOURCE_EMPTY));
+    }
 
     #[test]
     fn extra_span_clamps_to_a_nonempty_range_above_the_sentinel() {
