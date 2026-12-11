@@ -347,9 +347,16 @@ pub enum Ctr {
     ActorEvictUs,
     ActorPublishUs,
     ActorWorkUs,
+    /// Control commands handled by the actor, and microseconds by kind: save drain, sections
+    /// adopted from disk, coarse-target invalidation, everything else.
+    CtrlCmds,
+    CtrlSavesUs,
+    CtrlAdoptUs,
+    CtrlInvalidateUs,
+    CtrlOtherUs,
 }
 
-const CTR_NAMES: [&str; 44] = [
+const CTR_NAMES: [&str; 49] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -394,8 +401,13 @@ const CTR_NAMES: [&str; 44] = [
     "actor_evict_us",
     "actor_publish_us",
     "actor_work_us",
+    "ctrl_cmds",
+    "ctrl_saves_us",
+    "ctrl_adopt_us",
+    "ctrl_invalidate_us",
+    "ctrl_other_us",
 ];
-static CTRS: [AtomicU64; 44] = [const { AtomicU64::new(0) }; 44];
+static CTRS: [AtomicU64; 49] = [const { AtomicU64::new(0) }; 49];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

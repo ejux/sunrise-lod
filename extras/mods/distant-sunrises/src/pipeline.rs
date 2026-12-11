@@ -118,9 +118,14 @@ impl Mapper {
 
     /// Names of the ids `section` uses, for a save or a network message.
     fn mapping_of(&self, section: &OctreeSection) -> (Vec<MappingEntry>, OctreeMapping) {
+        self.mapping_of_voxels(&section.used_voxels())
+    }
+
+    /// Names for the block and biome ids of `voxels` (a section's [`OctreeSection::used_voxels`]).
+    fn mapping_of_voxels(&self, voxels: &[Voxel]) -> (Vec<MappingEntry>, OctreeMapping) {
         let mut entries = Vec::new();
         let mut mapping = OctreeMapping::default();
-        for voxel in section.to_rle().palette {
+        for &voxel in voxels {
             let (block, biome) = (voxel.block_id(), voxel.biome_id());
             if let Some(name) = block
                 .checked_sub(1)
@@ -1187,10 +1192,13 @@ fn drain_actor_saves(p: &mut Pipeline, limit: usize) {
             let complete = store.is_section_complete(pos);
             let (section, mapping) = match store.section(pos) {
                 Some(section) => {
+                    // Scan the section before taking MAPPER: the server thread maps new chunks
+                    // under the same lock.
+                    let used = section.used_voxels();
                     let mapping = MAPPER
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .mapping_of(section)
+                        .mapping_of_voxels(&used)
                         .1;
                     (section.clone(), mapping)
                 }
@@ -1297,9 +1305,11 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
     const COVERAGE_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
 
     loop {
-        // Diagnostic: whether sections wait to mesh while the meshers have free slots, computed
-        // before the queue lock so no new lock order is introduced.
-        let mesh_work_waiting = crate::frame_log::enabled()
+        // Whether sections wait to mesh while the meshers have free slots. Computed before the
+        // queue lock so no new lock order is introduced. Such a pass dispatches with the last
+        // request, so mesh throughput no longer depends on a request or a refill happening to be
+        // queued when the actor comes round (busy runs dispatched ~3 times/s with meshers idle).
+        let mesh_work_waiting = last_mesh_req.is_some()
             && p.dirty.values().any(|q| !q.is_empty())
             && MESH_WORKER.pending_len() < max_pending_mesh_jobs();
         // Pop one fair round-robin slice: immediate control first; then up to 1 evict, a burst of
@@ -1369,7 +1379,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             } else {
                 None
             };
-            let mesh_req = if mesh_req.is_none() && ctrl.is_none() && q.mesh_refill {
+            let mesh_req = if mesh_req.is_none()
+                && ctrl.is_none()
+                && (q.mesh_refill || mesh_work_waiting)
+            {
                 last_mesh_req.clone()
             } else {
                 mesh_req
@@ -1417,6 +1430,14 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         }
 
         if let Some(cmd) = ctrl {
+            use crate::frame_log::Ctr;
+            crate::frame_log::count(Ctr::CtrlCmds, 1);
+            let _ctrl_timer = PhaseTimer::new(match &cmd {
+                ControlCmd::DrainSavesBudget(_) => Ctr::CtrlSavesUs,
+                ControlCmd::AdoptLoaded(_) => Ctr::CtrlAdoptUs,
+                ControlCmd::InvalidateCoarse(..) => Ctr::CtrlInvalidateUs,
+                _ => Ctr::CtrlOtherUs,
+            });
             match cmd {
                 ControlCmd::ClearDim(dim) => {
                     p.clear_dimension(&dim);

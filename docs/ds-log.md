@@ -518,3 +518,38 @@ map to:
   with earlier rows (cap, lean log, and the machine now runs on a virtual 1280x720 display).
 - The fps cap didn't cause the slower fill: one uncapped run (`m1u1`) was no faster (11.5 full/s).
   The cap costs flight P99 (about 19 vs 14 ms uncapped).
+
+## 2026-12-10 — Actor freed: save drain, to_rle, dispatch cadence (kept)
+- Deep dive of the ingest actor with the new phase timers (`m2r1`, `m3r1`, out-flight, per 20 s):
+  - Control commands 7-8 s; 99.6 % of it `DrainSavesBudget` (~19 ms per call, 20 calls/s).
+    `drain_actor_saves` called `Mapper::mapping_of`, which ran `to_rle()` (clone, full compact
+    with a hash lookup per voxel, run scan) only to read the palette, under the `MAPPER` lock the
+    server thread's premap also takes.
+  - Eviction ~3.3 s: ~180 sections/s, ~0.9 ms each, almost all `KeptSections::keep` -> `to_rle`.
+    The scan of `sections` itself is small (~10k entries).
+  - Status publish (the 50 ms coverage snapshot): 50-90 ms per 20 s. Left alone.
+  - Mesh dispatch ran ~3 times/s, only when a request or refill was queued at the moment the
+    saturated actor came round; meshers idle, dirty queue growing to 15k.
+- Fixes:
+  1. `OctreeSection::used_voxels` (one pass over the indices) for the save mapping, scanned
+     before `MAPPER` is taken.
+  2. `to_rle` in one pass, no copy: raw index -> first-appearance compact index, runs merged on
+     the compact index. Identical output to the old encoder (`to_rle_reference`, randomized
+     test). Speeds up eviction to the kept cache and the IO worker's save encoding.
+  3. The actor dispatches with the last mesh request on every pass where sections wait and the
+     meshers have free slots.
+- One run (`f1r1`) against the m2 baseline (median of 5):
+
+  | | m2 median | f1r1 |
+  |---|---|---|
+  | out latency p50 (all / g / v) ms | 13576 / 13841 / 13769 | 114 / 815 / 67 |
+  | full detail far columns/s | 15.4 | 34.0 |
+  | any detail far columns/s | 272.0 | 294.4 |
+  | out P99 ms | 18.8 | 17.7 |
+  | back P99 / hold P99 ms | 9.5-10.3 / 7.7 | 8.8 / 7.7 |
+  | peak RSS MB | 2712-2727 | 2724 |
+
+  Actor per 20 s of out-flight: saves 0.7 s, eviction 0.7 s, waiting 4-7 s (was never). Dirty
+  queue stays under ~150 (was 6-15k); meshers busy 20-25 s of thread time per 20 s.
+  Far beyond the 14 % spread, so kept on one run. `g_lat_unmatched` rose 3 -> 34 columns (of
+  2,631 rows); worth a look in the play check.

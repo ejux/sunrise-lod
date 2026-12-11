@@ -630,7 +630,103 @@ impl OctreeSection {
     }
 
     /// Run-length encode (after compaction of the palette).
+    /// The distinct voxels the section uses, in palette order: the palette less any entry no
+    /// voxel points at any more. One pass over the indices, no copy (unlike [`Self::to_rle`]).
+    pub fn used_voxels(&self) -> Vec<Voxel> {
+        let Some(ix) = &self.indices else {
+            return vec![self.palette[0]];
+        };
+        let mut used = vec![false; self.palette.len()];
+        let mut left = self.palette.len();
+        for idx in 0..SECTION_VOLUME {
+            let i = ix.get(idx) as usize;
+            if let Some(u) = used.get_mut(i)
+                && !*u
+            {
+                *u = true;
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        self.palette
+            .iter()
+            .zip(used)
+            .filter_map(|(&v, u)| u.then_some(v))
+            .collect()
+    }
+
+    /// Run-length form: the palette holds each used voxel once, in order of first appearance,
+    /// and runs merge equal voxels. One pass over the indices, no copy of the section; the same
+    /// output as compacting a copy and encoding it ([`Self::to_rle_reference`] in tests).
     pub fn to_rle(&self) -> RleSection {
+        let Some(ix) = &self.indices else {
+            return RleSection {
+                pos: self.pos,
+                palette: vec![self.palette[0]],
+                runs: vec![Run {
+                    palette_index: 0,
+                    length: SECTION_VOLUME as u16,
+                }],
+            };
+        };
+        // Raw palette index -> compact index, filled on first sight; duplicate palette voxels
+        // share one compact index.
+        let mut remap = vec![u16::MAX; self.palette.len()];
+        let mut first_seen: HashMap<Voxel, u16> = HashMap::new();
+        let mut palette: Vec<Voxel> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
+        let (mut prev_raw, mut cur, mut len) = (u16::MAX, u16::MAX, 0u32);
+        for idx in 0..SECTION_VOLUME {
+            let raw = ix.get(idx);
+            if raw == prev_raw {
+                len += 1;
+                continue;
+            }
+            prev_raw = raw;
+            let slot = &mut remap[raw as usize];
+            if *slot == u16::MAX {
+                let v = self.palette[raw as usize];
+                *slot = *first_seen.entry(v).or_insert_with(|| {
+                    palette.push(v);
+                    (palette.len() - 1) as u16
+                });
+            }
+            let c = *slot;
+            if c == cur {
+                len += 1;
+            } else {
+                if len > 0 {
+                    runs.push(Run {
+                        palette_index: cur,
+                        length: len as u16,
+                    });
+                }
+                cur = c;
+                len = 1;
+            }
+        }
+        runs.push(Run {
+            palette_index: cur,
+            length: len as u16,
+        });
+        if palette.len() == 1 {
+            runs = vec![Run {
+                palette_index: 0,
+                length: SECTION_VOLUME as u16,
+            }];
+        }
+        RleSection {
+            pos: self.pos,
+            palette,
+            runs,
+        }
+    }
+
+    /// The original [`Self::to_rle`] (clone, compact, encode), kept as the tests' reference.
+    #[cfg(test)]
+    pub(crate) fn to_rle_reference(&self) -> RleSection {
         let mut c = self.clone();
         c.compact();
         let mut runs: Vec<Run> = Vec::new();
@@ -1022,6 +1118,63 @@ pub fn lod_section_to_octree(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn to_rle_matches_the_reference_encoder() {
+        use super::*;
+        // A small LCG: deterministic, no extra dependency.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for case in 0..40 {
+            let mut s = OctreeSection::new(OctreeSectionPos::new(0, case, 0, 0));
+            let kinds = 1 + next(if case % 4 == 0 { 3 } else { 300 });
+            let writes = next(4000) + if case % 5 == 0 { 0 } else { 1 };
+            for _ in 0..writes {
+                let v = Voxel::new(next(kinds) as u32, next(3) as u16, 15, 0);
+                // Runs along x, so there is something to merge.
+                let (y, z) = (next(32) as usize, next(32) as usize);
+                let x0 = next(32) as usize;
+                for x in x0..(x0 + 1 + next(8) as usize).min(32) {
+                    s.set(x, y, z, v);
+                }
+            }
+            // Overwrite part of it again so the palette holds unused entries.
+            for _ in 0..next(500) {
+                s.set(next(32) as usize, next(32) as usize, next(32) as usize, Voxel::AIR);
+            }
+            let (a, b) = (s.to_rle(), s.to_rle_reference());
+            assert_eq!(a.palette, b.palette, "case {case}");
+            assert_eq!(a.runs.len(), b.runs.len(), "case {case}");
+            for (x, y) in a.runs.iter().zip(&b.runs) {
+                assert_eq!((x.palette_index, x.length), (y.palette_index, y.length));
+            }
+        }
+    }
+
+    #[test]
+    fn used_voxels_is_the_compacted_palette() {
+        use super::*;
+        let pos = OctreeSectionPos::new(0, 0, 0, 0);
+        let stone = Voxel::new(1, 0, 15, 0);
+        let dirt = Voxel::new(2, 3, 15, 0);
+        let gone = Voxel::new(7, 1, 0, 0);
+        let mut s = OctreeSection::new(pos);
+        assert_eq!(s.used_voxels(), vec![Voxel::AIR]);
+        s.set(0, 0, 0, stone);
+        s.set(5, 6, 7, gone);
+        s.set(31, 31, 31, dirt);
+        // Overwritten: `gone` stays in the palette but no voxel uses it any more.
+        s.set(5, 6, 7, stone);
+        let set = |v: Vec<Voxel>| v.into_iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(set(s.used_voxels()), set(s.to_rle().palette));
+        assert!(!s.used_voxels().contains(&gone));
+        assert_eq!(s.used_voxels().len(), 3);
+    }
+
     use super::*;
 
     const STONE: u32 = 1;
