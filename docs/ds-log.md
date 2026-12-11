@@ -650,3 +650,21 @@ Clouds are now off in `ds_shots.py` (Daniel: they read as holes from high up).
 Idea: floating cave walls early in a fill come from meshing low sections before the surface
 above them. Sorted `Pipeline::queue` input highest-first. The 25 s shots were identical to
 before (`early-topdown`), so it was not the cause. Reverted.
+
+## Fluxxy LOD water missing from high up (cause found, fix needs an engine OK)
+
+Reproduced with `ds_shots.py --pack fluxxy` (`run/ds-shots/water-fluxxy`): from y=300 and y=600
+the ocean over the loaded vanilla area shows bare seabed; Daniel's 00.13.14 shot shows a
+water disc near the player, then a ring of bare seabed, then LOD water.
+
+Cause: Fluxxy `DH_translucent.fsh:488` zeroes LOD water alpha where `depthtex0 < 1.0`
+(vanilla drew there, so vanilla water is expected to cover it). Fluxxy's vanilla water fades out
+past `far` in 3D, but vanilla still draws the opaque seabed in every loaded column with no
+vertical limit (`SectionOcclusionGraph.isInViewDistance`, matched by `in_view_distance`). So past
+`far` in 3D neither water draws. Proof: a copy of Fluxxy without the `depthtex0` test
+(`water-fluxA`) shows LOD water everywhere from y=300 and y=600.
+
+Our engine matches vanilla, so Iris + DH + Fluxxy likely does the same. Fix options:
+(a) engine: when DS and a shader pack are active, skip vanilla sections past the render distance
+in 3D (LOD then draws seabed and water there); (b) leave it as pack behaviour. Not done: (a) is
+an engine change beyond the approved ones.
