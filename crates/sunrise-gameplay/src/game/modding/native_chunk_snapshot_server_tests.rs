@@ -61,6 +61,21 @@ fn chunk_snapshot_shares_cow_sections_and_isolates_blocks_biomes_and_light() {
         assert_eq!(snap.height(), 384);
         assert_eq!(snap.section_count(), 24);
         assert!(snap.has_light());
+        // Bulk reads match per-block reads: a list palette with light (4), a stale palette
+        // entry (5), a uniform section (0).
+        for index in [4usize, 5, 0] {
+            let sec = snap.section(index).unwrap();
+            let mut ids = [0u16; 4096];
+            let mut light = [0u8; 4096];
+            let palette = sec.blocks_into(&mut ids).expect("bulk blocks");
+            assert!(sec.light_into(&mut light));
+            for i in 0..4096usize {
+                let (lx, ly, lz) = ((i & 15) as u8, (i >> 8) as u8, ((i >> 4) & 15) as u8);
+                assert_eq!(palette[ids[i] as usize], sec.block_state(lx, ly, lz), "{index} {i}");
+                let (sky, block) = sec.light(lx, ly, lz).unwrap();
+                assert_eq!(light[i], (sky << 4) | block, "{index} {i}");
+            }
+        }
         // Strong count of section 4 rose from 1 (live chunk) to 2 (live chunk + snapshot).
         assert_eq!(
             Arc::strong_count(&game.common.world.chunks[&(2, -3)].sections[4]),

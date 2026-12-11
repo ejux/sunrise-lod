@@ -31,6 +31,47 @@ pub trait ChunkSnapshotBackend: Send + Sync + 'static {
     ) -> Option<BlockState>;
     fn section_light(&self, section_index: usize, lx: u8, ly: u8, lz: u8) -> Option<(u8, u8)>;
     fn section_biome_quart(&self, section_index: usize, qx: u8, qy: u8, qz: u8) -> Option<u32>;
+    /// Bulk read of a section's blocks: `ids[(ly << 8) | (lz << 4) | lx]` is set to an index into
+    /// the returned palette (`None` entries are states with no API value). `None` when the section
+    /// does not exist. The default reads voxel by voxel; backends override it with their storage.
+    fn section_blocks_into(
+        &self,
+        section_index: usize,
+        ids: &mut [u16; 4096],
+    ) -> Option<Vec<Option<BlockState>>> {
+        if section_index >= self.section_count() {
+            return None;
+        }
+        let mut palette: Vec<Option<BlockState>> = Vec::new();
+        for (i, slot) in ids.iter_mut().enumerate() {
+            let (lx, ly, lz) = ((i & 15) as u8, (i >> 8) as u8, ((i >> 4) & 15) as u8);
+            let state = self.section_block_state(section_index, lx, ly, lz);
+            let at = match palette.iter().position(|p| *p == state) {
+                Some(at) => at,
+                None => {
+                    palette.push(state);
+                    palette.len() - 1
+                }
+            };
+            *slot = at as u16;
+        }
+        Some(palette)
+    }
+    /// Bulk read of a section's light: `out[(ly << 8) | (lz << 4) | lx]` = `sky << 4 | block`.
+    /// `false` when the section does not exist. The default reads voxel by voxel.
+    fn section_light_into(&self, section_index: usize, out: &mut [u8; 4096]) -> bool {
+        if section_index >= self.section_count() {
+            return false;
+        }
+        for (i, slot) in out.iter_mut().enumerate() {
+            let (lx, ly, lz) = ((i & 15) as u8, (i >> 8) as u8, ((i >> 4) & 15) as u8);
+            let (sky, block) = self
+                .section_light(section_index, lx, ly, lz)
+                .unwrap_or((15, 0));
+            *slot = (sky << 4) | (block & 15);
+        }
+        true
+    }
 }
 
 /// An immutable, thread-safe snapshot of a chunk column's blocks, 3D quart biomes, sky/block
@@ -205,6 +246,19 @@ impl<'a> SectionSnapshot<'a> {
     /// (`0..16` on each axis). Returns `None` if any coordinate is `>= 16`.
     pub fn light(&self, lx: u8, ly: u8, lz: u8) -> Option<(u8, u8)> {
         self.backend.section_light(self.index, lx, ly, lz)
+    }
+
+    /// All 4,096 blocks at once: `ids[(ly << 8) | (lz << 4) | lx]` indexes the returned palette,
+    /// whose `None` entries are states with no API value. One pass over the section's storage,
+    /// for readers that visit every block (per-block [`Self::block_state`] repeats the palette
+    /// lookup and a dynamic call for each).
+    pub fn blocks_into(&self, ids: &mut [u16; 4096]) -> Option<Vec<Option<BlockState>>> {
+        self.backend.section_blocks_into(self.index, ids)
+    }
+
+    /// All 4,096 light values at once: `out[(ly << 8) | (lz << 4) | lx]` = `sky << 4 | block`.
+    pub fn light_into(&self, out: &mut [u8; 4096]) -> bool {
+        self.backend.section_light_into(self.index, out)
     }
 
     /// Registered biome stored at section-local quart coordinates `(qx, qy, qz)` (`0..4` on each

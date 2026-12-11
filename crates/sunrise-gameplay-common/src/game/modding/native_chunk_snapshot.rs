@@ -237,6 +237,50 @@ impl mod_api::__private::ChunkSnapshotBackend for EngineChunkSnapshot {
         self.states.to_api(BlockStateId(id)).ok()
     }
 
+    fn section_blocks_into(
+        &self,
+        section_index: usize,
+        ids: &mut [u16; 4096],
+    ) -> Option<Vec<Option<BlockState>>> {
+        let section = self.sections.get(section_index)?;
+        let to_api = |id: u32| self.states.to_api(BlockStateId(id)).ok();
+        if let Some(id) = section.blocks.uniform() {
+            ids.fill(0);
+            return Some(vec![to_api(id)]);
+        }
+        if let Some(list) = section.blocks.unpack_ids(ids) {
+            return Some(list.iter().map(|&id| to_api(id)).collect());
+        }
+        // Global palette: raw state ids, numbered here in order of first appearance.
+        let mut raw = [0u32; 4096];
+        section.blocks.unpack(&mut raw);
+        let mut seen: std::collections::HashMap<u32, u16> = std::collections::HashMap::new();
+        let mut palette = Vec::new();
+        for (slot, &id) in ids.iter_mut().zip(raw.iter()) {
+            *slot = *seen.entry(id).or_insert_with(|| {
+                palette.push(to_api(id));
+                (palette.len() - 1) as u16
+            });
+        }
+        Some(palette)
+    }
+
+    fn section_light_into(&self, section_index: usize, out: &mut [u8; 4096]) -> bool {
+        let Some(section) = self.sections.get(section_index) else {
+            return false;
+        };
+        match &section.light {
+            Light::Uniform(packed) => out.fill(*packed),
+            Light::Full(all) => out.copy_from_slice(&all[..]),
+            light => {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = light.get(i);
+                }
+            }
+        }
+        true
+    }
+
     #[inline]
     fn section_light(&self, section_index: usize, lx: u8, ly: u8, lz: u8) -> Option<(u8, u8)> {
         if lx >= 16 || ly >= 16 || lz >= 16 {
