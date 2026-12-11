@@ -622,3 +622,17 @@ latency moved the wrong way (inside single-run noise, but not neutral evidence):
 60 s expiry is due or the cache is over budget. g6 → g8 (single 180 s runs): actor evict out
 29.8 → 28.5 ms/s, hold 13.6 → 13.6; latency p50 193 → 221 ms (inside single-run spread; g7 also
 landed at 261, so g6 looks like a low draw); full/s 51.4 → 51.1. Kept as neutral.
+
+## Ocean holes from high up: vanilla mask limited to vanilla's 3D reach (kept)
+
+Daniel's play test showed sky-coloured holes in the ocean when looking down from high up. Same on
+the build before the eviction fix (g3), so not caused by it. The hole under the camera is the
+LOD mask: `voxy_quads.fsh` discarded LOD over every loaded vanilla chunk (a 2D disc), but from
+y=600 the sea is ~540 blocks below, past vanilla's render distance, so vanilla shows only fog and
+LOD was hidden. Fix: discard only within `(mask_chunks + 1) * 16` blocks in 3D. Checked with
+`tools/ds_shots.py` (`run/ds-shots/holes-fin` vs `holes-mask3d-b`): hole under the camera gone at
+y=600, 1000, 2000.
+
+Open: at y=2000 (not y=1000) a few sky rectangles remain beside the bay, over the generated
+forest. Likely coarse parents (chosen by the traversal at that height) built while some
+children were missing, so those octants stay empty. Not proven.

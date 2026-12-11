@@ -30,6 +30,7 @@ VIEWS = [
     ("05-down-y2000", 2000, 85, None),
     ("06-oblique-y600", 600, 35, None),
     ("07-sea-level-y70", 70, 3, None),
+    ("08-down-y1000", 1000, 89, None),
 ]
 
 
@@ -41,7 +42,7 @@ def main() -> int:
     p.add_argument("--graphics", action="append")
     p.add_argument("--fill", type=int, default=150)
     p.add_argument("--far", type=int, default=128)
-    p.add_argument("--settle", type=int, default=8, help="seconds after each move before the shot")
+    p.add_argument("--settle", type=int, default=12, help="seconds after each move before the shot")
     p.add_argument("--ds-setting", action="append", default=[])
     p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
     a = p.parse_args()
@@ -81,8 +82,8 @@ def main() -> int:
         for name, y, pitch, _ in VIEWS:
             hold(y, pitch)
             time.sleep(a.settle)
-            status = g.call("command", "ds status").get("chat")
             g.call("screenshot", str(shots / f"{name}.png"), timeout=60)
+            status = g.call("command", "ds status").get("chat")
             record["steps"].append({"name": name, "y": y, "pitch": pitch, "status": status})
     finally:
         g.stop()
