@@ -267,9 +267,10 @@ struct Pace {
 }
 
 impl Pace {
-    /// Tiles per frame the pacer never drops below: after a /tp, frames run long for vanilla
-    /// chunk loading (not this kernel), and one tile a frame left the view empty for seconds.
-    const FLOOR: usize = 8;
+    /// Tiles per frame the pacer never drops below. It was 8 while every near LOD level was a GPU
+    /// tile (one a frame left the view empty for seconds after a /tp); now d0/d1 come from cached
+    /// d2 tiles, and 8 kept frames at ~40 ms (GPU time the pacer cannot see) during any fill.
+    const FLOOR: usize = 2;
 
     const fn new() -> Self {
         Self {
