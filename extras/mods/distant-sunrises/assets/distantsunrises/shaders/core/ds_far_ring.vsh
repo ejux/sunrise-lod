@@ -76,8 +76,9 @@ void main() {
         uvec2 t = inside ? fetch(other) : s;
         both = ok && inside && usable(t, other);
         h2 = both ? height_of(t) : h;
-        // No wall between cells at the same height.
-        if (abs(h2 - h) < 0.01) both = false;
+        // Walls only for real cliffs: a step under a third of the cell is hidden by the overlap,
+        // and the per-cell canopy raise would otherwise grow a picket fence of walls.
+        if (abs(h2 - h) < max(0.35 * spacing, 0.01)) both = false;
     }
 
     // Corner position in cell units from the sample centre.
