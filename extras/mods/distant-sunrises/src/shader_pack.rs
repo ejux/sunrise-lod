@@ -31,7 +31,7 @@ pub const DH_FULL_DEPTH_SAMPLERS: &[&str] = &["dhDepthTex", "dhDepthTex0"];
 pub const DH_OPAQUE_DEPTH_SAMPLERS: &[&str] = &["dhDepthTex1"];
 
 /// Preprocessor defines exposed while compiling a shader pack when DH is enabled
-/// (`StandardMacros.java:81-96` plus `DISTANT_HORIZONS`).
+/// plus `DISTANT_HORIZONS`, adapted from Iris (LGPL-3.0; see `THIRD_PARTY_NOTICES.md`).
 pub const DH_PACK_DEFINES: &[(&str, Option<&str>)] = &[
     ("DISTANT_HORIZONS", None),
     ("DH_BLOCK_UNKNOWN", Some("0")),

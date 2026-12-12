@@ -338,6 +338,19 @@ parts are:
 - `src/config.rs` (`detail_split_distance_blocks_with_vanilla`, manual mode): the horizontal-quality
   detail split.
 - `src/gen_worker.rs`: the worker-count presets and the per-thread retrieval queue limit.
+- `src/dh_v2.rs`: the codec and decoder for DH's `FullDataSourceV2` data format and `DhSectionPos`
+  positions.
+
+## Iris
+
+Parts of `extras/mods/distant-sunrises` are adapted from [Iris](https://github.com/IrisShaders/Iris),
+copyright the Iris contributors, under the GNU Lesser General Public License v3.0 (LGPL-3.0). The license
+texts are in `extras/mods/distant-sunrises/LICENSE.txt` (GPL-3.0) and `LICENSE.LESSER.txt` (LGPL-3.0).
+The adapted parts are:
+
+- `src/colors.rs` (`DH_BLOCK_*`) and `src/shader_pack.rs` (`DH_PACK_DEFINES`): the standard material
+  ids and preprocessor defines Iris exposes to shader packs when Distant Horizons is active.
+- `src/render_bridge.rs` (`pack_far_plane`): the `dhFarPlane` formula.
 
 ## JOML
 

@@ -1,6 +1,7 @@
 //! Vanilla 26.3 block and biome surface color palette for Distant Sunrises LOD columns.
 
-/// Iris / Distant Sunrises standard material IDs (`StandardMacros.java:81-96`).
+/// Iris / Distant Sunrises standard material IDs, adapted from Iris (LGPL-3.0; see
+/// `THIRD_PARTY_NOTICES.md`).
 ///
 /// Exposed to translated Iris/OptiFine shader packs via `DH_BLOCK_*` preprocessor defines and
 /// vertex attribute `dhMaterialId`.

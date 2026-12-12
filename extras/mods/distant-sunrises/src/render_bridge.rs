@@ -1350,8 +1350,8 @@ fn far_ring_drawn(frame: &RenderFrameParams, shader_pack_active: bool) -> bool {
     frame.enabled && (!shader_pack_active || *PACK_OK) && frame.config.far_terrain_blocks > 0
 }
 
-/// The pack's `dhFarPlane`. Matches Iris `DHCompatInternal.getFarPlane()`
-/// (`DHCompatInternal.java:124`): `(lodBlockDist + 512) * sqrt(2)` so far-corner LODs are never
+/// The pack's `dhFarPlane`, adapted from Iris (LGPL-3.0; see `THIRD_PARTY_NOTICES.md`):
+/// `(lodBlockDist + 512) * sqrt(2)` so far-corner LODs are never
 /// clipped; with the far ring on, out to the ring (at most 65,536 blocks, a 4,096-chunk DH).
 fn pack_far_plane(cfg: &crate::config::DhConfig) -> f32 {
     let lod = (cfg.render_distance_blocks().max(256.0) + 512.0) * std::f32::consts::SQRT_2;
