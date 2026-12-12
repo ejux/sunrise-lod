@@ -114,7 +114,10 @@ FarVertex far_ring_vertex(int vi) {
     vec2 w = vec2(uv);
     // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
     vec2 centre = FAR_ORIGIN.xy + w * spacing;
-    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z);
+    // Vanilla also skips sections farther above or below than its reach (camera high up):
+    // the ring stays there.
+    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
+        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
     // FAR_BLEND.z < 0: vanilla's chunks are still loading; stand in, 4 blocks under them.
     float stand_in = 0.0;
     if (over_vanilla && FAR_BLEND.z < 0.0) {
