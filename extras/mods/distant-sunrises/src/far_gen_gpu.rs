@@ -458,7 +458,8 @@ impl GpuPace {
 
     const fn new() -> Self {
         Self {
-            cells: 16 * 1024,
+            // Low start: readings lag ~5 frames, so a high start piled up 25k-cell frames (60+ ms GPU).
+            cells: 2 * 1024,
             recent: VecDeque::new(),
             last: None,
         }

@@ -1193,7 +1193,11 @@ pub fn status_line() -> String {
         };
         active += 1;
         let want = needed_tiles(k, c, l.hole);
-        let have = want.iter().filter(|t| l.tiles.contains_key(t)).count();
+        // Tiles under the finer level's written tiles are never sampled (nothing of them shows).
+        let have = want
+            .iter()
+            .filter(|&&t| l.tiles.contains_key(&t) || covered_by_finer(&st, k, t))
+            .count();
         held += have;
         needed += want.len();
         sampled += l.sampled;
