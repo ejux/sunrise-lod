@@ -370,16 +370,13 @@ pub fn color_sample(level: usize, x: i64, z: i64, height: f32, biome: &str) -> S
         return Sample::new(height, ground, 0);
     };
     let leaves = block_color(kind.leaves, biome, 0);
-    if level < CANOPY_RAISE_LEVELS {
-        // `canopy.rs`'s coarse roll: covered samples are leaves, raised 5-8 blocks.
-        let step = spacing(level) as i32;
-        if let Some((_, top)) =
-            crate::canopy::canopy_run(kind, x as i32, z as i32, step, height as i32)
-        {
-            let raise = (top as f32 - height).clamp(5.0, 8.0);
-            return Sample::new(height + raise, leaves, FLAG_CANOPY);
-        }
-        return Sample::new(height, ground, 0);
+    let step = spacing(level) as i32;
+    if level < CANOPY_RAISE_LEVELS
+        && let Some((_, top)) =
+            crate::canopy::raised_canopy_run(kind, x as i32, z as i32, step, height as i32)
+    {
+        let raise = (top as f32 - height).clamp(5.0, 8.0);
+        return Sample::new(height + raise, leaves, FLAG_CANOPY);
     }
     Sample::new(
         height,
@@ -1617,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn water_is_flat_at_sea_level_and_forests_rise_on_fine_levels() {
+    fn water_is_flat_at_sea_level_and_forests_rise_on_raised_levels() {
         let w = color_sample(0, 0, 0, 40.0, "minecraft:ocean");
         assert_eq!(w.height, SEA_TOP);
         assert_ne!(w.rgbf >> 24 & FLAG_WATER, 0);
@@ -1625,10 +1622,11 @@ mod tests {
         let shallow = color_sample(0, 0, 0, 60.0, "minecraft:ocean");
         let lum = |s: Sample| (s.rgbf & 0xFF) + (s.rgbf >> 8 & 0xFF) + (s.rgbf >> 16 & 0xFF);
         assert!(lum(deep) < lum(shallow));
-        // On the finest level, covered forest samples are leaves 5-8 blocks up.
-        let raised: Vec<_> = (0..64)
-            .map(|i| color_sample(0, i * 32, 0, 70.0, "minecraft:dark_forest"))
-            .filter(|s| s.rgbf >> 24 & FLAG_CANOPY != 0)
+        // Level 2 is 4 blocks wide on the GPU ring and 128 on the octree path, so both paths
+        // raise covered forest samples 5-8 blocks.
+        let raised: Vec<_> = (0..256)
+            .map(|i| color_sample(2, i * 4, 0, 70.0, "minecraft:dark_forest"))
+            .filter(|s| s.rgbf >> 24 & FLAG_CANOPY != 0 && s.height > 70.0)
             .collect();
         assert!(raised.len() > 32);
         assert!(raised.iter().all(|s| (75.0..=78.0).contains(&s.height)));
