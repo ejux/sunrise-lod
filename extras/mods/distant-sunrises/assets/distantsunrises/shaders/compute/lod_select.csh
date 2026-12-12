@@ -79,12 +79,14 @@ bool selected(uint r, ivec3 pos, uint level) {
         if (node == 0xFFFFFFFFu) break;
         uint kind = nodes[node];
         ivec3 up = ivec3(pos.x >> k, pos.y >> k, pos.z >> k);
-        if (kind == 2u || kind == 3u) return false;
-        if (kind == 1u && !refine(up, level + k)) return false;
+        if (kind == 3u) return false;
+        // Leaves (a child missing) refine too where the metric asks: their children draw and
+        // the far ring shows through the gaps, not the leaf's coarse voxels by the camera.
+        if ((kind == 1u || kind == 2u) && !refine(up, level + k)) return false;
     }
     uint kind = nodes[sections[r + 6u]];
     if (kind == 3u) return false;
-    if (kind == 1u) return !refine(pos, level);
+    if (kind == 1u || kind == 2u) return !refine(pos, level);
     return true;
 }
 

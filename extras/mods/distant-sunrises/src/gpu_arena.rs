@@ -1081,7 +1081,9 @@ pub fn wants_refine(pos: OctreeSectionPos, cam: [f64; 3], split: [f32; 4]) -> bo
 }
 
 /// CPU reference of the per-section draw decision: drawn when every ancestor refines (absent
-/// ancestors always do) and the section itself does not.
+/// ancestors always do) and the section itself does not. A leaf (some child missing) refines
+/// too where the metric asks for finer detail: its children draw where they exist and the far
+/// ring shows through the rest, instead of the leaf's coarse voxels right by the camera.
 pub fn section_drawn(
     pos: OctreeSectionPos,
     kind_of: &dyn Fn(OctreeSectionPos) -> NodeKind,
@@ -1090,15 +1092,15 @@ pub fn section_drawn(
 ) -> bool {
     for a in ancestors(pos) {
         match kind_of(a) {
-            NodeKind::Hidden | NodeKind::Leaf => return false,
-            NodeKind::Refinable if !wants_refine(a, cam, split) => return false,
+            NodeKind::Hidden => return false,
+            NodeKind::Leaf | NodeKind::Refinable if !wants_refine(a, cam, split) => return false,
             _ => {}
         }
     }
     match kind_of(pos) {
         NodeKind::Hidden => false,
-        NodeKind::Refinable => !wants_refine(pos, cam, split),
-        _ => true,
+        NodeKind::Refinable | NodeKind::Leaf => !wants_refine(pos, cam, split),
+        NodeKind::Descend => true,
     }
 }
 
@@ -1395,15 +1397,22 @@ mod tests {
                 assert!(!drawn.contains(&p), "{a:?} drawn with its ancestor {p:?}");
             }
         }
-        // Remove one fine child: its parent must draw instead and no sibling may.
+        // Remove one fine child by the camera: its parent (a leaf now) still refines there, so
+        // the siblings draw and the far ring shows through the missing one; never the parent
+        // together with a child.
         let missing = OctreeSectionPos::new(0, 0, 0, 0);
         let partial: Vec<BuiltSection> =
             all.iter().filter(|&&p| p != missing).map(|&p| built(p, 1, true)).collect();
         let t = test_node_tree(&partial, None);
         let kind = |p| t.kind(p);
         let drawn: Vec<_> = all.iter().copied().filter(|&p| section_drawn(p, &kind, cam, split)).collect();
-        assert!(drawn.contains(&missing.parent().unwrap()));
-        assert!(!kids(missing.parent().unwrap()).iter().any(|k| drawn.contains(k)));
+        let parent = missing.parent().unwrap();
+        assert!(!drawn.contains(&parent));
+        assert!(kids(parent).iter().filter(|&&k| k != missing).all(|k| drawn.contains(k)));
+        // Far from the camera, where the metric keeps the parent, a missing child makes it draw.
+        let far_cam = [5000.0, 5.0, 5000.0];
+        let far: Vec<_> = all.iter().copied().filter(|&p| section_drawn(p, &kind, far_cam, split)).collect();
+        assert!(!kids(parent).iter().any(|k| far.contains(k)));
     }
 
     #[test]
