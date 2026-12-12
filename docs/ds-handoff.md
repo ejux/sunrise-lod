@@ -32,6 +32,40 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
+## NEXT JOB: prepare the public GitHub release (not started; read this first)
+
+Daniel's brief (2026-12-12): prepare the public release of Distant Sunrises. No helpers, short test runs.
+- **Push nothing public.** Work in a new branch or worktree; never rewrite ds-perf. When ready, push only to a NEW
+  PRIVATE repo `ejux/distant-sunrises` (`gh repo create ejux/distant-sunrises --private`, not a fork: forks are
+  public), then stop and report: repo URL, what was scrubbed, the numbers, blockers.
+1. Legal: keep LGPL-3.0 (LICENSE.txt, LICENSE.LESSER.txt, modification notices); credit arismoko/distant-sunrises
+   (Ari's port) in the README; check each third-party file's license (LICENSE-LOGOS.txt too). Nothing from Voxy and
+   no mention of Voxy, Mobius or any other project. If the mod needs unreleased engine changes, tell Daniel instead.
+2. No personal info beyond the GitHub page (ejux): scrub paths, usernames, machine names, emails from code, docs,
+   logs, configs, screenshots. Squash into a few commits authored by ejux's noreply address
+   (`gh api user` -> `<id>+ejux@users.noreply.github.com`).
+3. No Claude: no Co-Authored-By/Claude-Session lines (every ds-perf commit has them, so squash fresh), no mention of
+   Claude or AI anywhere (this handoff mentions session ids: do not ship docs/ds-handoff.md).
+4. Benchmarks, same seed and /tp spot: DS off / Ari's original / this version: time until the view looks complete,
+   time until all tiles are done, worst frame, 1% low, memory. Short runs (`tools/ds_far_fill.py`, recipe below).
+   Simple PNG charts + a plain-language table.
+5. README: shader screenshot on top (Fluxxy: `run/native-p1/shaderpacks/fluxxy_shader-1.0.0.zip`), what it is,
+   features in plain words, benchmarks, install/build, now being worked on (keeping finished tiles, real cliffs,
+   cheaper biome search), credits, license.
+6. A release zip.
+
+Found so far (quick checks, mod folder `extras/mods/distant-sunrises`):
+- **Blocker to raise first: unreleased engine change.** The GPU-time pacer (8eda73823c) uses
+  `ClientFrameStats::gpu_time_ns`, added on ds-perf in `crates/sunrise-mod-vocab` + `crates/sunrise-client-gameplay`
+  (4 files, +10 lines). Released engines lack it: either ask Daniel, or make the mod build without it (it already
+  falls back to the frame-time Pace when the reading is None, but the field must exist to compile). The mod depends
+  on `sunrise-mod-api` by path (`../../../crates/sunrise-mod-api`): a standalone repo needs a published/git dep.
+- **Voxy:** 21 files mention voxy/mobius, including 8 shaders named `voxy_*.csh/.vsh/.fsh`, `src/bakery.rs` and
+  README.md. Each needs checking for origin: rewrite or remove if derived, rename if only the name.
+- No "claude"/"anthropic" string in the mod folder; no "Daniel", user paths or email found by grep (check
+  screenshots/logs/configs and git metadata separately).
+- Licenses present: LICENSE.txt, LICENSE.LESSER.txt, LICENSE-LOGOS.txt; code_of_conduct.md, README.md exist.
+
 ## GPU-resident LOD: build progress (2026-12-12, session 01SYyPZQPy): read this first
 
 All six design steps are in; the GPU-resident ring is the default LOD (setting "Octree LOD", `octree_lod`, off;
