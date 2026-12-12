@@ -1,5 +1,5 @@
 // Arena quad decoding shared by `core/lod_quad*.vsh` and the shader-pack prelude
-// (`shader_pack::PACK_VERTEX_PRELUDE_BODY`), so it uses no #define and no #include. Expects the
+// (`shader_pack::PACK_VERTEX_PRELUDE_BODY`), so it uses no preprocessor directives. Expects the
 // blocks of `render_bridge::quad_layout()` with instance names ds_q (QuadParams), ds_quads,
 // ds_owners, ds_sections, ds_models and ds_tints.
 // Records: `PackedQuad` (mesh.rs), `gpu_arena::section_record`, `pipeline::model_words`.

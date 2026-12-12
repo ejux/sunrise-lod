@@ -2196,6 +2196,72 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn quad_params_and_layout_match_the_shader_blocks() {
+        let bytes = quad_params_bytes(
+            &[0.0; 16],
+            [1.5, 70.0, -3.0],
+            0.05,
+            [1.0; 4],
+            [0.5; 4],
+            true,
+            3.0,
+        );
+        assert_eq!(bytes.len(), QUAD_PARAMS_BYTES as usize);
+        let blocks = glsl_buffer_min_sizes(
+            "lod_quad_blocks",
+            include_str!("../assets/distantsunrises/shaders/include/lod_quad_blocks.glsl"),
+        );
+        let layout = quad_layout();
+        let mut buffers = 0;
+        for entry in layout.entries() {
+            let name = entry.name.as_str();
+            let (std140, size) = match entry.kind {
+                BindingKind::UniformBuffer { min_size, .. } => (true, min_size),
+                BindingKind::StorageBuffer { min_size, .. } => (false, min_size),
+                _ => continue,
+            };
+            buffers += 1;
+            assert_eq!(blocks[name], (std140, size), "{name}");
+        }
+        assert_eq!(blocks.len(), buffers, "every shader block is bound");
+        let select = select_params_bytes(&[0.0; 16], [0.0; 3], 512.0, [1.0; 4], 3, true, true, 6);
+        assert_eq!(select.len(), SELECT_PARAMS_BYTES as usize);
+    }
+
+    #[test]
+    fn pack_prelude_declares_quad_layout_buffers_in_binding_order() {
+        let prelude = crate::shader_pack::PACK_VERTEX_PRELUDE_BODY;
+        let declared: Vec<(u32, &str)> = prelude
+            .lines()
+            .filter_map(|l| {
+                let rest = l.strip_prefix("layout(set = 1, binding = ")?;
+                let (binding, rest) = rest.split_once(',')?;
+                let name = rest
+                    .split_whitespace()
+                    .skip_while(|w| !matches!(*w, "uniform" | "buffer"))
+                    .nth(1)?;
+                Some((binding.parse().ok()?, name))
+            })
+            .collect();
+        let layout = quad_layout();
+        let expected: Vec<(u32, &str)> = layout
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                matches!(
+                    e.kind,
+                    BindingKind::UniformBuffer { .. } | BindingKind::StorageBuffer { .. }
+                )
+            })
+            .map(|(i, e)| (i as u32, e.name.as_str()))
+            .collect();
+        assert_eq!(declared, expected);
+        // The core shaders and the prelude share the decoding; the prelude may not #include.
+        assert!(!prelude.contains("#include") && !prelude.contains("#define"));
+    }
+
+    #[test]
     fn far_ring_uniforms_match_both_shader_blocks() {
         let layout = crate::far_ring_gpu::layout();
         for name in ["FarFrame", "FarLevel"] {

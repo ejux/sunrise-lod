@@ -3746,6 +3746,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_words_place_tiles_and_decode_flags() {
+        use crate::bakery::{BakedFace, MODEL_PACK_SKIP_PLANT};
+        use model_bits::*;
+        let mut atlas = vec![0u8; ATLAS_SIDE * ATLAS_SIDE * 4];
+        let mut m = BakedModel {
+            flags: MODEL_TRANSLUCENT | MODEL_PACK_SKIP_PLANT,
+            shade: true,
+            dh_material: 12,
+            mc_entity: 77,
+            light_emission: 9,
+            ..BakedModel::default()
+        };
+        let face = |tile: Option<u32>, texel: u32| BakedFace {
+            exists: true,
+            cutout: true,
+            tile,
+            texels: [texel; 64],
+            average: [10, 20, 30, 255],
+            ..BakedFace::default()
+        };
+        // Tile 129: second row, second column; past ATLAS_FACES: flat colour.
+        m.faces[0] = face(Some(129), 0x1122_3344);
+        m.faces[1] = face(Some(ATLAS_FACES as u32), 0x5566_7788);
+        m.faces[2].tint = BakedTint::Constant([1, 2, 3]);
+        let w = model_words(0, &m, &mut atlas);
+        assert_eq!(w[0] & 0xFFFF, 129);
+        assert_eq!(w[0] & (FACE_EXISTS | FACE_CUTOUT), FACE_EXISTS | FACE_CUTOUT);
+        assert_eq!(w[1], pack_rgba([10, 20, 30, 255]));
+        assert_eq!(w[3] & 0xFFFF, NO_TILE, "a tile past the atlas falls back to flat colour");
+        assert_eq!((w[6] >> TINT_SHIFT) & 7, BakedTint::Constant([0; 3]).kind());
+        assert_eq!(w[20], pack_rgba([1, 2, 3, 255]));
+        let at = |x: usize, y: usize| {
+            let i = (y * ATLAS_SIDE + x) * 4;
+            u32::from_le_bytes(atlas[i..i + 4].try_into().unwrap())
+        };
+        // Tile 129 covers texels (8..16, 8..16) and nothing else was painted.
+        assert_eq!((at(8, 8), at(15, 15)), (0x1122_3344, 0x1122_3344));
+        assert_eq!((at(7, 8), at(16, 8), at(8, 16)), (0, 0, 0));
+        assert_eq!(atlas.chunks(4).filter(|t| t != &[0; 4]).count(), 64);
+        let flags = w[18];
+        assert_ne!(flags & TRANSLUCENT, 0);
+        assert_ne!(flags & PACK_SKIP_PLANT, 0);
+        assert_ne!(flags & SHADE, 0);
+        assert_eq!(flags & WATER, 0);
+        assert_eq!((flags >> MATERIAL_SHIFT) & 0xFF, 12);
+        assert_eq!((flags >> EMISSION_SHIFT) & 0xF, 9);
+        assert_eq!(w[19], 77);
+    }
+
+    #[test]
     fn gpu_samples_become_a_column_grid() {
         let mut raw = crate::far_ring::RawTile::empty();
         raw.put(0, 70.6, "minecraft:plains");
