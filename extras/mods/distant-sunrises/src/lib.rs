@@ -2147,7 +2147,7 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
                         .filter(|_| water.is_none_or(|wy| wy <= height))
                         .and_then(|kind| {
                             let (bx, bz) = (ox + cx as i32 * step, oz + cz as i32 * step);
-                            crate::canopy::raised_canopy_run(kind, bx, bz, step, height)
+                            crate::canopy::canopy_run(kind, bx, bz, step, height)
                                 .map(|(_, y1)| (kind.leaves, y1))
                         });
                     let (block_id, height) = canopy.unwrap_or((block_id, height));

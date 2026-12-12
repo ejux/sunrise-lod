@@ -70,28 +70,6 @@ fn coverage(kind: CanopyKind) -> f64 {
     (f64::from(area) / f64::from(kind.spacing * kind.spacing)).min(0.95)
 }
 
-/// Narrowest ring cell that may carry the raised canopy.
-///
-/// A 5-8 block raise on a cell narrower than this reads as a wall of one-cell-wide green
-/// stripes rather than a forest, because every crown edge becomes a vertical face at the
-/// sampling resolution. Finer rings tint the ground with the leaf colour instead.
-pub const RAISED_CANOPY_MIN_STEP: i32 = 4;
-
-/// The leaf run of the far ring's stand-in canopy: [`canopy_run`] with the raise only on cells
-/// at least [`RAISED_CANOPY_MIN_STEP`] wide (`None` on finer cells, which tint instead).
-pub fn raised_canopy_run(
-    kind: CanopyKind,
-    bx: i32,
-    bz: i32,
-    step: i32,
-    top: i32,
-) -> Option<(i32, i32)> {
-    if step < RAISED_CANOPY_MIN_STEP {
-        return None;
-    }
-    canopy_run(kind, bx, bz, step, top)
-}
-
 /// The leaf run `[y0, y1)` above a land column whose top block ends at `top` (exclusive), for
 /// the `step`-wide column at `(bx, bz)`; `None` where no crown covers it.
 pub fn canopy_run(kind: CanopyKind, bx: i32, bz: i32, step: i32, top: i32) -> Option<(i32, i32)> {
@@ -141,18 +119,6 @@ mod tests {
         let (fine, coarse) = (count(1), count(8));
         assert!(fine > 0.3 && fine < 0.95, "fine {fine}");
         assert!((fine - coarse).abs() < 0.25, "fine {fine} coarse {coarse}");
-    }
-
-    #[test]
-    fn raised_canopy_needs_four_block_cells() {
-        let kind = canopy_for_biome("minecraft:forest").unwrap();
-        assert_eq!(raised_canopy_run(kind, 0, 0, 1, 70), None);
-        assert_eq!(raised_canopy_run(kind, 0, 0, 2, 70), None);
-        let hit = (0..16)
-            .flat_map(|x| (0..16).map(move |z| (x * 4, z * 4)))
-            .find_map(|(x, z)| raised_canopy_run(kind, x, z, 4, 70))
-            .unwrap();
-        assert_eq!(hit, (73, 77));
     }
 
     #[test]

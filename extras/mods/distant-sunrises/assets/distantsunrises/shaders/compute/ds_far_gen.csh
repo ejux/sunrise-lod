@@ -543,9 +543,8 @@ bool canopy_covered(uint shape, float cover, int bx, int bz, int step) {
 
 // The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
 // (1 valid, 2 water, 8 canopy). Water is flat at y = 63, shaded by depth towards its floor.
-// (block x, z; spacing step). Levels with 4-block cells and up roll the canopy per cell: covered
-// cells are leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage, and so do finer
-// ones (a raise on a one-cell-wide crown edge is a green stripe, not a forest).
+// (block x, z; spacing step). Levels up to 128 blocks roll the canopy per cell: covered cells are
+// leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage.
 uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
     uint b = biome * 8u;
     uint flags = 1u;
@@ -563,7 +562,7 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
         col = lut_rgb(lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))]);
         uint leaves = lut[b + 6u];
         float cover = float(leaves >> 24) / 255.0;
-        if (cover > 0.0 && step >= 4 && step <= 128) {
+        if (cover > 0.0 && step <= 128) {
             uint shape = lut[b + 7u];
             if (canopy_covered(shape, cover, x, z, step)) {
                 col = lut_rgb(leaves);
