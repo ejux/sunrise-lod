@@ -840,6 +840,12 @@ static FRAME_UPLOAD_CTX: Mutex<Option<(Option<String>, Option<(i32, i32)>)>> = M
 const FRAME_UPLOAD_SECTIONS: usize = 16;
 const FRAME_UPLOAD_BUDGET: std::time::Duration = std::time::Duration::from_micros(1_000);
 
+/// Upload cap multiplier for a backlog of `pending` built sections: 1x up to 64 waiting, growing
+/// to 4x at 256, so a /tp burst drains in a few frames instead of trickling at the steady cap.
+fn backlog_scale(pending: usize) -> u32 {
+    (pending / 64).clamp(1, 4) as u32
+}
+
 /// `DS_FRAME_UPLOADS=0` keeps every upload in the tick (A/B benches).
 fn frame_uploads_on() -> bool {
     static ON: std::sync::LazyLock<bool> =
@@ -854,10 +860,11 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
         return;
     };
     let started = std::time::Instant::now();
-    let batch: Vec<(SectionKey, BuiltSection)> = {
+    let (batch, scale): (Vec<(SectionKey, BuiltSection)>, u32) = {
         let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
-        let n = queue.len().min(FRAME_UPLOAD_SECTIONS);
-        queue.drain(..n).collect()
+        let scale = backlog_scale(queue.len());
+        let n = queue.len().min(FRAME_UPLOAD_SECTIONS * scale as usize);
+        (queue.drain(..n).collect(), scale)
     };
     if batch.is_empty() {
         return;
@@ -920,7 +927,7 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
                 }
             }
         }
-        if started.elapsed() >= FRAME_UPLOAD_BUDGET {
+        if started.elapsed() >= FRAME_UPLOAD_BUDGET * scale {
             let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
             let newer = std::mem::take(&mut *queue);
             queue.extend(batch);
@@ -1015,7 +1022,7 @@ fn try_upload_pending(
     let pending = std::mem::take(&mut *crate::frame_log::lock(&PENDING_SECTIONS));
     let budget = std::time::Duration::from_micros(
         UPLOAD_BUDGET_US.load(std::sync::atomic::Ordering::Relaxed),
-    );
+    ) * backlog_scale(pending.len());
     let mut pending = pending.into_iter();
     while let Some((key, section)) = pending.next() {
         if upload_at.elapsed() >= budget {

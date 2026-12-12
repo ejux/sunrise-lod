@@ -2,8 +2,9 @@
 //!
 //! Two classes, each an array of FIFO buckets:
 //! - **Near**: detail 0, bucket = 64-block distance ring, nearest first.
-//! - **Horizon**: detail >= 1, bucket = (detail, ring), coarsest first, then nearest. The coarsest
-//!   sections cover the most ground per mesh, so the far horizon paints first.
+//! - **Horizon**: detail >= 1, bucket = distance in units of the section's own width, nearest
+//!   first: the coarse previews next to the player (`lod::DimensionLodStore::with_previews`) mesh
+//!   before the far horizon, and a section 2x coarser ties with one at half its distance.
 //!
 //! [`MeshQueue::pop`] serves the classes by a fixed share (see [`HORIZON_SHARE`]): neither class
 //! can starve the other, and a slot the other class can't use isn't wasted.
@@ -29,8 +30,6 @@ use crate::octree::OctreeSectionPos;
 const RING: f64 = 64.0;
 /// Rings beyond this share the last bucket (16,384 blocks; the far radius tops out at 4,096).
 const RINGS: usize = 256;
-/// Horizon detail levels: 1..=4.
-const COARSE_LEVELS: usize = crate::octree::MAX_OCTREE_DETAIL as usize;
 
 /// Out of every `HORIZON_SHARE.1` pops, at least `HORIZON_SHARE.0` go to the horizon class when it
 /// has work. The near class gets the rest.
@@ -58,11 +57,7 @@ fn ring_of(pos: OctreeSectionPos, camera: [f64; 3]) -> usize {
 fn bucket_of(pos: OctreeSectionPos, ring: usize) -> usize {
     match class_of(pos) {
         Class::Near => ring,
-        // Coarsest first: detail 4 gets buckets 0..RINGS, detail 1 gets the last block.
-        Class::Horizon => {
-            let coarse_rank = COARSE_LEVELS - (pos.detail as usize).min(COARSE_LEVELS);
-            coarse_rank * RINGS + ring
-        }
+        Class::Horizon => ring >> pos.detail,
     }
 }
 
@@ -111,7 +106,7 @@ pub(crate) struct MeshQueue {
 impl Default for MeshQueue {
     fn default() -> Self {
         Self {
-            lanes: [Lane::new(RINGS), Lane::new(RINGS * COARSE_LEVELS)],
+            lanes: [Lane::new(RINGS), Lane::new(RINGS)],
             queued: HashSet::new(),
             served: [0; 2],
             camera: [0.0, 64.0, 0.0],
@@ -230,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn near_is_nearest_first_and_horizon_coarsest_first() {
+    fn near_is_nearest_first_and_horizon_nearest_by_width() {
         let mut q = MeshQueue::default();
         q.set_camera([0.0, 64.0, 0.0]);
         let far0 = pos(0, 20, 0);
@@ -246,7 +241,7 @@ mod tests {
         let near: Vec<_> = order.iter().filter(|p| p.detail == 0).copied().collect();
         let horizon: Vec<_> = order.iter().filter(|p| p.detail > 0).copied().collect();
         assert_eq!(near, vec![near0, far0]);
-        assert_eq!(horizon, vec![d4, d1]);
+        assert_eq!(horizon, vec![d1, d4]);
         assert!(q.is_empty());
     }
 

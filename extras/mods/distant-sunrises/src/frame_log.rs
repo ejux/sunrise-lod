@@ -460,9 +460,13 @@ pub enum Gauge {
     /// Columns first shown at full detail beyond the render distance whose detail-0 upload was
     /// never matched to their data (no latency row written for them).
     LatUnmatched,
+    /// Chunk columns of the near ring (16 chunks past the render distance) drawn now at any
+    /// detail, and at 2-block voxels or finer (2D key level <= 1).
+    NearAny,
+    NearFine,
 }
 
-const GAUGE_NAMES: [&str; 16] = [
+const GAUGE_NAMES: [&str; 18] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
@@ -479,8 +483,10 @@ const GAUGE_NAMES: [&str; 16] = [
     "g_legacy_sections",
     "g_legacy_bytes",
     "g_lat_unmatched",
+    "g_near_any",
+    "g_near_fine",
 ];
-static GAUGES: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static GAUGES: [AtomicU64; GAUGE_NAMES.len()] = [const { AtomicU64::new(0) }; GAUGE_NAMES.len()];
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {
@@ -723,6 +729,34 @@ fn coverage_thread(rx: &mpsc::Receiver<CoverageMsg>) {
                 if let Some(out) = lat_out.as_mut() {
                     let _ = out.flush();
                 }
+                // The near ring: finest resident level per column.
+                let ring = |(x, z): (i32, i32)| {
+                    let d = (x - cx).abs().max((z - cz).abs());
+                    d > rd && d <= rd + 16
+                };
+                let mut finest: HashMap<(i32, i32), u8> = HashMap::new();
+                for &(level, x, z) in &keys {
+                    let side = 2 << level;
+                    let (x0, z0) = (x * side, z * side);
+                    let near = |a: i32, c: i32| a + side > c - rd - 16 && a <= c + rd + 16;
+                    if !near(x0, cx) || !near(z0, cz) {
+                        continue;
+                    }
+                    for dx in 0..side {
+                        for dz in 0..side {
+                            let c = (x0 + dx, z0 + dz);
+                            if ring(c) {
+                                let l = finest.entry(c).or_insert(level);
+                                *l = (*l).min(level);
+                            }
+                        }
+                    }
+                }
+                gauge(Gauge::NearAny, finest.len() as u64);
+                gauge(
+                    Gauge::NearFine,
+                    finest.values().filter(|&&l| l <= 1).count() as u64,
+                );
                 gauge(Gauge::FarNewAny, ever_any.len() as u64);
                 gauge(Gauge::FarNewFull, ever_full.len() as u64);
                 prev = full;
