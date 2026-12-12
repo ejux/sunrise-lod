@@ -23,13 +23,15 @@ layout(std430) readonly buffer FarSamples { uvec2 samples[]; };
 uniform sampler2D Lightmap;
 
 layout(location = 0) out vec3 rel_pos;
-layout(location = 1) out vec3 albedo;
+layout(location = 1) flat out vec3 albedo;
 layout(location = 2) out vec3 normal;
 layout(location = 3) out float shade;
 layout(location = 4) flat out float valid;
 layout(location = 5) flat out vec2 window;
 layout(location = 6) flat out float water;
 layout(location = 7) out vec3 sky_light;
+layout(location = 8) out vec2 tex;
+layout(location = 9) flat out uint kind;
 
 #define FAR_SAMPLES samples
 #define FAR_SLOTS slots
@@ -54,5 +56,7 @@ void main() {
     valid = v.keep ? 1.0 : 0.0;
     window = vec2(0.0);
     water = v.water ? 1.0 : 0.0;
+    tex = v.tex;
+    kind = v.kind;
     sky_light = textureLod(Lightmap, vec2(0.5, 15.5) / 16.0, 0.0).rgb;
 }

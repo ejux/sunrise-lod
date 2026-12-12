@@ -37,6 +37,104 @@ fn id(text: &str) -> mod_api::Identifier {
     mod_api::Identifier::parse(text).expect("static identifier")
 }
 
+/// The far ring's block faces: per surface kind (sample bits 28..31, `ds_far_gen` LUT top
+/// byte) a 16 px top tile stored as detail (luminance over the tile's mean, x128) and a side tile
+/// in its own colours, with the side's mean colour at row 32.
+pub const TEXTURE: &str = "distantsunrises:far_surfaces";
+const TEX_W: u32 = 256;
+const TEX_H: u32 = 48;
+/// `(top sprite, side sprite)` by kind; [`surface_kind`] maps surface block names here.
+const SURFACES: [(&str, &str); 9] = [
+    ("grass_block_top", "dirt"),
+    ("snow", "snow"),
+    ("red_sand", "red_sand"),
+    ("sand", "sand"),
+    ("stone", "stone"),
+    ("gravel", "gravel"),
+    ("mycelium_top", "dirt"),
+    ("mud", "mud"),
+    ("oak_leaves", "oak_leaves"),
+];
+/// The leaves kind (canopy cells).
+pub const KIND_LEAVES: u32 = 8;
+static TEXTURE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The kind of a `far_ring::surface_block` name (grass for anything unlisted).
+pub fn surface_kind(block: &str) -> u32 {
+    let name = block.strip_prefix("minecraft:").unwrap_or(block);
+    match name {
+        "snow_block" | "snow" => 1,
+        "red_sand" => 2,
+        "sand" => 3,
+        "stone" => 4,
+        "gravel" => 5,
+        "mycelium" => 6,
+        "mud" => 7,
+        _ => 0,
+    }
+}
+
+/// The first 16x16 frame of a block sprite, nearest-sampled.
+fn sprite16(host: &dyn mod_api::ClientHost, name: &str) -> Option<Vec<[u8; 4]>> {
+    let sprite = host.texture_sprites(&[name]).pop().flatten()?;
+    let px = host.render_assets().atlas_sprite_pixels(sprite).ok()?;
+    let side = px.width.min(px.height) as usize;
+    if side == 0 || px.rgba.len() < (px.width as usize) * side * 4 {
+        return None;
+    }
+    Some(
+        (0..256)
+            .map(|i| {
+                let (x, y) = ((i % 16) * side / 16, (i / 16) * side / 16);
+                let o = (y * px.width as usize + x) * 4;
+                [px.rgba[o], px.rgba[o + 1], px.rgba[o + 2], px.rgba[o + 3]]
+            })
+            .collect(),
+    )
+}
+
+/// The surface texture from the loaded block sprites, built once (`client_tick_pre`); until it
+/// exists the ring draws untextured. Missing sprites leave their tile neutral.
+pub fn ensure_texture(host: &mut dyn mod_api::ClientHost) {
+    use std::sync::atomic::Ordering;
+    if TEXTURE_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    let (w, h) = (TEX_W as usize, TEX_H as usize);
+    let mut px = vec![128u8; w * h * 4];
+    let mut put = |x: usize, y: usize, c: [u8; 4]| px[(y * w + x) * 4..][..4].copy_from_slice(&c);
+    let lum = |c: [u8; 4]| 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
+    let mut any = false;
+    for (k, (top, side)) in SURFACES.iter().enumerate() {
+        if let Some(t) = sprite16(&*host, &format!("minecraft:block/{top}")) {
+            any = true;
+            let mean = (t.iter().map(|&c| lum(c)).sum::<f32>() / 256.0).max(1.0);
+            for (i, &c) in t.iter().enumerate() {
+                let d = (lum(c) / mean * 128.0).clamp(0.0, 255.0) as u8;
+                put(k * 16 + i % 16, i / 16, [d, d, d, 255]);
+            }
+        }
+        if let Some(t) = sprite16(&*host, &format!("minecraft:block/{side}")) {
+            let mut sum = [0u32; 3];
+            for (i, &c) in t.iter().enumerate() {
+                (0..3).for_each(|n| sum[n] += u32::from(c[n]));
+                put(k * 16 + i % 16, 16 + i / 16, [c[0], c[1], c[2], 255]);
+            }
+            let m = sum.map(|v| (v / 256) as u8);
+            put(k * 16, 32, [m[0], m[1], m[2], 255]);
+        }
+    }
+    if !any {
+        return; // sprites not loaded yet: try again next tick
+    }
+    if host
+        .create_dynamic_texture(&id(TEXTURE), TEX_W, TEX_H, 1, &px)
+        .is_ok()
+    {
+        TEXTURE_READY.store(true, Ordering::Relaxed);
+    }
+}
+
 pub fn layout() -> mod_api::BindGroupLayout {
     use mod_api::{Sampler, SamplerAddress, SamplerFilter};
     mod_api::BindGroupLayout::builder()
@@ -52,6 +150,10 @@ pub fn layout() -> mod_api::BindGroupLayout {
         .sampler(
             "Lightmap",
             Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
+        )
+        .sampler(
+            "FarTex",
+            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
         )
         .build()
         .expect("static far ring layout")
@@ -320,6 +422,14 @@ pub fn prepare(
         inputs.max_distance,
     ]);
     let side = SIDE as i64;
+    let tex_id = id(TEXTURE);
+    let ready = TEXTURE_READY.load(std::sync::atomic::Ordering::Relaxed);
+    // Until the surface texture exists, bind any texture and draw untextured (FarLevel blend.w).
+    let (far_tex, textured) = if ready {
+        (TextureSource::DynamicTexture(&tex_id), 1.0f32)
+    } else {
+        (TextureSource::Lightmap, 0.0)
+    };
     let vanilla_reach = if far_ring::gpu_resident() && far_ring::since_jump() < VANILLA_LOAD_SECS {
         -inputs.vanilla_reach
     } else {
@@ -357,7 +467,7 @@ pub fn prepare(
             .chain(hole)
             // Negative: for a while after a /tp the ring stands in over vanilla's square,
             // sunk under it, until vanilla's chunks are in.
-            .chain([BLEND_START, BLEND_END, vanilla_reach, 0.0])
+            .chain([BLEND_START, BLEND_END, vanilla_reach, textured])
         {
             level.extend_from_slice(&v.to_le_bytes());
         }
@@ -382,7 +492,8 @@ pub fn prepare(
             .inline_uniform("FarFrame", &frame)
             .inline_uniform("FarLevel", &level)
             .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
-            .texture("Lightmap", TextureSource::Lightmap);
+            .texture("Lightmap", TextureSource::Lightmap)
+            .texture("FarTex", far_tex);
         match context.draw_mesh(
             stage,
             pipeline,

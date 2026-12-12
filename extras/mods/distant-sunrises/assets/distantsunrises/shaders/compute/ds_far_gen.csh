@@ -559,7 +559,9 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
         height = SEA_TOP;
         flags |= 2u;
     } else {
-        col = lut_rgb(lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))]);
+        uint ground = lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))];
+        col = lut_rgb(ground);
+        uint kind = ground >> 24;
         uint leaves = lut[b + 6u];
         float cover = float(leaves >> 24) / 255.0;
         if (cover > 0.0 && step <= 128) {
@@ -568,11 +570,14 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
                 col = lut_rgb(leaves);
                 height = h + clamp(float(int(h) + int(shape >> 24)) - h, 5.0, 8.0);
                 flags |= 8u;
+                kind = 8u; // far_ring_gpu::KIND_LEAVES
             }
         } else if (cover > 0.0) {
             col = mix(col, lut_rgb(leaves), cover);
             flags |= 8u;
         }
+        // Bits 4..7 of the flags byte: the surface kind (far_ring_gpu::TEXTURE tiles).
+        flags |= (kind & 15u) << 4;
     }
     uint hq = uint(clamp(round((height + 128.0) * 8.0), 0.0, 65535.0));
     uint tag = (uint(i) & 255u) | ((uint(j) & 255u) << 8);

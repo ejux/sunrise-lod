@@ -610,6 +610,7 @@ pub(crate) fn upload_pending(
     active_dim: Option<&str>,
     y_bounds: Option<(i32, i32)>,
 ) {
+    crate::far_ring_gpu::ensure_texture(host);
     report_arena(
         "arena upload",
         try_upload_pending(host, active_dim, y_bounds),

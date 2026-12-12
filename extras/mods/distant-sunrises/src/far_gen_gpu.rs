@@ -365,7 +365,11 @@ fn lut_words(biomes: &[String]) -> Vec<u32> {
     for biome in biomes {
         for h in [40.0, 60.0, 100.0, 200.0, 240.0] {
             let block = crate::far_ring::surface_block(biome, h);
-            out.push(rgb(crate::colors::block_color(block, biome, 0)));
+            // Top byte: the surface kind the far ring textures it with.
+            out.push(
+                rgb(crate::colors::block_color(block, biome, 0))
+                    | crate::far_ring_gpu::surface_kind(block) << 24,
+            );
         }
         out.push(rgb(crate::colors::water_surface_color(biome, 0)));
         out.push(crate::far_ring::canopy_lut(biome));
