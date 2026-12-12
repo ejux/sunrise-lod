@@ -389,6 +389,13 @@ impl Hooks for DistantHorizonsMod {
                         far_ring::level_count(cfg.far_terrain_blocks)
                     },
                     vanilla_blocks: f64::from(st.vanilla_far_blocks),
+                    look: {
+                        // Minecraft yaw: 0 looks to +z, 90 to -x. Margin of 20 degrees past
+                        // the horizontal half-FOV (wide screens see ~1.8x the vertical FOV).
+                        let yaw = f64::from(camera.yaw).to_radians();
+                        let half = (f64::from(camera.fov_degrees) * 0.9 + 20.0).min(179.0);
+                        [-yaw.sin(), yaw.cos(), half.to_radians().cos()]
+                    },
                 });
             }
 

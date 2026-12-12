@@ -552,6 +552,9 @@ pub struct View {
     pub levels: usize,
     /// Half-width of vanilla's loaded square in blocks: the ring draws nothing over it.
     pub vanilla_blocks: f64,
+    /// Horizontal look direction (x, z; unit, or zero when unknown) and the cosine of the
+    /// half-angle a tile counts as on screen within: on-screen tiles are sampled first.
+    pub look: [f64; 3],
 }
 
 /// A level's CPU state: the tiles its window holds and which GPU ring rows need uploading.
@@ -1042,7 +1045,12 @@ fn missing_tiles(st: &State) -> Vec<(u64, usize, (i32, i32))> {
             } else {
                 1.0
             };
-            out.push(((defer * dx.hypot(dz) / s) as u64, k, t));
+            let d = dx.hypot(dz);
+            // Off screen (outside the view cone, past the nearest couple of tiles): after.
+            let off = d > 2.0 * f64::from(TILE) * s
+                && dx * view.look[0] + dz * view.look[1] < view.look[2] * d;
+            let behind = if off { 4.0 } else { 1.0 };
+            out.push(((defer * behind * d / s) as u64, k, t));
         }
     }
     out.sort_unstable();
