@@ -48,7 +48,7 @@ pub mod octree_sync {
     /// Raw play channel carrying every octree sync message.
     pub const OCTREE_SYNC_CHANNEL: &str = "distantsunrises:octree_sync";
     /// Negotiated channel version (the raw channel has no typed schema).
-    pub const OCTREE_SYNC_VERSION: &str = "1";
+    pub const OCTREE_SYNC_VERSION: &str = "2";
     /// Our protocol number, written where DH writes `ModInfo.PROTOCOL_VERSION`
     /// (17 in DH). Not DH's value: the payloads differ.
     pub const PROTOCOL_VERSION: u16 = 1;
@@ -192,7 +192,47 @@ pub mod octree_sync {
 
     // ------------------------------------------------------------------ section position on the wire
 
-    // CLEANROOM: `pos_to_wire` / `pos_from_wire` removed; see docs/cleanroom-spec.md ("Section key").
+    /// Inclusive section-coordinate range `(min, max)` per axis (x/z, y) at `detail`: every section
+    /// touching the vanilla world border (±30,000,000 blocks) and build height (-2032..=2031).
+    fn wire_range(detail: u8) -> ((i32, i32), (i32, i32)) {
+        let span = OctreeSectionPos::new(detail, 0, 0, 0).block_span();
+        (
+            ((-30_000_000i32).div_euclid(span), 29_999_999i32.div_euclid(span)),
+            ((-2032i32).div_euclid(span), 2031i32.div_euclid(span)),
+        )
+    }
+
+    fn pos_supported(p: OctreeSectionPos) -> bool {
+        if p.detail > MAX_OCTREE_DETAIL {
+            return false;
+        }
+        let ((h0, h1), (v0, v1)) = wire_range(p.detail);
+        (h0..=h1).contains(&p.x) && (h0..=h1).contains(&p.z) && (v0..=v1).contains(&p.y)
+    }
+
+    /// Section position as its `OctreeSectionPos::key`, refused outside the supported range.
+    pub fn pos_to_wire(pos: OctreeSectionPos) -> Result<i64, SyncError> {
+        if !pos_supported(pos) {
+            return Err(SyncError::BadPos);
+        }
+        Ok(pos.key() as i64)
+    }
+
+    /// Inverse of [`pos_to_wire`]; anything that is not a supported position's key is refused.
+    pub fn pos_from_wire(wire: i64) -> Result<OctreeSectionPos, SyncError> {
+        let k = wire as u64;
+        let sext = |v: u64, bits: u32| ((v << (64 - bits)) as i64 >> (64 - bits)) as i32;
+        let pos = OctreeSectionPos::new(
+            (k >> 60) as u8,
+            sext(k & ((1 << 21) - 1), 21),
+            sext((k >> 42) & 0xFF, 8),
+            sext((k >> 21) & ((1 << 21) - 1), 21),
+        );
+        if !pos_supported(pos) || pos.key() != k {
+            return Err(SyncError::BadPos);
+        }
+        Ok(pos)
+    }
 
 
     // ------------------------------------------------------------------ session config

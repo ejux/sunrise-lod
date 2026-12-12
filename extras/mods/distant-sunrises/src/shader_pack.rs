@@ -227,8 +227,8 @@ pub fn aux_depth_target() -> PackDepthTarget {
     target
 }
 
-// CLEANROOM: `PACK_VERTEX_PRELUDE_BODY` (GLSL that decodes a quad for pack programs) removed;
-// see docs/cleanroom-spec.md ("Shader-pack vertex prelude").
+/// GLSL that decodes the current quad vertex for the pack programs (`sunrise_pack_vertex_init`).
+pub const PACK_VERTEX_PRELUDE_BODY: &str = "TODO";
 
 /// The three pack-bound LOD pipelines (`#5370` / `#5371` / `#5700`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

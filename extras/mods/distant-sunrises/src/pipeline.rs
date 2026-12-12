@@ -3004,10 +3004,63 @@ const TILE: usize = crate::bakery::FACE_GRID;
 /// Faces the atlas holds; later models draw with the flat per-face colour (tile size 0).
 const ATLAS_FACES: usize = (ATLAS_SIDE / TILE) * (ATLAS_SIDE / TILE);
 
-// CLEANROOM: `model_words` (one model's GPU record) removed; see docs/cleanroom-spec.md ("Model table").
+/// Model record bits (`MODEL_WORDS` words: three per face, then flags, `mc_entity`, constant
+/// tint). Read by `lod_quad.vsh` / `.fsh` and the pack prelude.
+pub(crate) mod model_bits {
+    /// Face word 0: atlas tile (`NO_TILE` = flat colour) and flags.
+    pub const NO_TILE: u32 = 0xFFFF;
+    pub const FACE_EXISTS: u32 = 1 << 16;
+    pub const FACE_CUTOUT: u32 = 1 << 17;
+    pub const FACE_PARTIAL_TINT: u32 = 1 << 18;
+    pub const TINT_SHIFT: u32 = 19;
+    /// Model flags word.
+    pub const TRANSLUCENT: u32 = 1 << 0;
+    pub const PACK_SKIP_PLANT: u32 = 1 << 1;
+    pub const SHADE: u32 = 1 << 2;
+    pub const WATER: u32 = 1 << 3;
+    pub const MATERIAL_SHIFT: u32 = 8;
+    pub const EMISSION_SHIFT: u32 = 16;
+}
 
-// CLEANROOM: `built_section` (mesh -> arena draw groups) removed; callers use `BuiltSection::from_mesh`,
-// see docs/cleanroom-spec.md ("Section geometry arena").
+/// One model's GPU record; paints its face tiles into `atlas` where they fit (tiles past
+/// `ATLAS_FACES` fall back to the face's average colour). Faces with equal texels share a tile.
+fn model_words(_index: usize, m: &BakedModel, atlas: &mut [u8]) -> [u32; MODEL_WORDS as usize] {
+    use model_bits::*;
+    let mut w = [0u32; MODEL_WORDS as usize];
+    let per_row = ATLAS_SIDE / TILE;
+    let mut constant = 0;
+    for (i, f) in m.faces.iter().enumerate() {
+        let tile = f.tile.filter(|&t| (t as usize) < ATLAS_FACES);
+        if let Some(t) = tile {
+            let (tx, ty) = ((t as usize % per_row) * TILE, (t as usize / per_row) * TILE);
+            for (k, texel) in f.texels.iter().enumerate() {
+                let at = ((ty + k / TILE) * ATLAS_SIDE + tx + k % TILE) * 4;
+                atlas[at..at + 4].copy_from_slice(&texel.to_le_bytes());
+            }
+        }
+        if let BakedTint::Constant(c) = f.tint {
+            constant = pack_rgba([c[0], c[1], c[2], 255]);
+        }
+        w[i * 3] = tile.unwrap_or(NO_TILE)
+            | if f.exists { FACE_EXISTS } else { 0 }
+            | if f.cutout { FACE_CUTOUT } else { 0 }
+            | if f.partial_tint { FACE_PARTIAL_TINT } else { 0 }
+            | (f.tint.kind() << TINT_SHIFT);
+        w[i * 3 + 1] = pack_rgba(f.average);
+        let t = f.tinted_average;
+        w[i * 3 + 2] = pack_rgba([t[0], t[1], t[2], f.tinted_share]);
+    }
+    let water = m.flags & crate::bakery::MODEL_FLUID != 0 && m.faces[1].tint == BakedTint::Water;
+    w[18] = if m.flags & MODEL_TRANSLUCENT != 0 { TRANSLUCENT } else { 0 }
+        | if m.flags & crate::bakery::MODEL_PACK_SKIP_PLANT != 0 { PACK_SKIP_PLANT } else { 0 }
+        | if m.shade { SHADE } else { 0 }
+        | if water { WATER } else { 0 }
+        | (u32::from(m.dh_material) << MATERIAL_SHIFT)
+        | (u32::from(m.light_emission.min(15)) << EMISSION_SHIFT);
+    w[19] = m.mc_entity as u32;
+    w[20] = constant;
+    w
+}
 
 /// Client tick: bake pending block models, upload the model and biome tables when they grew, then
 /// ask the background ingest actor to mesh dirty sections of the active level into the GPU arena

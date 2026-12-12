@@ -1,7 +1,115 @@
 //! Greedy face-culled mesher: 32³ octree sections into packed quads.
 
-// CLEANROOM: `PackedQuad` (the GPU quad record), `MAX_QUAD_EXTENT`, `slice_voxel` and
-// `tangent_extent` were removed; rebuild them from docs/cleanroom-spec.md ("Quad record").
+/// One merged face rectangle, 8 bytes as uploaded to the GPU:
+/// word 0: bits 0..5 x, 5..10 y, 10..15 z, 15..18 face, 18..22 width-1, 22..26 height-1,
+/// 28..32 sky light; word 1: bits 0..16 model id, 16..28 biome id, 28..32 block light.
+/// Model 0 is never a real model, so an all-zero record is the empty quad.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackedQuad([u32; 2]);
+
+/// Longest side, in voxels, of one quad.
+pub const MAX_QUAD_EXTENT: u8 = 16;
+/// Largest model id a quad can carry; the bakery never issues a larger one.
+pub const MAX_QUAD_MODEL_ID: u32 = 0xFFFF;
+/// Largest biome id a quad can carry (matches `Voxel::MAX_BIOME_ID`).
+pub const MAX_QUAD_BIOME_ID: u16 = 0xFFF;
+
+impl PackedQuad {
+    /// Positions and light are masked to their bit width, the face to `0..6`, sizes clamped to
+    /// `1..=MAX_QUAD_EXTENT` and ids clamped to their maxima.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        x: u8,
+        y: u8,
+        z: u8,
+        face: u8,
+        w: u8,
+        h: u8,
+        model_id: u32,
+        biome_id: u16,
+        sky_light: u8,
+        block_light: u8,
+    ) -> Self {
+        const fn ext(v: u8) -> u32 {
+            let v = if v == 0 {
+                1
+            } else if v > MAX_QUAD_EXTENT {
+                MAX_QUAD_EXTENT
+            } else {
+                v
+            };
+            (v - 1) as u32
+        }
+        let face = if face > 5 { 5 } else { face };
+        let model = if model_id > MAX_QUAD_MODEL_ID { MAX_QUAD_MODEL_ID } else { model_id };
+        let biome = if biome_id > MAX_QUAD_BIOME_ID { MAX_QUAD_BIOME_ID } else { biome_id };
+        Self([
+            (x as u32 & 31)
+                | ((y as u32 & 31) << 5)
+                | ((z as u32 & 31) << 10)
+                | ((face as u32) << 15)
+                | (ext(w) << 18)
+                | (ext(h) << 22)
+                | ((sky_light as u32 & 15) << 28),
+            model | ((biome as u32) << 16) | ((block_light as u32 & 15) << 28),
+        ])
+    }
+    pub const fn face(self) -> u8 {
+        (self.0[0] >> 15) as u8 & 7
+    }
+    pub const fn width(self) -> u8 {
+        ((self.0[0] >> 18) & 15) as u8 + 1
+    }
+    pub const fn height(self) -> u8 {
+        ((self.0[0] >> 22) & 15) as u8 + 1
+    }
+    pub const fn x(self) -> u8 {
+        self.0[0] as u8 & 31
+    }
+    pub const fn y(self) -> u8 {
+        (self.0[0] >> 5) as u8 & 31
+    }
+    pub const fn z(self) -> u8 {
+        (self.0[0] >> 10) as u8 & 31
+    }
+    pub const fn model_id(self) -> u32 {
+        self.0[1] & 0xFFFF
+    }
+    pub const fn biome_id(self) -> u16 {
+        (self.0[1] >> 16) as u16 & 0xFFF
+    }
+    pub const fn sky_light(self) -> u8 {
+        (self.0[0] >> 28) as u8
+    }
+    pub const fn block_light(self) -> u8 {
+        (self.0[1] >> 28) as u8
+    }
+    pub const fn light(self) -> u8 {
+        (self.block_light() << 4) | self.sky_light()
+    }
+    pub const fn is_empty(self) -> bool {
+        self.model_id() == 0
+    }
+}
+
+/// In-slice axes per face: X faces run `a` along Z and `b` along Y, Y faces `a` along X and `b`
+/// along Z, Z faces `a` along X and `b` along Y (the `NeighborBorders` slab order).
+pub fn slice_voxel(face: crate::octree::Face, s: usize, a: usize, b: usize) -> [usize; 3] {
+    match face.world_axis() {
+        0 => [s, b, a],
+        1 => [a, s, b],
+        _ => [a, b, s],
+    }
+}
+
+pub fn tangent_extent(face: crate::octree::Face, w: usize, h: usize) -> [usize; 3] {
+    match face.world_axis() {
+        0 => [0, h, w],
+        1 => [w, 0, h],
+        _ => [w, h, 0],
+    }
+}
 
 /// Meshed 32³ section: opaque and translucent quads in separate slices (separate draw ranges), plus the section-local AABB and counts that feed
 /// the indirect draw command (`DrawIndexedIndirect`: `index_count = quads * 6`).
@@ -388,7 +496,7 @@ pub(crate) fn mesh_octree_section_reference(
     for face in Face::ALL {
         let (dx, dy, dz) = face.offset();
         for s in 0..N {
-            mask.iter_mut().for_each(|m| *m = 0);
+            mask.iter_mut().for_each(|m| *m = Default::default());
             used.iter_mut().for_each(|u| *u = false);
             let mut any = false;
             for b in 0..N {
@@ -514,7 +622,7 @@ pub(crate) fn mesh_octree_section_reference(
             for b in 0..N {
                 for a in 0..N {
                     let key = mask[b * N + a];
-                    if key == 0 || used[b * N + a] {
+                    if key == Default::default() || used[b * N + a] {
                         continue;
                     }
                     let mut w = 1;

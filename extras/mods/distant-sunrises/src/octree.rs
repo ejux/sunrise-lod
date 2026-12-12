@@ -20,8 +20,142 @@ pub const fn voxel_index(x: usize, y: usize, z: usize) -> usize {
     (y << 10) | (z << 5) | x
 }
 
-// CLEANROOM: `Face` (direction enum and its ids) and `Voxel` (the packed voxel value) were
-// removed; rebuild them from docs/cleanroom-spec.md ("Face directions", "Voxel value").
+/// One of the six axis directions a voxel face can point. Ids follow vanilla `Direction`
+/// ordinals (down, up, north, south, west, east).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Face {
+    NegY = 0,
+    PosY = 1,
+    NegZ = 2,
+    PosZ = 3,
+    NegX = 4,
+    PosX = 5,
+}
+
+impl Face {
+    pub const ALL: [Face; 6] = [
+        Face::NegY,
+        Face::PosY,
+        Face::NegZ,
+        Face::PosZ,
+        Face::NegX,
+        Face::PosX,
+    ];
+
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_id(id: u8) -> Option<Face> {
+        if (id as usize) < 6 {
+            Some(Self::ALL[id as usize])
+        } else {
+            None
+        }
+    }
+
+    /// 0 = X, 1 = Y, 2 = Z.
+    pub const fn world_axis(self) -> usize {
+        match self {
+            Face::NegX | Face::PosX => 0,
+            Face::NegY | Face::PosY => 1,
+            Face::NegZ | Face::PosZ => 2,
+        }
+    }
+
+    pub const fn is_positive(self) -> bool {
+        self as u8 & 1 == 1
+    }
+
+    pub const fn opposite(self) -> Face {
+        Self::ALL[(self as u8 ^ 1) as usize]
+    }
+
+    pub const fn offset(self) -> (i32, i32, i32) {
+        let s = if self.is_positive() { 1 } else { -1 };
+        match self.world_axis() {
+            0 => (s, 0, 0),
+            1 => (0, s, 0),
+            _ => (0, 0, s),
+        }
+    }
+}
+
+/// One voxel packed in a `u64`: bits 0..8 light (`block << 4 | sky`), 8..20 biome id, 20..44 block
+/// id. Out-of-range ids are clamped to the maxima; light values are masked to 4 bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Voxel(u64);
+
+impl Voxel {
+    const BIOME_SHIFT: u32 = 8;
+    const BLOCK_SHIFT: u32 = 20;
+    const FIELD_MASK: u64 = (1 << 44) - 1;
+
+    pub const AIR: Voxel = Voxel(0);
+    pub const MAX_BLOCK_ID: u32 = (1 << 24) - 1;
+    pub const MAX_BIOME_ID: u16 = (1 << 12) - 1;
+
+    pub const fn new(block_id: u32, biome_id: u16, sky_light: u8, block_light: u8) -> Voxel {
+        let block = if block_id > Self::MAX_BLOCK_ID {
+            Self::MAX_BLOCK_ID
+        } else {
+            block_id
+        };
+        let biome = if biome_id > Self::MAX_BIOME_ID {
+            Self::MAX_BIOME_ID
+        } else {
+            biome_id
+        };
+        let light = ((block_light & 0xF) << 4) | (sky_light & 0xF);
+        Voxel(
+            ((block as u64) << Self::BLOCK_SHIFT)
+                | ((biome as u64) << Self::BIOME_SHIFT)
+                | light as u64,
+        )
+    }
+
+    pub const fn air_with_light(sky_light: u8, block_light: u8) -> Voxel {
+        Self::new(0, 0, sky_light, block_light)
+    }
+
+    pub const fn block_id(self) -> u32 {
+        (self.0 >> Self::BLOCK_SHIFT) as u32 & Self::MAX_BLOCK_ID
+    }
+
+    pub const fn biome_id(self) -> u16 {
+        (self.0 >> Self::BIOME_SHIFT) as u16 & Self::MAX_BIOME_ID
+    }
+
+    pub const fn light(self) -> u8 {
+        self.0 as u8
+    }
+
+    pub const fn sky_light(self) -> u8 {
+        self.0 as u8 & 0xF
+    }
+
+    pub const fn block_light(self) -> u8 {
+        self.0 as u8 >> 4
+    }
+
+    pub const fn is_air(self) -> bool {
+        self.block_id() == 0
+    }
+
+    pub const fn with_light_byte(self, light: u8) -> Voxel {
+        Voxel((self.0 & !0xFF) | light as u64)
+    }
+
+    pub const fn to_bits(self) -> u64 {
+        self.0
+    }
+
+    /// Any `u64` is accepted; bits above the fields are dropped.
+    pub const fn from_bits(bits: u64) -> Voxel {
+        Voxel(bits & Self::FIELD_MASK)
+    }
+}
 
 /// Section position: `detail` 0 = 1 block per voxel, each level doubles the voxel size. `x`, `y`,
 /// `z` are section coordinates at that detail (`32 << detail` blocks per section).
@@ -125,7 +259,16 @@ impl OctreeSectionPos {
         Self::new(self.detail, self.x + dx, self.y + dy, self.z + dz)
     }
 
-    // CLEANROOM: `key()` removed; see docs/cleanroom-spec.md ("Section key").
+    /// 64-bit identity, also the wire form (`network::pos_to_wire`): bits 0..21 `x`, 21..42 `z`
+    /// (21-bit two's complement), 42..50 `y` (8-bit two's complement), 60..64 `detail`. Distinct for
+    /// every position inside the wire range; outside it the coordinates wrap.
+    pub const fn key(self) -> u64 {
+        const M21: u64 = (1 << 21) - 1;
+        (self.x as u32 as u64 & M21)
+            | ((self.z as u32 as u64 & M21) << 21)
+            | ((self.y as u32 as u64 & 0xFF) << 42)
+            | (((self.detail & 0xF) as u64) << 60)
+    }
 }
 
 /// Child slot of a parent section: `cx | cz << 1 | cy << 2`.
@@ -789,7 +932,70 @@ impl NeighborBorders {
     }
 }
 
-// CLEANROOM: `mip_voxels` removed; see docs/cleanroom-spec.md ("Voxel downsampling rule").
+/// The voxel that stands for a 2×2×2 cell of finer voxels. `children[i]` sits at
+/// `(i >> 2, (i >> 1) & 1, i & 1)` (x, y, z) in the cell. Each (x, z) column shows its upper voxel
+/// unless that is air; translucent (`opacity <= 1`) wins only with a strict majority of active
+/// columns; the most common block of the winning class is returned unchanged (ties: a voxel from
+/// the upper layer, then the lowest block id). An all-air cell becomes air at the brightest of its
+/// children's light, unwritten air (light byte 0) counting as open sky.
+pub fn mip_voxels(children: [Voxel; 8], opacity: &dyn Fn(u32) -> u8) -> Voxel {
+    // (voxel, from upper layer, translucent) per active column.
+    let mut vis = [(Voxel::AIR, false, false); 4];
+    let mut n = 0;
+    let mut translucent = 0;
+    for col in 0..4 {
+        let lower = children[((col >> 1) << 2) | (col & 1)];
+        let upper = children[((col >> 1) << 2) | 2 | (col & 1)];
+        let (v, up) = if !upper.is_air() {
+            (upper, true)
+        } else if !lower.is_air() {
+            (lower, false)
+        } else {
+            continue;
+        };
+        let t = opacity(v.block_id()) <= 1;
+        translucent += usize::from(t);
+        vis[n] = (v, up, t);
+        n += 1;
+    }
+    if n == 0 {
+        let (mut sky, mut block) = (0, 0);
+        for c in children {
+            let l = if c.light() == 0 { 0x0F } else { c.light() };
+            sky = sky.max(l & 0xF);
+            block = block.max(l >> 4);
+        }
+        return Voxel::air_with_light(sky, block);
+    }
+    let want = translucent * 2 > n;
+    // Score: (count, any upper, lower id wins) compared lexicographically.
+    let mut best: Option<(usize, bool, u32, Voxel)> = None;
+    for i in 0..n {
+        let (v, _, t) = vis[i];
+        if t != want {
+            continue;
+        }
+        let id = v.block_id();
+        let mut count = 0;
+        let mut rep = vis[i];
+        for &(w, up, tw) in &vis[..n] {
+            if tw == want && w.block_id() == id {
+                count += 1;
+                if up && !rep.1 {
+                    rep = (w, up, tw);
+                }
+            }
+        }
+        let better = match best {
+            None => true,
+            Some((c, u, bid, _)) => (count, rep.1, std::cmp::Reverse(id)) > (c, u, std::cmp::Reverse(bid)),
+        };
+        if better {
+            best = Some((count, rep.1, id, rep.0));
+        }
+    }
+    best.map_or(Voxel::AIR, |b| b.3)
+}
 
 /// Multi-level 2×2×2 octree mip: eight child sections at `detail - 1` become one parent section
 /// at `detail`. Children are
