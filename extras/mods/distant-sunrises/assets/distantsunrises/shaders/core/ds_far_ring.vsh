@@ -23,7 +23,7 @@ layout(std430) readonly buffer FarSamples { uvec2 samples[]; };
 uniform sampler2D Lightmap;
 
 layout(location = 0) out vec3 rel_pos;
-layout(location = 1) flat out vec3 albedo;
+layout(location = 1) out vec3 albedo;
 layout(location = 2) out vec3 normal;
 layout(location = 3) out float shade;
 layout(location = 4) flat out float valid;

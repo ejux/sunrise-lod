@@ -30,7 +30,9 @@ void main() {
 #endif
     if (mask > 0.0) {
         vec2 c = floor((ds_q.cam_sub.xz + rel_pos.xz) / 16.0) - floor(ds_q.cam_sub.xz / 16.0);
-        if (dot(c, c) < mask * mask) discard;
+        // Vanilla also skips sections farther above or below than its reach (as the far ring
+        // assumes): high above, the LOD stays.
+        if (dot(c, c) < mask * mask && abs(rel_pos.y) < mask * 16.0 - 16.0) discard;
     }
     // Fade in past vanilla's terrain with an ordered dither.
     if (clip_dist > 0.0 && d < 1.5 * clip_dist) {
@@ -78,14 +80,14 @@ void main() {
     float shade = ds_q.misc.x != 0.0 && (flags & 4u) != 0u ? lod_face_shade(face) : 1.0;
     vec3 rgb = col.rgb * shade * light;
 #ifndef DS_TRANSLUCENT_PASS
-    // Under the sea, faces fade into the biome's water colour with depth, as vanilla's
-    // underwater fog hides a deep floor: no hard patches where the floor changes material.
-    // shortcut: depth from sea level 63 (overworld); dry land below 63 darkens a little.
+    // Under the sea, sky light falls by one level per block of water, as in vanilla: a deep floor
+    // goes dark under the translucent surface (no bright patches where its material changes).
+    // shortcut: depth from sea level 63 (overworld); dry land below 63 darkens too.
     float depth = 63.0 - (rel_pos.y + ds_q.misc.z);
     if (depth > 0.0) {
-        vec3 water = lod_unpack(ds_tints.tints[min(biome, 4095u) * 3u + 2u]).rgb;
-        vec3 deep = water * 0.35 * textureLod(Lightmap, vec2(0.5, 15.5) / 16.0, 0.0).rgb;
-        rgb = mix(rgb, deep, smoothstep(1.0, 16.0, depth));
+        float sky_left = clamp(15.0 - depth, 0.0, 15.0);
+        vec3 dim = textureLod(Lightmap, vec2(0.5, sky_left + 0.5) / 16.0, 0.0).rgb;
+        rgb = min(rgb, col.rgb * shade * dim);
     }
 #endif
 

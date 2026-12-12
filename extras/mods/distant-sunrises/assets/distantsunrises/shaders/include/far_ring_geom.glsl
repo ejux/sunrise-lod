@@ -3,9 +3,10 @@
 // FAR_SLOTS, FAR_ORIGIN, FAR_HOLE, FAR_BLEND and FAR_CAM (FarSamples, FarLevel, FarFrame) defined first:
 // prefixed so the pack's own globals never clash.
 //
-// Cells, not a smooth surface: each window sample (u, v) is a flat box top of one spacing across,
-// plus a wall to its +u and +v neighbour. Vertex id = cell * 12 + part * 4 + corner, with cell =
-// v * 511 + u, part 0 top / 1 wall towards +u / 2 wall towards +v; slot = (origin_slot + (u, v)) % 511.
+// Each window sample (u, v) is a top of one spacing across whose corners take the average height
+// and colour of the four cells around them (`far_corner`): one smooth surface. Walls towards the
+// +u and +v neighbour are drawn only as skirts where that neighbour is hidden. Vertex id =
+// cell * 12 + part * 4 + corner, with cell = v * 511 + u, part 0 top / 1 wall towards +u / 2 wall towards +v; slot = (origin_slot + (u, v)) % 511.
 // Sample words: x = height (16 bits, (h + 128) * 8) | tag << 16 (low bytes of i, j);
 // y = rgb | flags << 24 (1 valid, 2 water, 4 real LOD, 8 canopy).
 
@@ -61,6 +62,67 @@ float far_sink(ivec2 uv) {
     return length(centre) < FAR_CAM.z ? 1.5 * FAR_ORIGIN.z : 0.0;
 }
 
+vec3 far_rgb(uvec2 s) {
+    return vec3(float(s.y & 0xFFu), float((s.y >> 8) & 0xFFu), float((s.y >> 16) & 0xFFu)) / 255.0;
+}
+
+struct FarCorner {
+    float y;
+    vec3 n;
+    vec3 rgb;      // average colour of the usable cells of the same kind (water or land) as own
+};
+
+// Corner `dir` (+-1, +-1) of cell uv: the average height of the usable cells of the four around
+// it, the slope across them and their colour. Every cell sharing the corner gets the same height
+// (it depends only on those four), so the tops form one surface without cracks; cliffs become
+// one-cell slopes (the fragment shader paints steep ones as rock).
+FarCorner far_corner(ivec2 uv, ivec2 dir, uvec2 own, float own_h) {
+    float hs[4];
+    float sum = 0.0, kinds = 0.0;
+    int n = 0;
+    vec3 rgb = vec3(0.0);
+    uint own_water = (own.y >> 24) & 2u;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = uv + ivec2(k & 1, k >> 1) * dir;
+        bool inside = all(greaterThanEqual(o, ivec2(0))) && all(lessThan(o, ivec2(FAR_SIDE)));
+        uvec2 t = k == 0 ? own : (inside ? far_fetch(o) : uvec2(0u));
+        bool u = inside && far_usable(t, o);
+        float h = u ? far_height(t) - far_sink(o) : own_h;
+        hs[k] = h;
+        if (u) {
+            sum += h;
+            n++;
+            if (((t.y >> 24) & 2u) == own_water) {
+                rgb += far_rgb(t);
+                kinds += 1.0;
+            }
+        }
+    }
+    FarCorner c;
+    c.y = n > 0 ? sum / float(n) : own_h;
+    float dx = (hs[1] + hs[3] - hs[0] - hs[2]) * 0.5 * float(dir.x);
+    float dz = (hs[2] + hs[3] - hs[0] - hs[1]) * 0.5 * float(dir.y);
+    c.n = normalize(vec3(-dx, FAR_ORIGIN.z, -dz));
+    c.rgb = kinds > 0.0 ? rgb / kinds : far_rgb(own);
+    return c;
+}
+
+// Over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain draws there.
+// Vanilla also skips sections farther above or below than its reach (camera high up): the ring
+// stays there. FAR_BLEND.z < 0: vanilla's chunks are still loading; the ring stands in.
+bool far_over_vanilla(ivec2 uv, float y) {
+    vec2 centre = FAR_ORIGIN.xy + vec2(uv) * FAR_ORIGIN.z;
+    return max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
+        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
+}
+
+// Inside the finer level's hole, over finer tiles already written.
+bool far_in_hole(ivec2 uv) {
+    vec2 w = vec2(uv);
+    return FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
+        && far_finer_covers(uv);
+}
+
 FarVertex far_ring_vertex(int vi) {
     int cell = vi / 12;
     int part = (vi % 12) / 4;
@@ -72,70 +134,60 @@ FarVertex far_ring_vertex(int vi) {
     float h = ok ? far_height(s) - far_sink(uv) : 0.0;
     float spacing = FAR_ORIGIN.z;
     uint flags = s.y >> 24;
-
-    float h2 = h;
-    bool both = ok;
-    if (part != 0) {
-        bool inside = all(lessThan(other, ivec2(FAR_SIDE)));
-        uvec2 t = inside ? far_fetch(other) : s;
-        both = ok && inside && far_usable(t, other);
-        h2 = both ? far_height(t) - far_sink(other) : h;
-        // Every step gets its wall: without one, sky shows through the gap at grazing angles.
-        if (abs(h2 - h) < 0.01) both = false;
-    }
+    bool loading = FAR_BLEND.z < 0.0;
+    bool hidden = far_in_hole(uv) || (!loading && far_over_vanilla(uv, h));
 
     // Corner position in cell units from the sample centre.
     vec2 c;
-    float y;
+    float y = h;
     vec3 n = vec3(0.0, 1.0, 0.0);
-    // The wall belongs to the higher cell's colour; the lower one shows through it.
-    uvec2 colour_from = s;
+    vec3 rgb = far_rgb(s);
+    bool keep = ok && !hidden;
     if (part == 0) {
         c = vec2(float(corner & 1), float(corner >> 1)) - 0.5;
-        y = h;
-    } else {
-        float lo = min(h, h2), hi = max(h, h2);
-        float along = float(corner & 1) - 0.5;
-        y = (corner >> 1) == 1 ? hi : lo;
-        if (part == 1) {
-            c = vec2(0.5, along);
-            n = vec3(h > h2 ? 1.0 : -1.0, 0.0, 0.0);
-        } else {
-            c = vec2(along, 0.5);
-            n = vec3(0.0, 0.0, h > h2 ? 1.0 : -1.0);
+        if (keep) {
+            FarCorner fc = far_corner(uv, ivec2(sign(c)), s, h);
+            y = fc.y;
+            n = fc.n;
+            rgb = fc.rgb;
         }
-        if (h2 > h && both) colour_from = far_fetch(other);
+    } else {
+        float along = float(corner & 1) - 0.5;
+        c = part == 1 ? vec2(0.5, along) : vec2(along, 0.5);
+        // Walls only where the neighbour is not drawn by this level (the finer level's hole,
+        // vanilla's square): a skirt from this cell's top edge to the neighbour's height, over
+        // the seam between them. Everywhere else the tops already join.
+        bool inside = all(lessThan(other, ivec2(FAR_SIDE)));
+        uvec2 t = inside ? far_fetch(other) : s;
+        float h2 = h;
+        keep = keep && inside && far_usable(t, other);
+        if (keep) {
+            h2 = far_height(t) - far_sink(other);
+            keep = abs(h2 - h) > 0.01 && (far_in_hole(other) || (!loading && far_over_vanilla(other, h2)));
+        }
+        if (keep) {
+            FarCorner fc = far_corner(uv, ivec2(sign(c)), s, h);
+            y = (corner >> 1) == 1 ? fc.y : h2;
+            float side = fc.y > h2 ? 1.0 : -1.0;
+            n = part == 1 ? vec3(side, 0.0, 0.0) : vec3(0.0, 0.0, side);
+        }
     }
-    // A hair outward so neighbouring boxes overlap instead of leaving pinholes.
+    // A hair outward so neighbouring tops overlap instead of leaving pinholes.
     c *= 1.0 + 0.004;
 
     vec2 xz = FAR_ORIGIN.xy + (vec2(uv) + c) * spacing;
     float drop = FAR_CAM.w * dot(xz, xz);
-    vec2 w = vec2(uv);
-    // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
-    vec2 centre = FAR_ORIGIN.xy + w * spacing;
-    // Vanilla also skips sections farther above or below than its reach (camera high up):
-    // the ring stays there.
-    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
-        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
-    // FAR_BLEND.z < 0: vanilla's chunks are still loading; stand in, 4 blocks under them.
-    float stand_in = 0.0;
-    if (over_vanilla && FAR_BLEND.z < 0.0) {
-        over_vanilla = false;
-        stand_in = 4.0;
-    }
-    bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
-        && far_finer_covers(uv);
+    // While vanilla loads, cells over its square stand in 4 blocks under where its chunks will be.
+    float stand_in = loading && far_over_vanilla(uv, h) ? 4.0 : 0.0;
 
     FarVertex v;
     // About a block under the real LOD, so the LOD wins wherever both draw.
     v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop - stand_in, xz.y);
     v.normal = n;
-    v.albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
-        float((colour_from.y >> 16) & 0xFFu)) / 255.0;
+    v.albedo = rgb;
     v.face = part == 0 ? 1.0 : (part == 1 ? 0.6 : 0.8);
-    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
+    v.keep = keep;
     v.water = (flags & 2u) != 0u && part == 0;
-    v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
+    v.canopy = (flags & 8u) != 0u;
     return v;
 }
