@@ -36,9 +36,7 @@ pub fn canopy_for_biome(biome: &str) -> Option<CanopyKind> {
         "old_growth_birch_forest" => kind("birch_leaves", 6, 2, (8, 13)),
         "dark_forest" => kind("dark_oak_leaves", 5, 2, (4, 8)),
         "taiga" | "snowy_taiga" => kind("spruce_leaves", 7, 2, (2, 9)),
-        "old_growth_pine_taiga" | "old_growth_spruce_taiga" => {
-            kind("spruce_leaves", 7, 2, (6, 16))
-        }
+        "old_growth_pine_taiga" | "old_growth_spruce_taiga" => kind("spruce_leaves", 7, 2, (6, 16)),
         "jungle" | "bamboo_jungle" => kind("jungle_leaves", 6, 3, (5, 11)),
         "sparse_jungle" => kind("jungle_leaves", 11, 2, (4, 8)),
         "cherry_grove" => kind("cherry_leaves", 9, 3, (4, 8)),
@@ -98,7 +96,10 @@ mod tests {
 
     #[test]
     fn forest_biomes_have_canopy_and_plains_do_not() {
-        assert_eq!(canopy_for_biome("minecraft:forest").unwrap().leaves, "oak_leaves");
+        assert_eq!(
+            canopy_for_biome("minecraft:forest").unwrap().leaves,
+            "oak_leaves"
+        );
         assert!(canopy_for_biome("minecraft:plains").is_none());
         assert!(canopy_for_biome("minecraft:ocean").is_none());
     }
