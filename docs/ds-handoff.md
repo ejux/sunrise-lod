@@ -1,4 +1,4 @@
-# Distant Sunrises perf work: handoff (updated 2026-12-11, desktop)
+# Distant Sunrises perf work: handoff (updated 2026-12-12, desktop)
 
 Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full numbers are in
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
@@ -45,16 +45,30 @@ Ranked plan (from a read-only pass; state column kept current):
 | 1 | `gen_worker.rs` ~887: GPU only for `detail >= 1`; d0 surface leaves run `sample_column_grid(Exact)` on the 5 CPU workers, 4 enqueues/tick while near loading (`lib.rs` ~1801), pool pause at 2 d0 jobs/worker (`gen_worker.rs` ~395) | the fine near ring trickles in over seconds (`g_near_fine` ~1.5k of 2.6k at 3.5 s) | d0 surface jobs (no feature stage) built from the **d2 ancestor's GPU tile** (a d2 tile spans 4x4 d0 sections at 4-block spacing, vanilla's biome resolution): heights bilinear, biome nearest, tile cached by d2 position; no tile yet: ask the GPU for that d2 tile once and cache it. Run on the GPU helper threads, outside the near-loading cap and the d0 pause. Trees stay the CPU upgrade pass. | `gen_done_d0`, `g_near_fine` per 0.5 s; shots 1 s / 3 s | **done** 257ff9ab01 (d0), 81925bd18e (d1 too; d2+ tiles on cell corners: 4x cheaper kernel) |
 | 2 | `octree_ingest.rs` ~839 (d0) and ~1007 (coarse): water written **one voxel per `write()`**, each `write` 3-4 SipHash map ops (`bluemap`, `complete_sections`, `sections`, `dirty`) | deep ocean = ~40-60 writes per column x 4096: the ocean grids are the slow ones in the ~8 ms/grid actor cost (`actor_grids_us`), so the backlog cap stalls ocean LOD | per-voxel only for the top 15 water voxels (sky light varies), one fill below | `actor_grids_us` per grid; deep-ocean shot | **done** 257ff9ab01: d0 grid 8.0 -> 3.0 ms (`gpu_grid_ingest_timing`, ignored test); also Fx hasher on the store's position maps, stone only to below the lowest neighbour |
 | 3 | deep ocean shows far-ring water near the player (handoff next step 1, play-test water patchwork) | most visible defect from high up | after 1-2, check whether it's only throughput; if not, trace an ocean column through `grid_from_gpu_with` -> ingest -> mesher | shot y=300 pitch 55 over tp-x 100000 | **done**: it was #7. Grids and meshes are right (`deep_ocean_gpu_grid_meshes_a_sea_surface`) |
-| 4 | ~50 ms frames for seconds after /tp | 1% lows | frame-log split: DS upload / flush / tables (`PendingTables::Full` rewrites the whole atlas when new blocks appear, `render_bridge.rs` ~800), tree rebuild on arena grow (`gpu_arena.rs` ~1626), or vanilla | worst frame, 1% low | |
-| 5 | GPU ~150 tiles/s, ~5 ms/tile (`far_gen_gpu.rs` `setup`): after 1 only d1+ tiles use it | caps coarse fill | batch only if the trace still shows the GPU queue as the limit | `lod_gpu`, queue length | |
+| 4 | ~50 ms frames for seconds after /tp | 1% lows | frame-log split: DS upload / flush / tables (`PendingTables::Full` rewrites the whole atlas when new blocks appear, `render_bridge.rs` ~800), tree rebuild on arena grow (`gpu_arena.rs` ~1626), or vanilla | worst frame, 1% low | **mostly done** 2ff62e8c63: it was the GPU gen pacer floor (8 tiles/frame, GPU time the pacer can't see). 6 s after /tp: worst 172 -> 75 ms, 1% low 8.6 -> 20.8 fps. Left: arena growth (one 172 ms frame with a 32 MB grow copy), one 77 ms render wait on `lib.rs:323` while the server held `lib.rs:948` |
+| 5 | GPU ~150 tiles/s, ~5 ms/tile (`far_gen_gpu.rs` `setup`): after 1 only d1+ tiles use it | caps coarse fill | batch only if the trace still shows the GPU queue as the limit | `lod_gpu`, queue length | not needed for near LOD (d0/d1 off the GPU, d2+ corners 4x cheaper). Far ring tiles now finish ~19 s after /tp (was ~10 s): a GPU-time pacer would win both back |
 | 6 | children wait on in-flight ancestors (`lib.rs` 1392 `has_self_or_ancestor`) | ~0.3 s per level | after 1 a d0 waiting on its d2 is wanted (it reuses the tile); recheck only if the trace shows waits | | |
 | 7 | **found while checking 3**: mesh dispatch runs only between ingest-actor iterations (`pipeline.rs` `MESH_JOBS_PER_THREAD`), ~40 ms each with GPU grids | meshers idle, dirty backlog 20k at 6 s: generated LOD never meshed (this was "deep ocean has no LOD") | queue 64 jobs/thread (was 12), 1024 empties per dispatch (was 256) | `g_mesh_dirty`, `g_near_fine`, shots far ring off | **done** 81925bd18e |
 | - | checked, not hot: opacity string compares (`pipeline.rs` ~105, once per new block id), dense downsample copies (fixed f2d42d122c), fsyncs (`storage.rs`, save drain, not on the ingest path per grid); double RLE / per-voxel SipHash outside #2 only if the trace points there | | | | |
 
+**Next, in order** (state at 2ff62e8c63, build `run/ds-bench/bin-g6`):
+1. Ingest actor saturated (~70-90% busy on grids + propagation after a /tp): fine fill now waits on it. Options:
+   ingest grids in parallel (per-section writes are independent across d0 stacks), or skip propagation for
+   GPU levels that already have their own direct coarse sample.
+2. Arena growth spike (32 MB copy in one frame) and the `lib.rs:323` render wait (server held `lib.rs:948`).
+3. Far ring fill slower with the pacer floor 2: measure GPU time (timestamp queries, if the host offers them)
+   and pace by it.
+4. Play-test leftovers: the thin dark arc a third down from the horizon (LOD outer edge or ring seam, not
+   checked); the water patchwork is gone in shots (`g5s`, `g6flux`). Tree upgrade pass is still CPU
+   (`generate_area`) by design: trees aren't GPU work.
+5. d0/d1 heights are bilinear from 4-block samples: smooth, no cliffs finer than 4 blocks. Fine for LOD;
+   check the look at the vanilla seam in a play test.
+
 Results so far (`ds_far_fill.py --quick --tp-x 100000 --y 220 --pitch 25`, scratch trace = sums per 0.5 s of the
 frame log; shots `run/ds-shots/<label>/shots`): baseline n9 fine near ring 1.5k of 2.6k columns at 3.5 s and stays
 there; g5 (81925bd18e) 1.9k at 2.5 s, all 2.6k at 5.5 s. Far ring off (`--ds-setting far_terrain_distance=0`): LOD
-fills the whole view by 3 s (`g5s`); before, only sections with land showed (`g4s`, `oc2`). Trap: the engine caps a
+fills the whole view by 3 s (`g5s`); Fluxxy at 3 s fills to the horizon, no log errors (`g6flux`); `--no-tp` load
+fine (`g6load`). Before, only sections with land showed (`g4s`, `oc2`). Trap: the engine caps a
 mod's log at 100 lines, so diagnostics go in frame-log counters, not `log::warn!`. Status chat covers shots: shot
 runs use `--no-poll`; frame-log runs without shots (each shot stalls the render thread ~0.4 s).
 
