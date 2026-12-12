@@ -469,9 +469,15 @@ pub enum Gauge {
     /// detail, and at 2-block voxels or finer (2D key level <= 1).
     NearAny,
     NearFine,
+    /// GPU-resident ring: cells allowed this frame by the GPU-time pacer, and the frame GPU
+    /// time it read (microseconds, 0 = none).
+    RingBudget,
+    GpuUs,
+    /// GPU-resident ring: tiles still missing over all active levels.
+    RingMissing,
 }
 
-const GAUGE_NAMES: [&str; 18] = [
+const GAUGE_NAMES: [&str; 21] = [
     "g_gen_in_flight",
     "g_mesh_pending",
     "g_mesh_dirty",
@@ -490,6 +496,9 @@ const GAUGE_NAMES: [&str; 18] = [
     "g_lat_unmatched",
     "g_near_any",
     "g_near_fine",
+    "g_ring_budget",
+    "g_gpu_us",
+    "g_ring_missing",
 ];
 static GAUGES: [AtomicU64; GAUGE_NAMES.len()] = [const { AtomicU64::new(0) }; GAUGE_NAMES.len()];
 

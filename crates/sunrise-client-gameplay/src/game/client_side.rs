@@ -1720,6 +1720,8 @@ pub struct ClientState {
     /// `Minecraft.gpuUtilization`: the last timed frame's GPU time over its
     /// CPU time, in percent.
     pub(in crate::game::client_side) gpu_utilization: f64,
+    /// The last timed frame's GPU time in nanoseconds (`ClientFrameStats::gpu_time_ns`).
+    pub(in crate::game::client_side) last_gpu_ns: Option<u64>,
     /// GPU Culling's Auto mode: what it has decided from the frames' CPU and GPU times.
     pub(in crate::game::client_side) gpu_culling_auto: sunrise_client::autotune::GpuCullingAuto,
     /// Dynamic Resolution: the scale it has the world at (`frame_autotune`).
@@ -2259,6 +2261,7 @@ impl ClientState {
             debug_paint: Default::default(),
             debug_refresh: Default::default(),
             gpu_utilization: 0.0,
+            last_gpu_ns: None,
             gpu_culling_auto: sunrise_client::autotune::GpuCullingAuto::new(),
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),

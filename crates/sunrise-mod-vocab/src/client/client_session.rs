@@ -88,6 +88,9 @@ pub struct ClientFrameStats {
     /// The most recent completed frame's wall interval in nanoseconds, including
     /// waits. `None` before a frame sample exists or after the chart was reset.
     pub frame_time_ns: Option<u64>,
+    /// The GPU time of the most recent frame the GPU timer measured, in nanoseconds, read back
+    /// a few frames late. `None` where the device cannot time frames or before a reading.
+    pub gpu_time_ns: Option<u64>,
 }
 
 /// The title, subtitle and action bar on screen now, read with

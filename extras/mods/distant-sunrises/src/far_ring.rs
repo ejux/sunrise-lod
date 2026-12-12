@@ -1078,7 +1078,9 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
             jobs.push(job);
         }
     }
-    for (_, k, tile) in missing_tiles(&st) {
+    let missing = missing_tiles(&st);
+    crate::frame_log::gauge(crate::frame_log::Gauge::RingMissing, missing.len() as u64);
+    for (_, k, tile) in missing {
         if cells >= max_cells {
             break;
         }

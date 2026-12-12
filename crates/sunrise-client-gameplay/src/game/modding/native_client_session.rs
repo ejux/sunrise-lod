@@ -156,6 +156,7 @@ impl crate::game::ClientGame<'_> {
                 .frame_times
                 .latest()
                 .and_then(|time| u64::try_from(time).ok()),
+            gpu_time_ns: self.client.last_gpu_ns,
         })
     }
 
@@ -1008,6 +1009,7 @@ pub mod tests {
                     fps: 63.5,
                     rendered_frames: 99,
                     frame_time_ns: Some(15_432_123),
+                    gpu_time_ns: None,
                 })
             );
             game.client.fps = 59.0;
@@ -1019,6 +1021,7 @@ pub mod tests {
                     fps: 59.0,
                     rendered_frames: 100,
                     frame_time_ns: Some(17_123_456),
+                    gpu_time_ns: None,
                 })
             );
             game.pause = true;

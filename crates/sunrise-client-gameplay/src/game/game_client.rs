@@ -2042,6 +2042,7 @@ impl crate::game::ClientGame<'_> {
                             );
                             sunrise_hooks::engine::frame_timed(&times);
                             if let Some(&gpu) = r.gpu_times.last() {
+                                self.client.last_gpu_ns = Some((f64::from(gpu) * 1e6) as u64);
                                 self.client.gpu_utilization =
                                     f64::from(gpu) * 100.0 / f64::from(ms(cpu).max(0.001));
                             }

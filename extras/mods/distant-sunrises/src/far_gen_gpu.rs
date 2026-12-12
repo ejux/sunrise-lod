@@ -358,6 +358,53 @@ impl Pace {
 
 static PACE: Mutex<Pace> = Mutex::new(Pace::new());
 
+/// Far-ring cells per frame paced by the frame's measured GPU time (`ClientFrameStats::
+/// gpu_time_ns`, a few frames late): the budget grows by a quarter while a new reading stays
+/// under the quietest recent one x 1.25 + 2 ms (at least 8 ms), and halves when it does not.
+/// No floor it cannot leave: the frame's own GPU time decides, not a tile count.
+struct GpuPace {
+    cells: usize,
+    recent: VecDeque<f32>,
+    last: Option<u64>,
+}
+
+impl GpuPace {
+    const MIN: usize = 1024;
+    const MAX: usize = 1 << 18;
+
+    const fn new() -> Self {
+        Self {
+            cells: 16 * 1024,
+            recent: VecDeque::new(),
+            last: None,
+        }
+    }
+
+    /// The budget for this frame, `None` without GPU readings.
+    fn next(&mut self, gpu_ns: Option<u64>, pending: bool) -> Option<usize> {
+        let ns = gpu_ns?;
+        if self.last != Some(ns) {
+            self.last = Some(ns);
+            let ms = ns as f32 / 1e6;
+            self.recent.push_back(ms);
+            if self.recent.len() > 240 {
+                self.recent.pop_front();
+            }
+            let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+            if pending {
+                self.cells = if ms > (quiet * 1.25 + 2.0).max(8.0) {
+                    (self.cells / 2).max(Self::MIN)
+                } else {
+                    (self.cells + self.cells / 4).min(Self::MAX)
+                };
+            }
+        }
+        Some(self.cells)
+    }
+}
+
+static GPU_PACE: Mutex<GpuPace> = Mutex::new(GpuPace::new());
+
 struct Gpu {
     program_id: u64,
     prog: mod_api::StorageBufferRef,
@@ -584,7 +631,18 @@ pub fn setup(
         }
     }
     let jobs = if resident {
-        crate::far_ring::take_gpu_jobs(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS)
+        let gpu_ns = host
+            .client_session()
+            .client_frame_stats()
+            .and_then(|f| f.gpu_time_ns);
+        let budget = GPU_PACE
+            .lock()
+            .unwrap()
+            .next(gpu_ns, ring_pending)
+            .unwrap_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS);
+        crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
+        crate::frame_log::gauge(crate::frame_log::Gauge::GpuUs, gpu_ns.unwrap_or(0) / 1000);
+        crate::far_ring::take_gpu_jobs(budget)
     } else {
         Vec::new()
     };
@@ -687,6 +745,23 @@ pub fn setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_pace_backs_off_on_slow_gpu_frames_only() {
+        let mut p = GpuPace::new();
+        assert_eq!(p.next(None, true), None);
+        let start = p.next(Some(5_000_000), true).unwrap();
+        // The same reading again changes nothing; a quiet new one grows the budget.
+        assert_eq!(p.next(Some(5_000_000), true), Some(start));
+        let grown = p.next(Some(5_100_000), true).unwrap();
+        assert!(grown > start);
+        // 12 ms against a 5 ms quiet frame: over 8.25 ms, halve.
+        assert_eq!(p.next(Some(12_000_000), true), Some(grown / 2));
+        for n in 0..100 {
+            p.next(Some(40_000_000 + n), true);
+        }
+        assert_eq!(p.next(Some(41_000_000), true), Some(GpuPace::MIN));
+    }
 
     #[test]
     fn output_words_become_a_raw_tile() {
