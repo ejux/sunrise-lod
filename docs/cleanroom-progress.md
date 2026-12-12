@@ -66,9 +66,10 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   baked as vanilla shows it (water texture alpha 180/255 over a floor losing one sky level per
   block, vanilla's brightness curve; `ds_far_gen.csh` and `far_ring::color_sample`). Measured from
   400 up: loaded area (34,60,113) with the ring off, ring water (34,60,115). One water layer only:
-  the ring drops water tops wholly inside `vanilla_far_blocks`, the octree's translucent pass drops
-  water tops past it (QuadParams misc.w) when the GPU ring draws. A faint one-cell overlap line
-  remains at the boundary (preferred over a gap). Under shader packs the pack shades vanilla water
+  ring water tops touching `vanilla_far_blocks`' square sink 128 blocks (under any sea floor, so
+  they still fill chunks whose floor is not drawn yet; dropping them showed the void), the octree's translucent pass drops
+  water tops past it (QuadParams misc.w) when the GPU ring draws. A thin dark line remains at the
+  boundary (the outer chunks' sea-floor sides). Under shader packs the pack shades vanilla water
   its own way; no match attempted.
 - Far ring textures under shader packs: not possible through the pack API (fragment prelude can
   only discard; pack programs read one colour per vertex).

@@ -141,11 +141,13 @@ FarVertex far_ring_vertex(int vi) {
         float((colour_from.y >> 16) & 0xFFu)) / 255.0;
     v.face = part == 0 ? 1.0 : (part == 1 ? 0.6 : 0.8);
     v.water = (flags & 2u) != 0u && part == 0;
-    // Over the loaded square the LOD holds the real chunks at any height: a ring water top there
-    // would sit above their sea floor and double the water under the translucent surface.
-    bool loaded_water = v.water && FAR_BLEND.z > 0.0
-        && max(abs(centre.x), abs(centre.y)) + 0.5 * spacing <= FAR_BLEND.z; // whole cell inside: no gap
-    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla && !loaded_water;
+    // Over the loaded square (any part of the cell) the real chunks' water and sea floor draw: a
+    // ring water top at sea level would hide that floor and double the water. It sinks below any
+    // sea floor instead, keeping its baked colour: the floor covers it, and it still fills a chunk
+    // whose floor is not drawn yet (or past the square, where the LOD's water stops).
+    if (v.water && FAR_BLEND.z > 0.0
+        && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z) v.world.y -= 128.0;
+    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
     v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
     v.tex = tex;
     v.kind = (colour_from.y >> 28) & 15u;
