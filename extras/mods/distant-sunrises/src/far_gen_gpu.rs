@@ -22,7 +22,12 @@ const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
 const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback.
 const SLOTS: usize = 48;
-const GEN_PARAMS_BYTES: u32 = 112;
+const GEN_PARAMS_BYTES: u32 = 128;
+/// Far-ring cells one pace unit buys (a pace unit was one 64 x 64 readback tile; a ring cell
+/// costs about a quarter of one with the lattice-corner fast path).
+const RING_UNIT_CELLS: usize = 1024;
+/// Words per biome in the colour table ([`lut_words`]).
+const LUT_WORDS: usize = 8;
 /// How long a sampling thread waits for the GPU before taking the tile itself.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -55,18 +60,25 @@ pub fn tiles_per_frame() -> usize {
     })
 }
 
+/// Where a dispatch's samples are: the first one's block position, their spacing, the row
+/// length, and whether noise is band-limited at that spacing.
+struct Grid {
+    origin: [i32; 2],
+    step: i32,
+    side: i32,
+    band: bool,
+}
+
 /// One tile's work: where its sub-samples are and how they are filtered.
 struct Request {
     key: TileKey,
-    origin: [i32; 2],
-    step: i32,
-    band: bool,
+    grid: Grid,
     urgent: bool,
     reply: Sender<Option<RawTile>>,
     program: u64,
 }
 
-struct Program {
+pub struct Program {
     id: u64,
     dimension: String,
     program: Arc<mod_api::SurfaceProgram>,
@@ -174,6 +186,45 @@ pub fn ready() -> bool {
     mode() != Mode::Cpu && READY.load(Ordering::Relaxed) && !FAILED.load(Ordering::Relaxed)
 }
 
+/// The viewed dimension's GPU program, built here on first use (about a second, holding the
+/// lock so other callers wait for it). `None` when GPU sampling is off or failed.
+pub fn ensure_program(
+    generator: &mod_api::DetachedChunkGenerator,
+    dimension: &str,
+) -> Option<Arc<Program>> {
+    if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut sh = SHARED.lock().unwrap();
+    if let Some(p) = sh.program.clone().filter(|p| p.dimension == dimension) {
+        return Some(p);
+    }
+    let Some(built) = generator.gpu_surface_program() else {
+        FAILED.store(true, Ordering::Relaxed);
+        return None;
+    };
+    let id = sh.next_id;
+    sh.next_id += 1;
+    let p = Arc::new(Program {
+        id,
+        dimension: dimension.to_owned(),
+        program: Arc::new(built),
+    });
+    sh.program = Some(Arc::clone(&p));
+    READY.store(false, Ordering::Relaxed);
+    Some(p)
+}
+
+/// Whether the program of `dimension` is built.
+pub fn has_program(dimension: &str) -> bool {
+    SHARED
+        .lock()
+        .unwrap()
+        .program
+        .as_ref()
+        .is_some_and(|p| p.dimension == dimension)
+}
+
 /// Called by a sampling thread: the tile's raw samples from the GPU, or `None` to sample on the
 /// CPU. `origin`/`step` are the first sub-sample's block position and the sub-sample spacing.
 /// `urgent` requests (near LOD levels) go ahead of the queued far-ring tiles.
@@ -186,41 +237,19 @@ pub fn sample(
     band: bool,
     urgent: bool,
 ) -> Option<RawTile> {
-    if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
-        return None;
-    }
-    let program = {
-        let mut sh = SHARED.lock().unwrap();
-        match sh.program.clone() {
-            Some(p) if p.dimension == dimension => p,
-            _ => {
-                // Build it here (about a second), holding the lock so the others wait for it.
-                let Some(built) = generator.gpu_surface_program() else {
-                    FAILED.store(true, Ordering::Relaxed);
-                    return None;
-                };
-                let id = sh.next_id;
-                sh.next_id += 1;
-                let p = Arc::new(Program {
-                    id,
-                    dimension: dimension.to_owned(),
-                    program: Arc::new(built),
-                });
-                sh.program = Some(Arc::clone(&p));
-                READY.store(false, Ordering::Relaxed);
-                p
-            }
-        }
-    };
+    let program = ensure_program(generator, dimension)?;
     if !READY.load(Ordering::Relaxed) {
         return None;
     }
     let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
     let req = Request {
         key,
-        origin,
-        step,
-        band,
+        grid: Grid {
+            origin,
+            step,
+            side: SUB_SIDE,
+            band,
+        },
         urgent,
         reply: tx,
         program: program.id,
@@ -239,6 +268,26 @@ pub fn sample(
         LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
     }
     raw
+}
+
+/// The far-ring colour table, [`LUT_WORDS`] per biome of `biomes` (`ds_far_gen.csh`
+/// `ring_cell`): the surface block's colour at heights 40, 60, 100, 200 and 240 (the
+/// thresholds of `far_ring::surface_block`), the water colour, and the canopy's leaves colour
+/// with its ground coverage (0-255) in the top byte (0: no canopy).
+fn lut_words(biomes: &[String]) -> Vec<u32> {
+    let rgb = |c: [u8; 3]| u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16;
+    let mut out = Vec::with_capacity(biomes.len().max(1) * LUT_WORDS);
+    for biome in biomes {
+        for h in [40.0, 60.0, 100.0, 200.0, 240.0] {
+            let block = crate::far_ring::surface_block(biome, h);
+            out.push(rgb(crate::colors::block_color(block, biome, 0)));
+        }
+        out.push(rgb(crate::colors::water_surface_color(biome, 0)));
+        out.push(crate::far_ring::canopy_lut(biome));
+        out.push(0);
+    }
+    out.resize(out.len().max(LUT_WORDS), 0);
+    out
 }
 
 /// The raw tile from one tile's output words (height bits, biome entry per sub-sample).
@@ -310,6 +359,8 @@ struct Gpu {
     prog: mod_api::StorageBufferRef,
     entries: mod_api::StorageBufferRef,
     out: mod_api::StorageBufferRef,
+    /// Per biome of the program: [`lut_words`].
+    lut: mod_api::StorageBufferRef,
     free: Vec<usize>,
     in_flight: Vec<(mod_api::ReadbackTicket, usize, Request)>,
     program: Arc<Program>,
@@ -340,6 +391,7 @@ pub fn pipelines() -> Vec<mod_api::ComputePipeline> {
                     .entry(storage("Prog", true))
                     .entry(storage("Entries", true))
                     .entry(storage("Out", false))
+                    .entry(storage("Lut", true))
                     .build()
                     .expect("static far gen layout"),
             )
@@ -354,7 +406,7 @@ fn words_bytes(words: &[u32]) -> Vec<u8> {
 /// The surface nodes a request needs: with every sample on the interpolation lattice (the far
 /// ring's always are) the surface root is an `INTERP` whose lattice corner 0 alone counts, so
 /// only that corner's nodes (a prefix of the set) run: a quarter of the work.
-fn surface_range(r: &Request, p: &mod_api::SurfaceProgram) -> ([u32; 2], u32) {
+fn surface_range(r: &Grid, p: &mod_api::SurfaceProgram) -> ([u32; 2], u32) {
     let at = p.words.first().map_or(usize::MAX / 2, |&n| n as usize) + p.surface_root as usize * 8;
     let interp = at + 7 < p.words.len() && p.words[at] & 255 == 12;
     if interp {
@@ -373,7 +425,9 @@ fn surface_range(r: &Request, p: &mod_api::SurfaceProgram) -> ([u32; 2], u32) {
     (p.surface_set, p.surface_root)
 }
 
-fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
+/// `ring`: `[1, i0, j0, 0]` writes far-ring samples straight into a level ring (`ring_job`),
+/// `[0; 4]` writes raw height and biome words for a readback.
+fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4]) -> Vec<u8> {
     let (set, root) = surface_range(r, p);
     let limit = if r.band { 0.5 / r.step as f32 } else { 0.0 };
     let mut out = Vec::with_capacity(GEN_PARAMS_BYTES as usize);
@@ -381,7 +435,7 @@ fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
         v.iter()
             .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
     };
-    i(&[r.origin[0], r.origin[1], r.step, SUB_SIDE]);
+    i(&[r.origin[0], r.origin[1], r.step, r.side]);
     out.extend_from_slice(&limit.to_le_bytes());
     out.extend_from_slice(&[0u8; 12]);
     let u = |out: &mut Vec<u8>, v: &[u32]| {
@@ -410,6 +464,7 @@ fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
     );
     let seed = p.zoom_seed as u64;
     u(&mut out, &[(seed >> 32) as u32, seed as u32, 0, count]);
+    u(&mut out, &ring.map(|v| v as u32));
     out
 }
 
@@ -458,7 +513,7 @@ pub fn setup(
             for (_, _, req) in old.in_flight {
                 let _ = req.reply.send(None);
             }
-            for b in [old.prog, old.entries, old.out] {
+            for b in [old.prog, old.entries, old.out, old.lut] {
                 let _ = b.release(host);
             }
         }
@@ -481,9 +536,10 @@ pub fn setup(
             let prog = make(&words_bytes(&p.words), false)?;
             let ent = make(&words_bytes(&entries), false)?;
             let out = make(&vec![0u8; (TILE_BYTES as usize) * SLOTS], true)?;
-            Some((prog, ent, out))
+            let lut = make(&words_bytes(&lut_words(&p.biomes)), false)?;
+            Some((prog, ent, out, lut))
         })();
-        let Some((prog, ent, out)) = built else {
+        let Some((prog, ent, out, lut)) = built else {
             FAILED.store(true, Ordering::Relaxed);
             return;
         };
@@ -492,6 +548,7 @@ pub fn setup(
             prog,
             entries: ent,
             out,
+            lut,
             free: (0..SLOTS).collect(),
             in_flight: Vec::new(),
             program: Arc::clone(&program),
@@ -500,11 +557,14 @@ pub fn setup(
         return;
     }
     let Some(gpu) = guard.as_mut() else { return };
-    // Take this frame's tiles.
+    // Take this frame's tiles, then far-ring jobs with what the pace leaves.
     let mut batch: Vec<(usize, Request)> = Vec::new();
+    let resident = crate::far_ring::gpu_resident();
+    let allowed;
     {
         let mut sh = SHARED.lock().unwrap();
-        let allowed = PACE.lock().unwrap().next(!sh.queue.is_empty());
+        let pending = !sh.queue.is_empty() || (resident && crate::far_ring::gpu_work_pending());
+        allowed = PACE.lock().unwrap().next(pending);
         while batch.len() < allowed && !gpu.free.is_empty() {
             let Some(req) = sh.queue.pop_front() else {
                 break;
@@ -517,25 +577,36 @@ pub fn setup(
             batch.push((slot, req));
         }
     }
-    if batch.is_empty() {
+    let jobs = if resident {
+        crate::far_ring::take_gpu_jobs(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS)
+    } else {
+        Vec::new()
+    };
+    if batch.is_empty() && jobs.is_empty() {
         return;
     }
+    let rings: Vec<Option<mod_api::StorageBufferRef>> = jobs
+        .iter()
+        .map(|j| crate::far_ring_gpu::ring_buffer(host, j.level))
+        .collect();
     let assets = host.render_assets();
     let Ok(pipeline) = assets.compute_pipeline(&id(SHADER)) else {
         FAILED.store(true, Ordering::Relaxed);
         for (_, req) in batch {
             let _ = req.reply.send(None);
         }
+        crate::far_ring::forget_gpu_jobs(&jobs);
         return;
     };
     let desc = mod_api::ComputePassDescriptor::new("distantsunrises:far_gen").before_stage(stage);
-    let (prog, entries, out) = (gpu.prog, gpu.entries, gpu.out);
+    let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
     let p = Arc::clone(&gpu.program.program);
+    let lut_len = (p.biomes.len().max(1) * LUT_WORDS * 4) as u64;
     let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
     let added = graph.add_compute_pass(desc, &mut |ctx| {
         for (n, (slot, req)) in batch.iter().enumerate() {
             let offset = *slot as u64 * TILE_BYTES;
-            let params = gen_params(req, &p, SAMPLES as u32);
+            let params = gen_params(&req.grid, &p, SAMPLES as u32, [0; 4]);
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
                 .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
@@ -543,7 +614,8 @@ pub fn setup(
                     "Entries",
                     entries.slice(0, (p.entries.len() * 14 * 4) as u64),
                 )
-                .storage_buffer("Out", out.slice(offset, TILE_BYTES));
+                .storage_buffer("Out", out.slice(offset, TILE_BYTES))
+                .storage_buffer("Lut", lut.slice(0, lut_len));
             if ctx
                 .dispatch(
                     pipeline,
@@ -556,7 +628,38 @@ pub fn setup(
             }
             tickets[n] = out.request_readback(host, offset, TILE_BYTES).ok();
         }
+        for (job, ring) in jobs.iter().zip(&rings) {
+            let Some(ring) = ring else { continue };
+            let s = crate::far_ring::spacing(job.level);
+            let grid = Grid {
+                origin: [(job.i0 * s) as i32, (job.j0 * s) as i32],
+                step: s as i32,
+                side: job.w as i32,
+                band: crate::far_ring::band_limited(job.level),
+            };
+            let cells = job.w * job.h;
+            let params = gen_params(&grid, &p, cells, [1, job.i0 as i32, job.j0 as i32, 0]);
+            let bindings = mod_api::DrawBindings::new()
+                .inline_uniform("GenParams", &params)
+                .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
+                .storage_buffer(
+                    "Entries",
+                    entries.slice(0, (p.entries.len() * 14 * 4) as u64),
+                )
+                .storage_buffer("Out", ring.slice(0, crate::far_ring::LEVEL_BYTES))
+                .storage_buffer("Lut", lut.slice(0, lut_len));
+            if ctx
+                .dispatch(pipeline, &bindings, [cells.div_ceil(GROUP), 1, 1])
+                .is_ok()
+            {
+                crate::frame_log::count(crate::frame_log::Ctr::RingJobs, 1);
+                crate::frame_log::count(crate::frame_log::Ctr::RingCells, u64::from(cells));
+            }
+        }
     });
+    if added.is_err() {
+        crate::far_ring::forget_gpu_jobs(&jobs);
+    }
     let ok = added.is_ok();
     for ((slot, req), ticket) in batch.into_iter().zip(tickets) {
         match (ok, ticket) {
@@ -611,18 +714,14 @@ mod tests {
             entries: vec![],
             biomes: vec![],
         };
-        let (tx, _rx) = channel();
-        let req = Request {
-            key: (0, 0, 0),
+        let req = Grid {
             origin: [-8, 8],
             step: 16,
+            side: SUB_SIDE,
             band: true,
-            urgent: false,
-            reply: tx,
-            program: 1,
         };
         assert_eq!(
-            gen_params(&req, &program, 4096).len(),
+            gen_params(&req, &program, 4096, [0; 4]).len(),
             GEN_PARAMS_BYTES as usize
         );
     }
@@ -647,15 +746,11 @@ mod tests {
             entries: vec![],
             biomes: vec![],
         };
-        let (tx, _rx) = channel();
-        let make = |origin: [i32; 2], step: i32| Request {
-            key: (0, 0, 0),
+        let make = |origin: [i32; 2], step: i32| Grid {
             origin,
             step,
+            side: SUB_SIDE,
             band: false,
-            urgent: false,
-            reply: tx.clone(),
-            program: 1,
         };
         assert_eq!(surface_range(&make([-32, 48], 16), &program), ([0, 2], 1));
         assert_eq!(surface_range(&make([-30, 48], 16), &program), ([0, 4], 3));

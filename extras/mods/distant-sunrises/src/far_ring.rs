@@ -58,6 +58,30 @@ pub const FLAG_WATER: u32 = 2;
 pub const FLAG_REAL: u32 = 4;
 pub const FLAG_CANOPY: u32 = 8;
 
+/// `DS_LOD_SOURCE=gpu`: the GPU-resident path. The ring's samples are generated and coloured
+/// on the GPU straight into its level rings (`far_gen_gpu` ring jobs), never read back: the CPU
+/// only chooses which tiles to dispatch ([`take_gpu_jobs`]) and remembers which it did.
+pub fn gpu_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS_LOD_SOURCE").is_ok_and(|v| v == "gpu"))
+}
+
+/// Whether level `k` samples band-limited noise.
+pub fn band_limited(level: usize) -> bool {
+    BASE_SHIFT + level as u32 >= BAND_LIMIT_SHIFT
+}
+
+/// The canopy word of the GPU colour table: leaves colour, ground coverage (1-255) on top; 0 for
+/// biomes without a canopy.
+pub fn canopy_lut(biome: &str) -> u32 {
+    let Some(kind) = canopy_for_biome(biome) else {
+        return 0;
+    };
+    let c = block_color(kind.leaves, biome, 0);
+    let cover = (canopy_coverage(kind) * 255.0).round().clamp(1.0, 255.0) as u32;
+    u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16 | cover << 24
+}
+
 /// Spacing of level `k` in blocks.
 pub const fn spacing(level: usize) -> i64 {
     1 << (BASE_SHIFT as usize + level)
@@ -386,7 +410,11 @@ pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> 
                 Some((sample, count, sum)) => {
                     let f = sample.rgbf >> 24;
                     let rgb = std::array::from_fn(|c| ((sample.rgbf >> (8 * c)) & 0xFF) as u8);
-                    let height = if f & FLAG_WATER != 0 { SEA_TOP } else { sum / *count as f32 };
+                    let height = if f & FLAG_WATER != 0 {
+                        SEA_TOP
+                    } else {
+                        sum / *count as f32
+                    };
                     Sample::new(height, rgb, f)
                 }
             }
@@ -710,6 +738,21 @@ pub fn update_view(view: View) {
                 && j0 <= c[1] + i64::from(HALF)
         };
         level.tiles.retain(|&(tx, tz), _| inside(tx, tz, center));
+        if gpu_resident() {
+            // A GPU tile holds only the cells that were inside the window when it was written:
+            // keep those wholly inside the old window, redo the ones on its edge.
+            let whole = |tx: i32, tz: i32, c: [i64; 2]| {
+                let (i0, j0) = (i64::from(tx) * t, i64::from(tz) * t);
+                i0 >= c[0] - i64::from(HALF)
+                    && i0 + t - 1 <= c[0] + i64::from(HALF)
+                    && j0 >= c[1] - i64::from(HALF)
+                    && j0 + t - 1 <= c[1] + i64::from(HALF)
+            };
+            match old {
+                Some(o) => level.tiles.retain(|&(tx, tz), _| whole(tx, tz, o)),
+                None => level.tiles.clear(),
+            }
+        }
         match old {
             Some(o) if o[0] == center[0] => {
                 // Only rows entered: the slots of rows the window gained.
@@ -731,6 +774,9 @@ pub fn update_view(view: View) {
 
 /// Notes that the real LOD columns of these column-store sections changed.
 pub fn note_lod_sections(dimension: &str, sections: &[SectionPos]) {
+    if gpu_resident() {
+        return;
+    }
     let sh = shared();
     let mut st = sh.state.lock().unwrap();
     if st
@@ -800,7 +846,7 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
             // Cut out where the finer level draws.
             hole: (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten(),
         };
-        if !level.any_dirty || out.len() >= max_rows {
+        if !level.any_dirty || out.len() >= max_rows || gpu_resident() {
             continue;
         }
         let mut remaining = false;
@@ -844,6 +890,110 @@ fn row_bytes(level: &Level, origin: [i64; 2], row: usize) -> Vec<u8> {
     bytes
 }
 
+/// One GPU ring job: level `level`'s samples `[i0, i0 + w) x [j0, j0 + h)`, all inside its window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuJob {
+    pub level: usize,
+    pub i0: i64,
+    pub j0: i64,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The marker a GPU-written tile keeps in `Level::tiles` (its samples live on the GPU only).
+fn gpu_written() -> Arc<Vec<Sample>> {
+    static W: OnceLock<Arc<Vec<Sample>>> = OnceLock::new();
+    Arc::clone(W.get_or_init(|| Arc::new(Vec::new())))
+}
+
+/// The missing tiles of every active level, `(priority, level, tile)`, nearest first in each
+/// level's own cells (every level's ring fills inside out at once).
+fn missing_tiles(st: &State) -> Vec<(u64, usize, (i32, i32))> {
+    let Some(view) = st.view.as_ref() else {
+        return Vec::new();
+    };
+    let cam = [view.camera[0], view.camera[2]];
+    let mut out = Vec::new();
+    for (k, level) in st.levels.iter().enumerate() {
+        let Some(center) = level.center.filter(|_| level.active) else {
+            continue;
+        };
+        let s = spacing(k) as f64;
+        let half = f64::from(TILE) * 0.5;
+        for t in needed_tiles(k, center, level.hole) {
+            if level.tiles.contains_key(&t) {
+                continue;
+            }
+            let dx = (f64::from(t.0) * f64::from(TILE) + half) * s - cam[0];
+            let dz = (f64::from(t.1) * f64::from(TILE) + half) * s - cam[1];
+            out.push(((dx.hypot(dz) / s) as u64, k, t));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Whether any active level misses a tile (GPU-resident path).
+pub fn gpu_work_pending() -> bool {
+    let st = shared().state.lock().unwrap();
+    st.source.is_some() && !missing_tiles(&st).is_empty()
+}
+
+/// Up to about `max_cells` cells of GPU ring jobs, nearest first, each tile clipped to its
+/// level's window and the world; their tiles count as written from now on (the caller
+/// dispatches them before this frame's draw, or calls [`forget_gpu_jobs`]).
+pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
+    let mut st = shared().state.lock().unwrap();
+    if st.source.is_none() {
+        return Vec::new();
+    }
+    let mut jobs = Vec::new();
+    let mut cells = 0usize;
+    for (_, k, tile) in missing_tiles(&st) {
+        if cells >= max_cells {
+            break;
+        }
+        let level = &mut st.levels[k];
+        let Some(c) = level.center else { continue };
+        level.tiles.insert(tile, gpu_written());
+        if let Some(job) = tile_job(k, tile, c) {
+            cells += (job.w * job.h) as usize;
+            jobs.push(job);
+        }
+    }
+    jobs
+}
+
+/// Level `k`'s tile `tile` clipped to its window around `center` and to the world border.
+fn tile_job(k: usize, tile: (i32, i32), center: [i64; 2]) -> Option<GpuJob> {
+    let t = i64::from(TILE);
+    let limit = WORLD_LIMIT / spacing(k);
+    let clip = |lo: i64, c: i64| {
+        let a = lo.max(c - i64::from(HALF)).max(-limit);
+        let b = (lo + t - 1).min(c + i64::from(HALF)).min(limit);
+        (a <= b).then_some((a, b))
+    };
+    let (i0, i1) = clip(i64::from(tile.0) * t, center[0])?;
+    let (j0, j1) = clip(i64::from(tile.1) * t, center[1])?;
+    Some(GpuJob {
+        level: k,
+        i0,
+        j0,
+        w: (i1 - i0 + 1) as u32,
+        h: (j1 - j0 + 1) as u32,
+    })
+}
+
+/// Takes back jobs that were never dispatched: their tiles count as missing again.
+pub fn forget_gpu_jobs(jobs: &[GpuJob]) {
+    let mut st = shared().state.lock().unwrap();
+    let t = i64::from(TILE);
+    for j in jobs {
+        let key = (j.i0.div_euclid(t) as i32, j.j0.div_euclid(t) as i32);
+        st.levels[j.level].tiles.remove(&key);
+    }
+}
+
 /// `far_ring=<levels active>/<levels> far_tiles=<held>/<needed> far_queue=<missing>
 /// far_sampled=<samples> far_ms=<sampling ms> far_disk=<tiles from disk>` for `ds status`
 /// (per level: `far_levels=k:held/needed:ms,...`).
@@ -880,6 +1030,9 @@ pub fn status_line() -> String {
 /// The next tile to fetch: coarsest active level first (the whole view appears at once, then
 /// sharpens), nearest the camera within it.
 fn next_job(st: &State) -> Option<(TileKey, usize)> {
+    if gpu_resident() {
+        return None;
+    }
     let view = st.view.as_ref()?;
     st.source
         .as_ref()
@@ -923,7 +1076,7 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
     let sub_step = s / i64::from(SUPER);
     let t = i64::from(TILE);
     let (i0, j0) = (i64::from(key.1) * t, i64::from(key.2) * t);
-    let band = BASE_SHIFT + level as u32 >= BAND_LIMIT_SHIFT;
+    let band = band_limited(level);
     let (x0, z0) = (i0 * s + sub_offset(s, 0), j0 * s + sub_offset(s, 0));
     let last = i64::from(SUB_SIDE - 1) * sub_step;
     let inside = |v: i64| v.abs() <= WORLD_LIMIT && (v + last).abs() <= WORLD_LIMIT;
@@ -940,14 +1093,18 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
             false,
         ) {
             if crate::far_gen_gpu::verify_enabled() {
-                if let Ok(grid) =
-                    generator.sample_surface_grid([x0 as i32, z0 as i32], sub_step as i32, side, band)
-                {
+                if let Ok(grid) = generator.sample_surface_grid(
+                    [x0 as i32, z0 as i32],
+                    sub_step as i32,
+                    side,
+                    band,
+                ) {
                     let mut cpu = RawTile::empty();
                     for idx in 0..side * side {
-                        if let (Some(h), Some(b)) =
-                            (grid.height(idx % side, idx / side), grid.biome(idx % side, idx / side))
-                        {
+                        if let (Some(h), Some(b)) = (
+                            grid.height(idx % side, idx / side),
+                            grid.biome(idx % side, idx / side),
+                        ) {
                             cpu.put(idx, h, b.identifier().as_str());
                         }
                     }
@@ -967,7 +1124,10 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
             Err(_) => return Some(raw),
         };
         for idx in 0..side * side {
-            if let (Some(h), Some(b)) = (grid.height(idx % side, idx / side), grid.biome(idx % side, idx / side)) {
+            if let (Some(h), Some(b)) = (
+                grid.height(idx % side, idx / side),
+                grid.biome(idx % side, idx / side),
+            ) {
                 raw.put(idx, h, b.identifier().as_str());
             }
         }
@@ -1019,6 +1179,16 @@ fn worker_loop(sh: &Shared) {
             drop(st);
             if let Some(dim) = dim {
                 refresh_real_lod(sh, &dim, rect);
+            }
+            continue;
+        }
+        if gpu_resident()
+            && let Some(source) = st.source.clone()
+            && !crate::far_gen_gpu::has_program(&source.dimension)
+        {
+            drop(st);
+            if crate::far_gen_gpu::ensure_program(&source.generator, &source.dimension).is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(250));
             }
             continue;
         }
@@ -1139,6 +1309,20 @@ fn refresh_real_lod(sh: &Shared, dimension: &str, rect: [i64; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_tile_jobs_stay_inside_the_window() {
+        // Window of centre 0: samples [-255, 255]. Tile 7 holds [224, 255]: whole.
+        assert_eq!(
+            tile_job(0, (7, -8), [0, 0]).map(|j| (j.i0, j.j0, j.w, j.h)),
+            Some((224, -256 + 1, 32, 31))
+        );
+        // Centre 10: window [-245, 265]; tile 8 holds [256, 287], clipped to [256, 265].
+        let j = tile_job(0, (8, 0), [10, 0]).unwrap();
+        assert_eq!((j.i0, j.w), (256, 10));
+        // Wholly outside.
+        assert_eq!(tile_job(0, (9, 0), [10, 0]), None);
+    }
     use crate::lod::DimensionLodStore;
 
     #[test]
@@ -1210,7 +1394,11 @@ mod tests {
         let mut raw = RawTile::empty();
         for i in 0..RawTile::CELLS {
             if i % 7 != 0 {
-                let name = if i % 2 == 0 { "minecraft:forest" } else { "minecraft:ocean" };
+                let name = if i % 2 == 0 {
+                    "minecraft:forest"
+                } else {
+                    "minecraft:ocean"
+                };
                 assert!(raw.put(i, (i % 300) as f32 * 0.125 - 10.0, name));
             }
         }

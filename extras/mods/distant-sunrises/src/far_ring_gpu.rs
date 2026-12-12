@@ -195,6 +195,27 @@ pub fn fog_params(fog_enabled: bool) -> (f32, f32) {
     }
 }
 
+/// Level `level`'s ring, created (zeroed: every slot invalid) on first use. The GPU-resident
+/// path's ring jobs write into it.
+pub fn ring_buffer(
+    host: &dyn mod_api::ClientHost,
+    level: usize,
+) -> Option<mod_api::StorageBufferRef> {
+    let mut guard = GPU.lock().unwrap();
+    let gpu = guard.get_or_insert_with(|| Gpu {
+        rings: [None; LEVELS],
+        mesh: None,
+        ring_indices: 0,
+        all_indices: 0,
+    });
+    if gpu.rings[level].is_none() {
+        gpu.rings[level] = host
+            .create_storage_buffer(&mod_api::StorageBufferDescriptor::new(LEVEL_BYTES))
+            .ok();
+    }
+    gpu.rings[level]
+}
+
 /// Uploads dirty ring rows and prepares one draw per active level.
 pub fn prepare(
     host: &dyn mod_api::ClientHost,

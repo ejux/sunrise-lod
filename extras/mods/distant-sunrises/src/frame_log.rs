@@ -370,9 +370,12 @@ pub enum Ctr {
     /// and two rings around it, `DetachedChunkGenerator::generate_area`).
     GenAreaChunks,
     GenAreaWindow,
+    /// GPU-resident ring jobs dispatched and their cells (`far_ring::take_gpu_jobs`).
+    RingJobs,
+    RingCells,
 }
 
-const CTR_NAMES: [&str; 58] = [
+const CTR_NAMES: [&str; 60] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -431,6 +434,8 @@ const CTR_NAMES: [&str; 58] = [
     "oct_sections_skipped",
     "gen_area_chunks",
     "gen_area_window",
+    "ring_jobs",
+    "ring_cells",
 ];
 static CTRS: [AtomicU64; CTR_NAMES.len()] = [const { AtomicU64::new(0) }; CTR_NAMES.len()];
 

@@ -14,11 +14,14 @@ layout(std140) uniform GenParams {
     uvec4 roots_a;   // climate roots 0-3
     uvec4 roots_b;   // climate roots 4-5, clamp min y, clamp max y (as two's complement)
     uvec4 zoom;      // zoom seed: x = high word, y = low word; z = first sample, w = sample count
+    ivec4 ring;      // x: 1 = write far-ring samples into a level ring; y, z: sample i, j of the first
 };
 
 layout(std430) readonly buffer Prog { uint prog[]; };
 layout(std430) readonly buffer Entries { int entries[]; };
 layout(std430) buffer Out { uint outv[]; };
+// Far-ring colours, 8 words per biome (`far_gen_gpu::lut_words`).
+layout(std430) readonly buffer Lut { uint lut[]; };
 
 const uint NODE_WORDS = 8u;
 const uint LAYER_WORDS = 16u;
@@ -437,6 +440,44 @@ uint biome_at(ivec3 block, float limit) {
     return uint(entries[uint(best) * 14u + 13u]);
 }
 
+// ---- far-ring samples (`far_ring::color_sample`, `Sample::gpu_words`) ----
+const int RING_SIDE = 511;
+const float SEA_TOP = 63.0;
+
+vec3 lut_rgb(uint c) { return vec3(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u)); }
+uint pack_rgb(vec3 c) {
+    uvec3 u = uvec3(clamp(round(c), 0.0, 255.0));
+    return u.x | (u.y << 8) | (u.z << 16);
+}
+
+// The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
+// (1 valid, 2 water, 8 canopy). Water is flat at y = 63, shaded by depth towards its floor.
+uvec2 ring_cell(float h, uint biome, int i, int j) {
+    uint b = biome * 8u;
+    uint flags = 1u;
+    vec3 col;
+    float height = h;
+    if (h < SEA_TOP) {
+        vec3 water = lut_rgb(lut[b + 5u]);
+        vec3 floor_c = lut_rgb(lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)]);
+        vec3 deep = mix(water, vec3(8.0, 14.0, 40.0), 0.35);
+        vec3 shallow = mix(water, floor_c, 0.45);
+        col = mix(deep, shallow, exp(-(SEA_TOP - h) / 10.0));
+        height = SEA_TOP;
+        flags |= 2u;
+    } else {
+        col = lut_rgb(lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))]);
+        uint leaves = lut[b + 6u];
+        if ((leaves >> 24) != 0u) {
+            col = mix(col, lut_rgb(leaves), float(leaves >> 24) / 255.0);
+            flags |= 8u;
+        }
+    }
+    uint hq = uint(clamp(round((height + 128.0) * 8.0), 0.0, 65535.0));
+    uint tag = (uint(i) & 255u) | ((uint(j) & 255u) << 8);
+    return uvec2(hq | (tag << 16), pack_rgb(col) | (flags << 24));
+}
+
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= zoom.w) return;
@@ -450,6 +491,16 @@ void main() {
     if (!isnan(level) && !isinf(level)) {
         int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
         biome = biome_at(ivec3(x, y, z), limit);
+    }
+    if (ring.x == 1) {
+        int si = ring.y + int(index % uint(side));
+        int sj = ring.z + int(index / uint(side));
+        uint slot = uint(rem_euclid(sj, RING_SIDE) * RING_SIDE + rem_euclid(si, RING_SIDE));
+        bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
+        uvec2 w = ok ? ring_cell(level, biome, si, sj) : uvec2(0u);
+        outv[slot * 2u] = w.x;
+        outv[slot * 2u + 1u] = w.y;
+        return;
     }
     outv[index * 2u] = floatBitsToUint(level);
     outv[index * 2u + 1u] = biome;
