@@ -15,6 +15,8 @@ layout(std140) uniform FarLevel {
     vec4 origin;
     vec4 hole;
     vec4 blend;
+    ivec4 fine;
+    uvec4 finer_tiles[8];
 };
 
 layout(location = 0) in vec3 rel_pos;

@@ -36,10 +36,28 @@ float far_height(uvec2 s) {
     return float(s.x & 0xFFFFu) / 8.0 - 128.0;
 }
 
+// Whether the finer level has written the tile holding finer sample m (world, mod 1024).
+// (FAR_FINE, FAR_TILES: FarLevel's fine and finer_tiles.)
+bool far_finer_tile(ivec2 m) {
+    int bit = (m.x >> 5) + 32 * (m.y >> 5);
+    return ((FAR_TILES[bit >> 7][(bit >> 5) & 3] >> uint(bit & 31)) & 1u) != 0u;
+}
+
+// Whether the finer level covers cell uv: its sample 2i and both half-covered neighbours are written.
+bool far_finer_covers(ivec2 uv) {
+    if (FAR_FINE.z == 0) return true;
+    ivec2 m = ((FAR_FINE.xy + uv) & 511) * 2;
+    ivec2 lo = (m + 1023) & 1023, hi = (m + 1) & 1023;
+    return far_finer_tile(lo) && far_finer_tile(ivec2(hi.x, lo.y))
+        && far_finer_tile(ivec2(lo.x, hi.y)) && far_finer_tile(hi);
+}
+
 // Inside the LOD's reach the ring sinks a cell and a half, so the real LOD always wins there
 // (a cell's one height sits above real valleys); it still shows where the LOD has not filled.
 float far_sink(ivec2 uv) {
     vec2 centre = FAR_ORIGIN.xy + vec2(uv) * FAR_ORIGIN.z;
+    // GPU-resident path (FAR_FINE.w): the ring is the LOD, nothing to sink under.
+    if (FAR_FINE.w != 0) return 0.0;
     return length(centre) < FAR_CAM.z ? 1.5 * FAR_ORIGIN.z : 0.0;
 }
 
@@ -97,7 +115,8 @@ FarVertex far_ring_vertex(int vi) {
     // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
     vec2 centre = FAR_ORIGIN.xy + w * spacing;
     bool over_vanilla = max(abs(centre.x), abs(centre.y)) < FAR_BLEND.z;
-    bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw));
+    bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
+        && far_finer_covers(uv);
 
     FarVertex v;
     // About a block under the real LOD, so the LOD wins wherever both draw.

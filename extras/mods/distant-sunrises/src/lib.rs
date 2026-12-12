@@ -379,11 +379,16 @@ impl Hooks for DistantHorizonsMod {
                 far_ring::update_view(far_ring::View {
                     dimension: active_dim_now.clone(),
                     camera: camera.position,
-                    levels: if cfg.enabled {
-                        far_ring::level_count(cfg.far_terrain_blocks)
-                    } else {
+                    levels: if !cfg.enabled {
                         0
+                    } else if far_ring::gpu_resident() {
+                        // The ring is the whole LOD: out to the LOD's reach at least.
+                        let lod = cfg.render_distance_blocks() as u32;
+                        far_ring::level_count(cfg.far_terrain_blocks.max(lod))
+                    } else {
+                        far_ring::level_count(cfg.far_terrain_blocks)
                     },
+                    vanilla_blocks: f64::from(st.vanilla_far_blocks),
                 });
             }
 

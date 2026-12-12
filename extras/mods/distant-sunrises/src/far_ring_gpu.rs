@@ -13,7 +13,7 @@ pub const SHADER: &str = "distantsunrises:core/ds_far_ring";
 pub const PIPELINE: &str = "distantsunrises:far_ring";
 
 const FRAME_BYTES: u32 = 128;
-const LEVEL_UNIFORM_BYTES: u32 = 64;
+const LEVEL_UNIFORM_BYTES: u32 = 208;
 /// Window cells always inside the finer level's hole (see `far_ring` tests).
 const CENTER_LO: usize = 129;
 const CENTER_HI: usize = 381;
@@ -86,7 +86,7 @@ layout(set = 1, binding = 0, std140) uniform FarFrame {{
     mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc;
 }} ds_far_frame;
 layout(set = 1, binding = 1, std140) uniform FarLevel {{
-    ivec4 slots; vec4 origin; vec4 hole; vec4 blend;
+    ivec4 slots; vec4 origin; vec4 hole; vec4 blend; ivec4 fine; uvec4 finer_tiles[8];
 }} ds_far_level;
 layout(set = 1, binding = 2, std430) readonly buffer FarSamples {{ uvec2 samples[]; }} ds_far_samples;
 
@@ -120,6 +120,8 @@ void sunrise_pack_vertex_init() {{
             ("FAR_ORIGIN", "ds_far_level.origin"),
             ("FAR_HOLE", "ds_far_level.hole"),
             ("FAR_BLEND", "ds_far_level.blend"),
+            ("FAR_FINE", "ds_far_level.fine"),
+            ("FAR_TILES", "ds_far_level.finer_tiles"),
             ("FAR_CAM", "ds_far_frame.cam"),
         ]
         .iter()
@@ -349,7 +351,19 @@ pub fn prepare(
         {
             level.extend_from_slice(&v.to_le_bytes());
         }
-        let count = if draw.hole.is_some() {
+        // Finer tiles are counted from world sample 2 * (origin mod 512) (bit index mod 32).
+        for v in [
+            draw.origin[0].rem_euclid(512) as i32,
+            draw.origin[1].rem_euclid(512) as i32,
+            i32::from(draw.hole.is_some() && far_ring::gpu_resident()),
+            i32::from(far_ring::gpu_resident()),
+        ] {
+            level.extend_from_slice(&v.to_le_bytes());
+        }
+        for w in draw.finer_tiles {
+            level.extend_from_slice(&w.to_le_bytes());
+        }
+        let count = if draw.hole.is_some() && !draw.all_cells {
             gpu.ring_indices
         } else {
             gpu.all_indices

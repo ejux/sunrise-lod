@@ -15,6 +15,8 @@ layout(std140) uniform FarLevel {
     vec4 origin;      // xy: window sample (0, 0) minus the camera (blocks, x/z); z: spacing; w: level
     vec4 hole;        // window-space rectangle the finer level draws (x0, z0, x1, z1); x0 > x1: none
     vec4 blend;       // x, y: unused; z: vanilla reach (blocks)
+    ivec4 fine;       // xy: window sample (0, 0) mod 512; z: 1 = hide cells in `hole` only over written finer tiles; w: 1 = GPU-resident (no sink)
+    uvec4 finer_tiles[8]; // the finer level's written tiles, bit (tx & 31) + 32 * (tz & 31)
 };
 
 layout(std430) readonly buffer FarSamples { uvec2 samples[]; };
@@ -35,6 +37,8 @@ layout(location = 7) out vec3 sky_light;
 #define FAR_HOLE hole
 #define FAR_BLEND blend
 #define FAR_CAM cam
+#define FAR_FINE fine
+#define FAR_TILES finer_tiles
 #include <distantsunrises:far_ring_geom.glsl>
 
 void main() {

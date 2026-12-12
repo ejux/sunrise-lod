@@ -27,14 +27,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-/// Clipmap levels: level 12 (131,072-block spacing) reaches past the world border.
-pub const LEVELS: usize = 13;
+/// Clipmap levels at most: the last (131,072-block spacing) reaches past the world border. The
+/// octree path uses the first 13 from 32 blocks; the GPU-resident path all 18 from 1 block.
+pub const LEVELS: usize = 18;
 /// Samples per side of one level.
 pub const SIDE: usize = 511;
 /// Samples from a level's centre to its edge.
 pub const HALF: i32 = (SIDE as i32 - 1) / 2;
-/// `log2` of the finest level's spacing (32 blocks).
+/// `log2` of the finest level's spacing on the octree path (32 blocks).
 pub const BASE_SHIFT: u32 = 5;
+
+/// `log2` of level 0's spacing: 1 block on the GPU-resident path (the ring is the whole LOD),
+/// [`BASE_SHIFT`] otherwise.
+pub fn base_shift() -> u32 {
+    if gpu_resident() { 0 } else { BASE_SHIFT }
+}
+
+/// Levels in use at most (the coarsest is the same on both paths).
+fn max_levels() -> usize {
+    LEVELS - base_shift() as usize
+}
 /// Samples per side of a sampling and disk-cache tile.
 pub const TILE: i32 = 32;
 /// The top of the sea (vanilla sea level 63: water up to y = 62).
@@ -68,7 +80,7 @@ pub fn gpu_resident() -> bool {
 
 /// Whether level `k` samples band-limited noise.
 pub fn band_limited(level: usize) -> bool {
-    BASE_SHIFT + level as u32 >= BAND_LIMIT_SHIFT
+    base_shift() + level as u32 >= BAND_LIMIT_SHIFT
 }
 
 /// The canopy word of the GPU colour table: leaves colour, ground coverage (1-255) on top; 0 for
@@ -83,8 +95,8 @@ pub fn canopy_lut(biome: &str) -> u32 {
 }
 
 /// Spacing of level `k` in blocks.
-pub const fn spacing(level: usize) -> i64 {
-    1 << (BASE_SHIFT as usize + level)
+pub fn spacing(level: usize) -> i64 {
+    1 << (base_shift() as usize + level)
 }
 
 /// Camera height above sea level at which `level` switches off: its whole window is then seen
@@ -99,9 +111,9 @@ pub fn level_count(far_blocks: u32) -> usize {
     if far_blocks == 0 {
         return 0;
     }
-    (0..LEVELS)
+    (0..max_levels())
         .find(|&k| f64::from(HALF) * spacing(k) as f64 >= f64::from(far_blocks))
-        .map_or(LEVELS, |k| k + 1)
+        .map_or(max_levels(), |k| k + 1)
 }
 
 /// Window centre of level `k` in its own sample units, snapped to an even sample so the next
@@ -520,6 +532,8 @@ pub struct View {
     pub camera: [f64; 3],
     /// Levels in use (0 = far ring off).
     pub levels: usize,
+    /// Half-width of vanilla's loaded square in blocks: the ring draws nothing over it.
+    pub vanilla_blocks: f64,
 }
 
 /// A level's CPU state: the tiles its window holds and which GPU ring rows need uploading.
@@ -528,6 +542,9 @@ struct Level {
     center: Option<[i64; 2]>,
     active: bool,
     hole: Option<[i64; 4]>,
+    /// GPU-resident path: the finer level's window in this level's samples while that level
+    /// draws ([`hole_of`]); cells under its written tiles are hidden, the rest still drawn.
+    finer_hole: Option<[i64; 4]>,
     tiles: HashMap<(i32, i32), Arc<Vec<Sample>>>,
     dirty_rows: Vec<bool>,
     any_dirty: bool,
@@ -676,6 +693,37 @@ pub fn provide_source(
     sh.wake.notify_all();
 }
 
+/// GPU-resident path: the written tiles of a level as bits `(tx & 31) + 32 * (tz & 31)` (its
+/// window spans at most 17 tiles a side, so no two of its tiles share a bit).
+fn tile_bits(level: &Level) -> [u32; 32] {
+    let mut bits = [0u32; 32];
+    for &(tx, tz) in level.tiles.keys() {
+        let bit = (tx & 31) as usize + 32 * (tz & 31) as usize;
+        bits[bit / 32] |= 1 << (bit % 32);
+    }
+    bits
+}
+
+/// GPU-resident path: `level` is active and every cell outside its finer level's window is
+/// written (so the next coarser level can skip its centre cells).
+fn gpu_complete(level: &Level, k: usize) -> bool {
+    level.active
+        && level.center.is_some_and(|c| {
+            needed_tiles(k, c, level.finer_hole)
+                .iter()
+                .all(|t| level.tiles.contains_key(t))
+        })
+}
+
+/// Level `k`'s tile wholly inside its finer level's window, which has written the four finer
+/// tiles over it: nothing of it would show.
+fn covered_by_finer(st: &State, k: usize, tile: (i32, i32)) -> bool {
+    let finer = &st.levels[k.saturating_sub(1)].tiles;
+    k > 0
+        && center_tile(&st.levels[k], tile)
+        && (0..4).all(|n| finer.contains_key(&(tile.0 * 2 + (n & 1), tile.1 * 2 + (n >> 1))))
+}
+
 /// True when `level` (index `k`) is active and holds every tile it needs.
 fn level_complete(level: &Level, k: usize) -> bool {
     level.active
@@ -714,7 +762,12 @@ pub fn update_view(view: View) {
             k > 0 && k - 1 < view.levels && altitude < 0.6 * level_off_altitude(k - 1);
         // The finer level must also hold all its tiles: the fill runs coarse first, so until
         // then this level covers the hole itself (no sky showing through).
-        let hole = if inner_active && level_complete(&st.levels[k - 1], k - 1) {
+        let hole = if inner_active && !gpu_resident() && level_complete(&st.levels[k - 1], k - 1) {
+            hole_of(k, cam)
+        } else {
+            None
+        };
+        let finer_hole = if inner_active && gpu_resident() {
             hole_of(k, cam)
         } else {
             None
@@ -724,6 +777,7 @@ pub fn update_view(view: View) {
         woke |= level.active != active || level.hole != hole;
         level.active = active;
         level.hole = hole;
+        level.finer_hole = finer_hole;
         if level.center == Some(center) {
             continue;
         }
@@ -815,6 +869,11 @@ pub struct LevelDraw {
     /// World sample coordinates of window sample `(0, 0)`.
     pub origin: [i64; 2],
     pub hole: Option<[i64; 4]>,
+    /// GPU-resident path: the finer level's written tiles, bit `(tx & 31) + 32 * (tz & 31)`
+    /// (cells inside `hole` are hidden only over these).
+    pub finer_tiles: [u32; 32],
+    /// Draw the centre cells too: the finer level misses tiles.
+    pub all_cells: bool,
 }
 
 /// Takes up to `max_rows` dirty ring rows (finest levels first) and the levels' draw state.
@@ -835,6 +894,19 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
         .enumerate()
         .map(|(k, l)| level_complete(l, k))
         .collect();
+    let gpu = gpu_resident();
+    let finer: Vec<([u32; 32], bool)> = st
+        .levels
+        .iter()
+        .enumerate()
+        .map(|(k, l)| {
+            if gpu {
+                (tile_bits(l), gpu_complete(l, k))
+            } else {
+                ([0; 32], false)
+            }
+        })
+        .collect();
     for (k, level) in st.levels.iter_mut().enumerate() {
         let Some(c) = level.center else {
             continue;
@@ -844,7 +916,17 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
             active: level.active,
             origin,
             // Cut out where the finer level draws.
-            hole: (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten(),
+            hole: if gpu {
+                level.finer_hole
+            } else {
+                (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten()
+            },
+            finer_tiles: if gpu && k > 0 {
+                finer[k - 1].0
+            } else {
+                [0; 32]
+            },
+            all_cells: gpu && k > 0 && !finer[k - 1].1,
         };
         if !level.any_dirty || out.len() >= max_rows || gpu_resident() {
             continue;
@@ -921,16 +1003,32 @@ fn missing_tiles(st: &State) -> Vec<(u64, usize, (i32, i32))> {
         let s = spacing(k) as f64;
         let half = f64::from(TILE) * 0.5;
         for t in needed_tiles(k, center, level.hole) {
-            if level.tiles.contains_key(&t) {
+            if level.tiles.contains_key(&t) || covered_by_finer(st, k, t) {
                 continue;
             }
             let dx = (f64::from(t.0) * f64::from(TILE) + half) * s - cam[0];
             let dz = (f64::from(t.1) * f64::from(TILE) + half) * s - cam[1];
-            out.push(((dx.hypot(dz) / s) as u64, k, t));
+            // Under the finer window this level only stands in for the finer one: after it.
+            let defer = if level.finer_hole.is_some() && center_tile(level, t) {
+                4.0
+            } else {
+                1.0
+            };
+            out.push(((defer * dx.hypot(dz) / s) as u64, k, t));
         }
     }
     out.sort_unstable();
     out
+}
+
+/// Whether a tile lies wholly inside `level`'s finer window.
+fn center_tile(level: &Level, tile: (i32, i32)) -> bool {
+    let Some([hx0, hz0, hx1, hz1]) = level.finer_hole else {
+        return false;
+    };
+    let t = i64::from(TILE);
+    let (i0, j0) = (i64::from(tile.0) * t, i64::from(tile.1) * t);
+    i0 > hx0 && i0 + t - 1 < hx1 && j0 > hz0 && j0 + t - 1 < hz1
 }
 
 /// Whether any active level misses a tile (GPU-resident path).
@@ -949,6 +1047,9 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
     }
     let mut jobs = Vec::new();
     let mut cells = 0usize;
+    let (cam, vanilla) = st.view.as_ref().map_or(([0.0; 2], 0.0), |v| {
+        ([v.camera[0], v.camera[2]], v.vanilla_blocks)
+    });
     for (_, k, tile) in missing_tiles(&st) {
         if cells >= max_cells {
             break;
@@ -956,12 +1057,25 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
         let level = &mut st.levels[k];
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
-        if let Some(job) = tile_job(k, tile, c) {
+        let job = tile_job(k, tile, c);
+        // Cells over vanilla's loaded square are never drawn: count them written, unsampled.
+        if let Some(job) = job.filter(|j| !over_vanilla(j, cam, vanilla)) {
             cells += (job.w * job.h) as usize;
             jobs.push(job);
         }
     }
     jobs
+}
+
+/// Every cell centre of `job` lies inside vanilla's loaded square (`vanilla` blocks around `cam`).
+fn over_vanilla(job: &GpuJob, cam: [f64; 2], vanilla: f64) -> bool {
+    let s = spacing(job.level) as f64;
+    let far = |lo: i64, n: u32, c: f64| {
+        ((lo as f64) * s - c)
+            .abs()
+            .max(((lo + i64::from(n) - 1) as f64 * s - c).abs())
+    };
+    far(job.i0, job.w, cam[0]) < vanilla && far(job.j0, job.h, cam[1]) < vanilla
 }
 
 /// Level `k`'s tile `tile` clipped to its window around `center` and to the world border.
@@ -1333,7 +1447,7 @@ mod tests {
         assert_eq!(level_count(0), 0);
         assert_eq!(level_count(65_536), 5);
         assert_eq!(level_count(262_144), 7);
-        assert_eq!(level_count(30_000_000), LEVELS);
+        assert_eq!(level_count(30_000_000), max_levels());
     }
 
     #[test]
