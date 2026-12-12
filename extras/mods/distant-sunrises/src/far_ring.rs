@@ -70,12 +70,30 @@ pub const FLAG_WATER: u32 = 2;
 pub const FLAG_REAL: u32 = 4;
 pub const FLAG_CANOPY: u32 = 8;
 
-/// `DS_LOD_SOURCE=gpu`: the GPU-resident path. The ring's samples are generated and coloured
+/// The GPU-resident path (the default; `octree_lod` setting off). The ring's samples are generated and coloured
 /// on the GPU straight into its level rings (`far_gen_gpu` ring jobs), never read back: the CPU
 /// only chooses which tiles to dispatch ([`take_gpu_jobs`]) and remembers which it did.
 pub fn gpu_resident() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DS_LOD_SOURCE").is_ok_and(|v| v == "gpu"))
+    GPU_RESIDENT.load(Ordering::Relaxed)
+}
+
+/// Set from the settings (`config::DhConfig::read_from_host`): the octree path unless the
+/// settings were read and say otherwise.
+static GPU_RESIDENT: AtomicBool = AtomicBool::new(false);
+
+/// Switches the LOD source; on a change every level starts over (level 0's spacing and the
+/// ring contents differ between the paths).
+pub fn set_gpu_resident(on: bool) {
+    if GPU_RESIDENT.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    let mut st = shared().state.lock().unwrap();
+    st.epoch += 1;
+    st.in_flight.clear();
+    st.lod_changes.clear();
+    for level in &mut st.levels {
+        *level = Level::default();
+    }
 }
 
 /// Whether level `k` samples band-limited noise.
@@ -1341,12 +1359,19 @@ fn worker_loop(sh: &Shared) {
             }
             continue;
         }
-        if gpu_resident()
-            && let Some(source) = st.source.clone()
-            && !crate::far_gen_gpu::has_program(&source.dimension)
-        {
-            drop(st);
-            if crate::far_gen_gpu::ensure_program(&source.generator, &source.dimension).is_none() {
+        if gpu_resident() {
+            // Never take far_gen_gpu's lock under this one: its render-thread side takes this
+            // one under its own (`gpu_work_pending`).
+            let source = st.source.clone();
+            let _ = sh
+                .wake
+                .wait_timeout(st, std::time::Duration::from_millis(250))
+                .unwrap();
+            if let Some(source) = source
+                && !crate::far_gen_gpu::has_program(&source.dimension)
+                && crate::far_gen_gpu::ensure_program(&source.generator, &source.dimension)
+                    .is_none()
+            {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             continue;

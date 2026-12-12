@@ -126,6 +126,7 @@ pub const AUTO_SPLIT_HYSTERESIS: f64 = 1.10;
 pub const KEY_BLUEMAP_AUTO_DETECT: &str = "bluemap_auto_detect";
 pub const KEY_FAR_TERRAIN_DISTANCE: &str = "far_terrain_distance";
 pub const KEY_FAR_TERRAIN_CURVATURE: &str = "far_terrain_curvature";
+pub const KEY_OCTREE_LOD: &str = "octree_lod";
 
 /// Reach of the far ring (`far_ring.rs`) past the LOD, in blocks, per choice index: off, then
 /// 65,536 to the world border. The default (262,144) is the 7 finest clipmap levels.
@@ -410,6 +411,9 @@ pub struct DhConfig {
     pub far_terrain_blocks: u32,
     /// Bend the far ring down with distance, as on a planet.
     pub far_terrain_curvature: bool,
+    /// The octree LOD (generation, ingest, meshes) instead of the GPU-resident ring
+    /// (`far_ring::gpu_resident`); off: no distant generation, loaded chunks still ingested.
+    pub octree_lod: bool,
 }
 
 impl Default for DhConfig {
@@ -434,6 +438,7 @@ impl Default for DhConfig {
             thread_preset: ThreadPreset::Balanced,
             far_terrain_blocks: FAR_TERRAIN_DISTANCES[FAR_TERRAIN_DEFAULT as usize],
             far_terrain_curvature: false,
+            octree_lod: false,
         }
     }
 }
@@ -629,6 +634,8 @@ impl DhConfig {
                 false,
             )
             .tooltip("distantsunrises.setting.far_terrain_curvature.tooltip"),
+            SettingSpec::toggle(KEY_OCTREE_LOD, "distantsunrises.setting.octree_lod", false)
+                .tooltip("distantsunrises.setting.octree_lod.tooltip"),
         ];
         let mut registered = HashMap::with_capacity(specs.len());
         for spec in specs {
@@ -705,7 +712,24 @@ impl DhConfig {
                 .copied()
                 .unwrap_or(def.far_terrain_blocks),
             far_terrain_curvature: read_bool(KEY_FAR_TERRAIN_CURVATURE, def.far_terrain_curvature),
+            octree_lod: read_bool(KEY_OCTREE_LOD, def.octree_lod),
         }
+        .with_lod_source()
+    }
+
+    /// Applies the LOD source (`DS_LOD_SOURCE=gpu|octree` overrides the setting): the
+    /// GPU-resident ring generates nothing on the CPU past the loaded chunks.
+    fn with_lod_source(mut self) -> Self {
+        let gpu = match std::env::var("DS_LOD_SOURCE").as_deref() {
+            Ok("gpu") => true,
+            Ok("octree") => false,
+            _ => !self.octree_lod,
+        };
+        crate::far_ring::set_gpu_resident(gpu);
+        if gpu {
+            self.distant_generation = false;
+        }
+        self
     }
 }
 

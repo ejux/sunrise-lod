@@ -565,9 +565,11 @@ pub fn setup(
     let mut batch: Vec<(usize, Request)> = Vec::new();
     let resident = crate::far_ring::gpu_resident();
     let allowed;
+    // Before SHARED: never hold it while taking far_ring's lock.
+    let ring_pending = resident && crate::far_ring::gpu_work_pending();
     {
         let mut sh = SHARED.lock().unwrap();
-        let pending = !sh.queue.is_empty() || (resident && crate::far_ring::gpu_work_pending());
+        let pending = !sh.queue.is_empty() || ring_pending;
         allowed = PACE.lock().unwrap().next(pending);
         while batch.len() < allowed && !gpu.free.is_empty() {
             let Some(req) = sh.queue.pop_front() else {

@@ -83,5 +83,7 @@
   "distantsunrises.setting.far_terrain_distance.4m": "4,194,304 blocks",
   "distantsunrises.setting.far_terrain_distance.border": "World border",
   "distantsunrises.setting.far_terrain_curvature": "Far Terrain Curvature",
-  "distantsunrises.setting.far_terrain_curvature.tooltip": "Bend far terrain down with distance as on a planet, so the horizon curves when seen from high up."
+  "distantsunrises.setting.far_terrain_curvature.tooltip": "Bend far terrain down with distance as on a planet, so the horizon curves when seen from high up.",
+  "distantsunrises.setting.octree_lod": "Octree LOD",
+  "distantsunrises.setting.octree_lod.tooltip": "Build distant terrain as voxel LOD on the CPU instead of drawing it straight from the world seed on the GPU. Slower to fill; use it when the GPU path looks wrong or a server sends real LOD data."
 }
