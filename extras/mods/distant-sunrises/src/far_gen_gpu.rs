@@ -270,6 +270,90 @@ pub fn sample(
     raw
 }
 
+/// Words per climate tree node: the box (7 x min, max: the six parameters and the offset),
+/// then the first child's node index and the child count (0: a leaf, whose first word is its
+/// entry index).
+const TREE_WORDS: usize = 16;
+
+/// The parameter points as a search tree (vanilla `Climate.RTree`, up to 6 children a node),
+/// children of a node contiguous, root first. `ds_far_gen.csh` `biome_search` walks it with
+/// branch and bound and picks exactly what the linear scan picks (lowest fitness, then the
+/// lowest entry on a tie).
+fn climate_tree(entries: &[[i32; 14]]) -> Vec<i32> {
+    enum T {
+        Leaf(usize),
+        Node(Vec<T>),
+    }
+    let dim = |e: &[i32; 14], d: usize| -> (i32, i32) {
+        if d < 6 {
+            (e[2 * d], e[2 * d + 1])
+        } else {
+            (e[12], e[12])
+        }
+    };
+    fn build(ids: &mut [usize], centre: &dyn Fn(usize, usize) -> i64) -> T {
+        if ids.len() == 1 {
+            return T::Leaf(ids[0]);
+        }
+        if ids.len() <= 6 {
+            return T::Node(ids.iter().map(|&i| T::Leaf(i)).collect());
+        }
+        let spread = |d: usize| {
+            let (lo, hi) = ids.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &i| {
+                (lo.min(centre(i, d)), hi.max(centre(i, d)))
+            });
+            hi - lo
+        };
+        let d = (0..7).max_by_key(|&d| spread(d)).unwrap_or(0);
+        ids.sort_by_key(|&i| centre(i, d));
+        let chunk = ids.len().div_ceil(6);
+        T::Node(ids.chunks_mut(chunk).map(|c| build(c, centre)).collect())
+    }
+    fn bounds(t: &T, dim: &dyn Fn(usize, usize) -> (i32, i32)) -> [(i32, i32); 7] {
+        match t {
+            T::Leaf(i) => std::array::from_fn(|d| dim(*i, d)),
+            T::Node(kids) => kids
+                .iter()
+                .map(|k| bounds(k, dim))
+                .fold([(i32::MAX, i32::MIN); 7], |acc, b| {
+                    std::array::from_fn(|d| (acc[d].0.min(b[d].0), acc[d].1.max(b[d].1)))
+                }),
+        }
+    }
+    if entries.is_empty() {
+        return vec![0; TREE_WORDS];
+    }
+    let centre = |i: usize, d: usize| {
+        let (lo, hi) = dim(&entries[i], d);
+        i64::from(lo) + i64::from(hi)
+    };
+    let dim_of = |i: usize, d: usize| dim(&entries[i], d);
+    let mut ids: Vec<usize> = (0..entries.len()).collect();
+    let root = build(&mut ids, &centre);
+    // Breadth first, so each node's children sit together.
+    let mut out: Vec<[i32; TREE_WORDS]> = Vec::new();
+    let mut queue: std::collections::VecDeque<&T> = std::collections::VecDeque::from([&root]);
+    let mut next = 1i32;
+    while let Some(t) = queue.pop_front() {
+        let mut node = [0i32; TREE_WORDS];
+        for (d, (lo, hi)) in bounds(t, &dim_of).into_iter().enumerate() {
+            node[2 * d] = lo;
+            node[2 * d + 1] = hi;
+        }
+        match t {
+            T::Leaf(i) => node[14] = *i as i32,
+            T::Node(kids) => {
+                node[14] = next;
+                node[15] = kids.len() as i32;
+                next += kids.len() as i32;
+                queue.extend(kids.iter());
+            }
+        }
+        out.push(node);
+    }
+    out.into_iter().flatten().collect()
+}
+
 /// The far-ring colour table, [`LUT_WORDS`] per biome of `biomes` (`ds_far_gen.csh`
 /// `ring_cell`): the surface block's colour at heights 40, 60, 100, 200 and 240 (the
 /// thresholds of `far_ring::surface_block`), the water colour, and the canopy's leaves colour
@@ -500,7 +584,8 @@ fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4])
             p.climate_set[0],
             p.climate_set[1],
             p.entries.len() as u32,
-            0,
+            // The climate tree's root (`climate_tree`), right after the entries.
+            (p.entries.len() * 14) as u32,
         ],
     );
     u(&mut out, &p.climate_roots[..4]);
@@ -569,7 +654,8 @@ pub fn setup(
             }
         }
         let p = &program.program;
-        let entries: Vec<u32> = p.entries.iter().flatten().map(|&v| v as u32).collect();
+        let mut entries: Vec<u32> = p.entries.iter().flatten().map(|&v| v as u32).collect();
+        entries.extend(climate_tree(&p.entries).iter().map(|&v| v as u32));
         let make = |bytes: &[u8], copy: bool| {
             let mut d = mod_api::StorageBufferDescriptor::new(
                 (bytes.len() as u64).max(4).next_multiple_of(4),
@@ -666,6 +752,7 @@ pub fn setup(
     let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
     let p = Arc::clone(&gpu.program.program);
     let lut_len = (p.biomes.len().max(1) * LUT_WORDS * 4) as u64;
+    let entries_bytes = ((p.entries.len() * 14 + climate_tree(&p.entries).len()) * 4) as u64;
     let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
     let added = graph.add_compute_pass(desc, &mut |ctx| {
         for (n, (slot, req)) in batch.iter().enumerate() {
@@ -674,10 +761,7 @@ pub fn setup(
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
                 .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
-                .storage_buffer(
-                    "Entries",
-                    entries.slice(0, (p.entries.len() * 14 * 4) as u64),
-                )
+                .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", out.slice(offset, TILE_BYTES))
                 .storage_buffer("Lut", lut.slice(0, lut_len));
             if ctx
@@ -702,14 +786,20 @@ pub fn setup(
                 band: crate::far_ring::band_limited(job.level),
             };
             let cells = job.w * job.h;
-            let params = gen_params(&grid, &p, cells, [1, job.i0 as i32, job.j0 as i32, 0]);
+            // shortcut: DS_RING_NO_BIOME=1 skips the biome search (cost measurement only).
+            static NO_BIOME: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
+                i32::from(std::env::var_os("DS_RING_NO_BIOME").is_some())
+            });
+            let params = gen_params(
+                &grid,
+                &p,
+                cells,
+                [1, job.i0 as i32, job.j0 as i32, *NO_BIOME],
+            );
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
                 .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
-                .storage_buffer(
-                    "Entries",
-                    entries.slice(0, (p.entries.len() * 14 * 4) as u64),
-                )
+                .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", ring.slice(0, crate::far_ring::LEVEL_BYTES))
                 .storage_buffer("Lut", lut.slice(0, lut_len));
             if ctx
@@ -745,6 +835,84 @@ pub fn setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ds_far_gen.csh` `biome_search` over `climate_tree`, line for line.
+    fn tree_search(tree: &[i32], t: [i32; 6]) -> i32 {
+        let fit = |at: usize| {
+            (0..7).fold(0u32, |fit, i| {
+                let ti = if i < 6 { t[i] } else { 0 };
+                let (lo, hi) = (tree[at + 2 * i], tree[at + 2 * i + 1]);
+                let d = (ti - hi).max(lo - ti).max(0).min(65535) as u32;
+                fit.saturating_add(d * d)
+            })
+        };
+        let mut n = 0;
+        while tree[n + 15] != 0 {
+            let first = tree[n + 14] as usize * 16;
+            n = (0..tree[n + 15] as usize)
+                .map(|c| first + c * 16)
+                .min_by_key(|&a| fit(a))
+                .unwrap();
+        }
+        let (mut best, mut best_e) = (fit(n), tree[n + 14]);
+        let mut stack = vec![0usize];
+        while let Some(a) = stack.pop() {
+            let f = fit(a);
+            if f > best {
+                continue;
+            }
+            if tree[a + 15] == 0 {
+                let e = tree[a + 14];
+                if f < best || e < best_e {
+                    (best, best_e) = (f, e);
+                }
+                continue;
+            }
+            let first = tree[a + 14] as usize * 16;
+            stack.extend((0..tree[a + 15] as usize).map(|c| first + c * 16));
+        }
+        best_e
+    }
+
+    #[test]
+    fn climate_tree_search_matches_the_linear_scan() {
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = |m: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % (2 * m as u32 + 1)) as i32 - m
+        };
+        let entries: Vec<[i32; 14]> = (0..700)
+            .map(|_| {
+                let mut e = [0i32; 14];
+                for d in 0..6 {
+                    let (a, b) = (rnd(12000), rnd(12000));
+                    // Some points share a box, so ties happen.
+                    let (a, b) = (a / 4000 * 4000, b / 4000 * 4000);
+                    (e[2 * d], e[2 * d + 1]) = (a.min(b), a.max(b));
+                }
+                e[12] = if rnd(3) > 1 { 3750 } else { 0 };
+                e
+            })
+            .collect();
+        let tree = climate_tree(&entries);
+        for _ in 0..3000 {
+            let t: [i32; 6] = std::array::from_fn(|_| rnd(15000));
+            let linear = (0..entries.len())
+                .min_by_key(|&i| {
+                    let e = &entries[i];
+                    let fit = (0..6).fold((e[12] * e[12]) as u32, |f, d| {
+                        let dd =
+                            (t[d] - e[2 * d + 1]).max(e[2 * d] - t[d]).max(0).min(65535) as u32;
+                        f.saturating_add(dd * dd)
+                    });
+                    (fit, i)
+                })
+                .unwrap();
+            assert_eq!(tree_search(&tree, t) as usize, linear, "{t:?}");
+        }
+    }
 
     #[test]
     fn gpu_pace_backs_off_on_slow_gpu_frames_only() {

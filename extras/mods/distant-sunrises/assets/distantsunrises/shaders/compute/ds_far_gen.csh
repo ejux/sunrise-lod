@@ -10,7 +10,7 @@ layout(std140) uniform GenParams {
     ivec4 grid;      // x0, z0, step, side
     vec4 band;       // x: band limit (cycles per block), 0 = none
     uvec4 surface;   // set start, set end, FINDTOP root, 0
-    uvec4 climate;   // set start, set end, entry count, 0
+    uvec4 climate;   // set start, set end, entry count, climate tree root (in Entries words)
     uvec4 roots_a;   // climate roots 0-3
     uvec4 roots_b;   // climate roots 4-5, clamp min y, clamp max y (as two's complement)
     uvec4 zoom;      // zoom seed: x = high word, y = low word; z = first sample, w = sample count
@@ -411,6 +411,57 @@ ivec3 quart_at_block(ivec3 block) {
     return selected;
 }
 
+// The squared distance (saturating, as the linear scan) from target t (offset target 0) to the
+// box of the climate tree node at word `at`: a lower bound for every entry under it, and an
+// entry's own fitness at a leaf.
+uint box_fit(uint at, int t[6]) {
+    uint fit = 0u;
+    for (int i = 0; i < 7; i++) {
+        int ti = i < 6 ? t[i] : 0;
+        int lo = entries[at + uint(i) * 2u], hi = entries[at + uint(i) * 2u + 1u];
+        int d = max(ti - hi, max(lo - ti, 0));
+        uint ud = uint(min(d, 65535));
+        uint sq = ud * ud;
+        fit = (fit > 0xFFFFFFFFu - sq) ? 0xFFFFFFFFu : fit + sq;
+    }
+    return fit;
+}
+
+// Branch and bound over the climate tree (`far_gen_gpu::climate_tree`): a greedy descent for a
+// first guess, then every node whose box could still hold a better (or equal, lower-index) entry.
+int biome_search(int t[6]) {
+    uint root = climate.w;
+    uint n = root;
+    while (entries[n + 15u] != 0) {
+        uint first = root + uint(entries[n + 14u]) * 16u;
+        uint pick = first, best_c = 0xFFFFFFFFu;
+        for (int c = 0; c < entries[n + 15u]; c++) {
+            uint f = box_fit(first + uint(c) * 16u, t);
+            if (f < best_c) { best_c = f; pick = first + uint(c) * 16u; }
+        }
+        n = pick;
+    }
+    uint best = box_fit(n, t);
+    int best_e = entries[n + 14u];
+    uint stack[64];
+    int sp = 0;
+    stack[sp++] = root;
+    while (sp > 0) {
+        uint a = stack[--sp];
+        uint f = box_fit(a, t);
+        if (f > best) continue;
+        int count = entries[a + 15u];
+        if (count == 0) {
+            int e = entries[a + 14u];
+            if (f < best || e < best_e) { best = f; best_e = e; }
+            continue;
+        }
+        uint first = root + uint(entries[a + 14u]) * 16u;
+        for (int c = 0; c < count && sp < 64; c++) stack[sp++] = first + uint(c) * 16u;
+    }
+    return best_e;
+}
+
 uint biome_at(ivec3 block, float limit) {
     ivec3 q = quart_at_block(block);
     run(climate.x, climate.y, q << 2, limit);
@@ -420,6 +471,7 @@ uint biome_at(ivec3 block, float limit) {
         float f = v[roots[i] - climate.x] * 10000.0;
         t[i] = int(clamp(f, -2.0e9, 2.0e9));
     }
+    if (climate.w != 0u) return uint(entries[uint(biome_search(t)) * 14u + 13u]);
     uint best_fit = 0xFFFFFFFFu;
     int best = 0;
     for (uint e = 0u; e < climate.z; e++) {
@@ -531,7 +583,7 @@ void main() {
     uint biome = 0xFFFFu;
     if (!isnan(level) && !isinf(level)) {
         int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
-        biome = biome_at(ivec3(x, y, z), limit);
+        biome = ring.w == 1 ? 0u : biome_at(ivec3(x, y, z), limit);
     }
     if (ring.x == 1) {
         int si = ring.y + int(index % uint(side));
