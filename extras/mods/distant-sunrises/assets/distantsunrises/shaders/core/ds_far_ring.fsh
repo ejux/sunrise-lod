@@ -52,10 +52,10 @@ void main() {
         float fresnel = pow(1.0 - abs(v.y), 5.0);
         rgb = mix(rgb, fog.rgb, 0.35 * fresnel);
     }
-    // No fog over the first 40% of the range to the horizon, then it comes in squared.
-    vec3 fogged = apply_far_fog(rgb, rel_pos, cam.x, fog.w, sun.w, fog.rgb,
+    // Height fog from the camera out, as on the LOD quads (no seam between them): distance
+    // haze that thickens towards the horizon. (Gating it to the outer part of the ring's range,
+    // which reaches ~100k blocks, left everything in view unhazed.)
+    rgb = apply_far_fog(rgb, rel_pos, cam.x, fog.w, sun.w, fog.rgb,
         l, misc.y * smoothstep(cam.z, cam.z * 1.5, d));
-    float near_free = smoothstep(0.4 * misc.z, 0.4 * misc.z + 0.3 * misc.z, d);
-    rgb = mix(rgb, fogged, near_free * near_free);
     out_color = vec4(max(rgb, vec3(0.0)), 1.0);
 }

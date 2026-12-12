@@ -8,6 +8,7 @@ layout(location = 0) in vec3 rel_pos;
 layout(location = 1) in vec2 uv;
 layout(location = 2) flat in uvec4 ids;
 layout(location = 3) flat in vec3 light;
+layout(location = 4) flat in uint sky;
 
 layout(location = 0) out vec4 out_color;
 
@@ -76,6 +77,17 @@ void main() {
 #endif
     float shade = ds_q.misc.x != 0.0 && (flags & 4u) != 0u ? lod_face_shade(face) : 1.0;
     vec3 rgb = col.rgb * shade * light;
+#ifndef DS_TRANSLUCENT_PASS
+    // Under the sea, faces fade into the biome's water colour with depth, as vanilla's
+    // underwater fog hides a deep floor: no hard patches where the floor changes material.
+    // shortcut: depth from sea level 63 (overworld); dry land below 63 darkens a little.
+    float depth = 63.0 - (rel_pos.y + ds_q.misc.z);
+    if (depth > 0.0) {
+        vec3 water = lod_unpack(ds_tints.tints[min(biome, 4095u) * 3u + 2u]).rgb;
+        vec3 deep = water * 0.35 * textureLod(Lightmap, vec2(0.5, 15.5) / 16.0, 0.0).rgb;
+        rgb = mix(rgb, deep, smoothstep(1.0, 16.0, depth));
+    }
+#endif
 
     if (far_ring) {
         rgb = apply_far_fog(rgb, rel_pos, ds_q.misc.z, ds_q.fog_clip.x, ds_q.fog_clip.y,

@@ -23,7 +23,7 @@ const VANILLA_LOAD_SECS: f32 = 6.0;
 /// Ring rows uploaded per frame (4 KiB each).
 const ROWS_PER_FRAME: usize = 384;
 /// Height fog: density per block at sea level and its falloff with height.
-const FOG_DENSITY: f32 = 1.0 / 45_000.0;
+const FOG_DENSITY: f32 = 1.0 / 12_000.0;
 const FOG_FALLOFF: f32 = 1.0 / 400.0;
 /// Planet radius in blocks when curvature is on.
 const PLANET_RADIUS: f64 = 2_000_000.0;

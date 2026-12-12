@@ -30,13 +30,31 @@ Branch `cleanroom`. Spec: `docs/cleanroom-spec.md`.
 - `shader_pack.rs`: `PACK_VERTEX_PRELUDE_BODY` (concat! of bindings + geom include + init fn).
 - `cargo test --lib`: 278 pass, 2 ignored.
 
+## In game (seed 1234, `tools/ds_far_fill.py --quick`, `tools/ds_shots.py`; resources from the local
+Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
+- All octree pipelines compile; `/ds status` shows `compute_dispatches=6` (reset, select, scan, scatter,
+  place, ssao), no refused pipelines, no shader errors in the log.
+- The octree LOD only holds sections near loaded chunks (ingested vanilla chunks, then mipped);
+  `gen_pool=0/100`, `gen_enq_*=0`: nothing generates distant octree sections, so beyond ~1000 blocks every
+  visible thing is the far ring. A diagnostic build that drew every arena section (selection off) showed
+  them all near the camera, so selection is not hiding coarse sections. After a /tp to x=100000 the octree
+  refills over ~20 s as the server loads vanilla chunks there.
+- Far ring stalls at 2754/2992 tiles (levels 3..11 each ~26/272 short) with or without the canopy commits.
+- Frames (quick runs, 1280x720): worst 213-278 ms, 1% low 12-17 fps, median 7.4 ms (ds-perf: worst 83 ms,
+  1% low 26.8 fps). Spikes coincide with far-ring cell uploads (`ring_cells`, GPU up to 73 ms) or carry no
+  DS lock wait / upload / flush time; octree upload and flush stay under 1 ms. Not explained yet.
+- Visual fixes: far-ring height fog no longer gated to the outer 40% of a ~100k-block range (there was
+  no haze in view at all); `FOG_DENSITY` 1/45000 -> 1/12000, shared by the ring and the LOD quads.
+  LOD faces under sea level fade into the biome water colour with depth.
+- Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
+- `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared
+  together"); the manifest is kept code, built-ins are staged by xtask.
+
 ## Next
-- Not yet run in game at all: shader compile errors are likely (naga GLSL: bool arrays, const float arrays,
-  nested #include). Launch, check the log for refused pipelines, `/ds status` compute_dispatches, screenshots
-  ~1 s / ~3 s after /tp, frame log (worst frame, 1% lows).
-- Missing tests: `quad_params_bytes` length vs `QuadParams` in `include/lod_quad_blocks.glsl`
-  (via `glsl_buffer_min_sizes`); prelude block names/order vs `quad_layout()`; `model_words` tests
-  (tile placement, fallback past `ATLAS_FACES`, flag decode).
-- `cargo sunrise-mod check` not run yet (only `cargo check` / `cargo test --lib`).
-- Opaque commands are not ordered near to far (spec "should").
-- Mask ignores the vertical "only where vanilla can still show terrain" part.
+- Distant octree generation: find why the scheduler never enqueues generation (`pick_distant_target`,
+  `gen_pool`), or confirm the far ring is meant to cover everything beyond loaded chunks.
+- Remaining visual reports are mostly far-ring: ocean colour patches (per-cell biome colours, hard
+  edges at biome borders), dark grey cells, blocky steps under the player (far-ring cells and the
+  chunk-shaped vanilla mask edge next to vanilla water).
+- Frame spikes: profile far-ring uploads vs octree work.
+- Opaque commands not near-to-far; mask ignores vertical extent.
