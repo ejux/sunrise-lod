@@ -450,9 +450,14 @@ impl DhPackSlot {
 
     /// The `PackBinding` registered on this slot's `RenderPipeline`.
     pub fn pack_binding(self) -> PackBinding {
+        self.pack_binding_with_prelude(self.vertex_prelude())
+    }
+
+    /// [`Self::pack_binding`] with another vertex prelude (the far ring's).
+    pub fn pack_binding_with_prelude(self, prelude: String) -> PackBinding {
         let mut binding = PackBinding::new()
             .slot(self.pass_slot())
-            .vertex_prelude(self.vertex_prelude());
+            .vertex_prelude(prelude);
         for program in self.programs() {
             binding = binding.program(*program);
         }

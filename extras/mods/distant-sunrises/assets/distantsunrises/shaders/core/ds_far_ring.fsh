@@ -31,11 +31,8 @@ layout(location = 0) out vec4 out_color;
 #include <distantsunrises:far_fog.glsl>
 
 void main() {
-    // A wall or top over a missing or stale sample.
+    // A wall or top over a missing or stale sample, or inside the finer level's hole.
     if (valid < 0.5) discard;
-    if (hole.x <= hole.z && all(greaterThan(window, hole.xy)) && all(lessThan(window, hole.zw))) {
-        discard;
-    }
 
     vec3 l = normalize(sun.xyz);
     float light = 1.0;

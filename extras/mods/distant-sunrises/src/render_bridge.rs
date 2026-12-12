@@ -1541,12 +1541,10 @@ pub fn prepare_draws(
                 fog_enabled: frame.config.fog_enabled,
                 shading: frame.config.shading_enabled,
                 lod_reach: frame.config.render_distance_blocks(),
+                vanilla_reach: frame.vanilla_far_blocks,
                 curvature: frame.config.far_terrain_curvature,
                 max_distance: if host.shader_pack_active() {
-                    // Matches `submit_pack_uniforms`: the pack's dhFarPlane.
-                    ((frame.config.render_distance_blocks().max(256.0) + 512.0)
-                        * std::f32::consts::SQRT_2)
-                        .max(1024.0)
+                    pack_far_plane(&frame.config)
                 } else {
                     0.0
                 },
@@ -1768,9 +1766,24 @@ pub fn prepare_draws(
 fn far_ring_drawn(frame: &RenderFrameParams, shader_pack_active: bool) -> bool {
     // On under shader packs too (the walls-only-for-cliffs fix cured the smearing);
     // `DS_FAR_RING_PACK=0` turns it off there.
-    static PACK_OK: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("DS_FAR_RING_PACK").is_ok_and(|v| v != "0") || std::env::var("DS_FAR_RING_PACK").is_err());
+    static PACK_OK: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var("DS_FAR_RING_PACK").is_ok_and(|v| v != "0")
+            || std::env::var("DS_FAR_RING_PACK").is_err()
+    });
     frame.enabled && (!shader_pack_active || *PACK_OK) && frame.config.far_terrain_blocks > 0
+}
+
+/// The pack's `dhFarPlane`. Matches Iris `DHCompatInternal.getFarPlane()`
+/// (`DHCompatInternal.java:124`): `(lodBlockDist + 512) * sqrt(2)` so far-corner LODs are never
+/// clipped; with the far ring on, out to the ring (at most 65,536 blocks, a 4,096-chunk DH).
+fn pack_far_plane(cfg: &crate::config::DhConfig) -> f32 {
+    let lod = (cfg.render_distance_blocks().max(256.0) + 512.0) * std::f32::consts::SQRT_2;
+    let ring = if cfg.far_terrain_blocks > 0 {
+        (cfg.far_terrain_blocks as f32).min(65_536.0)
+    } else {
+        0.0
+    };
+    lod.max(ring).max(1024.0)
 }
 
 /// Submits per-frame DH shader-pack uniforms (`dhProjection`, `dhProjectionInverse`,
@@ -1795,9 +1808,7 @@ pub fn submit_pack_uniforms(
         return;
     }
     let rd_blocks = cfg.render_distance_blocks().max(256.0);
-    // Matches Iris `DHCompatInternal.getFarPlane()` (`DHCompatInternal.java:124`):
-    // `(lodBlockDist + 512) * sqrt(2)` so far-corner LODs are never clipped by `dhFarPlane`.
-    let far_dh = ((rd_blocks + 512.0) * std::f32::consts::SQRT_2).max(1024.0);
+    let far_dh = pack_far_plane(&cfg);
     let aspect = host
         .window_size()
         .filter(|&[w, h]| w > 0 && h > 0)

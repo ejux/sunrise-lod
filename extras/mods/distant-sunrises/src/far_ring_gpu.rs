@@ -66,8 +66,68 @@ pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
         .depth_write(true)
         .topology(PrimitiveTopology::Triangles)
         .cull(false)
-        .bind_group_layout(layout()),
+        .bind_group_layout(layout())
+        // Under a shader pack the ring drives the pack's dh_terrain program like the LOD does
+        // (its gbuffers, lighting, DH depth plane and far plane), from the same geometry.
+        .pack_binding(
+            crate::shader_pack::DhPackSlot::Terrain.pack_binding_with_prelude(pack_prelude()),
+        ),
     );
+}
+
+/// Vertex prelude for the pack's dh_terrain program: `layout()`'s set-1 bindings (FarFrame 0,
+/// FarLevel 1, FarSamples 2) and `far_ring_geom.glsl`, filling the compatibility inputs the
+/// way `shader_pack.rs`'s LOD prelude does. Dropped cells collapse to a zero-area vertex.
+fn pack_prelude() -> String {
+    format!(
+        r#"const bool DS_TRANSLUCENT = false;
+const bool DS_SHADOW = false;
+layout(set = 1, binding = 0, std140) uniform FarFrame {{
+    mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc;
+}} ds_far_frame;
+layout(set = 1, binding = 1, std140) uniform FarLevel {{
+    ivec4 slots; vec4 origin; vec4 hole; vec4 blend;
+}} ds_far_level;
+layout(set = 1, binding = 2, std430) readonly buffer FarSamples {{ uvec2 samples[]; }} ds_far_samples;
+
+uniform mat4 dhProjection;
+uniform mat4 dhProjectionInverse;
+
+int dhMaterialId;
+
+{geom}
+
+void sunrise_pack_vertex_init() {{
+    FarVertex v = far_ring_vertex(int(gl_VertexIndex));
+    gl_Vertex = vec4(v.keep ? v.world : vec3(0.0), 1.0);
+    gl_Normal = v.normal;
+    gl_Color = vec4(v.albedo * (ds_far_frame.misc.x != 0.0 && !v.water ? v.face : 1.0), 1.0);
+    gl_MultiTexCoord0 = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_TextureMatrix[1] = mat4(1.0);
+    gl_MultiTexCoord1 = vec4(0.5 / 16.0, 15.5 / 16.0, 0.0, 1.0);
+    gl_MultiTexCoord2 = gl_MultiTexCoord1;
+    // DH material ids (`EDhApiBlockMaterial`): 1 leaves, 12 water, 13 grass.
+    dhMaterialId = v.water ? 12 : (v.canopy ? 1 : 13);
+    gl_ProjectionMatrix = dhProjection;
+    gl_ProjectionMatrixInverse = dhProjectionInverse;
+    gl_ModelViewProjectionMatrix = dhProjection * gl_ModelViewMatrix;
+}}
+"#,
+        // Preludes are parsed alone (no `#define`, no binding defines): spell the names out.
+        geom = [
+            ("FAR_SAMPLES", "ds_far_samples.samples"),
+            ("FAR_SLOTS", "ds_far_level.slots"),
+            ("FAR_ORIGIN", "ds_far_level.origin"),
+            ("FAR_HOLE", "ds_far_level.hole"),
+            ("FAR_BLEND", "ds_far_level.blend"),
+            ("FAR_CAM", "ds_far_frame.cam"),
+        ]
+        .iter()
+        .fold(
+            include_str!("../assets/distantsunrises/shaders/include/far_ring_geom.glsl").to_owned(),
+            |g, (name, value)| g.replace(name, value),
+        )
+    )
 }
 
 /// The shared index buffer: ring cells, then centre cells. Returns `(bytes, ring indices)`.
@@ -111,6 +171,8 @@ pub struct FrameInputs {
     pub fog_enabled: bool,
     pub shading: bool,
     pub lod_reach: f32,
+    /// Vanilla's loaded half-width in blocks: no ring over it.
+    pub vanilla_reach: f32,
     pub curvature: bool,
     /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
     /// is wrong beyond it (0 = no limit).
@@ -225,7 +287,12 @@ pub fn prepare(
         .filter(|(_, d)| d.active)
         .map(|(k, _)| 255.0 * far_ring::spacing(k) as f32)
         .fold(0.0f32, f32::max);
-    f32s(&[f32::from(u8::from(inputs.shading)), 0.6, far, inputs.max_distance]);
+    f32s(&[
+        f32::from(u8::from(inputs.shading)),
+        0.6,
+        far,
+        inputs.max_distance,
+    ]);
     let side = SIDE as i64;
     for (k, draw) in draws.iter().enumerate() {
         let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {
@@ -257,7 +324,7 @@ pub fn prepare(
         for v in [rel[0] as f32, rel[1] as f32, s as f32, k as f32]
             .into_iter()
             .chain(hole)
-            .chain([BLEND_START, BLEND_END, 0.0, 0.0])
+            .chain([BLEND_START, BLEND_END, inputs.vanilla_reach, 0.0])
         {
             level.extend_from_slice(&v.to_le_bytes());
         }

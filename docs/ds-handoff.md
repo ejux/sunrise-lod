@@ -4,7 +4,35 @@ Branch `ds-perf` (local only, never pushed), from PR #7186 head `f991388`. Full 
 `docs/ds-bench.md`, and every decision with its reasons is in `docs/ds-log.md`. This file is the
 summary and the to-do list.
 
-## Takeover (2026-12-11 evening, new session): current state, read this first
+## Far ring visual pass (2026-12-11 late, session 01SYyPZMvN): read this first
+
+Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, `ds_far_fill.py --tp-x 0
+--pack ...`); Daniel's own shots of the v3 build in `run/shots/2026-12-11/user/`.
+- 31e6217021 (v1): walls on every height step (the "walls only for cliffs" rule let sky show through as white
+  slivers at coastlines), LOD Bayer dither-out at its reach removed, per-cell brightness grain removed, water
+  sub-samples count as one colour in the cell's mode pick.
+- Next commit (v3/v4): **one approach for packs and no packs.** Ring geometry moved to
+  `shaders/include/far_ring_geom.glsl`; the native vsh includes it, and the far ring pipeline carries a
+  `PackBinding` (dh_terrain slot, aux DH depth, stencil mask) whose prelude is the same file with names spelled
+  out (preludes are parsed alone: no `#define`, binding defines don't apply, `gl_VertexIndex` is uint there).
+  Under Fluxxy the ring now gets the pack's gbuffers, lighting, fog; no smearing, no dark blotches, and its flat
+  water fills where LOD water is missing. `dhFarPlane` = max(Iris value, far terrain distance capped at 65,536)
+  (`pack_far_plane`), so the ring is no longer cut at ~2.9k blocks. `DS_FAR_RING_PACK=0` still turns it off.
+- v4: Daniel's shots showed 32-block ring boxes over vanilla terrain and over the LOD next to the player. Ring
+  cells whose centre is inside vanilla's loaded square are dropped, and inside the LOD reach the ring sinks 1.5
+  cells so the LOD always wins (still visible where the LOD has not filled).
+- Not done: finest ring cell = coarsest LOD cell (ring level 0 is 32 blocks), surface rules per column
+  (badlands bands, stone cliffs), AO fade, spruce canopy cells near-black next to snow, the hard cut at the
+  vanilla square while the LOD fills.
+- **Parked by Daniel (2026-12-12 via another session):** far terrain may stay low-res; blocky far terrain with
+  seed-placed trees (SeedGen-like) is for later. **New focus: the near LOD just past vanilla** — after load or
+  /tp it shows a gap or giant blocks for a long time; target coarse first, normal terrain within ~0.5 s:
+  (1) keep drawing the coarse parent until children are ready (gpu_arena.rs ~1002: a d0 section draws only
+  when all 8 siblings are done), (2) nearest-first generate/ingest/mesh/upload, drop superseded builds, upload
+  cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
+  throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
+
+## Takeover (2026-12-11 evening, new session): earlier state
 
 Daniel's order: 1 far ring (coarse-first, GPU gen), 2 frame pacing, 3 finish and merge the paused
 branches, 4 far-terrain polish + off-by-default GPU caves, 5 memory pass, 6 review, tests, release
