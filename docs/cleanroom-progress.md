@@ -34,27 +34,34 @@ Branch `cleanroom`. Spec: `docs/cleanroom-spec.md`.
 Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
 - All octree pipelines compile; `/ds status` shows `compute_dispatches=6` (reset, select, scan, scatter,
   place, ssao), no refused pipelines, no shader errors in the log.
-- The octree LOD only holds sections near loaded chunks (ingested vanilla chunks, then mipped);
-  `gen_pool=0/100`, `gen_enq_*=0`: nothing generates distant octree sections, so beyond ~1000 blocks every
-  visible thing is the far ring. A diagnostic build that drew every arena section (selection off) showed
-  them all near the camera, so selection is not hiding coarse sections. After a /tp to x=100000 the octree
-  refills over ~20 s as the server loads vanilla chunks there.
-- Far ring stalls at 2754/2992 tiles (levels 3..11 each ~26/272 short) with or without the canopy commits.
-- Frames (quick runs, 1280x720): worst 213-278 ms, 1% low 12-17 fps, median 7.4 ms (ds-perf: worst 83 ms,
-  1% low 26.8 fps). Spikes coincide with far-ring cell uploads (`ring_cells`, GPU up to 73 ms) or carry no
-  DS lock wait / upload / flush time; octree upload and flush stay under 1 ms. Not explained yet.
-- Visual fixes: far-ring height fog no longer gated to the outer 40% of a ~100k-block range (there was
-  no haze in view at all); `FOG_DENSITY` 1/45000 -> 1/12000, shared by the ring and the LOD quads.
-  LOD faces under sea level fade into the biome water colour with depth.
+- Distant octree generation is off by design in the default mode: `octree_lod` defaults to false, so
+  `DhConfig::with_lod_source` makes the GPU far ring the distant source and clears
+  `distant_generation`. With `--ds-setting octree_lod=true` the octree generates and draws the middle
+  distance with real geometry (checked in a shot). Default mode: octree only near loaded chunks.
+- Far ring: `/ds status` counted coarse tiles under written finer tiles as missing (they are never
+  sampled), so `far_tiles` stuck at 2754/2992; now counted as held, reads 2992/2992.
+- Frames (quick runs, 1280x720, noisy run to run): DS off worst 178 ms / 1% low 22 fps; DS on worst
+  219-287 ms / 1% low 14-18 fps after the tp; median 7.4 ms either way. The worst frames fall on the
+  same moments with DS off (world start, the tp, ~4.5 s), so they are engine hitches. The far ring's
+  GPU pacer started at 16k cells with readings ~5 frames late, giving 25k-cell 60-70 ms GPU frames at
+  every fill start; it now starts at 2k. ds-perf's 83 ms / 26.8 fps can't be reproduced here (no
+  ds-perf build in this worktree), so compare against DS-off runs.
+- Visual fixes:
+  - haze: far-ring fog no longer gated to the outer part of its ~100k-block range; `FOG_DENSITY`
+    1/12000 for ring and LOD;
+  - far ring is a smooth surface: top corners average the four cells' heights and same-kind colours,
+    slope lighting against flat ground, rock on steep tops, walls only as skirts next to hidden cells
+    (GPU median 2.5 -> 3.1 ms);
+  - LOD vanilla mask keeps vertical reach (no chunk-stepped hole under a high camera);
+  - LOD faces under the sea lose a sky level per block of water.
+- Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared
   together"); the manifest is kept code, built-ins are staged by xtask.
 
 ## Next
-- Distant octree generation: find why the scheduler never enqueues generation (`pick_distant_target`,
-  `gen_pool`), or confirm the far ring is meant to cover everything beyond loaded chunks.
-- Remaining visual reports are mostly far-ring: ocean colour patches (per-cell biome colours, hard
-  edges at biome borders), dark grey cells, blocky steps under the player (far-ring cells and the
-  chunk-shaped vanilla mask edge next to vanilla water).
-- Frame spikes: profile far-ring uploads vs octree work.
-- Opaque commands not near-to-far; mask ignores vertical extent.
+- Water seam between octree LOD water (textured, lighter) and far-ring water (flat, darker): a
+  straight square edge seen from high up; match the two colours.
+- Light "curtains" of LOD water side faces at the vanilla mask edge (seen from y=90).
+- Coastlines on the far ring still follow cell edges (water and land colours are not blended).
+- Opaque commands not near-to-far.
