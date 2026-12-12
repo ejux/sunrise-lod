@@ -1543,7 +1543,8 @@ pub fn prepare_draws(
                 lod_reach: frame.config.render_distance_blocks(),
                 curvature: frame.config.far_terrain_curvature,
             },
-            OPAQUE_STAGE,
+            // Under a shader pack the opaque world draws at a different stage (as the LOD's).
+            opaque_stage(host.shader_pack_active()),
             context,
             &mut prepared,
         );
@@ -1756,8 +1757,8 @@ pub fn prepare_draws(
 
 /// Whether this frame draws the far ring: on in the settings, no shader pack (whose programs
 /// it does not feed yet) and DS enabled.
-fn far_ring_drawn(frame: &RenderFrameParams, shader_pack_active: bool) -> bool {
-    frame.enabled && !shader_pack_active && frame.config.far_terrain_blocks > 0
+fn far_ring_drawn(frame: &RenderFrameParams, _shader_pack_active: bool) -> bool {
+    frame.enabled && frame.config.far_terrain_blocks > 0
 }
 
 /// Submits per-frame DH shader-pack uniforms (`dhProjection`, `dhProjectionInverse`,
