@@ -1639,6 +1639,7 @@ fn sample_distant_sections(
     // `near_loading` (matching old engine LOD `lod.rs:36`, `const SAMPLE_JOBS: usize = 4`). Coarse
     // jobs don't count: they sample on the GPU and barely touch the CPU vanilla is loading with.
     const NEAR_LOADING_MAX_ENQUEUES: usize = 4;
+    const INGEST_BACKLOG_CAP: usize = 32;
     let small_machine = gen_worker::is_small_machine();
     let max_enqueues_this_tick = if near_loading {
         if small_machine {
@@ -1670,6 +1671,12 @@ fn sample_distant_sections(
         }
 
         if pipeline::ingest_actor_failed() {
+            break;
+        }
+        // Back-pressure: the single ingest actor also ingests loaded chunks and feeds the meshers.
+        // With GPU coarse jobs it fell minutes behind (queue in the hundreds, meshers idle) on a
+        // plain world load.
+        if pipeline::ingest_backlog() > INGEST_BACKLOG_CAP {
             break;
         }
         let mut in_flight = rt.gen_pool.in_flight_sections(dim);

@@ -34,6 +34,7 @@ def main() -> int:
     p.add_argument("--ds-setting", action="append", default=[])
     p.add_argument("--pack", help="shader pack zip (copied into the run's home)")
     p.add_argument("--quick", action="store_true", help="no spawn fill wait: look, /tp, shoot (near-LOD checks)")
+    p.add_argument("--no-tp", action="store_true", help="with --quick: no /tp, time from world ready (load-in check)")
     p.add_argument("--pitch", default="15")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game process")
     a = p.parse_args()
@@ -76,7 +77,8 @@ def main() -> int:
         if a.quick:
             g.call("command", "gamemode spectator")  # no falling after the tp
             g.call("look", "0", a.pitch)
-            g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+            if not a.no_tp:
+                g.call("command", f"tp @s {a.tp_x} {a.y} 0")
         else:
             time.sleep(15)  # let the chat overlay fade
             g.call("command", f"tp @s {a.tp_x} {a.y} 0")

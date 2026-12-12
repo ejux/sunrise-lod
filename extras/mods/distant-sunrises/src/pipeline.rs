@@ -771,6 +771,11 @@ pub struct ActorFailed;
 
 /// Returns `true` if the background ingest actor panicked and stopped accepting work for the
 /// remainder of this process (a game/server restart is required to re-enable ingest).
+/// Items waiting for the ingest actor (chunks, distant grids, control).
+pub fn ingest_backlog() -> usize {
+    INGEST_QUEUE_DEPTH.load(Ordering::Relaxed)
+}
+
 pub fn ingest_actor_failed() -> bool {
     INGEST_ACTOR.is_dead()
 }
