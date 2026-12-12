@@ -159,6 +159,86 @@ impl Mapper {
     }
 }
 
+/// A coarse job's GPU surface samples as a column grid: per column a stone run up from
+/// `DISTANT_SOLID_FLOOR`, the biome's usual top block (`far_ring::surface_block`) and sea water up
+/// to y = 62. `None` when a block or biome does not resolve (the job then counts as failed and is
+/// sampled again).
+pub(crate) fn grid_from_gpu(host: &dyn Host, g: &crate::gen_worker::GpuGrid) -> Option<ColumnGrid> {
+    grid_from_gpu_with(g, |name| {
+        resolve_default_state(host, host.block_key(&format!("minecraft:{name}"))?)
+    })
+}
+
+fn grid_from_gpu_with(
+    g: &crate::gen_worker::GpuGrid,
+    mut state: impl FnMut(&str) -> Option<BlockState>,
+) -> Option<ColumnGrid> {
+    use crate::far_ring::{SUB_SIDE, surface_block};
+    let mut blocks = vec![state("stone")?, state("water")?];
+    let mut block_names: Vec<&'static str> = vec!["stone", "water"];
+    let biomes: Vec<mod_api::BiomeKey> = g
+        .raw
+        .palette
+        .iter()
+        .map(|b| mod_api::BiomeKey::parse(b).ok())
+        .collect::<Option<_>>()?;
+    let n = g.side * g.side;
+    let (mut column_biomes, mut column_surface_y, mut column_water_y) =
+        (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let mut span_offsets = Vec::with_capacity(n + 1);
+    let mut spans = Vec::with_capacity(n * 3);
+    let floor = crate::octree_ingest::DISTANT_SOLID_FLOOR;
+    for dz in 0..g.side {
+        for dx in 0..g.side {
+            span_offsets.push(spans.len() as u32);
+            let idx = dz * SUB_SIDE as usize + dx;
+            let (h, b) = (g.raw.heights[idx], g.raw.biomes[idx]);
+            if !h.is_finite() || b == u8::MAX {
+                column_biomes.push(None);
+                column_surface_y.push(None);
+                column_water_y.push(None);
+                continue;
+            }
+            let biome = &g.raw.palette[b as usize];
+            let top = h.floor() as i32;
+            let name = surface_block(biome, h);
+            let block = match block_names.iter().position(|&n| n == name) {
+                Some(i) => i as u32,
+                None => {
+                    blocks.push(state(name)?);
+                    block_names.push(name);
+                    (blocks.len() - 1) as u32
+                }
+            };
+            if top.min(floor) < top {
+                spans.push(mod_api::ColumnSpan { y0: top.min(floor), y1: top, block: 0 });
+            }
+            spans.push(mod_api::ColumnSpan { y0: top, y1: top + 1, block });
+            let water = (top < 62).then_some(63);
+            if let Some(w) = water {
+                spans.push(mod_api::ColumnSpan { y0: top + 1, y1: w, block: 1 });
+            }
+            column_biomes.push(Some(u32::from(b)));
+            column_surface_y.push(Some(top + 1));
+            column_water_y.push(water);
+        }
+    }
+    span_offsets.push(spans.len() as u32);
+    mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+        origin: g.origin,
+        step: g.step,
+        side: g.side,
+        blocks,
+        biomes,
+        column_biomes,
+        column_surface_y,
+        column_water_y,
+        span_offsets,
+        spans,
+    })
+    .ok()
+}
+
 /// Resolve `key`'s vanilla default state outside any `MAPPER` lock.
 fn resolve_default_state(host: &dyn Host, key: BlockKey) -> Option<BlockState> {
     host.block_state_default(key).or_else(|| {
@@ -3643,6 +3723,26 @@ pub fn install_sync_source() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_samples_become_a_column_grid() {
+        let mut raw = crate::far_ring::RawTile::empty();
+        raw.put(0, 70.6, "minecraft:plains");
+        raw.put(1, 40.2, "minecraft:ocean");
+        let g = crate::gen_worker::GpuGrid { origin: [8, 8], step: 16, side: 2, raw };
+        let mut host = mod_api::testing::FakeHost::new();
+        let grid = grid_from_gpu_with(&g, |name| {
+            Some(host.registries.block_state(&format!("minecraft:{name}")))
+        })
+        .expect("grid");
+        assert_eq!(grid.column_surface_y(0, 0), Some(71));
+        assert_eq!(grid.column_water_y(0, 0), None);
+        assert_eq!(grid.column_surface_y(1, 0), Some(41));
+        assert_eq!(grid.column_water_y(1, 0), Some(63));
+        assert_eq!(grid.column_spans(1, 0).last().map(|s| (s.y0, s.y1)), Some((41, 63)));
+        assert_eq!(grid.column_surface_y(0, 1), None);
+        assert!(grid.column_spans(0, 1).is_empty());
+    }
     use crate::config::DhConfig;
     use crate::gpu_arena::{GpuNode, test_node_tree, unpack_section_pos};
     use crate::lod::{DimensionLodStore, SECTION_SIZE};

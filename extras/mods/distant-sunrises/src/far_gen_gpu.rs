@@ -146,10 +146,13 @@ fn parity_report() -> String {
     out
 }
 
+/// Near LOD (urgent) requests answered by the GPU.
+static LOD_ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `ds status` fragment.
 pub fn status() -> String {
     format!(
-        "far_gen={:?}{} gpu_tiles={}/{}{}",
+        "far_gen={:?}{} gpu_tiles={}/{} lod_gpu={}{}",
         mode(),
         if FAILED.load(Ordering::Relaxed) {
             "(failed)"
@@ -160,12 +163,14 @@ pub fn status() -> String {
         },
         ANSWERED.load(Ordering::Relaxed),
         DISPATCHED.load(Ordering::Relaxed),
+        LOD_ANSWERED.load(Ordering::Relaxed),
         parity_report(),
     )
 }
 
 /// Called by a sampling thread: the tile's raw samples from the GPU, or `None` to sample on the
 /// CPU. `origin`/`step` are the first sub-sample's block position and the sub-sample spacing.
+/// `urgent` requests (near LOD levels) go ahead of the queued far-ring tiles.
 pub fn sample(
     generator: &mod_api::DetachedChunkGenerator,
     dimension: &str,
@@ -173,6 +178,7 @@ pub fn sample(
     origin: [i32; 2],
     step: i32,
     band: bool,
+    urgent: bool,
 ) -> Option<RawTile> {
     if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
         return None;
@@ -204,15 +210,26 @@ pub fn sample(
         return None;
     }
     let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
-    SHARED.lock().unwrap().queue.push_back(Request {
+    let req = Request {
         key,
         origin,
         step,
         band,
         reply: tx,
         program: program.id,
-    });
-    rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten()
+    };
+    let mut sh = SHARED.lock().unwrap();
+    if urgent {
+        sh.queue.push_front(req);
+    } else {
+        sh.queue.push_back(req);
+    }
+    drop(sh);
+    let raw = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
+    if urgent && raw.is_some() {
+        LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
+    }
+    raw
 }
 
 /// The raw tile from one tile's output words (height bits, biome entry per sub-sample).
@@ -241,8 +258,12 @@ struct Pace {
 }
 
 impl Pace {
+    /// Tiles per frame the pacer never drops below: after a /tp, frames run long for vanilla
+    /// chunk loading (not this kernel), and one tile a frame left the view empty for seconds.
+    const FLOOR: usize = 8;
+
     const fn new() -> Self {
-        Self { last: None, recent: VecDeque::new(), tiles: 2 }
+        Self { last: None, recent: VecDeque::new(), tiles: Self::FLOOR }
     }
     fn next(&mut self, queued: bool) -> usize {
         let now = std::time::Instant::now();
@@ -256,7 +277,7 @@ impl Pace {
         let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
         if dt > 0.0 && queued {
             if dt > quiet * 1.25 + 1.0 {
-                self.tiles = (self.tiles / 2).max(1);
+                self.tiles = (self.tiles / 2).max(Self::FLOOR);
             } else {
                 self.tiles = (self.tiles + 1).min(tiles_per_frame());
             }

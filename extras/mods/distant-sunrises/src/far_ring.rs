@@ -937,6 +937,7 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
             [x0 as i32, z0 as i32],
             sub_step as i32,
             band,
+            false,
         ) {
             if crate::far_gen_gpu::verify_enabled() {
                 if let Ok(grid) =

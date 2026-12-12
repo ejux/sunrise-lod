@@ -33,6 +33,9 @@ def main() -> int:
     p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
     p.add_argument("--ds-setting", action="append", default=[])
     p.add_argument("--pack", help="shader pack zip (copied into the run's home)")
+    p.add_argument("--quick", action="store_true", help="no spawn fill wait: look, /tp, shoot (near-LOD checks)")
+    p.add_argument("--pitch", default="15")
+    p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game process")
     a = p.parse_args()
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
@@ -42,7 +45,7 @@ def main() -> int:
         exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
         mode="ds", label=a.label, out=str(out.parent), pack=a.pack, graphics=None, rd=12,
         far=128, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
-        frame_log=a.frame_log, env=[], seed=1234,
+        frame_log=a.frame_log, env=a.env, seed=1234,
     )
     ds_bench.write_settings(out, ns)
     with (out / "options.txt").open("a", encoding="utf-8") as f:
@@ -65,16 +68,21 @@ def main() -> int:
             return " ".join(map(str, st)) if isinstance(st, list) else str(st)
 
         # Spawn fill first: wait until every held tile count equals its need.
-        for _ in range(120):
+        for _ in range(0 if a.quick else 120):
             m = re.search(r"far_tiles=(\d+)/(\d+)", status())
             if m and m.group(1) == m.group(2) and int(m.group(2)) > 0:
                 break
             time.sleep(2)
-        time.sleep(15)  # let the chat overlay fade
-        g.call("command", f"tp @s {a.tp_x} {a.y} 0")
-        g.call("fly", str(a.tp_x), str(a.y), "0", str(a.tp_x), str(a.y), "1", "1", "15", timeout=120)
+        if a.quick:
+            g.call("command", "gamemode spectator")  # no falling after the tp
+            g.call("look", "0", a.pitch)
+            g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+        else:
+            time.sleep(15)  # let the chat overlay fade
+            g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+            g.call("fly", str(a.tp_x), str(a.y), "0", str(a.tp_x), str(a.y), "1", "1", a.pitch, timeout=120)
         t0 = time.time()
-        shot_at = sorted(int(v) for v in a.shots.split(",") if v)
+        shot_at = sorted(float(v) for v in a.shots.split(",") if v)
         while (dt := time.time() - t0) < a.watch:
             if a.no_poll:
                 st = ""
@@ -82,12 +90,12 @@ def main() -> int:
                 st = status()
             m = re.search(r"far_tiles=(\S+) far_sampled=(\d+) far_ms=(\d+) .*?far_levels=(\S+)", st)
             rec["polls"].append({"t": round(dt, 2), "tiles": m and m.group(1), "sampled": m and int(m.group(2)),
-                                 "levels": m and m.group(4)})
+                                 "levels": m and m.group(4), "raw": st[-400:]})
             while shot_at and dt >= shot_at[0]:
                 n = shot_at.pop(0)
-                g.call("screenshot", str(shots / f"tp{n:03d}s.png"), timeout=60)
+                g.call("screenshot", str(shots / f"tp{int(n * 1000):05d}ms.png"), timeout=60)
                 rec["shots"].append({"want": n, "got": round(time.time() - t0, 2)})
-            time.sleep(0.25 if a.no_poll else 0.5)
+            time.sleep(0.02 if a.no_poll else 0.5)
     finally:
         g.stop()
     (out / "farfill.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")

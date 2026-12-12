@@ -97,6 +97,18 @@ pub struct GenResult {
     pub outcome: GenOutcome,
     /// The job's [`TreePass`].
     pub tree: TreePass,
+    /// Coarse job sampled on the GPU instead (`grid` is `None`): the server thread turns it into
+    /// a column grid ([`crate::pipeline::grid_from_gpu`]), where block states can be resolved.
+    pub gpu: Option<GpuGrid>,
+}
+
+/// GPU surface samples for a coarse job: `side x side` columns of `raw` (row stride
+/// [`crate::far_ring::SUB_SIDE`]) at `origin + (dx, dz) * step`.
+pub struct GpuGrid {
+    pub origin: [i32; 2],
+    pub step: i32,
+    pub side: usize,
+    pub raw: crate::far_ring::RawTile,
 }
 
 struct Shared {
@@ -675,6 +687,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         }
 
         let busy_start = std::time::Instant::now();
+        let mut gpu: Option<GpuGrid> = None;
         let (ox, oz) = job.pos.block_origin();
         let step = job.pos.cell_size();
         let half = step >> 1;
@@ -803,6 +816,22 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         ColumnGridQuality::Exact
                     };
                     grid_cell_origin = (min_cx, min_cz);
+                    // Coarse levels: the surface straight from the seed on the GPU (a few ms)
+                    // instead of the CPU column sampler (~300 ms); the CPU stays the fallback.
+                    if job.pos.detail >= 1
+                        && side <= crate::far_ring::SUB_SIDE as usize
+                        && let Some(raw) = crate::far_gen_gpu::sample(
+                            &job.generator,
+                            &job.dimension,
+                            (0, origin[0], origin[1]),
+                            origin,
+                            step,
+                            false,
+                            true,
+                        )
+                    {
+                        gpu = Some(GpuGrid { origin, step, side, raw });
+                    } else {
                     match job
                         .generator
                         .sample_column_grid(origin, step, side, quality)
@@ -811,6 +840,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         Err(err) => {
                             outcome = classify_grid_error(&err, is_job_valid(&shared, &job));
                         }
+                    }
                     }
                 }
             }
@@ -907,6 +937,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 generated_chunks,
                 outcome,
                 tree: job.tree,
+                gpu,
             });
     }
 }
@@ -1075,6 +1106,7 @@ mod tests {
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
                 tree: TreePass::Normal,
+                gpu: None,
             });
             done.push(GenResult {
                 job_id: 11,
@@ -1089,6 +1121,7 @@ mod tests {
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
                 tree: TreePass::Normal,
+                gpu: None,
             });
         }
 
@@ -1110,6 +1143,7 @@ mod tests {
                 generated_chunks: Vec::new(),
                 outcome: GenOutcome::Complete,
                 tree: TreePass::Normal,
+                gpu: None,
             });
         }
 

@@ -1996,6 +1996,15 @@ fn drain_gen_results(host: &dyn ServerHost, dim: &str, dirty_sections: &mut Hash
         fill_trace::record_server_phase(10, legacy_at.elapsed());
     }
 
+    // Coarse jobs sampled on the GPU become column grids here, where block states resolve.
+    for res in results.iter_mut() {
+        if let Some(g) = res.gpu.take() {
+            res.grid = pipeline::grid_from_gpu(host, &g).map(Arc::new);
+            if res.grid.is_none() {
+                res.outcome = gen_worker::GenOutcome::Error;
+            }
+        }
+    }
     let coverage: Vec<_> = results
         .iter()
         .map(|res| {
