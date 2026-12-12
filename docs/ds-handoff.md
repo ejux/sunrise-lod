@@ -32,7 +32,25 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
-## Near LOD fill pass (2026-12-12, session 01SYyPZLMF): read this first
+## All LOD on the GPU pass (2026-12-12, session 01SYyPZQaw): read this first
+
+Daniel's goal: every LOD level from the GPU, detail 0 included; real chunks stay on the CPU; LOD only has
+to look right. Real-looking near LOD ~0.5 s after load or /tp, smooth frames (judge by worst frame, 1% lows).
+Checks: frame log + `ds status`, shots at ~1 s / ~3 s after /tp, now and then a `--no-tp` load and Fluxxy.
+
+Ranked plan (from a read-only pass; state column kept current):
+
+| # | Hotspot | Cost today | Fix | Check | State |
+|---|---|---|---|---|---|
+| 1 | `gen_worker.rs` ~887: GPU only for `detail >= 1`; d0 surface leaves run `sample_column_grid(Exact)` on the 5 CPU workers, 4 enqueues/tick while near loading (`lib.rs` ~1801), pool pause at 2 d0 jobs/worker (`gen_worker.rs` ~395) | the fine near ring trickles in over seconds (`g_near_fine` ~1.5k of 2.6k at 3.5 s) | d0 surface jobs (no feature stage) built from the **d2 ancestor's GPU tile** (a d2 tile spans 4x4 d0 sections at 4-block spacing, vanilla's biome resolution): heights bilinear, biome nearest, tile cached by d2 position; no tile yet: ask the GPU for that d2 tile once and cache it. Run on the GPU helper threads, outside the near-loading cap and the d0 pause. Trees stay the CPU upgrade pass. | `gen_done_d0`, `g_near_fine` per 0.5 s; shots 1 s / 3 s | |
+| 2 | `octree_ingest.rs` ~839 (d0) and ~1007 (coarse): water written **one voxel per `write()`**, each `write` 3-4 SipHash map ops (`bluemap`, `complete_sections`, `sections`, `dirty`) | deep ocean = ~40-60 writes per column x 4096: the ocean grids are the slow ones in the ~8 ms/grid actor cost (`actor_grids_us`), so the backlog cap stalls ocean LOD | per-voxel only for the top 15 water voxels (sky light varies), one fill below | `actor_grids_us` per grid; deep-ocean shot | |
+| 3 | deep ocean shows far-ring water near the player (handoff next step 1, play-test water patchwork) | most visible defect from high up | after 1-2, check whether it's only throughput; if not, trace an ocean column through `grid_from_gpu_with` -> ingest -> mesher | shot y=300 pitch 55 over tp-x 100000 | |
+| 4 | ~50 ms frames for seconds after /tp | 1% lows | frame-log split: DS upload / flush / tables (`PendingTables::Full` rewrites the whole atlas when new blocks appear, `render_bridge.rs` ~800), tree rebuild on arena grow (`gpu_arena.rs` ~1626), or vanilla | worst frame, 1% low | |
+| 5 | GPU ~150 tiles/s, ~5 ms/tile (`far_gen_gpu.rs` `setup`): after 1 only d1+ tiles use it | caps coarse fill | batch only if the trace still shows the GPU queue as the limit | `lod_gpu`, queue length | |
+| 6 | children wait on in-flight ancestors (`lib.rs` 1392 `has_self_or_ancestor`) | ~0.3 s per level | after 1 a d0 waiting on its d2 is wanted (it reuses the tile); recheck only if the trace shows waits | | |
+| - | checked, not hot: opacity string compares (`pipeline.rs` ~105, once per new block id), dense downsample copies (fixed f2d42d122c), fsyncs (`storage.rs`, save drain, not on the ingest path per grid); double RLE / per-voxel SipHash outside #2 only if the trace points there | | | | |
+
+## Near LOD fill pass (2026-12-12, session 01SYyPZLMF): earlier state
 
 Daniel's order: (1) near terrain sparse 1 s after /tp, (2) no gap (coarse parent until children are
 ready), (3) nearest first in every queue + upload cap by backlog, (4) refine coarse, 2x, 4x. Target:
