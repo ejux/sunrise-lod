@@ -754,7 +754,7 @@ impl OctreeIngestStore {
             let (kind, leaf) = canopy
                 .get(grid.column_biome_index(dx, dz)? as usize)
                 .copied()??;
-            Some((leaf, crate::canopy::canopy_run(kind, bx, bz, step, top)?))
+            Some((leaf, crate::canopy::raised_canopy_run(kind, bx, bz, step, top)?))
         };
         let edge = SECTION_EDGE as i32;
         let origin = pos.block_origin();
@@ -2666,6 +2666,92 @@ mod tests {
         assert_eq!(sec.get(0, 4, 0).block_id(), STONE);
         assert!(sec.get(0, 7, 0).is_air(), "coarse overhang air gap kept");
         assert_eq!(sec.get(0, 11, 0).block_id(), DIRT);
+    }
+
+    #[test]
+    fn g4_columns_raise_the_stand_in_canopy_only_at_four_block_cells() {
+        let kind = crate::canopy::canopy_for_biome("minecraft:dark_forest").unwrap();
+        // Any cell the coarse canopy really covers: the fine levels must leave it unraised.
+        let x = (0..64)
+            .step_by(4)
+            .find(|&x| crate::canopy::raised_canopy_run(kind, x, 0, 4, 70).is_some())
+            .expect("a covered dark forest cell");
+        let grid = |step: i32| {
+            mod_api::__private::build_column_grid(mod_api::__private::ColumnGridParts {
+                origin: [0, 0],
+                step,
+                side: 1,
+                blocks: vec![
+                    mod_api::testing::FakeHost::new()
+                        .registries
+                        .block_state("minecraft:air");
+                    8
+                ],
+                biomes: vec![mod_api::BiomeKey::parse("minecraft:dark_forest").unwrap()],
+                column_biomes: vec![Some(0)],
+                column_surface_y: vec![Some(71)],
+                column_water_y: vec![None],
+                span_offsets: vec![0, 2],
+                spans: vec![
+                    mod_api::ColumnSpan {
+                        y0: 0,
+                        y1: 70,
+                        block: STONE,
+                    },
+                    mod_api::ColumnSpan {
+                        y0: 70,
+                        y1: 71,
+                        block: DIRT,
+                    },
+                ],
+            })
+            .unwrap()
+        };
+        let canopy = [Some((kind, LEAVES))];
+        let mut store = OctreeIngestStore::new();
+        let fine = SectionPos::from_block(0, x, 0);
+        assert_eq!(
+            store.ingest_column_grid(
+                fine,
+                &[fine.local_cell(x, 0)],
+                &grid(1),
+                (x as usize, 0),
+                &TEST_BLOCKS,
+                &[0],
+                &canopy,
+                WATER,
+                &|_| 15,
+            ),
+            1
+        );
+        assert!(
+            store.voxel_at(x, 75, 0).is_air(),
+            "a one-block cell tints, never raises"
+        );
+
+        let coarse = SectionPos::from_block(2, x, 0);
+        assert_eq!(
+            store.ingest_column_grid(
+                coarse,
+                &[(coarse.local_cell(x, 0).0 / 4, 0)],
+                &grid(4),
+                (x as usize, 0),
+                &TEST_BLOCKS,
+                &[0],
+                &canopy,
+                WATER,
+                &|_| 15,
+            ),
+            1
+        );
+        let leaves = store
+            .section(OctreeSectionPos::new(2, 0, 0, 0))
+            .expect("the coarse section");
+        assert_eq!(
+            leaves.get(x as usize / 4, 18, 0).block_id(),
+            LEAVES,
+            "a four-block cell carries the raised crown"
+        );
     }
 
     #[test]
