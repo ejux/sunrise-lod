@@ -788,7 +788,10 @@ pub fn setup(
             let cells = job.w * job.h;
             // shortcut: DS_RING_NO_BIOME=1 skips the biome, =2 runs its noises but not the search (cost measurement only).
             static NO_BIOME: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
-                std::env::var("DS_RING_NO_BIOME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+                std::env::var("DS_RING_NO_BIOME")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
             });
             let params = gen_params(
                 &grid,

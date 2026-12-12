@@ -69,7 +69,41 @@ Cost cuts (same session, later):
 - 24e3606f51: for 6 s after a jump the ring stands in over vanilla's square, 4 blocks under it (no more air under
   the player after a /tp). The 6 s is a guess (`VANILLA_LOAD_SECS`).
 
-Next, in order:
+Session 2 (2026-12-12, after the usage reset). Shots of every run: `run/shots/2026-12-12/<run>/`.
+- a1b0477ec5e: air under the player from high up: after the 6 s stand-in, the ring cut vanilla's square although
+  vanilla skips sections farther below than its reach. The cut now also needs the cell within reach vertically
+  (r9hi gap at 10 s, r10hi none).
+- Cost switch `DS_RING_NO_BIOME=2` (climate noises run, no search): fill ~2 s. So the *search*, not the noises, was
+  the cost. 5a77b229040: search nearest child first, pruned before the push: fill 9.5 -> ~6 s.
+- Tried and reverted: a workgroup warm start (thread 0 searches, the rest start from its fit): 6 -> 7 s, the serial
+  first search costs more than the pruning saves. Biome per quart (fine levels): skipped, vanilla's biome zoom
+  jitters each block among 8 quarts, so cells cannot just share, and it helps 2 of ~12 levels.
+- 5b9ae1abe01: on-screen tiles first (`View.look`, x4 for tiles outside the view cone). View looks complete at 3 s
+  after /tp 100000 (r14s), all tiles at ~6 s; worst 83 ms, 1% low 26.8 fps, median 7.3 ms.
+- Daniel's play photo (mid/far all one pinkish grey, a sky wedge under a big slope): the wedge matched the
+  high-camera gap above (fixed). The pink colour was **not reproduced** (r9hi, r10hi, r10in, Fluxxy r9hiflux and
+  r10influx all show green/sand/snow). The LUT (`lut_words`) comes from `colors::block_color` at program build,
+  so a resource pack or world with other biomes could change it: ask for his pack, world and position.
+- Still seen: at 1 s after /tp a patch of sky through vanilla's half-loaded water under the player (r14s 1 s, gone
+  at 3 s).
+
+Floor estimate (/tp 100000, ~3.1k tiles x 1024 = ~3.2M cells, pacer at ~15 ms GPU/frame): surface only ~2.1M cells/s
+(< 1.5 s), + climate noises ~1.6M/s (~2 s), + tree search now ~0.55M/s (~6 s). On-screen first needs ~40% of the
+cells for a sharp view: ~2.4 s now, ~0.8 s at the noise floor. So the 3 s view goal is met for this view; making
+the whole ring ~3 s needs a ~3x cheaper search.
+
+Next, ranked:
+1. Cheaper search: per-thread warm start over 2+ cells per invocation (own previous pick as the bound, no barrier);
+   or a shallower tree with wider leaves scanned linearly (less stack, less divergence). Measure with the switch.
+2. Coarse-first refine: sample a level at half resolution first (1/4 of the cells), draw it, refine later.
+3. Build coarse levels by downsampling finer results where the finer window covers (heights match below 128-block
+   levels: no band limit there); today those tiles are skipped instead, so this only matters outside the window.
+4. The ~60-110 ms spike ~2 s after every /tp happens with `DS_RING_NO_BIOME=1` too: not ring sampling. Suspect
+   vanilla's chunk arrival or the stand-in; look at the frame log's other counters at t = 2 s.
+5. Keep finished tiles across revisits and restarts (GPU ring kept per level + a disk cache of the 8-byte samples).
+6. Replace the 6 s stand-in guess with vanilla's real loaded chunks.
+
+Older next steps (session 1):
 1. Still short of the 3 s goal (~10 s now). Measure the biome's remaining share again with `DS_RING_NO_BIOME=1`, then:
    biome once per quart (4x4 cells) on 1-2 block levels (shared in a workgroup, or a quart-resolution pass first);
    FINDTOP starting from the coarser level's height + margin instead of the top bound; fewer noise octaves on coarse
