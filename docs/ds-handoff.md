@@ -32,6 +32,24 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
+## Near LOD after /tp (2026-12-12 night, same session): in progress
+
+Check: `ds_far_fill.py --quick --tp-x 100000 --y 220 --pitch 25 --shots ... --no-poll` (spectator, ~40 s a run;
+add `--env DS_FAR_GEN=cpu` for the CPU reference, drop `--no-poll` to log `ds status` into farfill.json,
+`--frame-log` for frame times). Shots `run/shots/2026-12-11/near/` (`g1long.png`, `g3long.png` sheets).
+- e458adcd74: coarse jobs (detail >= 1) sample the surface on the GPU (`far_gen_gpu::sample(.., urgent)`), turned
+  into a ColumnGrid on the server thread (`pipeline::grid_from_gpu`); urgent requests jump the far-ring queue;
+  the GPU pacer floor is 8 tiles/frame (it fell to 1 during the /tp chunk burst: ~100 tiles/s). `lod_gpu=N` in
+  ds status. Result: more coarse LOD at 8 s than before, but still **nothing near for the first ~2 s** and giant
+  flat coarse cells (white/yellow/green 64-128 block boxes) at 8 s.
+- Measurement trap: each engine screenshot stalls the render thread 0.3-0.9 s (frame log: 908 ms frame right
+  after the 0.25 s shot), so dense shot series slow down what they measure.
+- Next, in order: (1) why no LOD in the first 2 s: trace a coarse job from /tp to screen (dispatch delay, GPU
+  answer, ingest actor, mesh, upload; frame_log counters exist), (2) keep coarse parents drawn until children
+  are ready (gpu_arena.rs ~1002), (3) nearest-first queues + upload cap by backlog (render_bridge.rs ~836),
+  (4) detail-0 near ring: GPU surface first, real chunks later, (5) GPU heights are the router's preliminary
+  surface (smoother than exact), fine for coarse, check the look at d1-d2.
+
 ## Takeover (2026-12-11 evening, new session): earlier state
 
 Daniel's order: 1 far ring (coarse-first, GPU gen), 2 frame pacing, 3 finish and merge the paused
