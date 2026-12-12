@@ -114,13 +114,19 @@ FarVertex far_ring_vertex(int vi) {
     vec2 w = vec2(uv);
     // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
     vec2 centre = FAR_ORIGIN.xy + w * spacing;
-    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < FAR_BLEND.z;
+    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z);
+    // FAR_BLEND.z < 0: vanilla's chunks are still loading; stand in, 4 blocks under them.
+    float stand_in = 0.0;
+    if (over_vanilla && FAR_BLEND.z < 0.0) {
+        over_vanilla = false;
+        stand_in = 4.0;
+    }
     bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
         && far_finer_covers(uv);
 
     FarVertex v;
     // About a block under the real LOD, so the LOD wins wherever both draw.
-    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop, xz.y);
+    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop - stand_in, xz.y);
     v.normal = n;
     v.albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
         float((colour_from.y >> 16) & 0xFFu)) / 255.0;

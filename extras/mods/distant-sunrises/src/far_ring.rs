@@ -609,6 +609,8 @@ struct State {
     in_flight: HashSet<TileKey>,
     /// Block rectangles `[x0, z0, x1, z1]` whose real LOD columns changed.
     lod_changes: Vec<[i64; 4]>,
+    /// GPU-resident path: when the windows last jumped (a /tp), see [`since_jump`].
+    jumped: Option<std::time::Instant>,
 }
 
 struct Shared {
@@ -775,6 +777,7 @@ pub fn update_view(view: View) {
     let altitude = (view.camera[1] - f64::from(SEA_TOP)).max(0.0);
     let cam = [view.camera[0], view.camera[2]];
     let mut woke = changed_dim;
+    let mut jumped = false;
     for k in 0..LEVELS {
         let active = k < view.levels && (altitude < level_off_altitude(k) || k + 1 == view.levels);
         // A level fills its hole once the finer level is about to switch off.
@@ -825,6 +828,7 @@ pub fn update_view(view: View) {
                 None => {
                     level.tiles.clear();
                     level.strips.clear();
+                    jumped = true;
                 }
             }
         }
@@ -840,6 +844,9 @@ pub fn update_view(view: View) {
             }
             _ => level.mark_all(),
         }
+    }
+    if jumped {
+        st.jumped = Some(std::time::Instant::now());
     }
     st.view = Some(view);
     if woke {
@@ -1052,6 +1059,12 @@ fn center_tile(level: &Level, tile: (i32, i32)) -> bool {
     i0 > hx0 && i0 + t - 1 < hx1 && j0 > hz0 && j0 + t - 1 < hz1
 }
 
+/// Seconds since the windows last jumped (GPU-resident path; `f32::MAX` before any).
+pub fn since_jump() -> f32 {
+    let st = shared().state.lock().unwrap();
+    st.jumped.map_or(f32::MAX, |t| t.elapsed().as_secs_f32())
+}
+
 /// Whether any active level misses a tile (GPU-resident path).
 pub fn gpu_work_pending() -> bool {
     let st = shared().state.lock().unwrap();
@@ -1068,9 +1081,6 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
     }
     let mut jobs = Vec::new();
     let mut cells = 0usize;
-    let (cam, vanilla) = st.view.as_ref().map_or(([0.0; 2], 0.0), |v| {
-        ([v.camera[0], v.camera[2]], v.vanilla_blocks)
-    });
     // The strips the windows gained, whatever the budget: their tiles count as written already.
     for level in &mut st.levels {
         for job in level.strips.drain(..) {
@@ -1087,25 +1097,13 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
         let level = &mut st.levels[k];
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
-        let job = tile_job(k, tile, c);
-        // Cells over vanilla's loaded square are never drawn: count them written, unsampled.
-        if let Some(job) = job.filter(|j| !over_vanilla(j, cam, vanilla)) {
+        // Cells over vanilla's square are sampled too: they stand in while its chunks load.
+        if let Some(job) = tile_job(k, tile, c) {
             cells += (job.w * job.h) as usize;
             jobs.push(job);
         }
     }
     jobs
-}
-
-/// Every cell centre of `job` lies inside vanilla's loaded square (`vanilla` blocks around `cam`).
-fn over_vanilla(job: &GpuJob, cam: [f64; 2], vanilla: f64) -> bool {
-    let s = spacing(job.level) as f64;
-    let far = |lo: i64, n: u32, c: f64| {
-        ((lo as f64) * s - c)
-            .abs()
-            .max(((lo + i64::from(n) - 1) as f64 * s - c).abs())
-    };
-    far(job.i0, job.w, cam[0]) < vanilla && far(job.j0, job.h, cam[1]) < vanilla
 }
 
 /// The samples a level's window gains moving from centre `old` to `new` (both within half a

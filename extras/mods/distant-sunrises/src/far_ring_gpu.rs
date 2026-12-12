@@ -17,6 +17,9 @@ const LEVEL_UNIFORM_BYTES: u32 = 208;
 /// Window cells always inside the finer level's hole (see `far_ring` tests).
 const CENTER_LO: usize = 129;
 const CENTER_HI: usize = 381;
+/// shortcut: how long after a /tp the ring stands in over vanilla's square (a guess at its
+/// load time, not vanilla's real progress); upgrade to the loaded chunks when it shows gaps.
+const VANILLA_LOAD_SECS: f32 = 6.0;
 /// Ring rows uploaded per frame (4 KiB each).
 const ROWS_PER_FRAME: usize = 384;
 /// Height fog: density per block at sea level and its falloff with height.
@@ -317,6 +320,11 @@ pub fn prepare(
         inputs.max_distance,
     ]);
     let side = SIDE as i64;
+    let vanilla_reach = if far_ring::gpu_resident() && far_ring::since_jump() < VANILLA_LOAD_SECS {
+        -inputs.vanilla_reach
+    } else {
+        inputs.vanilla_reach
+    };
     for (k, draw) in draws.iter().enumerate() {
         let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {
             continue;
@@ -347,7 +355,9 @@ pub fn prepare(
         for v in [rel[0] as f32, rel[1] as f32, s as f32, k as f32]
             .into_iter()
             .chain(hole)
-            .chain([BLEND_START, BLEND_END, inputs.vanilla_reach, 0.0])
+            // Negative: for a while after a /tp the ring stands in over vanilla's square,
+            // sunk under it, until vanilla's chunks are in.
+            .chain([BLEND_START, BLEND_END, vanilla_reach, 0.0])
         {
             level.extend_from_slice(&v.to_le_bytes());
         }
