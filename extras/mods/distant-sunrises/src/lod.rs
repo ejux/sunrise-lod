@@ -774,13 +774,7 @@ impl DimensionLodStore {
     /// filled by downsampling from their children (`propagate_up`) or, in far rings, are
     /// themselves the target leaf.
     ///
-    /// Leaves are ordered in three fill bands ([`FillBand`]): `Seam` (the `detail 0` ring
-    /// straddling the vanilla render-distance edge), then `Backdrop` (`detail >= 2` coarsest
-    /// first so the outer horizon paints immediately), then `Rest` (interior/outer `detail 0` and
-    /// `detail 1`). Within each band, leaves are ordered by DH's
-    /// `WorldGenerationQueue.tryStartNextWorldGenTask` (lines 302-304) score: ascending
-    /// `chebyshevDist(center, cam) / (detail + 6)`, where `DhSectionPos` detail starts at
-    /// `SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
+    /// Leaves are in generation order ([`fill_order_key`]): nearest first by cell size.
     pub fn desired_sections_coarse_to_fine(
         cam_x: f64,
         cam_z: f64,
@@ -802,8 +796,7 @@ impl DimensionLodStore {
     }
 
     /// Plan desired leaf sections with 5% split hysteresis (`20/19`) against `previous_splits`
-    /// and optional zoomed view-cone refinement (`zoom`), sorted by [`FillBand`] (`Seam ->
-    /// Backdrop -> Rest`) with DH's priority score ordering within each band.
+    /// and optional zoomed view-cone refinement (`zoom`), in generation order ([`fill_order_key`]).
     pub fn plan_desired_sections(
         cam_x: f64,
         cam_z: f64,
@@ -834,87 +827,65 @@ impl DimensionLodStore {
                 );
             }
         }
-        plan.leaves.sort_by_cached_key(|&p| {
-            let band = fill_priority_band(p, cam_x, cam_z, vanilla_rd_chunks);
-            let backdrop_detail = if band == FillBand::Backdrop {
-                std::cmp::Reverse(p.detail)
-            } else {
-                std::cmp::Reverse(0)
-            };
-            // `generation_priority_score` is finite and non-negative, so `to_bits()` preserves Ord.
-            let score = generation_priority_score(p, cam_x, cam_z).to_bits();
-            (
-                band,
-                backdrop_detail,
-                score,
-                std::cmp::Reverse(p.detail),
-                p.x,
-                p.z,
-            )
-        });
+        plan.leaves
+            .sort_by_cached_key(|&p| fill_order_key(p, cam_x, cam_z, vanilla_rd_chunks));
         plan
     }
-}
 
-/// Three-band fill queue order (matching old engine LOD's `SEAM -> BACKDROP -> REST`):
-/// - [`Self::Seam`]: `detail == 0` ring straddling the vanilla render-distance edge (one 64-block
-///   section inside to two 64-block sections outside `vanilla_rd_chunks * 16`), closing the chunk
-///   border without pulling in interior leaves already covered by loaded/saved chunks.
-/// - [`Self::Backdrop`]: `detail >= 2` coarse horizon leaves, coarsest-first, so the full far
-///   horizon paints in the first seconds instead of waiting for all `d0`/`d1` rings.
-/// - [`Self::Rest`]: remaining interior/outer `detail == 0` and `detail == 1` leaves, nearest-first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum FillBand {
-    Seam,
-    Backdrop,
-    Rest,
-}
-
-fn fill_priority_band(p: SectionPos, cam_x: f64, cam_z: f64, vanilla_rd_chunks: u32) -> FillBand {
-    // Our choice (not a vanilla or DH constant): one detail-0 section (64 blocks) inside the
-    // square vanilla render-distance boundary catches straddling leaves, and two detail-0 sections
-    // (128 blocks) outside closes the visible seam ring around all four sides and corners.
-    const SEAM_INNER_MARGIN: f64 = SECTION_SIZE as f64;
-    const SEAM_OUTER_MARGIN: f64 = (SECTION_SIZE * 2) as f64;
-    if p.detail == 0 {
-        let (ox, oz) = p.block_origin();
-        let span = p.block_span() as f64;
-        let dx = (ox as f64 - cam_x).max(cam_x - (ox as f64 + span)).max(0.0);
-        let dz = (oz as f64 - cam_z).max(cam_z - (oz as f64 + span)).max(0.0);
-        // Chebyshev distance matches vanilla's square loaded chunk area so diagonal corners land
-        // in Seam alongside axis-aligned edges.
-        let dist = dx.max(dz);
-        let (inner, outer) = if vanilla_rd_chunks == 0 {
-            (0.0, SEAM_INNER_MARGIN)
-        } else {
-            let edge = (vanilla_rd_chunks as f64) * 16.0;
-            (
-                (edge - SEAM_INNER_MARGIN).max(0.0),
-                edge + SEAM_OUTER_MARGIN,
-            )
-        };
-        if (inner..=outer).contains(&dist) {
-            return FillBand::Seam;
+    /// `leaves` plus their coarse previews, in generation order ([`fill_order_key`]): each
+    /// leaf's ancestors one and two levels up (octree levels only), so an area shows 4x-coarse
+    /// terrain first, then 2x, then the leaf, each replacing the last (a drawn parent stays until
+    /// all its children are there).
+    pub fn with_previews(
+        leaves: &[SectionPos],
+        cam_x: f64,
+        cam_z: f64,
+        vanilla_rd_chunks: u32,
+    ) -> Vec<SectionPos> {
+        let mut out: HashSet<SectionPos> = leaves.iter().copied().collect();
+        for &leaf in leaves {
+            let mut p = leaf;
+            for _ in 0..2 {
+                match p.parent() {
+                    Some(up) if up.detail <= crate::octree::MAX_OCTREE_DETAIL => {
+                        out.insert(up);
+                        p = up;
+                    }
+                    _ => break,
+                }
+            }
         }
-    }
-    if p.detail >= 2 {
-        FillBand::Backdrop
-    } else {
-        FillBand::Rest
+        let mut out: Vec<SectionPos> = out.into_iter().collect();
+        out.sort_by_cached_key(|&p| fill_order_key(p, cam_x, cam_z, vanilla_rd_chunks));
+        out
     }
 }
 
-/// Priority score matching Distant Horizons' `WorldGenerationQueue.tryStartNextWorldGenTask`
-/// (lines 302-303): `chebyshevDist(center, cam) / (detail + SECTION_MINIMUM_DETAIL_LEVEL)`,
-/// where `DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL = 6` for our detail 0 (64 blocks).
-fn generation_priority_score(p: SectionPos, cam_x: f64, cam_z: f64) -> f64 {
-    const DH_SECTION_MIN_DETAIL_LEVEL: f64 = 6.0;
+/// Generation order: nearest first in units of the target's cell size, so a 4x coarser section
+/// at 4x the distance ties with a fine one, previews come before the leaves they stand in for,
+/// and everything starts with what is next to the player. Detail 0 and 1 count as 4-block cells:
+/// they run on the CPU workers, which should start on the near ring at once, not after every
+/// coarse tile. Ties go to the coarser section. Sections wholly inside vanilla's loaded square
+/// go last: vanilla's own chunks cover them (after a /tp they took the first second).
+fn fill_order_key(
+    p: SectionPos,
+    cam_x: f64,
+    cam_z: f64,
+    vanilla_rd_chunks: u32,
+) -> (bool, u64, std::cmp::Reverse<u8>, i32, i32) {
     let (ox, oz) = p.block_origin();
-    let half = (p.block_span() as f64) * 0.5;
-    let chebyshev = ((ox as f64 + half) - cam_x)
+    let span = p.block_span() as f64;
+    let far_x = (ox as f64 - cam_x)
         .abs()
-        .max(((oz as f64 + half) - cam_z).abs());
-    chebyshev / (p.detail as f64 + DH_SECTION_MIN_DETAIL_LEVEL)
+        .max((ox as f64 + span - cam_x).abs());
+    let far_z = (oz as f64 - cam_z)
+        .abs()
+        .max((oz as f64 + span - cam_z).abs());
+    let inside_vanilla = far_x.max(far_z) <= f64::from(vanilla_rd_chunks * 16);
+    let cell = f64::from(1u32 << p.detail.max(2));
+    // Finite and non-negative, so `to_bits()` preserves Ord.
+    let score = (p.min_horizontal_distance(cam_x, cam_z) / cell).to_bits();
+    (inside_vanilla, score, std::cmp::Reverse(p.detail), p.x, p.z)
 }
 
 /// Leaf-only traversal: a node inside its split distance (with 20/19 hysteresis when previously
@@ -1119,80 +1090,34 @@ mod tests {
     }
 
     #[test]
-    fn desired_sections_orders_seam_then_backdrop_then_rest() {
-        // Pin `generation_priority_score` to DH `WorldGenerationQueue.tryStartNextWorldGenTask`
-        // (lines 302-303): detail 0 at center 736 (736 / 6) vs detail 4 at center 2560 (2560 / 10).
-        let near_d0 = SectionPos::new(0, 11, 0); // center x = 11*64 + 32 = 736
-        let far_d4 = SectionPos::new(4, 2, 0); // center x = 2*1024 + 512 = 2560
-        let s_near = generation_priority_score(near_d0, 0.0, 0.0);
-        let s_far = generation_priority_score(far_d4, 0.0, 0.0);
-        assert!((s_near - 736.0 / 6.0).abs() < 1e-6);
-        assert!((s_far - 2560.0 / 10.0).abs() < 1e-6);
-        assert!(s_near < s_far);
-
-        // Band membership at vanilla_rd = 12 (edge = 192 blocks, seam ring = [128, 320]):
-        // - interior d0 at camera (dist 0) is Rest (already covered by loaded/saved chunks),
-        // - edge d0 at x = [192, 256) (dist 192) is Seam,
-        // - d2..=d4 are Backdrop,
-        // - outer d0 at x = [384, 448) (dist 384) and d1 are Rest.
-        assert_eq!(
-            fill_priority_band(SectionPos::new(0, 0, 0), 0.0, 0.0, 12),
-            FillBand::Rest
-        );
-        assert_eq!(
-            fill_priority_band(SectionPos::new(0, 3, 0), 0.0, 0.0, 12),
-            FillBand::Seam
-        );
-        // Diagonal corner at x=[320,384), z=[320,384): Chebyshev dist 320 <= 320 lands in Seam,
-        // whereas Euclidean dist 452.5 > 320 would misclassify it as Rest.
-        assert_eq!(
-            fill_priority_band(SectionPos::new(0, 5, 5), 0.0, 0.0, 12),
-            FillBand::Seam
-        );
-        assert_eq!(
-            fill_priority_band(SectionPos::new(0, 6, 0), 0.0, 0.0, 12),
-            FillBand::Rest
-        );
-        assert_eq!(
-            fill_priority_band(SectionPos::new(1, 3, 0), 0.0, 0.0, 12),
-            FillBand::Rest
-        );
-        assert_eq!(
-            fill_priority_band(SectionPos::new(2, 2, 0), 0.0, 0.0, 12),
-            FillBand::Backdrop
-        );
-        assert_eq!(fill_priority_band(far_d4, 0.0, 0.0, 12), FillBand::Backdrop);
-
+    fn previews_come_before_the_leaves_they_stand_in_for() {
         let cfg = DhConfig {
             render_distance_chunks: 512,
             ..DhConfig::default()
         };
-        let desired =
+        let leaves =
             DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(0.0, 0.0, cfg, 12);
-        let bands: Vec<FillBand> = desired
-            .iter()
-            .map(|p| fill_priority_band(*p, 0.0, 0.0, 12))
-            .collect();
-        assert!(
-            bands.windows(2).all(|w| w[0] <= w[1]),
-            "leaves must stay ordered Seam -> Backdrop -> Rest"
-        );
-        assert!(bands.contains(&FillBand::Seam), "expected Seam leaves");
-        assert!(
-            bands.contains(&FillBand::Backdrop),
-            "expected Backdrop leaves"
-        );
-        assert!(bands.contains(&FillBand::Rest), "expected Rest leaves");
-
-        let backdrop: Vec<u8> = desired
-            .iter()
-            .filter(|p| fill_priority_band(**p, 0.0, 0.0, 12) == FillBand::Backdrop)
-            .map(|p| p.detail)
-            .collect();
-        assert!(
-            backdrop.windows(2).all(|w| w[0] >= w[1]),
-            "Backdrop band must sort coarsest-first"
-        );
+        let order = DimensionLodStore::with_previews(&leaves, 0.0, 0.0, 12);
+        let at: HashMap<SectionPos, usize> =
+            order.iter().enumerate().map(|(i, &p)| (p, i)).collect();
+        for &leaf in &leaves {
+            let mut p = leaf;
+            for _ in 0..2 {
+                let Some(up) = p
+                    .parent()
+                    .filter(|u| u.detail <= crate::octree::MAX_OCTREE_DETAIL)
+                else {
+                    break;
+                };
+                assert!(at[&up] < at[&p], "{up:?} after {p:?}");
+                p = up;
+            }
+        }
+        assert!(order.len() > leaves.len());
+        // First the ring just past vanilla's 192-block square, not the inside.
+        assert!(order[0].min_horizontal_distance(0.0, 0.0) <= 192.0);
+        assert!(!fill_order_key(order[0], 0.0, 0.0, 12).0);
+        assert!(fill_order_key(*order.last().unwrap(), 0.0, 0.0, 12).0);
     }
 
     #[test]

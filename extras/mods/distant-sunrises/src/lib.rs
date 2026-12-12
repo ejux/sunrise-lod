@@ -69,13 +69,14 @@ use crate::pipeline::DistantCoverage;
 use crate::render_bridge::{DesiredCache, DhState, runtime, stats};
 use mod_api::client::fog::FogType;
 use mod_api::{
-    self, BlockChangedEvent, ChunkLoadEvent, ChunkUnloadEvent, ClientBlockChangedEvent, ClientChunkLoadEvent,
-    ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent,
-    ClientReloadHost, ClientSetupContext, ClientSetupEvent, ClientTickPreEvent, DebugEntry,
-    DebugGroup, EntityRef, Heightmap, Hooks, Host, HostSide, LevelDimension, LevelHost,
-    LevelLoadEvent, LevelTickPostEvent, LevelUnloadEvent, RegisterClientCommandsEvent,
-    RegisterDebugEntriesEvent, Registrar, RegistrationContext, RenderFogEvent, ServerHost,
-    ServerStartedEvent, ServerStoppedEvent, ServerStoppingEvent, SettingChangedEvent,
+    self, BlockChangedEvent, ChunkLoadEvent, ChunkUnloadEvent, ClientBlockChangedEvent,
+    ClientChunkLoadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent,
+    ClientLevelUnloadEvent, ClientReloadHost, ClientSetupContext, ClientSetupEvent,
+    ClientTickPreEvent, DebugEntry, DebugGroup, EntityRef, Heightmap, Hooks, Host, HostSide,
+    LevelDimension, LevelHost, LevelLoadEvent, LevelTickPostEvent, LevelUnloadEvent,
+    RegisterClientCommandsEvent, RegisterDebugEntriesEvent, Registrar, RegistrationContext,
+    RenderFogEvent, ServerHost, ServerStartedEvent, ServerStoppedEvent, ServerStoppingEvent,
+    SettingChangedEvent,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
@@ -1346,7 +1347,7 @@ fn ensure_desired_cache_tracked(
             vanilla_rd_chunks: vanilla_rd,
             zoom,
             split: plan.split,
-            list: plan.leaves.into(),
+            list: DimensionLodStore::with_previews(&plan.leaves, cam[0], cam[2], vanilla_rd).into(),
             disk_cursor: 0,
             octree_disk_cursor: 0,
             sample_cursor: 0,
@@ -1478,9 +1479,8 @@ fn pick_distant_target_scan<C: octree_ingest::CoverageSource>(
     } else {
         cache.disk_cursor
     };
-    let unprobed_legacy = |scan: usize, pos: SectionPos| {
-        pos.detail > MAX_OCTREE_DETAIL && scan >= legacy_limit
-    };
+    let unprobed_legacy =
+        |scan: usize, pos: SectionPos| pos.detail > MAX_OCTREE_DETAIL && scan >= legacy_limit;
     if cache.coarse.skip_detail0 {
         // Detail-0 generation is paused this tick: scan the coarse-only index instead
         // (docs/ds-fill-recon.md, fix 4). Same order and coverage rules as below.
@@ -1635,8 +1635,9 @@ fn sample_distant_sections(
         save_root.is_some()
     };
 
-    // On > 4-core machines, keep up to `SAMPLE_JOBS = 4` jobs dispatching per tick during
-    // `near_loading` (matching old engine LOD `lod.rs:36`, `const SAMPLE_JOBS: usize = 4`).
+    // On > 4-core machines, keep up to `SAMPLE_JOBS = 4` detail-0 jobs dispatching per tick during
+    // `near_loading` (matching old engine LOD `lod.rs:36`, `const SAMPLE_JOBS: usize = 4`). Coarse
+    // jobs don't count: they sample on the GPU and barely touch the CPU vanilla is loading with.
     const NEAR_LOADING_MAX_ENQUEUES: usize = 4;
     let small_machine = gen_worker::is_small_machine();
     let max_enqueues_this_tick = if near_loading {
@@ -1782,13 +1783,18 @@ fn sample_distant_sections(
                 static SEEN: std::sync::Mutex<Option<HashSet<(String, SectionPos)>>> =
                     std::sync::Mutex::new(None);
                 let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-                if !seen.get_or_insert_with(HashSet::new).insert((dim.to_owned(), pos)) {
+                if !seen
+                    .get_or_insert_with(HashSet::new)
+                    .insert((dim.to_owned(), pos))
+                {
                     frame_log::count(frame_log::Ctr::GenRegenCoarse, 1);
                 }
                 frame_log::count(frame_log::Ctr::GenCellsCoarse, n_cells);
             }
             ran_any = true;
-            enqueued_this_tick += 1;
+            if pos.detail == 0 || !crate::far_gen_gpu::ready() {
+                enqueued_this_tick += 1;
+            }
             frame_log::count(
                 if pos.detail == 0 {
                     frame_log::Ctr::GenEnqD0
@@ -2261,25 +2267,73 @@ mod tests {
         let pos = SectionPos::new(0, 3, -2);
         let mut pending = HashSet::new();
         // A deferred leaf served wholly from saved chunks sampled nothing: no upgrade.
-        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Complete, false);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Deferred,
+            GenOutcome::Complete,
+            false,
+        );
         assert!(pending.is_empty());
         // Cancelled or failed deferred jobs are retried by the surface pass instead.
-        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Cancelled, true);
-        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Error, true);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Deferred,
+            GenOutcome::Cancelled,
+            true,
+        );
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Deferred,
+            GenOutcome::Error,
+            true,
+        );
         assert!(pending.is_empty());
-        note_tree_pass(&mut pending, pos, TreePass::Deferred, GenOutcome::Complete, true);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Deferred,
+            GenOutcome::Complete,
+            true,
+        );
         assert!(pending.contains(&pos));
         // A cancelled upgrade (player moved) stays pending; a finished one leaves.
-        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Cancelled, false);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Upgrade,
+            GenOutcome::Cancelled,
+            false,
+        );
         assert!(pending.contains(&pos));
-        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Complete, false);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Upgrade,
+            GenOutcome::Complete,
+            false,
+        );
         assert!(pending.is_empty());
         pending.insert(pos);
-        note_tree_pass(&mut pending, pos, TreePass::Upgrade, GenOutcome::Error, false);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Upgrade,
+            GenOutcome::Error,
+            false,
+        );
         assert!(pending.is_empty());
         // Normal jobs never touch the set.
         pending.insert(pos);
-        note_tree_pass(&mut pending, pos, TreePass::Normal, GenOutcome::Complete, true);
+        note_tree_pass(
+            &mut pending,
+            pos,
+            TreePass::Normal,
+            GenOutcome::Complete,
+            true,
+        );
         assert!(pending.contains(&pos));
     }
 
@@ -2294,7 +2348,11 @@ mod tests {
         let wants = |pos| leaf_feature_stage(pos, cam, cfg, 12).is_some();
         let d0: Vec<SectionPos> = list.iter().copied().filter(|p| p.detail == 0).collect();
         let inside: Vec<SectionPos> = d0.iter().copied().filter(|&p| wants(p)).collect();
-        let outside = d0.iter().copied().find(|&p| !wants(p)).expect("surface-only d0");
+        let outside = d0
+            .iter()
+            .copied()
+            .find(|&p| !wants(p))
+            .expect("surface-only d0");
         assert!(inside.len() > 3);
         let none = HashSet::new();
         // Nothing pending: nothing to upgrade, whatever is uncovered.
@@ -2302,14 +2360,23 @@ mod tests {
         // Pending leaves come back in list order (seam first), skipping in-flight ones and
         // those now past the full-detail ring.
         let pending: HashSet<SectionPos> = [inside[3], inside[1], outside].into();
-        assert_eq!(pick_tree_upgrade(&list, &pending, &none, wants), Some(inside[1]));
+        assert_eq!(
+            pick_tree_upgrade(&list, &pending, &none, wants),
+            Some(inside[1])
+        );
         let busy: HashSet<SectionPos> = [inside[1]].into();
-        assert_eq!(pick_tree_upgrade(&list, &pending, &busy, wants), Some(inside[3]));
+        assert_eq!(
+            pick_tree_upgrade(&list, &pending, &busy, wants),
+            Some(inside[3])
+        );
         let busy: HashSet<SectionPos> = [inside[1], inside[3]].into();
         assert_eq!(pick_tree_upgrade(&list, &pending, &busy, wants), None);
         // A coarse ancestor in flight holds the leaf back too.
         let parent: HashSet<SectionPos> = [inside[1].parent().unwrap()].into();
-        assert_ne!(pick_tree_upgrade(&list, &pending, &parent, wants), Some(inside[1]));
+        assert_ne!(
+            pick_tree_upgrade(&list, &pending, &parent, wants),
+            Some(inside[1])
+        );
         // Upgrades leave at least half the workers to the surface.
         assert_eq!(max_tree_upgrades_in_flight(0), 1);
         assert_eq!(max_tree_upgrades_in_flight(1), 1);

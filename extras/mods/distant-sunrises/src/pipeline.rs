@@ -183,8 +183,11 @@ fn grid_from_gpu_with(
         .map(|b| mod_api::BiomeKey::parse(b).ok())
         .collect::<Option<_>>()?;
     let n = g.side * g.side;
-    let (mut column_biomes, mut column_surface_y, mut column_water_y) =
-        (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut column_biomes, mut column_surface_y, mut column_water_y) = (
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+    );
     let mut span_offsets = Vec::with_capacity(n + 1);
     let mut spans = Vec::with_capacity(n * 3);
     let floor = crate::octree_ingest::DISTANT_SOLID_FLOOR;
@@ -211,12 +214,24 @@ fn grid_from_gpu_with(
                 }
             };
             if top.min(floor) < top {
-                spans.push(mod_api::ColumnSpan { y0: top.min(floor), y1: top, block: 0 });
+                spans.push(mod_api::ColumnSpan {
+                    y0: top.min(floor),
+                    y1: top,
+                    block: 0,
+                });
             }
-            spans.push(mod_api::ColumnSpan { y0: top, y1: top + 1, block });
+            spans.push(mod_api::ColumnSpan {
+                y0: top,
+                y1: top + 1,
+                block,
+            });
             let water = (top < 62).then_some(63);
             if let Some(w) = water {
-                spans.push(mod_api::ColumnSpan { y0: top + 1, y1: w, block: 1 });
+                spans.push(mod_api::ColumnSpan {
+                    y0: top + 1,
+                    y1: w,
+                    block: 1,
+                });
             }
             column_biomes.push(Some(u32::from(b)));
             column_surface_y.push(Some(top + 1));
@@ -1521,14 +1536,12 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             } else {
                 None
             };
-            let mesh_req = if mesh_req.is_none()
-                && ctrl.is_none()
-                && (q.mesh_refill || mesh_work_waiting)
-            {
-                last_mesh_req.clone()
-            } else {
-                mesh_req
-            };
+            let mesh_req =
+                if mesh_req.is_none() && ctrl.is_none() && (q.mesh_refill || mesh_work_waiting) {
+                    last_mesh_req.clone()
+                } else {
+                    mesh_req
+                };
             if ctrl.is_none() {
                 q.mesh_refill = false;
             }
@@ -2186,7 +2199,8 @@ pub fn forget_loaded_chunk(dim: &str, chunk: [i32; 2]) {
         .remove(&(dim.to_owned(), chunk))
         .is_some();
     if removed {
-        INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::ForgetLoaded(dim.to_owned(), chunk)));
+        INGEST_ACTOR
+            .with_queue(|q| q.push_control(ControlCmd::ForgetLoaded(dim.to_owned(), chunk)));
     }
 }
 
@@ -2813,7 +2827,10 @@ pub fn requeue_dimension(dim: &str) -> usize {
 /// epoch and waiting for the ingest actor to process the clear barrier before returning.
 pub fn clear_all() {
     bump_world_epoch();
-    LOADED_PREV.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LOADED_PREV
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     INGEST_ACTOR.with_queue(IngestQueue::push_clear_all);
     let _ = INGEST_ACTOR.barrier();
     MESH_WORKER.clear_all();
@@ -3733,7 +3750,12 @@ mod tests {
         let mut raw = crate::far_ring::RawTile::empty();
         raw.put(0, 70.6, "minecraft:plains");
         raw.put(1, 40.2, "minecraft:ocean");
-        let g = crate::gen_worker::GpuGrid { origin: [8, 8], step: 16, side: 2, raw };
+        let g = crate::gen_worker::GpuGrid {
+            origin: [8, 8],
+            step: 16,
+            side: 2,
+            raw,
+        };
         let mut host = mod_api::testing::FakeHost::new();
         let grid = grid_from_gpu_with(&g, |name| {
             Some(host.registries.block_state(&format!("minecraft:{name}")))
@@ -3743,7 +3765,10 @@ mod tests {
         assert_eq!(grid.column_water_y(0, 0), None);
         assert_eq!(grid.column_surface_y(1, 0), Some(41));
         assert_eq!(grid.column_water_y(1, 0), Some(63));
-        assert_eq!(grid.column_spans(1, 0).last().map(|s| (s.y0, s.y1)), Some((41, 63)));
+        assert_eq!(
+            grid.column_spans(1, 0).last().map(|s| (s.y0, s.y1)),
+            Some((41, 63))
+        );
         assert_eq!(grid.column_surface_y(0, 1), None);
         assert!(grid.column_spans(0, 1).is_empty());
     }
@@ -3846,7 +3871,17 @@ mod tests {
             return DistantCoverage::Incomplete;
         };
         let store = p.stores.entry(dim.to_owned()).or_default();
-        store.ingest_column_grid(pos, cells, grid, (0, 0), &[0, 1, 2, 3], &[0], &[], 0, &|_| 15);
+        store.ingest_column_grid(
+            pos,
+            cells,
+            grid,
+            (0, 0),
+            &[0, 1, 2, 3],
+            &[0],
+            &[],
+            0,
+            &|_| 15,
+        );
         let complete = store.coarse_coverage(pos) == [[u64::MAX; 16]; 4];
         {
             let op = p.mapper.opacities_snapshot();
@@ -4580,7 +4615,6 @@ mod tests {
             );
             let leaves = &cache.list;
             cache.sample_cursor = leaves.iter().position(|&pos| pos == target).unwrap();
-            assert!(!leaves.contains(&SectionPos::from_block(1, 256, 0)));
 
             let mut legacy = DimensionLodStore::default();
             let row = legacy.get_or_create_mut(target);
@@ -5676,4 +5710,3 @@ pub(crate) fn section_states(dim: &str, positions: Vec<OctreeSectionPos>) -> Vec
     }
     ans.take().unwrap_or_default()
 }
-

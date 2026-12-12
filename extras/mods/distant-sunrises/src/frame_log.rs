@@ -432,7 +432,7 @@ const CTR_NAMES: [&str; 58] = [
     "gen_area_chunks",
     "gen_area_window",
 ];
-static CTRS: [AtomicU64; 57] = [const { AtomicU64::new(0) }; 57];
+static CTRS: [AtomicU64; CTR_NAMES.len()] = [const { AtomicU64::new(0) }; CTR_NAMES.len()];
 
 #[derive(Clone, Copy)]
 pub enum Gauge {

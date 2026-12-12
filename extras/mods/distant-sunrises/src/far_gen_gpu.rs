@@ -61,6 +61,7 @@ struct Request {
     origin: [i32; 2],
     step: i32,
     band: bool,
+    urgent: bool,
     reply: Sender<Option<RawTile>>,
     program: u64,
 }
@@ -168,6 +169,11 @@ pub fn status() -> String {
     )
 }
 
+/// GPU sampling is on and answering.
+pub fn ready() -> bool {
+    mode() != Mode::Cpu && READY.load(Ordering::Relaxed) && !FAILED.load(Ordering::Relaxed)
+}
+
 /// Called by a sampling thread: the tile's raw samples from the GPU, or `None` to sample on the
 /// CPU. `origin`/`step` are the first sub-sample's block position and the sub-sample spacing.
 /// `urgent` requests (near LOD levels) go ahead of the queued far-ring tiles.
@@ -215,12 +221,15 @@ pub fn sample(
         origin,
         step,
         band,
+        urgent,
         reply: tx,
         program: program.id,
     };
     let mut sh = SHARED.lock().unwrap();
     if urgent {
-        sh.queue.push_front(req);
+        // Behind the other urgent ones: they were asked for in nearest-first order.
+        let at = sh.queue.iter().take_while(|r| r.urgent).count();
+        sh.queue.insert(at, req);
     } else {
         sh.queue.push_back(req);
     }
@@ -263,11 +272,18 @@ impl Pace {
     const FLOOR: usize = 8;
 
     const fn new() -> Self {
-        Self { last: None, recent: VecDeque::new(), tiles: Self::FLOOR }
+        Self {
+            last: None,
+            recent: VecDeque::new(),
+            tiles: Self::FLOOR,
+        }
     }
     fn next(&mut self, queued: bool) -> usize {
         let now = std::time::Instant::now();
-        let dt = self.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32() * 1000.0);
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0.0, |t| (now - t).as_secs_f32() * 1000.0);
         if dt > 0.0 && dt < 500.0 {
             self.recent.push_back(dt);
             if self.recent.len() > 240 {
@@ -360,17 +376,36 @@ fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
     let (set, root) = surface_range(r, p);
     let limit = if r.band { 0.5 / r.step as f32 } else { 0.0 };
     let mut out = Vec::with_capacity(GEN_PARAMS_BYTES as usize);
-    let mut i = |v: &[i32]| v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+    let mut i = |v: &[i32]| {
+        v.iter()
+            .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+    };
     i(&[r.origin[0], r.origin[1], r.step, SUB_SIDE]);
     out.extend_from_slice(&limit.to_le_bytes());
     out.extend_from_slice(&[0u8; 12]);
-    let u = |out: &mut Vec<u8>, v: &[u32]| v.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+    let u = |out: &mut Vec<u8>, v: &[u32]| {
+        v.iter()
+            .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+    };
     u(&mut out, &[set[0], set[1], root, 0]);
-    u(&mut out, &[p.climate_set[0], p.climate_set[1], p.entries.len() as u32, 0]);
+    u(
+        &mut out,
+        &[
+            p.climate_set[0],
+            p.climate_set[1],
+            p.entries.len() as u32,
+            0,
+        ],
+    );
     u(&mut out, &p.climate_roots[..4]);
     u(
         &mut out,
-        &[p.climate_roots[4], p.climate_roots[5], p.clamp_y[0] as u32, p.clamp_y[1] as u32],
+        &[
+            p.climate_roots[4],
+            p.climate_roots[5],
+            p.clamp_y[0] as u32,
+            p.clamp_y[1] as u32,
+        ],
     );
     let seed = p.zoom_seed as u64;
     u(&mut out, &[(seed >> 32) as u32, seed as u32, 0, count]);
@@ -379,7 +414,11 @@ fn gen_params(r: &Request, p: &mod_api::SurfaceProgram, count: u32) -> Vec<u8> {
 
 /// The frame's GPU work: poll finished tiles, then dispatch queued ones. Call from the render
 /// thread before anything that may return early; `graph` takes the compute pass.
-pub fn setup(host: &dyn mod_api::ClientHost, graph: &mut dyn mod_api::FrameGraphContext, stage: mod_api::RenderLevelStage) {
+pub fn setup(
+    host: &dyn mod_api::ClientHost,
+    graph: &mut dyn mod_api::FrameGraphContext,
+    stage: mod_api::RenderLevelStage,
+) {
     if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
         return;
     }
@@ -425,7 +464,9 @@ pub fn setup(host: &dyn mod_api::ClientHost, graph: &mut dyn mod_api::FrameGraph
         let p = &program.program;
         let entries: Vec<u32> = p.entries.iter().flatten().map(|&v| v as u32).collect();
         let make = |bytes: &[u8], copy: bool| {
-            let mut d = mod_api::StorageBufferDescriptor::new((bytes.len() as u64).max(4).next_multiple_of(4));
+            let mut d = mod_api::StorageBufferDescriptor::new(
+                (bytes.len() as u64).max(4).next_multiple_of(4),
+            );
             if copy {
                 d = d.copy_src();
             }
@@ -464,7 +505,9 @@ pub fn setup(host: &dyn mod_api::ClientHost, graph: &mut dyn mod_api::FrameGraph
         let mut sh = SHARED.lock().unwrap();
         let allowed = PACE.lock().unwrap().next(!sh.queue.is_empty());
         while batch.len() < allowed && !gpu.free.is_empty() {
-            let Some(req) = sh.queue.pop_front() else { break };
+            let Some(req) = sh.queue.pop_front() else {
+                break;
+            };
             if req.program != gpu.program_id {
                 let _ = req.reply.send(None);
                 continue;
@@ -495,10 +538,17 @@ pub fn setup(host: &dyn mod_api::ClientHost, graph: &mut dyn mod_api::FrameGraph
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
                 .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
-                .storage_buffer("Entries", entries.slice(0, (p.entries.len() * 14 * 4) as u64))
+                .storage_buffer(
+                    "Entries",
+                    entries.slice(0, (p.entries.len() * 14 * 4) as u64),
+                )
                 .storage_buffer("Out", out.slice(offset, TILE_BYTES));
             if ctx
-                .dispatch(pipeline, &bindings, [(SAMPLES as u32).div_ceil(GROUP), 1, 1])
+                .dispatch(
+                    pipeline,
+                    &bindings,
+                    [(SAMPLES as u32).div_ceil(GROUP), 1, 1],
+                )
                 .is_err()
             {
                 continue;
@@ -561,8 +611,19 @@ mod tests {
             biomes: vec![],
         };
         let (tx, _rx) = channel();
-        let req = Request { key: (0, 0, 0), origin: [-8, 8], step: 16, band: true, reply: tx, program: 1 };
-        assert_eq!(gen_params(&req, &program, 4096).len(), GEN_PARAMS_BYTES as usize);
+        let req = Request {
+            key: (0, 0, 0),
+            origin: [-8, 8],
+            step: 16,
+            band: true,
+            urgent: false,
+            reply: tx,
+            program: 1,
+        };
+        assert_eq!(
+            gen_params(&req, &program, 4096).len(),
+            GEN_PARAMS_BYTES as usize
+        );
     }
 
     #[test]
@@ -591,6 +652,7 @@ mod tests {
             origin,
             step,
             band: false,
+            urgent: false,
             reply: tx.clone(),
             program: 1,
         };

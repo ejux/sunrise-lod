@@ -132,6 +132,8 @@ struct Shared {
 pub struct GenWorkerPool {
     shared: Arc<Shared>,
     handles: Mutex<Vec<JoinHandle<()>>>,
+    /// [`GPU_HELPERS`] threads that run only GPU-sampled coarse jobs.
+    helpers: Mutex<Vec<JoinHandle<()>>>,
     max_in_flight: AtomicUsize,
 }
 
@@ -236,6 +238,7 @@ impl GenWorkerPool {
         Self {
             shared,
             handles: Mutex::new(Vec::new()),
+            helpers: Mutex::new(Vec::new()),
             max_in_flight: AtomicUsize::new(0),
         }
     }
@@ -249,6 +252,18 @@ impl GenWorkerPool {
         self.shared.stop.store(false, Ordering::Release);
         let target = self.shared.target_threads.load(Ordering::Acquire);
         spawn_workers(&self.shared, &mut handles, target);
+        let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+        if helpers.is_empty() && crate::far_gen_gpu::mode() != crate::far_gen_gpu::Mode::Cpu {
+            for i in 0..GPU_HELPERS {
+                let shared = Arc::clone(&self.shared);
+                if let Ok(h) = thread::Builder::new()
+                    .name(format!("ds-gpugen-{i}"))
+                    .spawn(move || worker_loop(shared, GPU_HELPER_IDX))
+                {
+                    helpers.push(h);
+                }
+            }
+        }
         let spawned = handles.len();
         self.max_in_flight.store(
             spawned * MAX_RETRIEVAL_REQUESTS_PER_THREAD,
@@ -423,7 +438,8 @@ impl GenWorkerPool {
             tree,
             cells,
         });
-        self.shared.cv.notify_one();
+        // All: a helper woken for a detail-0 job would leave it waiting.
+        self.shared.cv.notify_all();
         true
     }
 
@@ -586,7 +602,8 @@ impl GenWorkerPool {
 
         let to_join: Vec<JoinHandle<()>> = {
             let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *handles)
+            let mut helpers = self.helpers.lock().unwrap_or_else(|e| e.into_inner());
+            handles.drain(..).chain(helpers.drain(..)).collect()
         };
         for handle in to_join {
             let _ = handle.join();
@@ -684,23 +701,49 @@ fn spawn_workers(shared: &Arc<Shared>, handles: &mut Vec<JoinHandle<()>>, target
     }
 }
 
+/// Threads that take only coarse jobs while GPU sampling is up: such a job spends its time
+/// waiting a few frames for the readback, which held a CPU worker and capped coarse output at
+/// about 50 jobs/s on 5 workers.
+const GPU_HELPERS: usize = 32;
+/// The `idx` the helpers run [`worker_loop`] with.
+const GPU_HELPER_IDX: usize = usize::MAX;
+
 fn worker_loop(shared: Arc<Shared>, idx: usize) {
     lower_current_thread_priority();
+    let helper = idx == GPU_HELPER_IDX;
+    let retired = |shared: &Shared| {
+        shared.stop.load(Ordering::Acquire)
+            || (!helper && idx >= shared.target_threads.load(Ordering::Acquire))
+    };
     loop {
         let job = {
             let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-            while q.is_empty()
-                && !shared.stop.load(Ordering::Acquire)
-                && idx < shared.target_threads.load(Ordering::Acquire)
-            {
-                q = shared.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            if helper {
+                loop {
+                    if retired(&shared) {
+                        return;
+                    }
+                    if crate::far_gen_gpu::ready()
+                        && let Some(i) = q.iter().position(|j| j.pos.detail >= 1)
+                    {
+                        break q.remove(i);
+                    }
+                    // Timed: GPU sampling may come up while no job arrives.
+                    q = shared
+                        .cv
+                        .wait_timeout(q, std::time::Duration::from_millis(100))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+            } else {
+                while q.is_empty() && !retired(&shared) {
+                    q = shared.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+                if retired(&shared) {
+                    return;
+                }
+                q.pop_front()
             }
-            if shared.stop.load(Ordering::Acquire)
-                || idx >= shared.target_threads.load(Ordering::Acquire)
-            {
-                return;
-            }
-            q.pop_front()
         };
         let Some(job) = job else {
             continue;
@@ -855,17 +898,22 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                             true,
                         )
                     {
-                        gpu = Some(GpuGrid { origin, step, side, raw });
+                        gpu = Some(GpuGrid {
+                            origin,
+                            step,
+                            side,
+                            raw,
+                        });
                     } else {
-                    match job
-                        .generator
-                        .sample_column_grid(origin, step, side, quality)
-                    {
-                        Ok(sampled) => grid = Some(Arc::new(sampled)),
-                        Err(err) => {
-                            outcome = classify_grid_error(&err, is_job_valid(&shared, &job));
+                        match job
+                            .generator
+                            .sample_column_grid(origin, step, side, quality)
+                        {
+                            Ok(sampled) => grid = Some(Arc::new(sampled)),
+                            Err(err) => {
+                                outcome = classify_grid_error(&err, is_job_valid(&shared, &job));
+                            }
                         }
-                    }
                     }
                 }
             }
@@ -915,7 +963,8 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
         }
         // The data is ready now: the throttle sleep below is part of its chunk-to-screen latency.
         let ready_at = std::time::Instant::now();
-        if ratio < 1.0 {
+        // A GPU-sampled job's busy time was spent waiting for the readback: nothing to give back.
+        if ratio < 1.0 && gpu.is_none() {
             thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
         }
 
@@ -1054,8 +1103,16 @@ mod tests {
     #[test]
     fn drop_outside_keeps_near_and_other_dims() {
         let ow = "minecraft:overworld";
-        let near = SectionPos { detail: 1, x: 0, z: 0 };
-        let far = SectionPos { detail: 1, x: 1000, z: 0 };
+        let near = SectionPos {
+            detail: 1,
+            x: 0,
+            z: 0,
+        };
+        let far = SectionPos {
+            detail: 1,
+            x: 1000,
+            z: 0,
+        };
         let mut m = HashMap::new();
         m.insert((ow.to_owned(), near), 1);
         m.insert((ow.to_owned(), far), 2);
