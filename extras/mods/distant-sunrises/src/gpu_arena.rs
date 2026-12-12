@@ -42,6 +42,8 @@ pub const SORT_BUCKETS: u32 = 4096;
 pub const CTRL_BYTES: u64 = 64;
 /// Biome tint rows the table holds (one per possible biome id).
 const TINT_ROWS: u64 = crate::octree::Voxel::MAX_BIOME_ID as u64 + 1;
+/// Most section slots (translucent sort items hold a slot in 20 bits).
+pub const MAX_SECTIONS: u32 = 1 << 20;
 /// Record level value of a free slot.
 pub const FREE_LEVEL: u32 = 7;
 /// Node index meaning "no node" (past the top of the hierarchy).
@@ -175,7 +177,10 @@ impl ArenaConfig {
     pub fn grow_for_error(&mut self, err: &ArenaError) -> bool {
         match err {
             ArenaError::GeometryFull => self.geometry_quads *= 2,
-            ArenaError::SectionsFull => self.sections = self.sections.saturating_mul(2),
+            // Sort items carry the slot in 20 bits (`lod_select.csh`).
+            ArenaError::SectionsFull if self.sections < MAX_SECTIONS => {
+                self.sections = (self.sections * 2).min(MAX_SECTIONS)
+            }
             ArenaError::NodesFull => self.nodes = self.nodes.saturating_mul(2),
             _ => return false,
         }
@@ -213,7 +218,7 @@ impl ArenaConfig {
             TINT_ROWS * 12,
             s * (OPAQUE_COMMANDS + TRANSLUCENT_COMMANDS) * COMMAND_BYTES,
             CTRL_BYTES,
-            u64::from(SORT_BUCKETS) * 2 * 4,
+            u64::from(SORT_BUCKETS) * 2 * 4 + 16,
             s * 3 * 4,
         ]
     }
@@ -242,7 +247,7 @@ pub struct ArenaBuffers {
     pub commands: StorageBufferRef,
     /// Control block (indirect): counts and dispatch arguments.
     pub ctrl: StorageBufferRef,
-    /// Sort histogram: bucket offsets, then bucket cursors.
+    /// Sort histogram: bucket offsets, then bucket cursors, then the item count.
     pub hist: StorageBufferRef,
     /// Sort items: `(bucket, slot)` pairs, then the sorted slots.
     pub items: StorageBufferRef,

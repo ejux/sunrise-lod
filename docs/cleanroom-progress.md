@@ -19,9 +19,24 @@ Branch `cleanroom`. Spec: `docs/cleanroom-spec.md`.
   per-node kinds (Descend / Refinable / Leaf / Hidden), records name own + ancestor nodes.
   A node resolves when out of bounds, empty, uploaded complete, or all children resolve.
 
+- Shaders: `core/lod_quad{,_translucent}.vsh/.fsh` (bodies in `include/lod_quad_{blocks,geom,vert,frag}.glsl`;
+  the geom include is define-free and shared with the pack prelude), `compute/lod_{reset,select,scan,scatter,place}.csh`
+  (counting sort in 4096 distance buckets, ranked by slot within a bucket), `compute/lod_ssao.csh`,
+  `core/lod_ssao_apply.vsh/.fsh`.
+- `render_bridge.rs`: `quad_layout`, `quad_params_bytes` (144 B), `select_layout` / `select_params_bytes` (128 B),
+  three quad pipelines (stencil from `LOD_STENCIL_MASK`), five compute pipelines, the `distantsunrises:octree`
+  compute pass, opaque / translucent / pack-shadow indirect draws. `lod_scatter` / `lod_place` do not bind `Ctrl`
+  (it is their indirect argument buffer); scan copies the item count to `Hist[8192]`.
+- `shader_pack.rs`: `PACK_VERTEX_PRELUDE_BODY` (concat! of bindings + geom include + init fn).
+- `cargo test --lib`: 278 pass, 2 ignored.
+
 ## Next
-- Shaders: `lod_quad.vsh/.fsh`, `compute/lod_select.csh` (+ scan / scatter / place / pad),
-  `lod_ssao.csh`, `core/lod_ssao_apply.vsh/.fsh`.
-- `render_bridge.rs`: `quad_layout`, `quad_params_bytes`, pipelines, compute pass, draws.
-- `shader_pack.rs`: `PACK_VERTEX_PRELUDE_BODY` (placeholder "TODO" now).
-- In-game check: launch, /tp, screenshots, frame log.
+- Not yet run in game at all: shader compile errors are likely (naga GLSL: bool arrays, const float arrays,
+  nested #include). Launch, check the log for refused pipelines, `/ds status` compute_dispatches, screenshots
+  ~1 s / ~3 s after /tp, frame log (worst frame, 1% lows).
+- Missing tests: `quad_params_bytes` length vs `QuadParams` in `include/lod_quad_blocks.glsl`
+  (via `glsl_buffer_min_sizes`); prelude block names/order vs `quad_layout()`; `model_words` tests
+  (tile placement, fallback past `ATLAS_FACES`, flag decode).
+- `cargo sunrise-mod check` not run yet (only `cargo check` / `cargo test --lib`).
+- Opaque commands are not ordered near to far (spec "should").
+- Mask ignores the vertical "only where vanilla can still show terrain" part.

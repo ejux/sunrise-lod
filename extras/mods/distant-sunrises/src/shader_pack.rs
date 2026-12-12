@@ -227,8 +227,55 @@ pub fn aux_depth_target() -> PackDepthTarget {
     target
 }
 
-/// GLSL that decodes the current quad vertex for the pack programs (`sunrise_pack_vertex_init`).
-pub const PACK_VERTEX_PRELUDE_BODY: &str = "TODO";
+/// GLSL that decodes the current quad vertex for the pack programs (`sunrise_pack_vertex_init`):
+/// `render_bridge::quad_layout()`'s blocks with explicit set-1 bindings in its order (the
+/// samplers are the pack's own), then `lod_quad_geom.glsl`, shared with `core/lod_quad*.vsh`.
+pub const PACK_VERTEX_PRELUDE_BODY: &str = concat!(
+    r#"layout(set = 1, binding = 0, std140) uniform QuadParams {
+    mat4 view_proj; ivec4 cam_base; vec4 cam_sub; vec4 fog_clip; vec4 fog_color; vec4 misc;
+} ds_q;
+layout(set = 1, binding = 1, std430) readonly buffer Quads { uvec2 quads[]; } ds_quads;
+layout(set = 1, binding = 2, std430) readonly buffer Owners { uint owners[]; } ds_owners;
+layout(set = 1, binding = 3, std430) readonly buffer Sections { uint sections[]; } ds_sections;
+layout(set = 1, binding = 4, std430) readonly buffer Models { uint models[]; } ds_models;
+layout(set = 1, binding = 5, std430) readonly buffer Tints { uint tints[]; } ds_tints;
+
+uniform mat4 dhProjection;
+uniform mat4 dhProjectionInverse;
+
+int dhMaterialId;
+
+"#,
+    include_str!("../assets/distantsunrises/shaders/include/lod_quad_geom.glsl"),
+    r#"
+void sunrise_pack_vertex_init() {
+    LodVertex v = lod_vertex(uint(gl_VertexIndex));
+    uint flags = lod_model_word(v.model, 18u);
+    uint info = lod_model_word(v.model, v.face * 3u);
+    // Plants the pack would draw as solid boxes collapse to a zero-area vertex.
+    bool skip = (flags & 2u) != 0u;
+    gl_Vertex = vec4(skip ? vec3(0.0) : v.rel, 1.0);
+    gl_Normal = lod_face_normal(v.face);
+    vec4 c = lod_flat_colour(v.model, v.face, v.biome);
+    if (ds_q.misc.x != 0.0 && (flags & 4u) != 0u) c.rgb *= lod_face_shade(v.face);
+    c.a = DS_TRANSLUCENT ? max(c.a, 1.0 / 255.0) : 1.0;
+    gl_Color = c;
+    uint tile = info & 0xFFFFu;
+    // The atlas tile's centre (1024-texel atlas, 8-texel tiles).
+    gl_MultiTexCoord0 = tile == 0xFFFFu ? vec4(0.0, 0.0, 0.0, 1.0)
+        : vec4((vec2(tile & 127u, tile >> 7) * 8.0 + 4.0) / 1024.0, 0.0, 1.0);
+    gl_TextureMatrix[1] = mat4(1.0);
+    gl_MultiTexCoord1 = vec4((vec2(v.block_light, v.sky_light) + 0.5) / 16.0, 0.0, 1.0);
+    gl_MultiTexCoord2 = gl_MultiTexCoord1;
+    dhMaterialId = int((flags >> 8) & 0xFFu);
+    if (!DS_SHADOW) {
+        gl_ProjectionMatrix = dhProjection;
+        gl_ProjectionMatrixInverse = dhProjectionInverse;
+        gl_ModelViewProjectionMatrix = dhProjection * gl_ModelViewMatrix;
+    }
+}
+"#
+);
 
 /// The three pack-bound LOD pipelines (`#5370` / `#5371` / `#5700`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

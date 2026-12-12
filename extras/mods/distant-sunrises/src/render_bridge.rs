@@ -56,13 +56,172 @@ fn storage(name: &str, read_only: bool, min_size: u32) -> mod_api::BindEntry {
     )
 }
 
-// CLEANROOM: `quad_layout`, `QUAD_PARAMS_BYTES` and `quad_params_bytes` (the quad pipelines'
-// bindings and uniform block) removed; see docs/cleanroom-spec.md ("Octree draw bindings").
+/// Shaders of the arena quads (`shaders/core/lod_quad*`, bodies in `shaders/include/`).
+pub const SHADER_QUAD: &str = "distantsunrises:core/lod_quad";
+pub const SHADER_QUAD_TRANSLUCENT: &str = "distantsunrises:core/lod_quad_translucent";
+/// The octree compute passes, in dispatch order (`shaders/compute/lod_*.csh`).
+const COMPUTE_RESET: &str = "distantsunrises:lod_reset";
+const COMPUTE_SELECT: &str = "distantsunrises:lod_select";
+const COMPUTE_SCAN: &str = "distantsunrises:lod_scan";
+const COMPUTE_SCATTER: &str = "distantsunrises:lod_scatter";
+const COMPUTE_PLACE: &str = "distantsunrises:lod_place";
+const COMPUTE_WORKGROUP: u32 = 64;
+
+/// Set-1 bindings of the quad pipelines and the shader-pack prelude, in binding order:
+/// `QuadParams`, the arena's quads, owners, section records, models and biome tints, then the
+/// `Lightmap` and `BlockAtlas` samplers.
+pub fn quad_layout() -> mod_api::BindGroupLayout {
+    use mod_api::{Sampler, SamplerAddress, SamplerFilter};
+    mod_api::BindGroupLayout::builder()
+        .uniform_buffer("QuadParams", QUAD_PARAMS_BYTES)
+        .entry(storage("Quads", true, 8))
+        .entry(storage("Owners", true, 4))
+        .entry(storage("Sections", true, 4))
+        .entry(storage("Models", true, 4))
+        .entry(storage("Tints", true, 4))
+        .sampler(
+            "Lightmap",
+            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
+        )
+        .sampler(
+            "BlockAtlas",
+            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+        )
+        .build()
+        .expect("static quad layout")
+}
+
+/// Bytes of the `QuadParams` block (`shaders/include/lod_quad_blocks.glsl`).
+pub const QUAD_PARAMS_BYTES: u32 = 144;
+
+/// The `QuadParams` block: camera-relative view-projection, the camera split, near plane,
+/// `fog_and_clip` (as `prepare_draws` computes it), fog colour, then shading, the vanilla mask
+/// (chunks) and the camera's y.
+pub fn quad_params_bytes(
+    view_proj: &[f32; 16],
+    camera: [f64; 3],
+    near: f32,
+    fog_and_clip: [f32; 4],
+    fog_color: [f32; 4],
+    shading: bool,
+    mask_chunks: f32,
+) -> Vec<u8> {
+    let (base, sub) = camera_split(camera);
+    Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
+        .f32s(view_proj)
+        .i32s(&[base[0], base[1], base[2], 0])
+        .f32s(&[sub[0], sub[1], sub[2], near])
+        .f32s(&fog_and_clip)
+        .f32s(&fog_color)
+        .f32s(&[f32::from(shading), mask_chunks, camera[1] as f32, 0.0])
+        .0
+}
+
+/// Bytes of the `SelectParams` block of the octree compute shaders.
+const SELECT_PARAMS_BYTES: u32 = 128;
+
+/// The compute passes' layout (each `.csh` declares all of it). The indirect dispatches
+/// (`lod_scatter`, `lod_place`) leave out `Ctrl`, which holds their arguments: one buffer may not
+/// be both indirect and writable storage in a dispatch.
+fn select_layout(with_ctrl: bool) -> mod_api::BindGroupLayout {
+    let mut b = mod_api::BindGroupLayout::builder()
+        .uniform_buffer("SelectParams", SELECT_PARAMS_BYTES)
+        .entry(storage("Sections", true, 4))
+        .entry(storage("Nodes", true, 4))
+        .entry(storage("Cmds", false, 4));
+    if with_ctrl {
+        b = b.entry(storage("Ctrl", false, 4));
+    }
+    b.entry(storage("Hist", false, 4))
+        .entry(storage("Items", false, 4))
+        .build()
+        .expect("static select layout")
+}
+
+/// Left, right, bottom, top planes of `view_proj` (camera-relative): inside where
+/// `dot(n, p) + d >= 0`. No near or far plane (reversed infinite depth).
+fn frustum_planes(m: &[f32; 16]) -> [[f32; 4]; 4] {
+    let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
+    let (x, y, w) = (row(0), row(1), row(3));
+    let add = |a: [f32; 4], b: [f32; 4], k: f32| std::array::from_fn(|i| a[i] + k * b[i]);
+    [add(w, x, 1.0), add(w, x, -1.0), add(w, y, 1.0), add(w, y, -1.0)]
+}
+
+/// The `SelectParams` block: camera split and render distance, refine distances for detail
+/// 1..4 (`gpu_arena::wants_refine`), high-water, compact / sort flags, first translucent
+/// command, and the frustum planes.
+#[allow(clippy::too_many_arguments)]
+fn select_params_bytes(
+    view_proj: &[f32; 16],
+    camera: [f64; 3],
+    render_distance: f32,
+    split: [f32; 4],
+    high_water: u32,
+    compact: bool,
+    sort: bool,
+    first_translucent: u32,
+) -> Vec<u8> {
+    let (base, sub) = camera_split(camera);
+    let mut w = Std140(Vec::with_capacity(SELECT_PARAMS_BYTES as usize))
+        .i32s(&[base[0], base[1], base[2], 0])
+        .f32s(&[sub[0], sub[1], sub[2], render_distance])
+        .f32s(&split)
+        .u32s(&[high_water, u32::from(compact), u32::from(sort), first_translucent]);
+    for plane in frustum_planes(view_proj) {
+        w = w.f32s(&plane);
+    }
+    w.0
+}
 
 /// Registers render and compute pipelines. Called from `Hooks::register_render_pipelines`.
 pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
-    // CLEANROOM: opaque / translucent / pack-shadow quad pipelines removed; see
-    // docs/cleanroom-spec.md ("Octree draw bindings").
+    use crate::shader_pack::{DhPackSlot, LOD_STENCIL_MASK};
+    use mod_api::{
+        DepthCompare, DepthState, PipelineBlend, PrimitiveTopology, RenderPipeline,
+        StencilOperation::Keep, StencilPerFaceTest, StencilTest, WorldDepth,
+    };
+    // LOD draws only where vanilla terrain left the stencil at its reference, never writing it.
+    let stencil = StencilTest::both(
+        StencilPerFaceTest::new(Keep, Keep, Keep, DepthCompare::Equal),
+        LOD_STENCIL_MASK.read_mask.into(),
+        LOD_STENCIL_MASK.write_mask.into(),
+        LOD_STENCIL_MASK.reference.into(),
+    );
+    let quad = |pipeline: &str, shader: &str, blend, slot: DhPackSlot| {
+        let depth = DepthState::new(DepthCompare::GreaterEqual, true);
+        RenderPipeline::new(id(pipeline), id(shader), blend, WorldDepth::Tested)
+            .depth_write(true)
+            .depth_stencil(Some(if slot.stencil_masked() {
+                depth.stencil_test(Some(stencil))
+            } else {
+                depth
+            }))
+            .topology(PrimitiveTopology::Triangles)
+            .cull(false)
+            .bind_group_layout(quad_layout())
+            .pack_binding(slot.pack_binding())
+    };
+    event.register(quad(
+        PIPELINE_OPAQUE,
+        SHADER_QUAD,
+        PipelineBlend::Opaque,
+        DhPackSlot::Terrain,
+    ));
+    event.register(quad(
+        PIPELINE_TRANSLUCENT,
+        SHADER_QUAD_TRANSLUCENT,
+        PipelineBlend::Translucent,
+        DhPackSlot::Water,
+    ));
+    event.register(
+        quad(
+            PIPELINE_PACK_SHADOW,
+            SHADER_QUAD,
+            PipelineBlend::Opaque,
+            DhPackSlot::Shadow,
+        )
+        .optional(),
+    );
     crate::far_ring_gpu::register(event);
     register_compute(event);
 }
@@ -73,9 +232,22 @@ fn compute_pipelines() -> Vec<mod_api::ComputePipeline> {
         BindGroupLayout, ComputePipeline, Sampler, SamplerAddress, SamplerFilter,
         StorageImageAccess,
     };
-    // CLEANROOM: the octree compute pipelines (traversal, command generation, translucent
-    // ordering) were removed; see docs/cleanroom-spec.md ("Octree draw bindings").
-    let mut all = vec![
+    let mut all: Vec<ComputePipeline> = [
+        COMPUTE_RESET,
+        COMPUTE_SELECT,
+        COMPUTE_SCAN,
+        COMPUTE_SCATTER,
+        COMPUTE_PLACE,
+    ]
+    .iter()
+    .map(|&name| {
+        let indirect = name == COMPUTE_SCATTER || name == COMPUTE_PLACE;
+        ComputePipeline::builder(id(name), id(name))
+            .bind_group_layout(select_layout(!indirect))
+            .build()
+    })
+    .collect();
+    all.extend([
         ComputePipeline::builder(id("distantsunrises:lod_ssao"), id(SHADER_SSAO))
             .bind_group_layout(
                 BindGroupLayout::builder()
@@ -94,7 +266,7 @@ fn compute_pipelines() -> Vec<mod_api::ComputePipeline> {
                     .expect("static ssao layout"),
             )
             .build(),
-    ];
+    ]);
     all.extend(crate::far_gen_gpu::pipelines());
     all
 }
@@ -1125,9 +1297,74 @@ pub fn setup_compute(
     };
     let assets = host.render_assets();
     let mut compute_dispatches = 0u32;
-    // CLEANROOM: octree traversal, indirect command generation and translucent ordering passes
-    // were removed; see docs/cleanroom-spec.md ("Octree draw bindings"). Add each successful dispatch to
-    // `compute_dispatches`.
+    // Selection and commands, then translucent ordering where the route blends in order.
+    let pipes = [
+        COMPUTE_RESET,
+        COMPUTE_SELECT,
+        COMPUTE_SCAN,
+        COMPUTE_SCATTER,
+        COMPUTE_PLACE,
+    ]
+    .map(|name| assets.compute_pipeline(&id(name)).ok());
+    if let [Some(reset), Some(select), scan, scatter, place] = pipes {
+        let sort = sort_translucent_commands(improved_transparency, host.shader_pack_active());
+        let b = *arena.buffers();
+        let capacity = arena.config().sections;
+        let vanilla_rd = (frame.vanilla_far_blocks / 16.0).round().max(0.0) as u32;
+        let split: [f32; 4] = std::array::from_fn(|i| {
+            frame
+                .config
+                .detail_split_distance_blocks_with_vanilla(i as u8 + 1, vanilla_rd)
+        });
+        let params = select_params_bytes(
+            &camera.view_projection(),
+            camera.position,
+            frame.config.render_distance_blocks(),
+            split,
+            sections,
+            count_draws(host),
+            sort,
+            capacity * crate::gpu_arena::OPAQUE_COMMANDS as u32,
+        );
+        let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);
+        let common = |with_ctrl: bool| {
+            let mut d = DrawBindings::new()
+                .inline_uniform("SelectParams", &params)
+                .storage_buffer("Sections", whole(b.sections, 2))
+                .storage_buffer("Nodes", whole(b.nodes, 3))
+                .storage_buffer("Cmds", whole(b.commands, 6));
+            if with_ctrl {
+                d = d.storage_buffer("Ctrl", whole(b.ctrl, 7));
+            }
+            d.storage_buffer("Hist", whole(b.hist, 8))
+                .storage_buffer("Items", whole(b.items, 9))
+        };
+        let groups = |n: u32| n.div_ceil(COMPUTE_WORKGROUP);
+        let added = graph.add_compute_pass(
+            ComputePassDescriptor::new("distantsunrises:octree").before_stage(OPAQUE_STAGE),
+            &mut |ctx| {
+                let direct = common(true);
+                let indirect = common(false);
+                let reset_groups = groups((2 * sections).max(crate::gpu_arena::SORT_BUCKETS));
+                let mut ok = report("lod_reset dispatch", ctx.dispatch(reset, &direct, [reset_groups, 1, 1])).is_some();
+                ok = ok && report("lod_select dispatch", ctx.dispatch(select, &direct, [groups(sections), 1, 1])).is_some();
+                compute_dispatches += u32::from(ok) * 2;
+                if !(ok && sort) {
+                    return;
+                }
+                let (Some(scan), Some(scatter), Some(place)) = (scan, scatter, place) else {
+                    return;
+                };
+                let steps = [
+                    report("lod_scan dispatch", ctx.dispatch(scan, &direct, [1, 1, 1])),
+                    report("lod_scatter dispatch", ctx.dispatch_indirect(scatter, &indirect, b.ctrl, 12)),
+                    report("lod_place dispatch", ctx.dispatch_indirect(place, &indirect, b.ctrl, 12)),
+                ];
+                compute_dispatches += steps.iter().filter(|s| s.is_some()).count() as u32;
+            },
+        );
+        report("add octree compute pass", added);
+    }
 
     // OIT collapses the two ordering anchors into one. A pack can reorder them or export
     // WorldDepth before opaque LODs, even if it doesn't bind the LOD terrain pipeline.
@@ -1327,9 +1564,76 @@ pub fn prepare_draws(
             PREPARED.lock().unwrap().push((TRANSLUCENT_STAGE, batch));
         }
     }
-    // CLEANROOM: the opaque, translucent and pack-shadow indirect quad draws were removed; see
-    // docs/cleanroom-spec.md ("Octree draw bindings"). They use `fog_and_clip`, `clip_dist`, `quad_mesh`
-    // and push each prepared batch to `PREPARED`, counting terrain draws in `prepared_terrain_draws`.
+    // Opaque commands from 0 (count at ctrl 0), translucent after the opaque region (count at
+    // ctrl 4); both written by this frame's `distantsunrises:octree` compute pass.
+    let b = *arena.buffers();
+    let params = quad_params_bytes(
+        &view_proj,
+        camera.position,
+        camera.near,
+        fog_and_clip,
+        frame.fog_color,
+        frame.config.shading_enabled,
+        vanilla_mask_chunks(&frame, clip_dist),
+    );
+    let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);
+    let bindings = DrawBindings::new()
+        .inline_uniform("QuadParams", &params)
+        .storage_buffer("Quads", whole(b.quads, 0))
+        .storage_buffer("Owners", whole(b.owners, 1))
+        .storage_buffer("Sections", whole(b.sections, 2))
+        .storage_buffer("Models", whole(b.models, 4))
+        .storage_buffer("Tints", whole(b.tints, 5))
+        .texture("Lightmap", TextureSource::Lightmap)
+        .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id));
+    let compact = count_draws(host);
+    let translucent_offset = u64::from(arena.config().sections)
+        * crate::gpu_arena::OPAQUE_COMMANDS
+        * crate::gpu_arena::COMMAND_BYTES;
+    let commands = |pipeline, translucent: bool| {
+        let (offset, max, count_at) = if translucent {
+            (translucent_offset, sections * 2, 4)
+        } else {
+            (0, sections * 6, 0)
+        };
+        let draw = IndirectDraw::new(pipeline, b.commands, max, &bindings)
+            .with_mesh(quad_mesh)
+            .with_offset(offset);
+        if compact {
+            draw.with_count_buffer(b.ctrl, count_at)
+        } else {
+            draw
+        }
+    };
+    let mut batches = Vec::new();
+    let opaque = assets.render_pipeline(&id(PIPELINE_OPAQUE)).ok();
+    if let Some(p) = opaque {
+        batches.push((opaque_stage(shader_pack_active), commands(p, false)));
+    }
+    if let Ok(p) = assets.render_pipeline(&id(PIPELINE_TRANSLUCENT)) {
+        let water_bound = shader_pack_active && assets.pipeline_pack_bound(p);
+        for &stage in translucent_stages(improved_transparency, water_bound) {
+            batches.push((stage, commands(p, true)));
+        }
+    }
+    if shader_pack_active
+        && let Ok(p) = assets.render_pipeline(&id(PIPELINE_PACK_SHADOW))
+        && assets.pipeline_pack_bound(p)
+    {
+        batches.push((opaque_stage(shader_pack_active), commands(p, false)));
+    }
+    for (stage, draw) in batches {
+        let drawn = context.draw_indirect(stage, &draw);
+        if let Err(e) = &drawn
+            && is_mesh_stale(e)
+        {
+            state.quad_mesh = None;
+        }
+        if let Some(batch) = report("lod quad draw", drawn) {
+            PREPARED.lock().unwrap().push((stage, batch));
+            prepared_terrain_draws += 1;
+        }
+    }
     let counts = prepared_frame_counts(prepared_terrain_draws, sections, arena.live_sections());
     drop(guard);
     match counts {
