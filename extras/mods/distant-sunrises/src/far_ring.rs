@@ -545,6 +545,8 @@ struct Level {
     /// GPU-resident path: the finer level's window in this level's samples while that level
     /// draws ([`hole_of`]); cells under its written tiles are hidden, the rest still drawn.
     finer_hole: Option<[i64; 4]>,
+    /// GPU-resident path: the strips its window gained since the last frame, dispatched first.
+    strips: Vec<GpuJob>,
     tiles: HashMap<(i32, i32), Arc<Vec<Sample>>>,
     dirty_rows: Vec<bool>,
     any_dirty: bool,
@@ -793,18 +795,19 @@ pub fn update_view(view: View) {
         };
         level.tiles.retain(|&(tx, tz), _| inside(tx, tz, center));
         if gpu_resident() {
-            // A GPU tile holds only the cells that were inside the window when it was written:
-            // keep those wholly inside the old window, redo the ones on its edge.
-            let whole = |tx: i32, tz: i32, c: [i64; 2]| {
-                let (i0, j0) = (i64::from(tx) * t, i64::from(tz) * t);
-                i0 >= c[0] - i64::from(HALF)
-                    && i0 + t - 1 <= c[0] + i64::from(HALF)
-                    && j0 >= c[1] - i64::from(HALF)
-                    && j0 + t - 1 <= c[1] + i64::from(HALF)
-            };
-            match old {
-                Some(o) => level.tiles.retain(|&(tx, tz), _| whole(tx, tz, o)),
-                None => level.tiles.clear(),
+            // A written tile holds the cells that were inside the window: on a small move it
+            // stays written once the strip the window gained is (dispatched first, this frame);
+            // on a jump every tile is redone.
+            let near = old.filter(|o| {
+                (o[0] - center[0]).abs() < i64::from(HALF) / 2
+                    && (o[1] - center[1]).abs() < i64::from(HALF) / 2
+            });
+            match near {
+                Some(o) => level.strips.extend(entered_strips(k, o, center)),
+                None => {
+                    level.tiles.clear();
+                    level.strips.clear();
+                }
             }
         }
         match old {
@@ -1050,6 +1053,13 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
     let (cam, vanilla) = st.view.as_ref().map_or(([0.0; 2], 0.0), |v| {
         ([v.camera[0], v.camera[2]], v.vanilla_blocks)
     });
+    // The strips the windows gained, whatever the budget: their tiles count as written already.
+    for level in &mut st.levels {
+        for job in level.strips.drain(..) {
+            cells += (job.w * job.h) as usize;
+            jobs.push(job);
+        }
+    }
     for (_, k, tile) in missing_tiles(&st) {
         if cells >= max_cells {
             break;
@@ -1076,6 +1086,41 @@ fn over_vanilla(job: &GpuJob, cam: [f64; 2], vanilla: f64) -> bool {
             .max(((lo + i64::from(n) - 1) as f64 * s - c).abs())
     };
     far(job.i0, job.w, cam[0]) < vanilla && far(job.j0, job.h, cam[1]) < vanilla
+}
+
+/// The samples a level's window gains moving from centre `old` to `new` (both within half a
+/// window): up to two rectangles, the gained columns over the new rows and the gained rows
+/// over the columns both windows share, clipped to the world.
+fn entered_strips(k: usize, old: [i64; 2], new: [i64; 2]) -> Vec<GpuJob> {
+    let h = i64::from(HALF);
+    let gained = |o: i64, n: i64| match n.cmp(&o) {
+        std::cmp::Ordering::Greater => Some((o + h + 1, n + h)),
+        std::cmp::Ordering::Less => Some((n - h, o - h - 1)),
+        std::cmp::Ordering::Equal => None,
+    };
+    let shared = |o: i64, n: i64| ((o - h).max(n - h), (o + h).min(n + h));
+    let mut out = Vec::new();
+    if let Some((i0, i1)) = gained(old[0], new[0]) {
+        out.extend(rect_job(k, i0, i1, new[1] - h, new[1] + h));
+    }
+    if let Some((j0, j1)) = gained(old[1], new[1]) {
+        let (i0, i1) = shared(old[0], new[0]);
+        out.extend(rect_job(k, i0, i1, j0, j1));
+    }
+    out
+}
+
+/// Samples `[i0, i1] x [j0, j1]` of level `k`, clipped to the world.
+fn rect_job(k: usize, i0: i64, i1: i64, j0: i64, j1: i64) -> Option<GpuJob> {
+    let limit = WORLD_LIMIT / spacing(k);
+    let (i0, i1, j0, j1) = (i0.max(-limit), i1.min(limit), j0.max(-limit), j1.min(limit));
+    (i0 <= i1 && j0 <= j1).then(|| GpuJob {
+        level: k,
+        i0,
+        j0,
+        w: (i1 - i0 + 1) as u32,
+        h: (j1 - j0 + 1) as u32,
+    })
 }
 
 /// Level `k`'s tile `tile` clipped to its window around `center` and to the world border.
@@ -1423,6 +1468,17 @@ fn refresh_real_lod(sh: &Shared, dimension: &str, rect: [i64; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_move_dispatches_only_the_gained_strips() {
+        // +2 along x, -2 along z: columns 256..257 over the new rows, rows -257..-256 over the
+        // shared columns.
+        let s = entered_strips(0, [0, 0], [2, -2]);
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].i0, s[0].w, s[0].j0, s[0].h), (256, 2, -257, 511));
+        assert_eq!((s[1].i0, s[1].w, s[1].j0, s[1].h), (-253, 509, -257, 2));
+        assert!(entered_strips(0, [4, 4], [4, 4]).is_empty());
+    }
 
     #[test]
     fn gpu_tile_jobs_stay_inside_the_window() {

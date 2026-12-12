@@ -37,6 +37,8 @@ def main() -> int:
     p.add_argument("--no-tp", action="store_true", help="with --quick: no /tp, time from world ready (load-in check)")
     p.add_argument("--pitch", default="15")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game process")
+    p.add_argument("--fly-z", type=int, default=0, help="with --quick: 3 s after the tp fly this far along +z; shots count from landing")
+    p.add_argument("--fly-secs", type=float, default=8)
     a = p.parse_args()
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
@@ -79,6 +81,10 @@ def main() -> int:
             g.call("look", "0", a.pitch)
             if not a.no_tp:
                 g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+            if a.fly_z:
+                time.sleep(3)
+                g.call("fly", str(a.tp_x), str(a.y), "0", str(a.tp_x), str(a.y), str(a.fly_z),
+                       str(a.fly_secs), a.pitch, "raw", timeout=a.fly_secs + 60)
         else:
             time.sleep(15)  # let the chat overlay fade
             g.call("command", f"tp @s {a.tp_x} {a.y} 0")
