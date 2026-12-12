@@ -6,7 +6,7 @@ the sea surface near sea level, a low sun for shadows, after a 1,000-block fligh
 vanishing), after a window resize, and after F3+T (resource reload). `/ds status` is kept after
 every step (pack binding, arena), and the log is scanned for errors. Judging the shots is manual.
 
-Setups (see docs/ds-log.md):
+Setups:
   --label nopack
   --label fluxy   --pack <Fluxy zip>                      (dh_terrain / dh_water / dh_shadow)
   --label nodh    --pack <Fluxy zip> --strip-dh           (a copy without its dh_ programs)

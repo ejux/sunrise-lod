@@ -453,8 +453,8 @@ impl DhConfig {
     /// Auto (once the screen is known): `2^detail * k` ([`Self::auto_k`], so detail 1 is never
     /// inside the vanilla floor), at most the LOD render distance.
     ///
-    /// Manual: matching DH `EDhApiHorizontalQuality` (`EDhApiHorizontalQuality.java:39-42`) and
-    /// `LodQuadTree.calcDetailLevelFromDistance` (`LodQuadTree.java:1237-1259`):
+    /// Manual: adapted from Distant Horizons' horizontal-quality detail split (LGPL-3.0; see
+    /// `THIRD_PARTY_NOTICES.md`):
     /// `distanceUnitInBlocks * 16 * quadraticBase^detail`, with `detail == 1` floored at
     /// `vanilla_rd_chunks + 12` chunks so detail 0 always extends cleanly past the vanilla edge.
     pub fn detail_split_distance_blocks_with_vanilla(

@@ -225,4 +225,3 @@ f32 elsewhere (differences of about 1e-6 in climate values, rare biome border fl
 
 **Timings** (y=300 after `/tp`, 1,652 tiles, 14-thread CPU vs RTX 3070): coarse view 6.1 s CPU,
 3.0 s GPU; all tiles 30.3 s CPU, 9.6 s GPU. 1% low 29 vs 25 fps, p99 17.3 vs 20.0 ms.
-See `docs/ds-log.md` (2026-12-11 afternoon).

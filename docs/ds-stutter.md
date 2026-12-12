@@ -5,7 +5,7 @@ The symptom: flying over new terrain with DS on gives frame-time spikes. On the 
 220 ms). P50 is only ~0.8 ms worse. On the laptop, the slow frames' time was *waiting* (wall minus
 thread CPU, under 1 ms of CPU) in the engine laps `pr_frame` and `r_draw_lists`, with the GPU
 idle. Making DS's server-side ingest faster made the spikes worse. Measurements:
-[ds-bench.md](ds-bench.md); decisions: [ds-log.md](ds-log.md).
+[ds-bench.md](ds-bench.md).
 
 ## How the audit was done (2026-12-09)
 
@@ -217,5 +217,4 @@ extra run was skipped).
 
 The upload/flush timing columns rule out #8 as the main remaining cause. On P99 frames, DS's
 upload pass explains ~1 % of the excess, its flush 4-12 % and lock waits 8-12 %. A partial
-node-table upload and a 1.5 ms upload cap were measured A/B and reverted (no frame-time change;
-ds-log.md). Roughly 75-85 % of the spike frames' excess is outside DS's measured code.
+node-table upload and a 1.5 ms upload cap were measured A/B and reverted (no frame-time change). Roughly 75-85 % of the spike frames' excess is outside DS's measured code.

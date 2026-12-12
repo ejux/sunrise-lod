@@ -19,17 +19,17 @@
 /// (`ServerboundCustomPayloadPacket.MAX_PAYLOAD_SIZE`). DH's 1,048,000-byte split is kept so a
 /// chunk also fits the 1,048,576 limit when the receiver has not registered the channel.
 ///
-/// # Framing (DH `AbstractPluginPacketSender.java`)
-/// `u16 protocol version` (`:142`, `:58`), `u16 message id` (`:148`, decode `:100`), message body,
+/// # Framing (as DH's `AbstractPluginPacketSender`)
+/// `u16 protocol version`, `u16 message id`, message body,
 /// all big-endian (Netty `ByteBuf`). Message ids are the registration order of
-/// `MessageRegistry.java:88-93` (`id = size + 1`): SessionConfig 4 (`:63`), Exception 6 (`:67`),
-/// FullDataSourceRequest 7 (`:70`), FullDataSourceResponse 8 (`:71`), FullDataPartialUpdate 9
-/// (`:72`), FullDataSplit 10 (`:73`). `CloseReason`, `LevelInit`, `RequestLevelInit` and `Cancel`
+/// DH's `MessageRegistry` (`id = size + 1`): SessionConfig 4, Exception 6,
+/// FullDataSourceRequest 7, FullDataSourceResponse 8, FullDataPartialUpdate 9,
+/// FullDataSplit 10. `CloseReason`, `LevelInit`, `RequestLevelInit` and `Cancel`
 /// are not carried: the level key is the Sunrise dimension identifier inside each message and a
 /// stale request is simply answered or ignored.
 ///
-/// Reference root: `coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/`
-/// (abbreviated `DH:` below).
+/// The wire format, message flow, session-config negotiation and rate limiting are adapted from
+/// Distant Horizons (LGPL-3.0, James Seibel and contributors); see `THIRD_PARTY_NOTICES.md`.
 pub mod octree_sync {
     use crate::dh_v2::{DhV2CompressionMode, decompress_blob};
     use crate::octree::{
@@ -50,26 +50,26 @@ pub mod octree_sync {
     /// Negotiated channel version (the raw channel has no typed schema).
     pub const OCTREE_SYNC_VERSION: &str = "1";
     /// Our protocol number, written where DH writes `ModInfo.PROTOCOL_VERSION`
-    /// (`DH: api/.../coreapi/ModInfo.java:34` = 17). Not DH's value: the payloads differ.
+    /// (17 in DH). Not DH's value: the payloads differ.
     pub const PROTOCOL_VERSION: u16 = 1;
 
     /// `FullDataPayloadSender.FULL_DATA_SPLIT_SIZE_IN_BYTES` ("1 Mebibyte minus 576 bytes for
-    /// other info"), `DH: multiplayer/fullData/FullDataPayloadSender.java:21`.
+    /// other info").
     pub const FULL_DATA_SPLIT_SIZE_IN_BYTES: usize = 1_048_000;
-    /// `FullDataPayloadSender.TICK_RATE`, `FullDataPayloadSender.java:18`; also Minecraft's tick rate.
+    /// `FullDataPayloadSender.TICK_RATE`; also Minecraft's tick rate.
     pub const TICK_RATE: i64 = 20;
     /// Vanilla clientbound custom-payload body limit for a channel the receiver does not know (see module docs).
     pub const CLIENTBOUND_BODY_LIMIT: usize = 1_048_576;
     /// Vanilla serverbound custom-payload body limit for a channel the receiver does not know (see module docs).
     pub const SERVERBOUND_BODY_LIMIT: usize = 32_767;
     /// Bytes a split message adds around its chunk: protocol u16, id u16, bufferId i32, size i32,
-    /// isFirst bool (`FullDataSplitMessage.java:63-68`).
+    /// isFirst bool.
     pub const SPLIT_OVERHEAD_BYTES: usize = 2 + 2 + 4 + 4 + 1;
     const _: () =
         assert!(FULL_DATA_SPLIT_SIZE_IN_BYTES + SPLIT_OVERHEAD_BYTES <= CLIENTBOUND_BODY_LIMIT);
 
     /// A receiver drops a half-received buffer 30 s after its last access
-    /// (`FullDataPayloadReceiver.java:23-25`, `expireAfterAccess(30, SECONDS)`).
+    /// (as DH's `FullDataPayloadReceiver`).
     pub const RECEIVE_BUFFER_TTL: Duration = Duration::from_secs(30);
     /// Our hardening (DH has none): the largest reassembled payload buffer a client accepts.
     pub const MAX_PAYLOAD_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -77,7 +77,7 @@ pub mod octree_sync {
     /// `4 + 32768*8 + 4 + 32768*4` bytes of palette and runs.
     pub const MAX_RAW_SECTION_BYTES: usize = 4 + SECTION_VOLUME * 8 + 4 + SECTION_VOLUME * 4;
     const MAX_MAPPING_ENTRIES: usize = 2 * SECTION_VOLUME;
-    /// Our DTO layout version (DH's `FullDataSourceV2DTO.DATA_FORMAT` is 1..=3, `:61-66`).
+    /// Our DTO layout version (DH's `FullDataSourceV2DTO.DATA_FORMAT` is 1..=3).
     pub const OCTREE_DTO_FORMAT_V1: u8 = 1;
 
     // ------------------------------------------------------------------ errors
@@ -145,7 +145,7 @@ pub mod octree_sync {
         fn bool(&mut self) -> Result<bool, SyncError> {
             Ok(self.u8()? != 0)
         }
-        /// `INetworkObject.readStringStatic`: unsigned-short length, then UTF-8 (`INetworkObject.java:91-96`).
+        /// `INetworkObject.readStringStatic`: unsigned-short length, then UTF-8.
         fn string(&mut self) -> Result<String, SyncError> {
             let len = self.u16()? as usize;
             String::from_utf8(self.bytes(len)?.to_vec()).map_err(|_| SyncError::BadString)
@@ -182,7 +182,7 @@ pub mod octree_sync {
     fn put_bool(out: &mut Vec<u8>, v: bool) {
         out.push(u8::from(v));
     }
-    /// `INetworkObject.writeStringStatic` (`INetworkObject.java:84-89`).
+    /// `INetworkObject.writeStringStatic`.
     fn put_string(out: &mut Vec<u8>, s: &str) -> Result<(), SyncError> {
         let len = u16::try_from(s.len()).map_err(|_| SyncError::StringTooLong)?;
         put_u16(out, len);
@@ -197,8 +197,7 @@ pub mod octree_sync {
 
     // ------------------------------------------------------------------ session config
 
-    /// `EDhApiGeneratorPlan` in declaration order (the enum codec writes the ordinal byte,
-    /// `INetworkObject.java:189-192`).
+    /// `EDhApiGeneratorPlan` in declaration order (the enum codec writes the ordinal byte).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[repr(u8)]
     pub enum GeneratorPlan {
@@ -229,35 +228,35 @@ pub mod octree_sync {
         }
     }
 
-    /// `SessionConfig` (`DH: multiplayer/config/SessionConfig.java`). Field order is the
-    /// registration order of `:37-82`, which is the transmission order (`:35`, `:190`). Defaults
-    /// and ranges are `Config.java` `(min, default, max)`; decode clamps to the range (our
+    /// `SessionConfig`. Field order is the
+    /// registration order in DH's `SessionConfig`, which is the transmission order. Defaults
+    /// and ranges are DH's config `(min, default, max)`; decode clamps to the range (our
     /// hardening, DH trusts the peer).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct SessionConfig {
-        /// `Config.java:1492-1494` default `SURFACE_THEN_CHUNKS`.
+        /// Default `SURFACE_THEN_CHUNKS`.
         pub generator_plan: GeneratorPlan,
-        /// `Config.Server.maxGenerationRequestDistance` (256, 4096, 4096), `Config.java:2053`.
+        /// `Config.Server.maxGenerationRequestDistance` (256, 4096, 4096).
         pub max_generation_request_distance: i32,
-        /// `generationCenterChunkX` (MIN, 0, MAX), `Config.java:1633`.
+        /// `generationCenterChunkX` (MIN, 0, MAX).
         pub generation_center_chunk_x: i32,
-        /// `generationCenterChunkZ` (MIN, 0, MAX), `Config.java:1641`.
+        /// `generationCenterChunkZ` (MIN, 0, MAX).
         pub generation_center_chunk_z: i32,
-        /// `generationMaxChunkRadius` (0, 0, MAX), `Config.java:1649`.
+        /// `generationMaxChunkRadius` (0, 0, MAX).
         pub generation_max_chunk_radius: i32,
-        /// `generationRequestRateLimit` (1, 20, 100), `Config.java:2044`.
+        /// `generationRequestRateLimit` (1, 20, 100).
         pub generation_request_rate_limit: i32,
-        /// `enableRealTimeUpdates` default true, `Config.java:2063`.
+        /// `enableRealTimeUpdates` default true.
         pub enable_real_time_updates: bool,
-        /// `realTimeUpdateDistanceRadiusInChunks` (32, 256, 4096), `Config.java:2071`.
+        /// `realTimeUpdateDistanceRadiusInChunks` (32, 256, 4096).
         pub real_time_update_distance_radius_in_chunks: i32,
-        /// `synchronizeOnLoad` default true, `Config.java:2081`.
+        /// `synchronizeOnLoad` default true.
         pub synchronize_on_load: bool,
-        /// `maxSyncOnLoadRequestDistance` (256, 4096, 4096), `Config.java:2098`.
+        /// `maxSyncOnLoadRequestDistance` (256, 4096, 4096).
         pub max_sync_on_load_request_distance: i32,
-        /// `syncOnLoadRateLimit` (1, 50, 100), `Config.java:2089`.
+        /// `syncOnLoadRateLimit` (1, 50, 100).
         pub sync_on_load_rate_limit: i32,
-        /// `playerBandwidthLimit` in KB/s (0, 500, 1_000_000); 0 disables, `Config.java:2109`.
+        /// `playerBandwidthLimit` in KB/s (0, 500, 1_000_000); 0 disables.
         pub player_bandwidth_limit: i32,
     }
 
@@ -282,11 +281,11 @@ pub mod octree_sync {
 
     impl SessionConfig {
         /// The value both sides end up with: `SessionConfig.getValue` applies each entry's
-        /// constrainer as `apply(constrainingConfig.value, ownValue)` (`SessionConfig.java:161-163`),
-        /// so `client` is the constraining side and `server` the owner
-        /// (`ServerPlayerState.java:62-65`). Constrainers: plan `:37-57`, `min` for distances and
+        /// constrainer as `apply(constrainingConfig.value, ownValue)`,
+        /// so `client` is the constraining side and `server` the owner.
+        /// Constrainers: plan, `min` for distances and
         /// rate limits, `logicalAnd` for the two enable flags, server wins for the generation
-        /// bounds (`:60-62`), bandwidth `:72-82`.
+        /// bounds and bandwidth.
         pub fn negotiate(client: &Self, server: &Self) -> Self {
             let bandwidth =
                 if client.player_bandwidth_limit == 0 && server.player_bandwidth_limit == 0 {
@@ -382,7 +381,7 @@ pub mod octree_sync {
     const ID_PARTIAL_UPDATE: u16 = 9;
     const ID_SPLIT: u16 = 10;
 
-    /// `ExceptionMessage.EXCEPTION_LIST` order (`ExceptionMessage.java`): the index is the wire value.
+    /// `ExceptionMessage.EXCEPTION_LIST` order: the index is the wire value.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     #[repr(i32)]
     pub enum ExceptionKind {
@@ -400,8 +399,8 @@ pub mod octree_sync {
         pub message: String,
     }
 
-    /// `FullDataSourceRequestMessage` (client -> server), `FullDataSourceRequestMessage.java:159-176`.
-    /// `client_timestamp` is only present when requesting changes (`:131-133`).
+    /// `FullDataSourceRequestMessage` (client -> server).
+    /// `client_timestamp` is only present when requesting changes.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OctreeSectionRequest {
         pub future_id: i32,
@@ -412,7 +411,7 @@ pub mod octree_sync {
         pub client_timestamp: Option<i64>,
     }
 
-    /// One beacon beam (`BeaconBeamDTO.java:54-64`: block pos as three ints, ARGB int).
+    /// One beacon beam (DH's `BeaconBeamDTO`: block pos as three ints, ARGB int).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct BeaconBeam {
         pub x: i32,
@@ -423,9 +422,9 @@ pub mod octree_sync {
 
     static LAST_BUFFER_ID: AtomicI32 = AtomicI32::new(0);
 
-    /// `FullDataPayload` (`DH: multiplayer/fullData/FullDataPayload.java:67-79`): the buffer id
-    /// (`:70`, allocated from `lastBufferId.getAndIncrement()` at `:24`/`:42`) and the beacon
-    /// beams as an int-counted collection (`:71`). The DTO bytes travel in split messages.
+    /// `FullDataPayload`: the buffer id
+    /// (allocated from an incrementing counter) and the beacon
+    /// beams as an int-counted collection. The DTO bytes travel in split messages.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OctreePayload {
         pub buffer_id: i32,
@@ -480,21 +479,21 @@ pub mod octree_sync {
     }
 
     /// `FullDataSourceResponseMessage` (server -> client): `None` means "no data / client is up
-    /// to date" (`FullDataSourceResponseMessage.java:222-223,251-261`), the 304-like answer.
+    /// to date", the 304-like answer.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OctreeSectionResponse {
         pub future_id: i32,
         pub payload: Option<OctreePayload>,
     }
 
-    /// `FullDataPartialUpdateMessage` (server -> client live edit), `:332-344`.
+    /// `FullDataPartialUpdateMessage` (server -> client live edit).
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OctreePartialUpdate {
         pub level: String,
         pub payload: OctreePayload,
     }
 
-    /// `FullDataSplitMessage`: one chunk of a payload buffer (`FullDataSplitMessage.java:60-80`).
+    /// `FullDataSplitMessage`: one chunk of a payload buffer.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct SplitMessage {
         pub buffer_id: i32,
@@ -636,7 +635,7 @@ pub mod octree_sync {
 
     /// One `(id -> name)` mapping entry shipped with a section. A voxel's block and biome ids are
     /// session-local mapper ids (`Voxel` bit layout), so the receiver needs the names, exactly as
-    /// DH ships `FullDataPointIdMap` (`FullDataSourceV2DTO.java:740-747`).
+    /// DH ships `FullDataPointIdMap`.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct MappingEntry {
         /// 0 = block state, 1 = biome.
@@ -645,8 +644,8 @@ pub mod octree_sync {
         pub name: String,
     }
 
-    /// The octree counterpart of `FullDataSourceV2DTO` (`DH: sql/dto/FullDataSourceV2DTO.java`).
-    /// Wire layout (`encode` `:763-801`, big-endian): `long pos`, `int checksum`, `int len + data`,
+    /// The octree counterpart of `FullDataSourceV2DTO`.
+    /// Wire layout (big-endian): `long pos`, `int checksum`, `int len + data`,
     /// `int len + mapping`, `byte dataFormatVersion`, `byte compressionMode`, three bools
     /// (applyToParent/applyToChildren/regenerate, always false here), `long lastModified`,
     /// `long created`. DH's four adjacent-data, generation-step and world-compression blobs are
@@ -655,12 +654,12 @@ pub mod octree_sync {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct OctreeSectionDto {
         pub pos: OctreeSectionPos,
-        /// CRC-32 of the uncompressed data blob (DH: `dataSource.hashCode()`, `:130`).
+        /// CRC-32 of the uncompressed data blob (DH: `dataSource.hashCode()`).
         pub checksum: i32,
         pub data: Vec<u8>,
         pub mapping: Vec<u8>,
         pub format_version: u8,
-        /// `EDhApiDataCompressionMode` value of both blobs (`EDhApiDataCompressionMode.java:45-87`:
+        /// `EDhApiDataCompressionMode` value of both blobs (
         /// UNCOMPRESSED 0, LZ4 1, Z_STD_STREAM 2, LZMA2 3, Z_STD_BLOCK 4).
         pub compression: DhV2CompressionMode,
         /// The section's revision, used as DH's `lastModifiedUnixDateTime` for the 304-like check.
@@ -668,7 +667,7 @@ pub mod octree_sync {
         pub created: i64,
     }
 
-    /// `Config.Common.LodBuilding.dataCompression` default (`Config.java:1687-1688`).
+    /// `Config.Common.LodBuilding.dataCompression` default.
     pub const DEFAULT_COMPRESSION: DhV2CompressionMode = DhV2CompressionMode::ZstdBlock;
 
     fn compress(raw: &[u8], mode: DhV2CompressionMode) -> Result<Vec<u8>, SyncError> {
@@ -731,8 +730,8 @@ pub mod octree_sync {
             })
         }
 
-        /// Decompress, verify the checksum and rebuild the section (`FullDataSourceV2DTO.decode`
-        /// `:804-`). Malformed data is an `Err`, never a panic.
+        /// Decompress, verify the checksum and rebuild the section (as DH's
+        /// `FullDataSourceV2DTO.decode`). Malformed data is an `Err`, never a panic.
         pub fn into_section(&self) -> Result<(OctreeSection, Vec<MappingEntry>), SyncError> {
             if self.format_version != OCTREE_DTO_FORMAT_V1 {
                 return Err(SyncError::BadEnum(self.format_version));
@@ -838,7 +837,7 @@ pub mod octree_sync {
         }
     }
 
-    /// The 304-like rule of `FullDataSourceRequestHandler.java:100-111`: a missing client
+    /// The 304-like rule of DH's `FullDataSourceRequestHandler`: a missing client
     /// timestamp counts as -1, and no server data or `server <= client` answers with an empty
     /// response instead of data.
     pub fn is_up_to_date(server_timestamp: Option<i64>, client_timestamp: Option<i64>) -> bool {
@@ -858,7 +857,7 @@ pub mod octree_sync {
     }
 
     /// `FullDataPayloadSender`: a per-player queue that drains at the player's bandwidth limit
-    /// once per tick (`FullDataPayloadSender.java:54-95`).
+    /// once per tick.
     #[derive(Default)]
     pub struct PayloadSender {
         queue: VecDeque<PendingTransfer>,
@@ -866,7 +865,7 @@ pub mod octree_sync {
 
     impl PayloadSender {
         /// Queue `buffer` for chunked sending; `final_message` (the encoded response or partial
-        /// update) is emitted right after its last chunk (`sendInChunks`, `:49-52`).
+        /// update) is emitted right after its last chunk (`sendInChunks`).
         pub fn send_in_chunks(&mut self, buffer_id: i32, buffer: Vec<u8>, final_message: Vec<u8>) {
             self.queue.push_back(PendingTransfer {
                 buffer_id,
@@ -882,8 +881,8 @@ pub mod octree_sync {
 
         /// One 20 Hz tick. `max_kbps` is the effective `playerBandwidthLimit` (0 = unlimited).
         /// Returns the encoded messages to send now, in order. Per tick the budget is
-        /// `kbps * 1000 / 20 + 1` bytes (`:60-62`) and each chunk is
-        /// `min(budget, 1_048_000, remaining)` (`:74`).
+        /// `kbps * 1000 / 20 + 1` bytes and each chunk is
+        /// `min(budget, 1_048_000, remaining)`.
         pub fn tick(&mut self, max_kbps: i32) -> Vec<Vec<u8>> {
             let mut out = Vec::new();
             let mut budget: i64 = if max_kbps > 0 {
@@ -919,9 +918,9 @@ pub mod octree_sync {
         }
     }
 
-    /// `FullDataPayloadReceiver`: reassembles split messages by buffer id
-    /// (`FullDataPayloadReceiver.java:33-54`). A first chunk starts a new buffer, a non-first
-    /// chunk with no buffer is dropped (`:42-46`), buffers expire after 30 s of no access (`:24`).
+    /// `FullDataPayloadReceiver`: reassembles split messages by buffer id.
+    /// A first chunk starts a new buffer, a non-first
+    /// chunk with no buffer is dropped, buffers expire after 30 s of no access.
     #[derive(Default)]
     pub struct SplitReceiver {
         buffers: HashMap<i32, (Vec<u8>, Instant)>,
@@ -957,7 +956,7 @@ pub mod octree_sync {
             Ok(())
         }
 
-        /// Remove and return the completed buffer (`decodeDataSource`, `:56-71`).
+        /// Remove and return the completed buffer (`decodeDataSource`).
         pub fn take(&mut self, buffer_id: i32) -> Option<Vec<u8>> {
             self.buffers.remove(&buffer_id).map(|(buf, _)| buf)
         }
@@ -971,9 +970,8 @@ pub mod octree_sync {
 
     // ------------------------------------------------------------------ rate limiting
 
-    /// `SupplierBasedRateAndConcurrencyLimiter` (`DH: util/ratelimiting/...java:36-53`): a
-    /// concurrency limit (pending count may not exceed the rate, `SupplierBasedConcurrencyLimiter`
-    /// `:38-47`) checked first, then a Guava `RateLimiter` (`SupplierBasedRateLimiter.java:24,48-58`):
+    /// DH's `SupplierBasedRateAndConcurrencyLimiter`: a
+    /// concurrency limit (pending count may not exceed the rate) checked first, then a Guava `RateLimiter`:
     /// `max_rate` permits per second, the first permit free, idle time stores up to one second of
     /// permits. A failed rate check releases the concurrency slot.
     #[derive(Default)]
@@ -1012,7 +1010,7 @@ pub mod octree_sync {
         }
     }
 
-    /// `ServerPlayerState.RateLimiterSet` (`ServerPlayerState.java:133-147`), one per player. The
+    /// `ServerPlayerState.RateLimiterSet`, one per player. The
     /// set is keyed by the player alone: the level in a request is client-supplied and must not
     /// create limiter state.
     #[derive(Default)]
@@ -1030,7 +1028,7 @@ pub mod octree_sync {
     }
 
     /// Chebyshev distance in chunks from a block position to a section, `DH:
-    /// DhSectionPos.getChebyshevSignedBlockDistance(..) / 16` (`AbstractDhServerLevel.java:146`),
+    /// DhSectionPos.getChebyshevSignedBlockDistance(..) / 16`,
     /// clamped to 0 inside the section.
     pub fn chebyshev_chunk_distance(pos: OctreeSectionPos, block_x: i32, block_z: i32) -> i32 {
         let [ox, _, oz] = pos.block_origin();
@@ -1065,7 +1063,7 @@ pub mod octree_sync {
             }
         }
 
-        /// `isReady` (`ServerPlayerState.java:44`): the client sent its config.
+        /// `isReady`: the client sent its config.
         pub fn is_ready(&self) -> bool {
             self.effective.is_some()
         }
@@ -1074,17 +1072,16 @@ pub mod octree_sync {
             self.effective.as_ref()
         }
 
-        /// The client's `SessionConfigMessage` constrains ours; the reply is the result
-        /// (`ServerPlayerState.java:62-65,104-110`).
+        /// The client's `SessionConfigMessage` constrains ours; the reply is the result.
         pub fn on_client_config(&mut self, client: &SessionConfig) -> SessionConfig {
             let merged = SessionConfig::negotiate(client, &self.server_config);
             self.effective = Some(merged);
             merged
         }
 
-        /// Request admission in the order of `AbstractDhServerLevel.java:148-182` and
-        /// `FullDataSourceRequestHandler.java:63-73,153-165`. The world-generation bounds and
-        /// surface-only splitting checks (`AbstractDhServerLevel.java:158-173`) belong to the
+        /// Request admission in the order of DH's `AbstractDhServerLevel` and
+        /// `FullDataSourceRequestHandler`. The world-generation bounds and
+        /// surface-only splitting checks belong to the
         /// generator and are not repeated here.
         pub fn admit(
             &mut self,
@@ -1169,7 +1166,7 @@ pub mod octree_sync {
             }
         }
 
-        /// `AbstractDhServerLevel.java:262-272`: real-time updates must be enabled and the
+        /// As DH's `AbstractDhServerLevel`: real-time updates must be enabled and the
         /// section within `realTimeUpdateDistanceRadiusInChunks` of the player.
         pub fn wants_partial_update(
             &self,
@@ -1193,7 +1190,7 @@ pub mod octree_sync {
 
     /// What the server backend provides to the sync layer.
     pub trait ServerSource<K>: Send + Sync {
-        /// `getTimestampForPos` (`FullDataSourceRequestHandler.java:104`).
+        /// `getTimestampForPos`.
         fn section_timestamp(&self, level: &str, pos: OctreeSectionPos) -> Option<i64>;
         fn section_dto(&self, level: &str, pos: OctreeSectionPos) -> Option<OctreeSectionDto>;
         /// The player's block position, used for the distance checks.
@@ -1291,7 +1288,7 @@ pub mod octree_sync {
 
         /// Queue one live edit for every `(player, block_x, block_z)` in `players` (already
         /// restricted to the edited level) that wants it; one shared buffer id like
-        /// `AbstractDhServerLevel.java:252-274`. Returns how many players were queued.
+        /// DH's `AbstractDhServerLevel`. Returns how many players were queued.
         pub fn queue_partial_update(
             &mut self,
             level: &str,
@@ -1375,7 +1372,7 @@ pub mod octree_sync {
     }
 
     impl ClientSession {
-        /// The client's own config message, sent first (`ServerPlayerState.java:62-65`).
+        /// The client's own config message, sent first.
         pub fn config_message(local: &SessionConfig) -> Result<Vec<u8>, SyncError> {
             Message::SessionConfig(*local).encode()
         }
@@ -1574,7 +1571,7 @@ pub mod octree_sync {
 
     static CONFIG_SENT: AtomicBool = AtomicBool::new(false);
 
-    /// Send our session config once per connection (`ServerPlayerState.java:62-65`).
+    /// Send our session config once per connection.
     pub fn client_send_config_once(host: &mut dyn ClientHost) {
         if CONFIG_SENT.swap(true, Ordering::Relaxed) {
             return;

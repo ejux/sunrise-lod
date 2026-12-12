@@ -1,4 +1,4 @@
-//! Per-frame diagnostic log for the flight P99 stutter (docs/ds-log.md, "Flight P99, per frame").
+//! Per-frame diagnostic log for the flight P99 stutter (see docs/ds-stutter.md).
 //!
 //! Off unless the environment variable `DS_FRAME_LOG` names a CSV file when the game starts. Then
 //! every frame (stamped when `prepare_render_buffers` runs, i.e. once per render-thread frame)

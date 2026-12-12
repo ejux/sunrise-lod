@@ -321,6 +321,24 @@ BlueMap is licensed under the MIT license:
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 > THE SOFTWARE.
 
+## Distant Horizons
+
+Parts of `extras/mods/distant-sunrises` are adapted from
+[Distant Horizons](https://gitlab.com/distant-horizons-team/distant-horizons), copyright James Seibel
+and contributors, under the GNU Lesser General Public License v3.0 (LGPL-3.0). The license texts are in
+`extras/mods/distant-sunrises/LICENSE.txt` (GPL-3.0) and `LICENSE.LESSER.txt` (LGPL-3.0). The adapted
+parts are:
+
+- `src/network.rs` (`octree_sync`): the wire framing, message ids and layouts, session-config
+  negotiation, payload splitting and reassembly, the "up to date" rule and the per-player rate and
+  concurrency limiting.
+- `src/storage.rs`: the `DHLOD003` section codec (blob layout, compression ids, varints, the
+  block/biome string table and the compressor framing).
+- `src/render_bridge.rs` (`dh_near_clip_plane`): the near-clip plane distance.
+- `src/config.rs` (`detail_split_distance_blocks_with_vanilla`, manual mode): the horizontal-quality
+  detail split.
+- `src/gen_worker.rs`: the worker-count presets and the per-thread retrieval queue limit.
+
 ## JOML
 
 `crates/sunrise-client-render/src/camera.rs` (`joml::Mat4::rotation`, `invert_orthonormal`) and

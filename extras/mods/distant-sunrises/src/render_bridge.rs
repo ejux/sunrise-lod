@@ -231,8 +231,8 @@ fn is_ssao_target_stale(err: &mod_api::FrameGraphError) -> bool {
     )
 }
 
-/// Distant Horizons near-clip plane in blocks (`com.seibel.distanthorizons.core.util.RenderUtil`:
-/// `getNearClipPlaneInBlocks` and `getNearClipPlaneDistanceInBlocks`, `RenderUtil.java:131-246`).
+/// Near-clip plane in blocks, adapted from Distant Horizons' `RenderUtil` (LGPL-3.0; see
+/// `THIRD_PARTY_NOTICES.md`).
 ///
 /// With a shader pack active, DH's automatic overdraw ratio is `0.2` (keeping screen corners from
 /// cutting out); without a pack, auto mode (`< 0.0`) scales by vanilla render distance
@@ -308,8 +308,7 @@ fn loaded_disc_radius_chunks(loaded: &HashSet<[i32; 2]>, cam_chunk: [i32; 2], rd
     }
 }
 
-/// Consistent near-clip distance shared between LOD dither fade (`GlDhTerrainShaderProgram.java:321`)
-/// and compute SSAO; `0.0` disables clipping when `overdraw_prevention == 0.0`.
+/// Consistent near-clip distance shared between the LOD dither fade and compute SSAO; `0.0` disables clipping when `overdraw_prevention == 0.0`.
 fn vanilla_clip_dist(frame: &RenderFrameParams, aspect: f32) -> f32 {
     if frame.config.overdraw_prevention != 0.0 {
         dh_near_clip_plane(

@@ -1,7 +1,8 @@
 //! Background worker pool for off-thread distant terrain generation via
 //! `mod_api::DetachedChunkGenerator`.
 //!
-//! Worker count follows Distant Horizons' `EDhApiThreadPreset` (`ThreadPresetConfigEventHandler`):
+//! Worker count is adapted from Distant Horizons' thread presets (LGPL-3.0; see
+//! `THIRD_PARTY_NOTICES.md`):
 //! `ceil(available_processors * percent)` clamped to `1..=available_processors`, default
 //! `Balanced` (50%). [`GenWorkerPool::reconfigure`] applies a preset live.
 //!
@@ -25,8 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
-/// Matches DH `GeneratedFullDataSourceProvider.MAX_RETRIEVAL_REQUESTS_PER_THREAD` (line 67,
-/// `getMaxRetrievalQueueCount()` line 206: `20 * numberOfThreads`).
+/// Adapted from Distant Horizons' retrieval queue limit (LGPL-3.0): `20 * threads` in flight.
 const MAX_RETRIEVAL_REQUESTS_PER_THREAD: usize = 20;
 
 /// Cap on finished `ChunkSnapshot`s buffered in `done` (4 detail-0 jobs of 16 chunks). At or

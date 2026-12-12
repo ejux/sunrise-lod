@@ -7,18 +7,14 @@
 //! - G4 [`IngestSource::Distant`]: `DetachedChunkGenerator::sample_column_grid` vertical spans and
 //!   water columns for terrain nobody has visited.
 //!
-//! Layout references (Distant Horizons `FullDataSourceV2`, under
-//! `coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/`):
-//! - `FullDataSourceV2.java:77` `WIDTH = 64` columns per DH data source; octree
-//!   sections are 32³ instead (`octree::SECTION_EDGE`), so a DH source maps onto 2×2 sections
-//!   horizontally and the 16×16×16 vanilla chunk sections used here nest exactly 2×2×2 inside one.
-//! - `FullDataSourceV2.java:605-616` `downsampleFromOneDetailLevelBelow`: a 2×2 block of input
-//!   columns becomes one parent column; parents are rebuilt from their children. The 3D
-//!   equivalent is [`downsample_2x2x2`], which [`OctreeIngestStore::propagate_dirty`] runs up to
-//!   `MAX_OCTREE_DETAIL`.
-//! - `FullDataSourceV2.java:1105-1161` (`updateFromOneDetailLevelAbove`) only fills a column that
-//!   is still empty, so lower-detail data never replaces real data; the source priority here
-//!   keeps the same guarantee for chunk-level provenance.
+//! Layout:
+//! - Octree sections are 32³ (`octree::SECTION_EDGE`), so a 64-column data source maps onto 2×2
+//!   sections horizontally and the 16×16×16 vanilla chunk sections used here nest exactly 2×2×2
+//!   inside one.
+//! - Parents are rebuilt from their children by [`downsample_2x2x2`], which
+//!   [`OctreeIngestStore::propagate_dirty`] runs up to `MAX_OCTREE_DETAIL`.
+//! - Lower-detail data never replaces real data: the source priority keeps that guarantee for
+//!   chunk-level provenance.
 //!
 //! Empty (uniform-air) vanilla sections are skipped in O(1) through
 //! [`ChunkVoxelSource::section_uniform_block`]; the target region is only cleared when a section

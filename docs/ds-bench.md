@@ -9,7 +9,7 @@ value; settle = no growth for 30 s (cap 600 s). GPU P50 is Sunrise's GPU frame t
 
 Machine: Ryzen 9 5900HS (8C/16T), 16 GB, integrated Radeon, AMD driver 26.5.2.
 Driver: `tools/ds_bench.py`; table: `tools/ds_bench_table.py`; raw replies and summaries in
-`run/ds-bench/<label>/` (not committed). Procedure and decisions: [ds-log.md](ds-log.md).
+`run/ds-bench/<label>/` (not committed).
 
 ## Desktop PC (from 2026-12-09)
 
@@ -128,7 +128,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   (geometry keeps growing slowly to the 600 s cap).
 - `trace` vs `base`: frame and GPU times equal within noise, so the counters are free. Peak RSS
   differs by 1.2 GB between these two near-identical builds: RSS deltas below ~1.2 GB are noise on
-  this machine. The trace found the P99 cause: see ds-log.md, "Baseline results and the flight P99".
+  this machine. The trace found the P99 cause.
 - `count` vs `trace`: GPU P50 -28 % flying (5.06 -> 3.66 ms) and -49 % holding (5.93 -> 3.03 ms),
   frame P50 -20 %, every P99 lower. The draws stop walking 7 empty-or-not slots per section id up to the
   high-water mark. Fill t90 184 s vs 161-227 s across base/trace: noise (a test build overlapped
@@ -172,7 +172,7 @@ on them are re-made on the `fix*` rows below. The notes under each are kept for 
   flight P50 76.5 vs 72.9, GPU 70.2 vs 67.3 ms. Cascades don't apply: the pack owns its one map.
 - `bitmask`: `rev` + bitmask greedy merge (1302d60). Table within noise of `rev` (the fill is no
   longer mesh-bound); mesh CPU per section 30% lower in `mesher_timing`, identical quads. Kept on
-  that (see ds-log). Its GPU columns differ from `rev` by up to 0.24 ms with byte-identical geometry,
+  that. Its GPU columns differ from `rev` by up to 0.24 ms with byte-identical geometry,
   so GPU noise here is more like +-0.3 ms than +-0.1.
 - `nods-fluxy`: Fluxy with DS off (vanilla terrain only). GPU 41.9 ms P50 flying. DS under Fluxy
   (`rev-fluxy`) adds ~25 ms of GPU per frame, against ~2 ms without a pack. Being broken down per

@@ -373,59 +373,57 @@ pub fn legacy_section_path(world_dir: &Path, dimension: &str, pos: SectionPos) -
 // DHLOD003: DH-exact compressed 32³ octree section codec
 // ---------------------------------------------------------------------------------------------
 //
-// Every field below cites the Distant Horizons class it follows, paths relative to
-// `coreSubProjects/` of `/box/shared/references/distant-horizons`:
-// - `core/.../sql/dto/FullDataSourceV2DTO.java` (`DTO`): blob layout, format version, checksum.
-// - `api/.../enums/config/EDhApiDataCompressionMode.java` (`MODE`): compression ids.
-// - `core/.../sql/dto/util/VarintUtil.java` (`VARINT`): LEB128-style varints.
-// - `core/.../dataObjects/fullData/FullDataPointIdMap.java` (`IDMAP`): block/biome string table.
-// - `core/.../util/objects/dataStreams/DhDataInputStream.java` / `DhDataOutputStream.java`
-//   (`STREAM`): which compressor wraps each blob.
+// Adapted from Distant Horizons (LGPL-3.0, James Seibel and contributors; see
+// `THIRD_PARTY_NOTICES.md`). Tags below name the DH class each field follows:
+// `DTO` `FullDataSourceV2DTO` (blob layout, format version, checksum), `MODE`
+// `EDhApiDataCompressionMode` (compression ids), `VARINT` `VarintUtil` (LEB128-style varints),
+// `IDMAP` `FullDataPointIdMap` (block/biome string table), `STREAM` `DhDataInputStream` /
+// `DhDataOutputStream` (which compressor wraps each blob).
 //
-// Record layout (big-endian like `DataOutputStream` / Netty `ByteBuf`, `DTO` `encode`
-// lines 762-801; the DTO itself is a SQLite row, so the region slot plays the row's part):
+// Record layout (big-endian like `DataOutputStream` / Netty `ByteBuf`, `DTO` `encode`;
+// the DTO itself is a SQLite row, so the region slot plays the row's part):
 //
 // ```text
 //  0  magic            "DHLOD003"
 //  8  format_version   u8   = 6             local record version
-//  9  compression      u8                   DTO compressionModeValue (lines 89, 132); MODE values
-// 10  detail           u8   0..=4           `OctreeSectionPos::detail` (DTO packs it in `pos` long, line 765)
+//  9  compression      u8                   DTO compressionModeValue; MODE values
+// 10  detail           u8   0..=4           `OctreeSectionPos::detail` (DTO packs it in `pos` long)
 // 11  x, y, z          i32 each             rest of `OctreeSectionPos`
-// 23  revision         u64                  `OctreeSection::revision` (DTO lastModifiedUnixDateTime, line 799)
+// 23  revision         u64                  `OctreeSection::revision` (DTO lastModifiedUnixDateTime)
 // 31  flags            u8                   bit 0: complete source coverage
-// 32  data_len         u32  + data blob     DTO compressedDataByteArray (lines 75, 769-770)
-//     mapping_len      u32  + mapping blob  DTO compressedMappingByteArray (lines 86, 789-790)
-//     crc32            u32  over all preceding bytes   DTO dataChecksum (lines 73, 766)
+// 32  data_len         u32  + data blob     DTO compressedDataByteArray
+//     mapping_len      u32  + mapping blob  DTO compressedMappingByteArray
+//     crc32            u32  over all preceding bytes   DTO dataChecksum
 // ```
 //
 // Data blob (compressed with `compression`, `STREAM` wrap rules): `VARINT` varints for
 // `palette_len`; per palette entry `(block_id << 1) | has_light` then `biome_id`, then one packed
 // light byte `block_light << 4 | sky_light` only when non-zero (the "lights only when lit" rule of
-// `DTO` `writeDataSourceDataArrayToBlobV2` step 5, lines 501-522 and read side 622-648, with the
-// id/flag varint of step 2, lines 424-455); then `run_count`, and per run `palette_index`,
+// `DTO` `writeDataSourceDataArrayToBlobV2` step 5, with the
+// id/flag varint of step 2); then `run_count`, and per run `palette_index`,
 // `length` (RLE over the x-fastest `voxel_index` order, the DTO's column-length + id scheme
 // adapted from columns to a 32³ block).
 //
-// Mapping blob: `IDMAP` `serialize` (lines 240-265): `i32` entry count, then per entry a `u16`
-// length followed by the string bytes (`writeUTF`, read back at line 293), the string being
-// `biome + "_DH-BSW_" + block` (`BlockBiomeWrapperPair.serialize`, line 156; separator
-// `BLOCK_STATE_SEPARATOR_STRING`, `IDMAP` line 66). Entry `i` names palette entry `i` (DH: the
-// list index is the datapoint id, `IDMAP` line 72). An empty half means "no name known".
+// Mapping blob: `IDMAP` `serialize`: `i32` entry count, then per entry a `u16`
+// length followed by the string bytes (`writeUTF`), the string being
+// `biome + "_DH-BSW_" + block` (`BlockBiomeWrapperPair.serialize`; separator
+// `BLOCK_STATE_SEPARATOR_STRING`, `IDMAP`). Entry `i` names palette entry `i` (DH: the
+// list index is the datapoint id, `IDMAP`). An empty half means "no name known".
 
 /// Leading magic of a compressed octree record.
 pub const MAGIC_V3: &[u8; 8] = b"DHLOD003";
 // Reject pre-v6 records so cached coarse terrain rebuilds with the updated mip rules.
 pub const OCTREE_FORMAT_VERSION: u8 = 6;
 const OCTREE_FLAG_COMPLETE: u8 = 1;
-/// Default compressor: `Config.java` line 1688 sets `dataCompression` to `Z_STD_BLOCK` (4).
+/// Default compressor: DH's config sets `dataCompression` to `Z_STD_BLOCK` (4).
 pub const DEFAULT_OCTREE_COMPRESSION: DhV2CompressionMode = DhV2CompressionMode::ZstdBlock;
 
 const OCTREE_HEADER_BYTES: usize = 8 + 1 + 1 + 1 + 12 + 8 + 1;
 /// Cap on one decompressed blob. Sunrise-side memory bound: DH has none in the DTO; its widest
-/// per-string field is the `u16` length at `IDMAP` line 293, which this cap does not narrow for
+/// per-string field is the `u16` length in `IDMAP`, which this cap does not narrow for
 /// any realistic table (the data blob of a full 32³ section is at most about 0.5 MiB).
 const MAX_OCTREE_BLOB_BYTES: usize = MAX_DECOMPRESSED_SECTION_BYTES;
-/// LZ4 frame block size: `DhDataOutputStream` line 78 uses `BLOCKSIZE.SIZE_64KB`.
+/// LZ4 frame block size: `DhDataOutputStream` uses `BLOCKSIZE.SIZE_64KB`.
 const LZ4_BLOCK_BYTES: usize = 64 * 1024;
 
 /// Block and biome name tables carried beside a section (`IDMAP` strings, keyed by the ids the
@@ -446,10 +444,10 @@ pub enum OctreeCodecError {
         computed: u32,
     },
     UnsupportedFormatVersion(u8),
-    /// A compression id that `EDhApiDataCompressionMode` does not define (`MODE` lines 98-110).
+    /// A compression id that `EDhApiDataCompressionMode` does not define (`MODE`).
     UnknownCompression(u8),
     /// A defined mode that cannot be written: `ZstdStream` (DH refuses it too, `STREAM`
-    /// `DhDataOutputStream` lines 99-101) and `Lzma2` (no encoder in the dependency set).
+    /// `DhDataOutputStream`) and `Lzma2` (no encoder in the dependency set).
     EncodeUnsupported(DhV2CompressionMode),
     Decompress(String),
     Oversized(&'static str),
@@ -481,7 +479,7 @@ impl std::fmt::Display for OctreeCodecError {
 
 impl std::error::Error for OctreeCodecError {}
 
-/// `VARINT` `writeVarint` (lines 33-46): 7 bits per byte, low group first, high bit = more.
+/// `VARINT` `writeVarint`: 7 bits per byte, low group first, high bit = more.
 fn write_varint(out: &mut Vec<u8>, mut value: u32) {
     while value >= 128 {
         out.push((value as u8) | 128);
@@ -536,9 +534,9 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_be_bytes(a))
     }
 
-    /// `VARINT` `readVarint` (lines 48-65). Stricter than Java on two points: a fifth byte
+    /// `VARINT` `readVarint`. Stricter than Java on two points: a fifth byte
     /// that would overflow a non-negative `i32` is refused (Java silently wraps, while
-    /// `writeVarint` line 35 only ever writes non-negative values).
+    /// `writeVarint` only ever writes non-negative values).
     fn varint(&mut self) -> Result<u32, OctreeCodecError> {
         let mut value = 0u32;
         let mut shift = 0u32;
@@ -594,7 +592,7 @@ fn xxh32_short(data: &[u8], seed: u32) -> u32 {
     h ^ (h >> 16)
 }
 
-/// LZ4 frame as Java's `LZ4FrameOutputStream` writes it for `DhDataOutputStream` lines 77-85:
+/// LZ4 frame as Java's `LZ4FrameOutputStream` writes it for `DhDataOutputStream`:
 /// 64 KiB blocks, `BLOCK_INDEPENDENCE` only (no block or content checksum, no content size).
 fn lz4_frame_compress(raw: &[u8]) -> Vec<u8> {
     const FLG: u8 = 0x60; // version 01, block independence
@@ -836,7 +834,7 @@ pub fn decode_octree_section(
     .map_err(OctreeCodecError::Octree)?;
     section.revision = revision;
 
-    // Mapping blob (`IDMAP` deserialize, lines 268-339).
+    // Mapping blob (`IDMAP` deserialize).
     let raw = decompress_octree_blob(names_blob, mode)?;
     let mut m = Cursor::new(&raw);
     let count = m.i32()?;

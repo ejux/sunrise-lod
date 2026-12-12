@@ -253,8 +253,8 @@ impl DhPackSlot {
     /// Pass slot for each DH program.
     ///
     /// Both `Terrain` (`AfterSky`, before vanilla `gbuffers_terrain`) and `Water`
-    /// (`BeforeTranslucentGbuffers`, before vanilla `gbuffers_water`) match Iris + Distant
-    /// Horizons (`MixinChunkSectionsToRender.java:68-86,131-158`, `FabricClientProxy.java:222-242`):
+    /// (`BeforeTranslucentGbuffers`, before vanilla `gbuffers_water`) follow what DH-format packs
+    /// expect:
     /// `dh_terrain` writes to its own `Aux` depth plane (`dhDepthTex`) without testing vanilla
     /// `depthtex0`, so vanilla solid terrain must draw after it; `dh_water` discards where
     /// `depthtex0 < 1.0`, so it must run before vanilla `gbuffers_water` writes to `depthtex0`

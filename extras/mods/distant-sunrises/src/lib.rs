@@ -517,7 +517,7 @@ impl Hooks for DistantHorizonsMod {
         st.vanilla_far_blocks = (rd_chunks as f32) * 16.0;
         // Disable vanilla atmospheric environmental + render-distance fog so foreground chunks
         // are not hazed out at the vanilla border before Distant Sunrises draws far fog
-        // (matches DH `MixinFogRenderer.java:144-148` and Sunrise `fog.rs:447-448`).
+        // (matches Sunrise `fog.rs:447-448`).
         // Underwater/lava/powder-snow fog stays vanilla-exact.
         if st.config.enabled
             && st.config.disable_vanilla_fog
