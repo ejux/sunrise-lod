@@ -57,6 +57,19 @@ Results (`ds_far_fill.py --quick --tp-x 100000 --y 220 --pitch 25 --frame-log`, 
   stalled at ~400, fewer mid islands at 3 s; suspect a starved ancestor job blocking its children through
   `has_self_or_ancestor`).
 
+Play test (Daniel, 2026-12-12, build `run/ds-play-near/play.bat` = bin-n9 / 950d92964f, Fluxxy, seed 1234,
+creative, RD 12). Shot `run/shots/2026-12-12/user/2026-12-12_00.01.00.png`: /tp 0 5000 0 after 20000 and 10000,
+looking down.
+- Land LOD fills the whole view under the pack, right down to the spot under the player (the old "empty middle
+  disc from y=2000", issue (c), is gone here). Biomes read clearly: grass, sand, badlands orange, snow peaks.
+- Water is the weak spot: LOD water only in blocky section-aligned patches (bright blue, mostly shallow and
+  coastal); the open ocean between them is the flat dark far-ring water. Same root as next step 1 below; from
+  high up it reads as a patchwork, so it's the most visible defect now.
+- A thin dark arc crosses the view about a third down from the horizon: probably the LOD's outer edge or the
+  far-ring seam. Not checked.
+- F3: 32 fps at a 32 Hz fifo (vsync over the remote session, not a cost), shader pack GPU 8.0 ms (dh_terrain
+  2.5, dh_water 1.6), Sunrise GPU 0.5 ms, server 4.1 ms/tick.
+
 Next, in order:
 1. **Deep ocean has no LOD near the player** (dark flat far-ring water shows through, light-blue LOD squares only
    where shallow; see `run/ds-shots/n6b/shots/tp05000ms.png` from y=300 pitch 55). Same as play-test issue (a)
