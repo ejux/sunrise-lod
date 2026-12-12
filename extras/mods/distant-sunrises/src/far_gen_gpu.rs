@@ -786,9 +786,9 @@ pub fn setup(
                 band: crate::far_ring::band_limited(job.level),
             };
             let cells = job.w * job.h;
-            // shortcut: DS_RING_NO_BIOME=1 skips the biome search (cost measurement only).
+            // shortcut: DS_RING_NO_BIOME=1 skips the biome, =2 runs its noises but not the search (cost measurement only).
             static NO_BIOME: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
-                i32::from(std::env::var_os("DS_RING_NO_BIOME").is_some())
+                std::env::var("DS_RING_NO_BIOME").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
             });
             let params = gen_params(
                 &grid,
@@ -846,18 +846,9 @@ mod tests {
                 fit.saturating_add(d * d)
             })
         };
-        let mut n = 0;
-        while tree[n + 15] != 0 {
-            let first = tree[n + 14] as usize * 16;
-            n = (0..tree[n + 15] as usize)
-                .map(|c| first + c * 16)
-                .min_by_key(|&a| fit(a))
-                .unwrap();
-        }
-        let (mut best, mut best_e) = (fit(n), tree[n + 14]);
-        let mut stack = vec![0usize];
-        while let Some(a) = stack.pop() {
-            let f = fit(a);
+        let (mut best, mut best_e) = (u32::MAX, 0);
+        let mut stack = vec![(0usize, 0u32)];
+        while let Some((a, f)) = stack.pop() {
             if f > best {
                 continue;
             }
@@ -869,7 +860,13 @@ mod tests {
                 continue;
             }
             let first = tree[a + 14] as usize * 16;
-            stack.extend((0..tree[a + 15] as usize).map(|c| first + c * 16));
+            let mut kids: Vec<(usize, u32)> = (0..tree[a + 15] as usize)
+                .map(|c| (first + c * 16, fit(first + c * 16)))
+                .filter(|&(_, fc)| fc <= best)
+                .collect();
+            kids.sort_by(|x, y| y.1.cmp(&x.1));
+            assert!(stack.len() + kids.len() <= 40, "GPU stack too small");
+            stack.extend(kids);
         }
         best_e
     }

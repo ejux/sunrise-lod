@@ -427,28 +427,22 @@ uint box_fit(uint at, int t[6]) {
     return fit;
 }
 
-// Branch and bound over the climate tree (`far_gen_gpu::climate_tree`): a greedy descent for a
-// first guess, then every node whose box could still hold a better (or equal, lower-index) entry.
+// Branch and bound over the climate tree (`far_gen_gpu::climate_tree`), depth first, nearest
+// child first, so the first leaf is a good guess; a child goes on the stack only while its box
+// could still hold a better (or equal, lower-index) entry.
 int biome_search(int t[6]) {
     uint root = climate.w;
-    uint n = root;
-    while (entries[n + 15u] != 0) {
-        uint first = root + uint(entries[n + 14u]) * 16u;
-        uint pick = first, best_c = 0xFFFFFFFFu;
-        for (int c = 0; c < entries[n + 15u]; c++) {
-            uint f = box_fit(first + uint(c) * 16u, t);
-            if (f < best_c) { best_c = f; pick = first + uint(c) * 16u; }
-        }
-        n = pick;
-    }
-    uint best = box_fit(n, t);
-    int best_e = entries[n + 14u];
-    uint stack[64];
+    uint best = 0xFFFFFFFFu;
+    int best_e = 0;
+    uint st_node[40];
+    uint st_fit[40];
     int sp = 0;
-    stack[sp++] = root;
+    st_node[0] = root;
+    st_fit[0] = 0u;
+    sp = 1;
     while (sp > 0) {
-        uint a = stack[--sp];
-        uint f = box_fit(a, t);
+        sp--;
+        uint a = st_node[sp], f = st_fit[sp];
         if (f > best) continue;
         int count = entries[a + 15u];
         if (count == 0) {
@@ -457,7 +451,20 @@ int biome_search(int t[6]) {
             continue;
         }
         uint first = root + uint(entries[a + 14u]) * 16u;
-        for (int c = 0; c < count && sp < 64; c++) stack[sp++] = first + uint(c) * 16u;
+        uint cn[6];
+        uint cf[6];
+        int m = 0;
+        for (int c = 0; c < count; c++) {
+            uint n = first + uint(c) * 16u;
+            uint fc = box_fit(n, t);
+            if (fc > best) continue;
+            // Insert sorted by fit, largest first, so the nearest is pushed last (popped first).
+            int k = m++;
+            while (k > 0 && cf[k - 1] < fc) { cf[k] = cf[k - 1]; cn[k] = cn[k - 1]; k--; }
+            cf[k] = fc;
+            cn[k] = n;
+        }
+        for (int k = 0; k < m && sp < 40; k++) { st_node[sp] = cn[k]; st_fit[sp] = cf[k]; sp++; }
     }
     return best_e;
 }
@@ -471,6 +478,7 @@ uint biome_at(ivec3 block, float limit) {
         float f = v[roots[i] - climate.x] * 10000.0;
         t[i] = int(clamp(f, -2.0e9, 2.0e9));
     }
+    if (ring.w == 2) return uint(entries[13u] + (t[0] & 1));  // cost switch: noises, no search
     if (climate.w != 0u) return uint(entries[uint(biome_search(t)) * 14u + 13u]);
     uint best_fit = 0xFFFFFFFFu;
     int best = 0;
