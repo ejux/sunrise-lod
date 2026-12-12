@@ -40,8 +40,9 @@ const BAKES_PER_TICK: usize = 64;
 /// next client tick. Dispatch only runs between ingest-actor iterations, so the queue must cover
 /// a long iteration (propagation bursts) or the meshers sit idle while sections wait: at 4 per
 /// thread the dirty backlog averaged 359 and chunk-to-screen p50 was 829 ms, at 12 it was 129
-/// and 395 ms.
-const MESH_JOBS_PER_THREAD: usize = 12;
+/// and 395 ms. With GPU grids an actor iteration runs ~40 ms (grids + propagation) and 12 left
+/// the meshers mostly idle after a /tp (dirty backlog 20k at 6 s): 64.
+const MESH_JOBS_PER_THREAD: usize = 64;
 
 /// Mesher threads wanted by the CPU profile (0 = not set yet).
 static WANTED_MESH_THREADS: AtomicUsize = AtomicUsize::new(0);
@@ -66,7 +67,7 @@ fn mesher_threads() -> usize {
 
 /// Most empty submissions (meshless sections) one `dispatch_meshes` call pops; the rest wait in
 /// the dirty queue for the next call.
-const MAX_EMPTY_PER_DISPATCH: usize = 256;
+const MAX_EMPTY_PER_DISPATCH: usize = 1024;
 
 /// Backpressure cap on the background mesher queue.
 fn max_pending_mesh_jobs() -> usize {

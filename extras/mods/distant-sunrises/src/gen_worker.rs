@@ -735,12 +735,14 @@ fn remember_d2(job: &GenJob, d2: SectionPos, raw: &crate::far_ring::RawTile) {
     *d2_slot(job, d2).lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(raw.clone()));
 }
 
-/// The d2 ancestor's GPU tile of a detail-0 job, and the block position of its first sample.
+/// The d2 ancestor's GPU tile of a detail-0/1 job, and the block position of its first sample.
 fn d2_tile(job: &GenJob) -> Option<(Arc<crate::far_ring::RawTile>, [i32; 2])> {
-    let d2 = job.pos.parent()?.parent()?;
+    let mut d2 = job.pos;
+    while d2.detail < 2 {
+        d2 = d2.parent()?;
+    }
     let (ox, oz) = d2.block_origin();
-    let half = d2.cell_size() / 2;
-    let origin = [ox + half, oz + half];
+    let origin = [ox, oz];
     let slot = d2_slot(job, d2);
     let mut tile = slot.lock().unwrap_or_else(|e| e.into_inner());
     if tile.is_none() {
@@ -758,13 +760,14 @@ fn d2_tile(job: &GenJob) -> Option<(Arc<crate::far_ring::RawTile>, [i32; 2])> {
     Some((Arc::clone(tile.as_ref()?), origin))
 }
 
-/// `side x side` detail-0 columns at `origin` from a d2 tile whose first sample is at
+/// `side x side` columns `step` apart from `origin`, from a d2 tile whose first sample is at
 /// `d2_origin` (4-block spacing): heights bilinear (clamped at the tile edge, nearest where a
 /// neighbour is missing), biome of the nearest sample.
-fn d0_from_d2(
+fn from_d2(
     tile: &crate::far_ring::RawTile,
     d2_origin: [i32; 2],
     origin: [i32; 2],
+    step: i32,
     side: usize,
 ) -> crate::far_ring::RawTile {
     const STEP: f32 = 4.0;
@@ -776,8 +779,8 @@ fn d0_from_d2(
     raw.palette = tile.palette.clone();
     for dz in 0..side {
         for dx in 0..side {
-            let u = (origin[0] + dx as i32 - d2_origin[0]) as f32 / STEP;
-            let v = (origin[1] + dz as i32 - d2_origin[1]) as f32 / STEP;
+            let u = (origin[0] + dx as i32 * step - d2_origin[0]) as f32 / STEP;
+            let v = (origin[1] + dz as i32 * step - d2_origin[1]) as f32 / STEP;
             let near = at(u.round(), v.round());
             let (h, b) = (tile.heights[near], tile.biomes[near]);
             if !h.is_finite() || b == u8::MAX {
@@ -987,13 +990,16 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                     grid_cell_origin = (min_cx, min_cz);
                     // Coarse levels: the surface straight from the seed on the GPU (a few ms)
                     // instead of the CPU column sampler (~300 ms); the CPU stays the fallback.
-                    if job.pos.detail >= 1
+                    // On cell corners, not centres: on the noise lattice the kernel runs one
+                    // lattice corner (`far_gen_gpu::surface_range`), a quarter of the work.
+                    let corner = [origin[0] - half, origin[1] - half];
+                    if job.pos.detail >= 2
                         && side <= crate::far_ring::SUB_SIDE as usize
                         && let Some(raw) = crate::far_gen_gpu::sample(
                             &job.generator,
                             &job.dimension,
-                            (0, origin[0], origin[1]),
-                            origin,
+                            (0, corner[0], corner[1]),
+                            corner,
                             step,
                             false,
                             true,
@@ -1003,21 +1009,20 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                             remember_d2(&job, job.pos, &raw);
                         }
                         gpu = Some(GpuGrid {
-                            origin,
+                            origin: corner,
                             step,
                             side,
                             raw,
                         });
-                    } else if job.pos.detail == 0
-                        && job.feature_stage.is_none()
+                    } else if (job.pos.detail == 1 || job.feature_stage.is_none())
                         && let Some((tile, d2_origin)) = d2_tile(&job)
                     {
-                        // Detail 0 surface: interpolated from the d2 ancestor's GPU tile.
+                        // Detail 0 and 1 surface: interpolated from the d2 ancestor's GPU tile.
                         gpu = Some(GpuGrid {
                             origin,
                             step,
                             side,
-                            raw: d0_from_d2(&tile, d2_origin, origin, side),
+                            raw: from_d2(&tile, d2_origin, origin, step, side),
                         });
                     } else {
                         match job
@@ -1179,7 +1184,7 @@ mod tests {
             tile.put(i, 60.0 + (i % n) as f32, name);
         }
         // Samples at block 2, 6, 10, ...; d0 columns from block 0.
-        let raw = d0_from_d2(&tile, [2, 2], [0, 0], 8);
+        let raw = from_d2(&tile, [2, 2], [0, 0], 1, 8);
         assert_eq!(raw.heights[0], 60.0); // clamped before the first sample
         assert_eq!(raw.heights[2], 60.0); // on sample 0
         assert_eq!(raw.heights[4], 60.5); // halfway to sample 1
@@ -1188,6 +1193,9 @@ mod tests {
         assert_eq!(biome(3), "minecraft:plains"); // nearest is sample 0 (u = 0.25)
         assert_eq!(biome(5), "minecraft:desert"); // nearest is sample 1 (u = 0.75)
         assert!(raw.heights[8].is_nan()); // outside `side`
+        // Detail 1: columns 2 blocks apart, from block 1 (cell centres).
+        let d1 = from_d2(&tile, [2, 2], [1, 1], 2, 4);
+        assert_eq!(d1.heights[1], 60.25); // block 3: a quarter of the way to sample 1
     }
 
     #[test]

@@ -1776,7 +1776,7 @@ fn sample_distant_sections(
             coarse_first_stage(pos.detail, leaf_feature_stage(pos, cam, cfg, vanilla_rd));
         let n_cells = cells.len() as u64;
         // Detail 0 without a full-detail stage is GPU work too (gen_worker `gpu_job`).
-        let cpu_job = feature_stage.is_some() || !crate::far_gen_gpu::ready();
+        let cpu_job = (pos.detail == 0 && feature_stage.is_some()) || !crate::far_gen_gpu::ready();
         if rt.gen_pool.enqueue(
             dim.to_owned(),
             player_key,
