@@ -295,6 +295,8 @@ pub enum Ctr {
     OctSaved,
     OctGenerated,
     OctDropped,
+    /// Finished distant grids dropped by the actor as out of range.
+    DistantDropped,
     /// Arena uploads (non-empty) and retirements (empty), octree detail 0 / coarser.
     UpD0,
     UpCoarse,
@@ -370,7 +372,7 @@ pub enum Ctr {
     GenAreaWindow,
 }
 
-const CTR_NAMES: [&str; 57] = [
+const CTR_NAMES: [&str; 58] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -382,6 +384,7 @@ const CTR_NAMES: [&str; 57] = [
     "oct_saved",
     "oct_generated",
     "oct_dropped",
+    "distant_dropped",
     "up_d0",
     "up_coarse",
     "retire_d0",

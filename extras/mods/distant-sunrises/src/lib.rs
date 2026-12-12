@@ -863,7 +863,11 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
             );
             if let Some((target_dim, target_key, center)) = chosen {
                 let key = (target_dim, target_key);
-                let cache = ensure_desired_cache(st, key.clone(), center, cfg);
+                let (cache, recentered) =
+                    ensure_desired_cache_tracked(st, key.clone(), center, cfg);
+                if recentered {
+                    drop_stale_jobs(&rt.gen_pool, &key.0, key.1, center, cfg);
+                }
                 reload = Some((key, Arc::clone(&cache.list), cache.octree_disk_cursor));
             }
         }
@@ -1287,6 +1291,24 @@ fn desired_cache_matches(
 /// least `SECTION_SIZE` (64) blocks Manhattan distance occurs (matching DH
 /// `QuadTree.setCenterBlockPos` threshold `FullDataSourceV2.WIDTH`), carrying forward the previous
 /// `split` set for 5% (`20/19`) hysteresis so tiles near ring boundaries do not flicker.
+/// After a recenter: drop this player's waiting jobs, and running ones now out of range. Running
+/// jobs hold pool capacity too: after a /tp, ~80 old-spot jobs finished (and were thrown away)
+/// before the new spot got any, ~2 s.
+fn drop_stale_jobs(
+    pool: &gen_worker::GenWorkerPool,
+    dim: &str,
+    player_key: u128,
+    cam: [f64; 3],
+    cfg: DhConfig,
+) {
+    pool.drop_queued_for_player(dim, player_key);
+    pool.drop_in_flight_outside(
+        dim,
+        [cam[0], cam[2]],
+        f64::from(cfg.render_distance_blocks()) + 128.0,
+    );
+}
+
 fn ensure_desired_cache(
     st: &mut DhState,
     cache_key: (String, u128),
@@ -1566,7 +1588,7 @@ fn sample_distant_sections(
             // Evict stale waiting jobs for this player from the previous center so the newly
             // centered detail-0 ring starts immediately (matching DH
             // `LodQuadTree.updateAllRenderSections`).
-            rt.gen_pool.drop_queued_for_player(dim, player_key);
+            drop_stale_jobs(&rt.gen_pool, dim, player_key, cam, cfg);
         }
         let save_root = st.world_dir.clone();
         let now = std::time::Instant::now();

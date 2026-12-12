@@ -42,12 +42,20 @@ add `--env DS_FAR_GEN=cpu` for the CPU reference, drop `--no-poll` to log `ds st
   the GPU pacer floor is 8 tiles/frame (it fell to 1 during the /tp chunk burst: ~100 tiles/s). `lod_gpu=N` in
   ds status. Result: more coarse LOD at 8 s than before, but still **nothing near for the first ~2 s** and giant
   flat coarse cells (white/yellow/green 64-128 block boxes) at 8 s.
+- Found the ~2 s gap: on /tp ~80 old-spot gen jobs stayed in flight (holding pool capacity) and finished first,
+  then the actor dropped each as out of range (`distant_dropped` counter); the new spot was only enqueued one
+  for one as they freed up. Also the disk-load phase (lib.rs ~866) rebuilt the desired cache first, so the
+  sampler's `recentered` branch (and its queue drop) never ran. Fix: `drop_stale_jobs` on either recenter drops
+  waiting jobs and in-flight jobs beyond render distance (`GenWorkerPool::drop_in_flight_outside`). Frame log:
+  first coarse uploads 0-0.5 s after /tp (was 2.5 s); `near/g9.png` (top before, bottom after, 1 s / 3 s).
+- Trace recipe: `--frame-log`, then sum per 0.5 s: gen_enq_coarse, gen_done_coarse, distant_dropped,
+  actor_grids_us, up_coarse, up_d0 (scratch `trace.py`, easy to rewrite).
 - Measurement trap: each engine screenshot stalls the render thread 0.3-0.9 s (frame log: 908 ms frame right
   after the 0.25 s shot), so dense shot series slow down what they measure.
-- Next, in order: (1) why no LOD in the first 2 s: trace a coarse job from /tp to screen (dispatch delay, GPU
-  answer, ingest actor, mesh, upload; frame_log counters exist), (2) keep coarse parents drawn until children
+- Next, in order: (1) near LOD still sparse at 1 s: check enqueue rate (4 jobs/tick while near_loading) and
+  nearest-first order, (2) keep coarse parents drawn until children
   are ready (gpu_arena.rs ~1002), (3) nearest-first queues + upload cap by backlog (render_bridge.rs ~836),
-  (4) detail-0 near ring: GPU surface first, real chunks later, (5) GPU heights are the router's preliminary
+  (4) refine coarse, 2x, 4x so giant cells shrink fast; detail-0 near ring GPU surface first, (5) GPU heights are the router's preliminary
   surface (smoother than exact), fine for coarse, check the look at d1-d2.
 
 ## Takeover (2026-12-11 evening, new session): earlier state

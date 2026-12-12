@@ -1563,6 +1563,10 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
 
         let work_start = Instant::now();
         if !dropped_distant.is_empty() {
+            crate::frame_log::count(
+                crate::frame_log::Ctr::DistantDropped,
+                dropped_distant.len() as u64,
+            );
             let mut pending = PENDING_DISTANT.lock().unwrap_or_else(|e| e.into_inner());
             for (dim, pos) in dropped_distant {
                 if let Some(set) = pending.get_mut(&dim) {

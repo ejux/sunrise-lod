@@ -504,6 +504,17 @@ impl GenWorkerPool {
         })
     }
 
+    /// Forget in-flight jobs in `dim` centred farther than `max_dist` from `center`; running ones
+    /// see they are no longer current and discard their work. Returns how many.
+    pub fn drop_in_flight_outside(&self, dim: &str, center: [f64; 2], max_dist: f64) -> usize {
+        let mut in_flight = self
+            .shared
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        drop_outside(&mut in_flight, dim, center, max_dist)
+    }
+
     /// Cancel queued, running, and completed work for a single invalidated section.
     pub fn invalidate_section(&self, dim: &str, pos: SectionPos) {
         self.shared
@@ -617,6 +628,20 @@ fn drop_queued_matching<T>(
         }
     }
     count
+}
+
+fn drop_outside(
+    in_flight: &mut HashMap<(String, SectionPos), u64>,
+    dim: &str,
+    center: [f64; 2],
+    max_dist: f64,
+) -> usize {
+    let before = in_flight.len();
+    in_flight.retain(|(d, pos), _| {
+        let (bx, bz) = pos.block_center();
+        d != dim || (bx - center[0]).hypot(bz - center[1]) <= max_dist
+    });
+    before - in_flight.len()
 }
 
 fn is_job_valid(shared: &Shared, job: &GenJob) -> bool {
@@ -1024,6 +1049,20 @@ mod tests {
     #[test]
     fn a_full_done_buffer_is_at_most_four_full_jobs() {
         assert_eq!(MAX_DONE_CHUNKS / 16, 4);
+    }
+
+    #[test]
+    fn drop_outside_keeps_near_and_other_dims() {
+        let ow = "minecraft:overworld";
+        let near = SectionPos { detail: 1, x: 0, z: 0 };
+        let far = SectionPos { detail: 1, x: 1000, z: 0 };
+        let mut m = HashMap::new();
+        m.insert((ow.to_owned(), near), 1);
+        m.insert((ow.to_owned(), far), 2);
+        m.insert(("minecraft:the_nether".to_owned(), far), 3);
+        assert_eq!(drop_outside(&mut m, ow, [0.0, 0.0], 2000.0), 1);
+        assert!(m.contains_key(&(ow.to_owned(), near)));
+        assert_eq!(m.len(), 2);
     }
 
     #[test]
