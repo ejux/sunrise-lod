@@ -8,9 +8,14 @@ organisation inside each part are yours to design.
 
 Rules for the build:
 
-- Work only from this document, the kept code in this branch, the Sunrise mod API
-  (`mod_api`), vanilla Minecraft behaviour and Distant Horizons (DH), which DS ports.
-- Do not consult other Minecraft LOD renderers or their source.
+- Work only from this document, the kept code in this branch, the Sunrise mod API (`mod_api`) and
+  vanilla Minecraft behaviour.
+- Do not read the source of Distant Horizons (DH) or of any other Minecraft LOD renderer. Where DS
+  must match DH behaviour (shader-pack material ids, the near-clip dither, wire slots), this document
+  states the behaviour, or names the kept code that already implements it.
+- Every performance number in this document is a target to verify by measurement on the rebuilt
+  code, not a measured value. Where a target proves wrong, record the measurement and the reason in
+  the commit message rather than silently changing the requirement.
 - Where kept code calls a removed item, the call site is the contract: keep its name and signature
   exactly unless this document says otherwise. Every removal left a `// CLEANROOM:` comment that
   names the section of this document to read; `git grep CLEANROOM` lists them all.
@@ -165,7 +170,8 @@ pub fn pos_to_wire(pos: OctreeSectionPos) -> Result<i64, SyncError>;
 pub fn pos_from_wire(wire: i64) -> Result<OctreeSectionPos, SyncError>;
 ```
 
-They fill the slot where DH sends its `long sectionPos` (`FullDataSourceRequestMessage`).
+They fill the 64-bit section-position slot of the existing `octree_sync` request and data messages
+(read `network.rs` for where `pos_to_wire` and `pos_from_wire` are called).
 
 - Supported range, at every detail `0..=MAX_OCTREE_DETAIL`: every section that intersects the
   vanilla world border (±30,000,000 blocks horizontally) and the full vanilla build-height range
@@ -332,10 +338,10 @@ flag constants, so keep those names. Field widths are yours.
 - Per model: translucent, fully opaque (all six faces occlude), fluid (water, lava), contains a fluid
   (waterlogged plants such as kelp and seagrass, which the mesher pairs with a water face), culls
   identical neighbours (glass, water, leaves where vanilla does), biome coloured (grass, foliage,
-  water tints), the DH material id (`dhMaterialId` semantics: leaves, stone, wood, metal, water,
-  ..., as DH's `EDhApiBlockMaterial`), the shader-pack id `mc_entity`, light emission, and
-  `MODEL_PACK_SKIP_PLANT` for non-colliding plants that DH-format shader packs must not draw (DH's
-  `NON_COLLIDING` blocks-to-avoid list).
+  water tints), the shader-pack material id (`crate::colors::classify_dh_material(name)`, kept; its
+  values are the `DH_BLOCK_*` constants in `colors.rs`), the shader-pack id `mc_entity`, light
+  emission, and `MODEL_PACK_SKIP_PLANT` for non-colliding plants and decorations that DH-format shader
+  packs must not draw (`crate::colors::is_skippable_for_lod(name)`, kept).
 - Fluids have no quads in the request: synthesise their faces (water and lava colours, water tinted
   by biome).
 - Identical models (same faces and properties) share one `model_id`; `meta_for` maps every block id
@@ -349,7 +355,7 @@ side reports a partial tint; two states with identical models share a `model_id`
 `EMPTY`; a missing sprite still bakes.
 
 Performance: baking runs on the client thread a slice at a time; keep a single state under ~50 µs on a
-typical model and never allocate per texel per frame.
+typical model (target, to verify) and never allocate per texel per frame.
 
 ## 8. Quad record (in `src/mesh.rs`)
 
@@ -431,7 +437,7 @@ the arena (`write_models`, `write_biome_tints`) and the `ATLAS_TEXTURE` dynamic 
 - The record must give the quad shaders (section 12) and the pack prelude (section 14) everything they
   need per face and per model: where the face's texels are in the atlas (or that it has none), its
   average colour, cutout and partial-tint information, the tint kind (none, grass, foliage, water,
-  constant colour), whether vanilla directional face shading applies, translucency, the DH material id,
+  constant colour), whether vanilla directional face shading applies, translucency, the shader-pack material id,
   the pack-skip-plant flag and `mc_entity`.
 - The biome tint table is the flattened `BiomeTintTable::gpu_rows()` (grass, foliage, water per biome
   id) built in the same function.
@@ -477,7 +483,7 @@ impl From<mod_api::BufferError> for ArenaError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaConfig { /* capacities */ }
-impl Default for ArenaConfig;                                   // compact start (about 20 MiB total)
+impl Default for ArenaConfig;                                   // compact start (target: about 20 MiB total)
 impl ArenaConfig {
     pub fn grow_for_error(&mut self, err: &ArenaError) -> bool; // grow the capacity that ran out
     pub fn grow_models_for(&mut self, needed_models: u64) -> bool;
@@ -538,8 +544,8 @@ section 15 also needs read access to the buffer handles and counts; expose what 
 - **Sub-allocation.** Quads of many sections share one geometry buffer; freed space is reused.
   Fragmentation must not grow without bound over a long session (test with random replace/remove).
 - **Growth.** `grow` enlarges capacities in place (copying existing contents with GPU buffer copies),
-  keeping every live section id valid. `new` halves requested capacities until the device accepts
-  them. Growth continues on demand up to what the device allows, so the benchmark scene of section 16
+  keeping every live section id valid. When the device refuses the requested capacities, `new` falls
+  back to smaller ones rather than failing. Growth continues on demand up to what the device allows, so the benchmark scene of section 16
   fits without refusals.
 - **Hierarchy and handoff.** `flush` rebuilds what changed of the hierarchy of resident sections for
   `dimension` (sections of other dimensions are never drawn) and writes pending GPU data. A coarse
@@ -573,7 +579,7 @@ missing", "one child incomplete" and "children complete-empty".
 
 Performance: an upload of one section is O(its quads) plus O(log n) bookkeeping; `flush` after k
 changed sections touches O(k · depth) hierarchy entries, not the whole tree; per-frame uploads from
-`prepare_draws` stay within the kept 1 ms budget (`FRAME_UPLOAD_BUDGET`).
+`prepare_draws` stay within the kept 1 ms budget (`FRAME_UPLOAD_BUDGET`; target, to verify).
 
 ## 11. GPU section selection, command generation and translucent ordering (compute shaders)
 
@@ -621,7 +627,7 @@ pipeline against its shader's buffer blocks and `readonly` qualifiers; it must p
 implementations of your selection metric and ordering key with unit tests (finer near, coarser far,
 handoff respected, no parent+child overlap, ordering monotone in distance).
 
-Performance: all compute work for selection, commands and ordering together under 0.3 ms GPU time at
+Performance (target, to verify): all compute work for selection, commands and ordering together under 0.3 ms GPU time at
 1080p with a 512-chunk LOD distance on a mid-range GPU; dispatch count independent of the number of
 sections (indirect dispatches where needed). Measure with `tools/bench_far_terrain.py`.
 
@@ -651,8 +657,12 @@ Fragment stage (all of these are existing DS behaviour that must be kept):
 - Never draw over loaded vanilla terrain: discard fragments inside the disc of loaded chunks given by
   `vanilla_mask_chunks` (kept helper), with translucent fragments using one extra chunk of margin (see
   `docs/ds-seam-edges.md`), and only where vanilla can still show terrain.
-- DH's near-clip dither across `[clip, clip * 1.5]` (DH `terrain/gl/frag.frag`), with `clip` from
-  `vanilla_clip_dist` (kept).
+- Near-clip dither, so LOD terrain fades in beyond vanilla's terrain instead of starting at a hard
+  edge. With `clip` from `vanilla_clip_dist` (kept; 0 disables it) and `d` the fragment's 3D distance
+  from the camera: when `d >= 1.5 * clip` the fragment is drawn; otherwise compute a coverage that
+  rises smoothly (smoothstep) from 0 at `clip` to 1 at `1.5 * clip`, and discard the fragment unless
+  its coverage exceeds the threshold of a standard 4×4 ordered-dither (Bayer) matrix indexed by the
+  fragment's screen pixel modulo 4. Fragments nearer than `clip` are always discarded.
 - Fog: with the far ring off, fog from `fog_start` to `fog_end` (spherical or cylindrical per
   `frame.config.fog_spherical`) into `frame.fog_color`, with distant terrain softening towards the fog
   colour near the end; with the far ring on, the height fog of `far_fog.glsl` (kept) using
@@ -693,10 +703,10 @@ It must:
   quad vertex like the quad vertex stage does and sets the compatibility inputs the pack reads:
   `gl_Vertex` (camera-relative world position), `gl_Normal` (face normal), `gl_Color` (face colour with
   tint and, when shading is on and the model allows it, vanilla face shading; alpha forced to 1 unless
-  `DS_TRANSLUCENT`, where it is at least 1/255), `gl_MultiTexCoord0` (UV at the face's atlas tile
+  `DS_TRANSLUCENT`, where it is never fully zero), `gl_MultiTexCoord0` (UV at the face's atlas tile
   centre, or 0 without a tile), `gl_MultiTexCoord1` and `gl_MultiTexCoord2` (block and sky light as
-  lightmap coordinates, texel-centred in 16 steps), `gl_TextureMatrix[1] = mat4(1.0)`, and
-  `dhMaterialId` from the model's DH material id;
+  lightmap coordinates, as vanilla terrain passes them), `gl_TextureMatrix[1] = mat4(1.0)`, and
+  `dhMaterialId` from the model's shader-pack material id;
 - collapse `MODEL_PACK_SKIP_PLANT` models to a zero-area vertex;
 - apply the same water-surface offsets as section 12;
 - when `!DS_SHADOW`, set `gl_ProjectionMatrix = dhProjection`, `gl_ProjectionMatrixInverse =
@@ -714,9 +724,9 @@ Restore, around the `// CLEANROOM:` markers:
   quads, section records, the model table and the biome tint table, and the `Lightmap` and
   `BlockAtlas` samplers.
 - `quad_params_bytes(...) -> Vec<u8>` writing that uniform block with the kept `Std140` helper:
-  view-projection, the camera split, near plane, `fog_and_clip` (`[fog_start, fog_end, clip_dist,
-  spherical]`, or with the far ring on `[density, falloff, clip_dist, -lod_reach]`), fog colour, the
-  shading flag and `vanilla_mask_chunks`. `prepare_draws` already computes those values.
+  view-projection, the camera split, near plane, the `fog_and_clip` values exactly as `prepare_draws`
+  (kept) computes them (read its comments for their meaning with the far ring off and on), fog colour,
+  the shading flag and `vanilla_mask_chunks`. Field order and packing are yours.
 - In `register_pipelines`: three `RenderPipeline`s on your quad shader, ids `PIPELINE_OPAQUE`,
   `PIPELINE_TRANSLUCENT`, `PIPELINE_PACK_SHADOW` (kept constants). Opaque: depth test and write,
   `PipelineBlend::Opaque`, pack slot `DhPackSlot::Terrain`. Translucent: `PipelineBlend::Translucent`,
@@ -753,8 +763,9 @@ The rebuild is done when:
    terrain is translucent; no LOD draws over loaded vanilla chunks; no holes or doubled terrain while
    flying (handoff); `/ds status` shows non-zero `compute_dispatches` and no refused pipelines in the
    log.
-3. With a DH-aware shader pack (e.g. Complementary): LOD terrain and water draw through the pack,
+3. With a shader pack that has `dh_terrain` / `dh_water` / `dh_shadow` programs (e.g. Complementary): LOD terrain and water draw through the pack,
    shadows draw through `dh_shadow`.
-4. `tools/bench_far_terrain.py` against the previous DS build: client frame time P50 and P99 no worse
-   than 5 %, GPU arena bytes per resident section no worse than 10 %, fill time no worse than 5 %.
-5. `git grep -i` for the names of other LOD renderers finds nothing in the tree.
+4. `tools/bench_far_terrain.py` against the previous DS build (targets, to verify): client frame
+   time P50 and P99 no worse than 5 %, GPU arena bytes per resident section no worse than 10 %, fill
+   time no worse than 5 %.
+5. No code, comment or shader in the rebuild is taken from DH or another LOD renderer.
