@@ -11,7 +11,7 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
 - 31e6217021 (v1): walls on every height step (the "walls only for cliffs" rule let sky show through as white
   slivers at coastlines), LOD Bayer dither-out at its reach removed, per-cell brightness grain removed, water
   sub-samples count as one colour in the cell's mode pick.
-- Next commit (v3/v4): **one approach for packs and no packs.** Ring geometry moved to
+- 9bfbb92e26 (v3/v4): **one approach for packs and no packs.** Ring geometry moved to
   `shaders/include/far_ring_geom.glsl`; the native vsh includes it, and the far ring pipeline carries a
   `PackBinding` (dh_terrain slot, aux DH depth, stencil mask) whose prelude is the same file with names spelled
   out (preludes are parsed alone: no `#define`, binding defines don't apply, `gl_VertexIndex` is uint there).
