@@ -273,7 +273,8 @@ pub fn sample(
 /// The far-ring colour table, [`LUT_WORDS`] per biome of `biomes` (`ds_far_gen.csh`
 /// `ring_cell`): the surface block's colour at heights 40, 60, 100, 200 and 240 (the
 /// thresholds of `far_ring::surface_block`), the water colour, and the canopy's leaves colour
-/// with its ground coverage (0-255) in the top byte (0: no canopy).
+/// with its ground coverage (0-255) in the top byte (0: no canopy), and the canopy's shape
+/// (`canopy::CanopyKind`: spacing, radius, leaf layer lo, hi; a byte each).
 fn lut_words(biomes: &[String]) -> Vec<u32> {
     let rgb = |c: [u8; 3]| u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16;
     let mut out = Vec::with_capacity(biomes.len().max(1) * LUT_WORDS);
@@ -284,7 +285,10 @@ fn lut_words(biomes: &[String]) -> Vec<u32> {
         }
         out.push(rgb(crate::colors::water_surface_color(biome, 0)));
         out.push(crate::far_ring::canopy_lut(biome));
-        out.push(0);
+        out.push(crate::canopy::canopy_for_biome(biome).map_or(0, |k| {
+            let b = |v: i32| v.clamp(0, 255) as u32;
+            b(k.spacing) | b(k.radius) << 8 | b(k.height.0) << 16 | b(k.height.1) << 24
+        }));
     }
     out.resize(out.len().max(LUT_WORDS), 0);
     out

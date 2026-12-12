@@ -450,9 +450,42 @@ uint pack_rgb(vec3 c) {
     return u.x | (u.y << 8) | (u.z << 16);
 }
 
+// ---- stand-in canopy (`canopy::canopy_run`, kept in step with it) ----
+uint canopy_hash(int x, int z, uint salt) {
+    uint h = (uint(x) * 0x9E3779B1u) ^ (uint(z) * 0x85EBCA77u) ^ salt;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    return h ^ (h >> 15);
+}
+int floor_div(int a, int b) {
+    int q = a / b;
+    return (q * b != a && a < 0) ? q - 1 : q;
+}
+// Whether a crown covers the step-wide column at (bx, bz); shape = spacing | radius << 8.
+bool canopy_covered(uint shape, float cover, int bx, int bz, int step) {
+    if (step >= 4) return float(canopy_hash(bx, bz, 0x51EDu) >> 8) / 16777216.0 < cover;
+    int s = int(shape & 255u), r = int((shape >> 8) & 255u);
+    if (s == 0) return false;
+    int cx = floor_div(bx, s), cz = floor_div(bz, s);
+    for (int ox = -1; ox <= 1; ox++) {
+        for (int oz = -1; oz <= 1; oz++) {
+            int gx = cx + ox, gz = cz + oz;
+            uint h = canopy_hash(gx, gz, 0x7EE5u);
+            int dx = abs(bx - (gx * s + int(h % uint(s))));
+            int dz = abs(bz - (gz * s + int((h >> 8) % uint(s))));
+            if (dx <= r && dz <= r && !(dx == r && dz == r)) return true;
+        }
+    }
+    return false;
+}
+
 // The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
 // (1 valid, 2 water, 8 canopy). Water is flat at y = 63, shaded by depth towards its floor.
-uvec2 ring_cell(float h, uint biome, int i, int j) {
+// (block x, z; spacing step). Levels up to 128 blocks roll the canopy per cell: covered cells are
+// leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage.
+uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
     uint b = biome * 8u;
     uint flags = 1u;
     vec3 col;
@@ -468,8 +501,16 @@ uvec2 ring_cell(float h, uint biome, int i, int j) {
     } else {
         col = lut_rgb(lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))]);
         uint leaves = lut[b + 6u];
-        if ((leaves >> 24) != 0u) {
-            col = mix(col, lut_rgb(leaves), float(leaves >> 24) / 255.0);
+        float cover = float(leaves >> 24) / 255.0;
+        if (cover > 0.0 && step <= 128) {
+            uint shape = lut[b + 7u];
+            if (canopy_covered(shape, cover, x, z, step)) {
+                col = lut_rgb(leaves);
+                height = h + clamp(float(int(h) + int(shape >> 24)) - h, 5.0, 8.0);
+                flags |= 8u;
+            }
+        } else if (cover > 0.0) {
+            col = mix(col, lut_rgb(leaves), cover);
             flags |= 8u;
         }
     }
@@ -497,7 +538,7 @@ void main() {
         int sj = ring.z + int(index / uint(side));
         uint slot = uint(rem_euclid(sj, RING_SIDE) * RING_SIDE + rem_euclid(si, RING_SIDE));
         bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
-        uvec2 w = ok ? ring_cell(level, biome, si, sj) : uvec2(0u);
+        uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z) : uvec2(0u);
         outv[slot * 2u] = w.x;
         outv[slot * 2u + 1u] = w.y;
         return;
