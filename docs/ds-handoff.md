@@ -34,43 +34,52 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
 
 ## GPU-resident LOD: build progress (2026-12-12, session 01SYyPZQPy): read this first
 
-Turned on with `DS_LOD_SOURCE=gpu` (env, until step 5 makes it the `lod_source` setting). Octree path unchanged.
-- **Step 1 done** 690e317115: the far-gen kernel (`ds_far_gen.csh`, `ring.x == 1`) samples a tile and colours it
-  with a per-biome table (`far_gen_gpu::lut_words`: surface block colour at the `surface_block` height thresholds,
-  water, canopy coverage) straight into the level ring. CPU only picks tiles (`far_ring::take_gpu_jobs`, nearest
-  first in each level's own cells, clipped to window and world) and marks them written. No readback, no CPU
-  sampling, no row uploads. Shots match the octree build (`run/ds-shots/r1gpu` vs `r1octree`).
-- **Step 2 done** 96439539e5: level 0 = 1 block (`far_ring::base_shift`), 18 levels; GPU mode covers the LOD reach
-  at least. Per-tile validity: `FarLevel.finer_tiles` (finer level's written tiles, 32x32 bits) and
-  `far_finer_covers` in `far_ring_geom.glsl` hide a coarse cell only where the finer tiles over it are written; centre
-  cells drawn until the finer level is complete (`all_cells`). Coarse tiles under a fully written finer window are
-  skipped (`covered_by_finer`), others deferred x4. Tiles wholly over vanilla's square are never sampled. No sink
-  in GPU mode (it made 6-24 block walls). Shots `run/ds-shots/r2g` (y 220, pitch 25, `distant_generation=false`).
-- Check recipe: `python tools/ds_far_fill.py --exe run/ds-bench/bin-<label>/sunrise-official.exe --label <l> --quick
-  --tp-x 100000 --y 220 --pitch 25 --shots 1,3,10 --watch 11 --no-poll --frame-log --env DS_LOD_SOURCE=gpu
-  --ds-setting distant_generation=false`; frame-log summary: `ring_jobs` / `ring_cells` counters per 0.5 s.
-- Fill rate today ~140 tiles/s (the old frame-time `Pace`, a unit = 1024 ring cells): mid distance still coarse at
-  3 s, far ring ~60% at 11 s. Step 6 is where the speed comes from.
+All six design steps are in; the GPU-resident ring is the default LOD (setting "Octree LOD", `octree_lod`, off;
+`DS_LOD_SOURCE=gpu|octree` overrides). Octree path untouched behind the setting.
+- 690e317115 step 1: the far-gen kernel (`ds_far_gen.csh`, `ring.x == 1`) samples and colours ring cells straight
+  into the level rings (`far_gen_gpu::lut_words` per-biome table); CPU only picks tiles (`far_ring::take_gpu_jobs`,
+  nearest first in each level's own cells) and marks them written. No readback, no CPU sampling, no row uploads.
+- 96439539e5 step 2: level 0 = 1 block, 18 levels (`far_ring::base_shift`), reach >= LOD distance. A coarse cell
+  hides only where the finer level's tiles over it are written (`FarLevel.finer_tiles`, `far_finer_covers` in
+  `far_ring_geom.glsl`); coarse tiles under a written finer window skipped (`covered_by_finer`); no sink in GPU mode.
+- cf12a79528 step 3: small moves dispatch only the strips a window gains (`entered_strips`), jumps drop all tiles.
+- ccb1b1ce45 step 4: canopy crowns rolled in the kernel (`canopy_covered` = `canopy::canopy_run`) on levels up to
+  128 blocks, raised 5-8; water flat at 63 with depth tint (step 1).
+- e3cdda476d step 5: setting; GPU mode forces distant generation off (loaded chunks still ingested). Also fixed a
+  lock-order deadlock (far-ring worker vs render thread over far_gen_gpu's `SHARED`): neither side nests them now.
+- 8eda73823c step 6: `ClientFrameStats::gpu_time_ns` (engine: the always-on GpuTimer's last reading, set in
+  `game_client.rs`); `far_gen_gpu::GpuPace` grows ring cells while frame GPU time stays under quietest x1.25 + 2 ms.
+
+Check recipe: `python tools/ds_far_fill.py --exe run/ds-bench/bin-<label>/sunrise-official.exe --label <l> --quick
+--tp-x 100000 --y 220 --pitch 25 --shots 1,3,10 --watch 11 --no-poll` (+ `--frame-log --shots ""` for frame times,
+`--fly-z 400 --fly-secs 8` for flying, `--no-tp`, `--pack run/native-p1/shaderpacks/fluxxy_shader-1.0.0.zip`).
+Frame-log columns: `ring_jobs`, `ring_cells`, `g_ring_missing`, `g_ring_budget`, `g_gpu_us`. Shots `run/ds-shots/r*`.
+
+Where it stands (bin-r6, /tp 100000): frames smooth (worst 78 ms, 1% low 25.5 fps over 14 s, no shots), Fluxxy and
+`--no-tp` fine. **Not yet met: whole view sharp in ~3 s.** The fill is GPU-bound: each ring cell runs the whole
+surface program + biome search; ~2k cells/frame take the frame's GPU time from ~9 to ~25 ms, so ~130 tiles/s,
+~1.1k of ~3.1k tiles missing at 14 s. Loosening the pacer only costs frames (tried, reverted).
 
 Next, in order:
-1. Step 3: on a small move (centre shift < HALF/2) dispatch only the entering strip per level (today edge tiles are
-   redone whole: `update_view` keeps only tiles wholly inside the old window); on a jump drop all tiles (done).
-2. Hole inside vanilla's square after a /tp until its chunks load (`over_vanilla` in the geom drops ring cells there
-   unconditionally, and `take_gpu_jobs` skips sampling those tiles). Fix: draw the ring there sunk a few blocks until
-   vanilla's chunks are in, or pass the loaded half-width instead of the render distance.
-3. Step 4 water/canopy (canopy raise and roll on fine levels: `canopy::canopy_run`), step 5 setting + octree off
-   in GPU mode, step 6 pacing by GPU time.
-4. **GPU time for pacing:** mods have no GPU timing. Plan: add `gpu_time_ns: Option<u64>` to `ClientFrameStats`
-   (`crates/sunrise-mod-vocab/src/client/client_session.rs`), stored from `r.gpu_times.last()` in
-   `game_client.rs` ~2044 (the always-on `GpuTimer`), filled in `native_client_session.rs:148` (+ its two test
-   literals ~1007), then pace ring cells so frame GPU time stays under a budget.
-5. **Real cliffs need more than 1-block sampling:** the GPU program is vanilla's *preliminary* surface
-   (`RouterField::ChunkSurfaceLevel` = interpolated FINDTOP over 4-block cells), so sampling it at 1 block equals
-   bilinear from 4-block corners. Real cliffs need a top search over `FinalDensity` with linear refinement between
-   8-block lattice points; the exporter (`sunrise-core/src/density/export.rs`) lacks BlendedNoise (base 3D noise),
-   Beardifier (0 for LOD), and the cave samplers (weird-scaled etc.): port those to `export_eval.rs` +
-   `ds_far_gen.csh`, export the final density next to the preliminary one, use it for levels 0-1.
-6. Vertex cost: every level draws 511x511 cells x 12 vertices in the VS; with 12+ levels watch "Sunrise GPU" in F3.
+1. **Cut the cost per cell** (this is what the 3 s goal needs). Measure first: a kernel variant that skips the biome
+   (`biome_at`: 6 climate noises + a scan of every parameter point) to see its share. Ideas: biome at quart
+   resolution shared by a workgroup (fine levels have 16 cells per quart), the parameter search as a tree instead of a
+   linear scan, FINDTOP starting from a coarser level's height instead of the top bound, and fewer levels at once
+   (levels 0-1 only when the camera is low; they already switch off with altitude).
+2. Hole inside vanilla's square after a /tp until its chunks load (`over_vanilla` drops ring cells there and
+   `take_gpu_jobs` skips sampling them). Draw the ring there sunk a few blocks until vanilla's chunks are in, or pass
+   the loaded half-width instead of the render distance.
+3. **Real cliffs:** the GPU program is vanilla's *preliminary* surface (`RouterField::ChunkSurfaceLevel`, an
+   interpolated FINDTOP over 4-block cells), so the 1- and 2-block levels are sampled directly but still show no cliff
+   finer than 4 blocks: the source is bilinear there. Real cliffs need a top search over `FinalDensity` with linear
+   refinement between 8-block lattice points; the exporter (`sunrise-core/src/density/export.rs`) lacks BlendedNoise
+   (base 3D noise), Beardifier (0 for LOD) and the cave samplers: port them to `export_eval.rs` + `ds_far_gen.csh`,
+   export the final density next to the preliminary one, use it for levels 0-1. Until then the fine levels could use
+   the 4-block corner path (identical result, 4x cheaper) if speed matters more.
+4. GPU time reading is the frame's span (start to end timestamps), not our passes alone: a per-pass timestamp for mod
+   compute passes (`gfx/mod_compute.rs`, `timestamp_writes: None`) would pace more precisely.
+5. Not checked: memory (18 rings x 2 MB), the vertex cost of 12+ levels x 511^2 cells (F3 "Sunrise GPU"),
+   `sunrise-client-gameplay` unit tests for the two edited `ClientFrameStats` literals (game build compiles).
 
 ## GPU-resident LOD: design for the next session (2026-12-12)
 
