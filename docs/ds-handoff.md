@@ -32,7 +32,73 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
-## All LOD on the GPU pass (2026-12-12, session 01SYyPZQaw): read this first
+## GPU-resident LOD: design for the next session (2026-12-12): read this first
+
+Daniel's decision: the whole view sharp ~3 s after load or /tp (SeedGen Vulkanite shows a whole seed in ~3 s),
+smooth frames (judge by worst frame and 1% lows). Today's path (GPU sample -> readback -> CPU grid -> one-thread
+octree ingest -> CPU mesh -> upload) fills the fine near ring in ~5 s and everything in 35-40 s: throughput-bound
+by design. Build a path with no readback and no CPU voxels; keep the octree path behind a setting.
+
+**Start from the far ring: it already is half of this.** `far_ring_gpu.rs` draws a heightfield clipmap from GPU
+buffers with block-style tops and walls on every height step (`shaders/include/far_ring_geom.glsl`, used by
+`core/ds_far_ring.vsh`), routes through the pack's dh_terrain with a `PackBinding` (`far_ring_gpu.rs:81`
+`pack_prelude`, `render_bridge.rs:1773` `far_ring_drawn`), and sinks under vanilla/LOD. What's missing: (a) the
+samples come back to the CPU for colouring (`far_ring.rs` RawTile -> colour -> 8-byte samples, `SAMPLE_BYTES`),
+(b) its finest level is 32 blocks, (c) the CPU decides which tiles to fill.
+
+Data layout (one clipmap, toroidal):
+- L levels, cell 1, 2, 4, ... blocks; each level a 256x256 (try 512) ring texture/buffer centred on the camera,
+  wrapped by world position (`x mod 256`), so a move rewrites only the strip that scrolled in.
+- Per cell 8 bytes, same as today's ring sample so `far_ring_geom.glsl` keeps working: `height_u16 | tag<<16`,
+  `rgb | flags<<24` (flags: water, tree canopy, valid). Water level and depth tint go in tag/flags.
+- A per-level validity word per 16x16 block of cells (GPU-side), so the vertex shader drops cells not yet written
+  and the next coarser level shows through instead (no holes, no giant blocks: a level is drawn only where its
+  cells are valid, coarser levels fill the rest, the finest valid level wins per spot).
+
+Passes per frame (render thread, inside the existing compute pass slot `far_gen_gpu.rs:418` `setup`):
+1. Gen: `ds_far_gen.csh` (456 lines, surface program from `generator.gpu_surface_program()`) writes height + biome
+   per cell straight into the level buffer, not into a readback slot. Cell-corner sampling keeps the one-lattice-
+   corner fast path (`far_gen_gpu.rs:357` `surface_range`); level 0/1 interpolate from level 2 on the GPU (what
+   `gen_worker.rs:766` `from_d2` does on the CPU now).
+2. Colour: a second small kernel (or the end of the first) maps biome id + height to the surface block's colour
+   with a biome LUT uploaded once (port `far_ring::surface_block` + the colour tables in `colors.rs` /
+   `resource_colors.rs` into a 256-entry buffer: top colour, side colour, water tint, canopy tint).
+3. Draw: the far ring pipeline, extended to the new levels; under a pack via the same dh_terrain binding.
+- Order: nearest first by level: every frame finish the strips that scrolled in, then the finest level's
+  invalid blocks nearest the camera, then coarser. The CPU only hands the kernel a list of block indices.
+
+Per-frame GPU budget: measure with GPU timestamps if the host has them; otherwise pace by cells per frame with a
+fixed budget (start ~64k cells/frame = 16 tiles of 64x64 at corner cost) and the frame-time back-off of today's
+`Pace` (`far_gen_gpu.rs` ~245). Lesson from this session: a floor the pacer can't drop below cost 40 ms frames
+(`FLOOR` 8 -> 2, 2ff62e8c63). Target: level 0..3 around the camera valid in ~1 s, all levels in ~3 s.
+
+/tp and movement: on a jump larger than a level's extent, mark the whole level invalid (validity words to 0, one
+clear) and refill nearest first; coarser levels keep showing what they can until refilled. Small moves scroll
+the toroidal window and invalidate only the new strip. Dimension or seed change: drop everything.
+
+Vanilla and the old LOD: draw under vanilla chunks as the ring does now (cells inside vanilla's loaded square are
+dropped, `far_ring_geom.glsl`). Trees: canopy cells raised a few blocks with leaf colour where the biome has
+forest (`canopy.rs` rules), no real trees. Setting `lod_source = gpu | octree` (default gpu); octree keeps the
+existing pipeline untouched for fallback and multiplayer servers that send real LOD data.
+
+Build steps, each committed with its check (quick 1 s / 3 s / 10 s shots after /tp, far ring off and on, frame
+log worst frame / 1% low, Fluxxy now and then):
+1. Gen writes into a GPU level buffer and the ring draws it (no readback) for the existing 32-block levels; CPU
+   colouring replaced by the LUT kernel. Check: shots match today's ring, `gpu_tiles` readbacks drop to 0.
+2. Finer levels 16..1 block with validity words and the coarser fallback. Check: 1 s / 3 s shots from y=220
+   pitch 25 at tp-x 100000, no holes, no giant blocks.
+3. Toroidal scroll + /tp invalidation + nearest-first block list. Check: flying shots, frame log.
+4. Water (depth tint, flat surface at sea level) and canopy tint. Check: ocean and forest shots.
+5. Setting + octree fallback; turn off octree generation when `gpu` (vanilla chunk ingest may stay for the
+   seam). Check: `--no-tp` load, Fluxxy, memory.
+6. Pacing by GPU time, worst-frame check during a /tp fill.
+
+Scheduling code that carries over: nearest-first order (`lod.rs:870` `fill_order_key`, `lod.rs:839`
+`with_previews`), the d2 tile cache idea (`gen_worker.rs:739` `d2_tile`). Open: the "fine detail-0 never
+starts" question from the other session is answered by 81925bd18e (generated but never meshed: mesher queue),
+not a scheduling bug.
+
+## All LOD on the GPU pass (2026-12-12, session 01SYyPZQaw): earlier state
 
 Daniel's goal: every LOD level from the GPU, detail 0 included; real chunks stay on the CPU; LOD only has
 to look right. Real-looking near LOD ~0.5 s after load or /tp, smooth frames (judge by worst frame, 1% lows).
