@@ -191,6 +191,38 @@ impl Voxel {
 
 /// Section position: `detail` 0 = 1 block per voxel, each level doubles the voxel size. `x`, `y`,
 /// `z` are section coordinates at that detail (`32 << detail` blocks per section).
+/// FxHash-style hasher for small integer keys: the ingest store does several map operations per
+/// voxel column write, where SipHash was a large share of the cost.
+#[derive(Default, Clone, Copy)]
+pub struct PosHasher(u64);
+
+impl std::hash::Hasher for PosHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.write_u64(n as u32 as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+pub type PosBuild = std::hash::BuildHasherDefault<PosHasher>;
+pub type PosMap<V> = std::collections::HashMap<OctreeSectionPos, V, PosBuild>;
+pub type PosSet = std::collections::HashSet<OctreeSectionPos, PosBuild>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OctreeSectionPos {
     pub detail: u8,
@@ -1294,7 +1326,8 @@ mod tests {
                             } else {
                                 Voxel::new(next(kinds) as u32, next(2) as u16, 15, 0)
                             };
-                            let (y, z, x0) = (next(32) as usize, next(32) as usize, next(32) as usize);
+                            let (y, z, x0) =
+                                (next(32) as usize, next(32) as usize, next(32) as usize);
                             for x in x0..(x0 + 1 + next(10) as usize).min(32) {
                                 s.set(x, y, z, v);
                             }
@@ -1378,7 +1411,12 @@ mod tests {
             }
             // Overwrite part of it again so the palette holds unused entries.
             for _ in 0..next(500) {
-                s.set(next(32) as usize, next(32) as usize, next(32) as usize, Voxel::AIR);
+                s.set(
+                    next(32) as usize,
+                    next(32) as usize,
+                    next(32) as usize,
+                    Voxel::AIR,
+                );
             }
             let (a, b) = (s.to_rle(), s.to_rle_reference());
             assert_eq!(a.palette, b.palette, "case {case}");

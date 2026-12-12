@@ -191,6 +191,31 @@ fn grid_from_gpu_with(
     let mut span_offsets = Vec::with_capacity(n + 1);
     let mut spans = Vec::with_capacity(n * 3);
     let floor = crate::octree_ingest::DISTANT_SOLID_FLOOR;
+    // Stone only down to just below the lowest neighbouring top (a margin at the grid edge, where
+    // the neighbours are another job's): what the sides can show. Solid stone from the floor was
+    // most of the ingest and meshing work and never seen.
+    let top_at = |dx: usize, dz: usize| {
+        let h = g.raw.heights[dz * SUB_SIDE as usize + dx];
+        h.is_finite().then(|| h.floor() as i32)
+    };
+    let low_at = |dx: usize, dz: usize, top: i32| {
+        let edge = dx == 0 || dz == 0 || dx + 1 == g.side || dz + 1 == g.side;
+        let mut low = if edge { top - 8 * g.step } else { top };
+        for (nx, nz) in [
+            (dx.wrapping_sub(1), dz),
+            (dx + 1, dz),
+            (dx, dz.wrapping_sub(1)),
+            (dx, dz + 1),
+        ] {
+            if nx < g.side
+                && nz < g.side
+                && let Some(t) = top_at(nx, nz)
+            {
+                low = low.min(t);
+            }
+        }
+        (low - 1).max(top.min(floor))
+    };
     for dz in 0..g.side {
         for dx in 0..g.side {
             span_offsets.push(spans.len() as u32);
@@ -213,9 +238,10 @@ fn grid_from_gpu_with(
                     (blocks.len() - 1) as u32
                 }
             };
-            if top.min(floor) < top {
+            let low = low_at(dx, dz, top);
+            if low < top {
                 spans.push(mod_api::ColumnSpan {
-                    y0: top.min(floor),
+                    y0: low,
                     y1: top,
                     block: 0,
                 });
@@ -3777,6 +3803,165 @@ mod tests {
         assert_eq!(grid.column_surface_y(0, 1), None);
         assert!(grid.column_spans(0, 1).is_empty());
     }
+    /// Actor cost of one GPU grid per level (`cargo test --release -p distantsunrises --lib
+    /// gpu_grid_ingest_timing -- --ignored --nocapture`): half land at y 70, half ocean floor 30.
+    #[test]
+    #[ignore]
+    fn gpu_grid_ingest_timing() {
+        let mut host = mod_api::testing::FakeHost::new();
+        for level in [0u8, 1, 2] {
+            let mut store = crate::octree_ingest::OctreeIngestStore::default();
+            store.set_y_bounds((-64, 320));
+            let mut total = std::time::Duration::ZERO;
+            let n = 16;
+            for k in 0..n {
+                let mut raw = crate::far_ring::RawTile::empty();
+                for i in 0..64 * 64 {
+                    let land = (i % 64) < 32;
+                    raw.put(
+                        i,
+                        if land { 70.3 } else { 30.2 },
+                        if land {
+                            "minecraft:plains"
+                        } else {
+                            "minecraft:deep_ocean"
+                        },
+                    );
+                }
+                let step = 1 << level;
+                let pos = SectionPos::new(level, k, 0);
+                let (ox, oz) = pos.block_origin();
+                let g = crate::gen_worker::GpuGrid {
+                    origin: [ox + step / 2, oz + step / 2],
+                    step,
+                    side: 64,
+                    raw,
+                };
+                let grid = grid_from_gpu_with(&g, |name| {
+                    Some(host.registries.block_state(&format!("minecraft:{name}")))
+                })
+                .expect("grid");
+                let block_ids: Vec<u32> = (1..=grid.blocks().len() as u32).collect();
+                let biome_ids: Vec<u16> = (0..grid.biomes().len() as u16).collect();
+                let canopy = vec![None; grid.biomes().len()];
+                let cells: Vec<(usize, usize)> =
+                    (0..64).flat_map(|z| (0..64).map(move |x| (x, z))).collect();
+                let t = std::time::Instant::now();
+                store.ingest_column_grid(
+                    pos,
+                    &cells,
+                    &grid,
+                    (0, 0),
+                    &block_ids,
+                    &biome_ids,
+                    &canopy,
+                    2,
+                    &|id| if id == 2 { 1 } else { 15 },
+                );
+                total += t.elapsed();
+            }
+            eprintln!("level {level}: {:?} per grid", total / n as u32);
+        }
+    }
+
+    /// An all-deep-ocean GPU grid must mesh into a visible sea surface at every level.
+    #[test]
+    fn deep_ocean_gpu_grid_meshes_a_sea_surface() {
+        use crate::bakery::{
+            MODEL_BIOME_COLOURED, MODEL_CULLS_SAME, MODEL_FLUID, MODEL_FULLY_OPAQUE,
+            MODEL_TRANSLUCENT, ModelLookup, ModelMeta,
+        };
+        use crate::octree::{Face, NeighborBorders};
+        struct M;
+        impl ModelLookup for M {
+            fn meta(&self, id: u32) -> ModelMeta {
+                match id {
+                    2 => ModelMeta {
+                        model_id: 2,
+                        flags: MODEL_TRANSLUCENT
+                            | MODEL_FLUID
+                            | MODEL_CULLS_SAME
+                            | MODEL_BIOME_COLOURED,
+                        face_exists: 0x3F,
+                        face_occludes: 0,
+                        light_emission: 0,
+                    },
+                    0 => ModelMeta::EMPTY,
+                    _ => ModelMeta {
+                        model_id: id,
+                        flags: MODEL_FULLY_OPAQUE,
+                        face_exists: 0x3F,
+                        face_occludes: 0x3F,
+                        light_emission: 0,
+                    },
+                }
+            }
+            fn water_model_id(&self) -> Option<u32> {
+                Some(2)
+            }
+        }
+        let mut host = mod_api::testing::FakeHost::new();
+        for level in [0u8, 1, 2] {
+            let mut store = crate::octree_ingest::OctreeIngestStore::default();
+            store.set_y_bounds((-64, 320));
+            let mut raw = crate::far_ring::RawTile::empty();
+            for i in 0..64 * 64 {
+                raw.put(i, 30.4, "minecraft:deep_ocean");
+            }
+            let step = 1 << level;
+            let pos = SectionPos::new(level, 3, 0);
+            let (ox, oz) = pos.block_origin();
+            let g = crate::gen_worker::GpuGrid {
+                origin: [ox + step / 2, oz + step / 2],
+                step,
+                side: 64,
+                raw,
+            };
+            let grid = grid_from_gpu_with(&g, |name| {
+                Some(host.registries.block_state(&format!("minecraft:{name}")))
+            })
+            .expect("grid");
+            let block_ids: Vec<u32> = (1..=grid.blocks().len() as u32).collect();
+            let biome_ids: Vec<u16> = (0..grid.biomes().len() as u16).collect();
+            let canopy = vec![None; grid.biomes().len()];
+            let cells: Vec<(usize, usize)> =
+                (0..64).flat_map(|z| (0..64).map(move |x| (x, z))).collect();
+            store.ingest_column_grid(
+                pos,
+                &cells,
+                &grid,
+                (0, 0),
+                &block_ids,
+                &biome_ids,
+                &canopy,
+                2,
+                &|id| if id == 2 { 1 } else { 15 },
+            );
+            let (mut opaque, mut translucent, mut up) = (0, 0, 0);
+            for p in store.section_positions() {
+                let Some(s) = store.section(p).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let borders = NeighborBorders::from_neighbors(
+                    Face::ALL.map(|face| store.section(p.neighbor(face))),
+                );
+                let q = crate::mesh::mesh_octree_section(s, &borders, &M);
+                opaque += q.opaque.len();
+                translucent += q.translucent.len();
+                up += q
+                    .translucent
+                    .iter()
+                    .filter(|q| q.face() == Face::PosY.id())
+                    .count();
+            }
+            eprintln!(
+                "level {level}: opaque {opaque} translucent {translucent} water-top {up} sections {}",
+                store.section_positions().len()
+            );
+            assert!(up > 0, "level {level}: no sea surface");
+        }
+    }
+
     use crate::config::DhConfig;
     use crate::gpu_arena::{GpuNode, test_node_tree, unpack_section_pos};
     use crate::lod::{DimensionLodStore, SECTION_SIZE};

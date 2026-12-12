@@ -1775,6 +1775,8 @@ fn sample_distant_sections(
         let (feature_stage, tree) =
             coarse_first_stage(pos.detail, leaf_feature_stage(pos, cam, cfg, vanilla_rd));
         let n_cells = cells.len() as u64;
+        // Detail 0 without a full-detail stage is GPU work too (gen_worker `gpu_job`).
+        let cpu_job = feature_stage.is_some() || !crate::far_gen_gpu::ready();
         if rt.gen_pool.enqueue(
             dim.to_owned(),
             player_key,
@@ -1799,7 +1801,7 @@ fn sample_distant_sections(
                 frame_log::count(frame_log::Ctr::GenCellsCoarse, n_cells);
             }
             ran_any = true;
-            if pos.detail == 0 || !crate::far_gen_gpu::ready() {
+            if cpu_job {
                 enqueued_this_tick += 1;
             }
             frame_log::count(

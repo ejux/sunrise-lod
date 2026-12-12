@@ -102,10 +102,12 @@ pub fn changed_sections<S: ChunkVoxelSource>(prev: &S, next: &S) -> Option<Vec<b
     }
     Some(
         (0..next.section_count())
-            .map(|i| match (prev.section_storage_id(i), next.section_storage_id(i)) {
-                (Some(a), Some(b)) => a != b,
-                _ => true,
-            })
+            .map(
+                |i| match (prev.section_storage_id(i), next.section_storage_id(i)) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => true,
+                },
+            )
             .collect(),
     )
 }
@@ -226,12 +228,12 @@ enum CompleteKind {
 /// Octree sections, chunk provenance and the dirty set awaiting mip propagation.
 #[derive(Default)]
 pub struct OctreeIngestStore {
-    sections: HashMap<OctreeSectionPos, OctreeSection>,
+    sections: crate::octree::PosMap<OctreeSection>,
     chunk_sources: HashMap<[i32; 2], IngestSource>,
     /// Sampled 16³ slabs per detail-0 section, in octant order (`child_index`).
     covered_subchunks: HashMap<OctreeSectionPos, u8>,
     y_bounds: Option<(i32, i32)>,
-    complete_sections: HashMap<OctreeSectionPos, CompleteKind>,
+    complete_sections: crate::octree::PosMap<CompleteKind>,
     /// Coarse jobs track x-fastest resolved columns, independently of 3D slab coverage.
     partial_column_stacks: HashMap<(u8, i32, i32), Box<[u64; 16]>>,
     /// Session-only scheduling state, never persisted to disk. Cleared by
@@ -241,13 +243,13 @@ pub struct OctreeIngestStore {
     /// Inclusive `[min_sy, max_sy]` section-Y span last written by distant detail-0 sampling per
     /// world `(bx, bz)` column, stored inline without per-column heap allocation.
     distant_column_ys: HashMap<(i32, i32), (i16, i16)>,
-    dirty: HashSet<OctreeSectionPos>,
+    dirty: crate::octree::PosSet,
     /// Last loaded-chunk ingest per chunk, for skipping unchanged sections on a re-ingest.
     /// Dropped whenever something else may have changed what that ingest wrote.
     loaded_memos: HashMap<[i32; 2], LoadedMemo>,
     /// Sections drawn from a server's BlueMap (`put_bluemap_section`): the lowest source. Any
     /// other write takes the position over and drops the mark.
-    bluemap: HashSet<OctreeSectionPos>,
+    bluemap: crate::octree::PosSet,
 }
 
 pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize) -> bool {
@@ -349,9 +351,7 @@ impl OctreeIngestStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn sections_mut_for_test(
-        &mut self,
-    ) -> &mut HashMap<OctreeSectionPos, OctreeSection> {
+    pub(crate) fn sections_mut_for_test(&mut self) -> &mut crate::octree::PosMap<OctreeSection> {
         &mut self.sections
     }
 
@@ -836,14 +836,10 @@ impl OctreeIngestStore {
                     if id == water_block
                         && let Some(wy) = water_y
                     {
-                        for y in y0..y1 {
-                            let depth = (wy - 1 - y).clamp(0, 15) as u8;
-                            fill_d0(
-                                y,
-                                y + 1,
-                                Voxel::new(id, biome, 15u8.saturating_sub(depth), 0),
-                            );
-                        }
+                        // One sky light for the whole run, the one at its bottom: only the
+                        // seabed's faces read it, and one fill beats one write per voxel.
+                        let depth = (wy - 1 - y0).clamp(0, 15) as u8;
+                        fill_d0(y0, y1, Voxel::new(id, biome, 15 - depth, 0));
                     } else {
                         fill_d0(y0, y1, Voxel::new(id, biome, 15, 0));
                     }
@@ -1004,10 +1000,10 @@ impl OctreeIngestStore {
                         if id == water_block
                             && let Some(wt) = water_top
                         {
-                            for vy in vy0.max(lo)..vy1.min(hi + 1) {
-                                let sky = 15u8.saturating_sub((wt - vy).clamp(0, 15) as u8);
-                                fill_span(vy, vy + 1, Voxel::new(id, biome, sky, 0));
-                            }
+                            // One sky light per run, as at detail 0.
+                            let from = vy0.max(lo);
+                            let sky = 15 - (wt - from).clamp(0, 15) as u8;
+                            fill_span(from, vy1, Voxel::new(id, biome, sky, 0));
                         } else {
                             fill_span(vy0, vy1, Voxel::new(id, biome, 15, 0));
                         }
@@ -1355,11 +1351,16 @@ fn ingest_chunk_inner<S: ChunkVoxelSource>(
     store.set_y_bounds((min_y, min_y + (count * VANILLA_SECTION) as i32));
     let memo = store.loaded_memos.remove(&chunk);
     let prior = match (reuse, memo) {
-        (Some(LoadedReuse { base: Some((base, changed)), .. }), Some(memo))
-            if owned_by_loaded
-                && memo.seq == base
-                && changed.len() == count
-                && memo.open.len() == count =>
+        (
+            Some(LoadedReuse {
+                base: Some((base, changed)),
+                ..
+            }),
+            Some(memo),
+        ) if owned_by_loaded
+            && memo.seq == base
+            && changed.len() == count
+            && memo.open.len() == count =>
         {
             Some((changed, memo.open))
         }
@@ -1844,7 +1845,10 @@ mod tests {
                 c.put(x, 50, z, LEAVES);
             }
         }
-        IdChunk { inner: c, ids: vec![10, 11, 12, 13] }
+        IdChunk {
+            inner: c,
+            ids: vec![10, 11, 12, 13],
+        }
     }
 
     fn reuse_ingest(
@@ -1853,8 +1857,15 @@ mod tests {
         seq: u64,
         base: Option<(u64, &[bool])>,
     ) -> IngestCounts {
-        ingest_loaded_chunk_reusing(store, [0, 0], c, LoadedReuse { seq, base }, &mut |b| b, &mut |_| 7)
-            .expect("accepted")
+        ingest_loaded_chunk_reusing(
+            store,
+            [0, 0],
+            c,
+            LoadedReuse { seq, base },
+            &mut |b| b,
+            &mut |_| 7,
+        )
+        .expect("accepted")
     }
 
     fn same_voxels(a: &OctreeIngestStore, b: &OctreeIngestStore) {
@@ -2557,7 +2568,8 @@ mod tests {
         assert_eq!(store.voxel_at(40, 0, 5).block_id(), STONE);
         assert!(store.voxel_at(40, -1, 5).is_air());
         assert_eq!(store.voxel_at(40, 24, 5).block_id(), WATER);
-        assert_eq!(store.voxel_at(40, 24, 5).sky_light(), 15);
+        // The whole run carries the light at its bottom (what the seabed reads).
+        assert_eq!(store.voxel_at(40, 24, 5).sky_light(), 12);
         assert_eq!(store.voxel_at(40, 21, 5).sky_light(), 12);
         assert_eq!(store.voxel_at(40, 25, 5).sky_light(), 15);
 

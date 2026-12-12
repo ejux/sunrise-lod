@@ -395,7 +395,11 @@ impl GenWorkerPool {
         if self.ensure_started() == 0 {
             return false;
         }
-        if pos.detail == 0 && self.detail0_paused() {
+        // GPU detail-0 jobs carry no snapshots (saved chunks aside): only CPU ones are held back.
+        if pos.detail == 0
+            && (feature_stage.is_some() || !crate::far_gen_gpu::ready())
+            && self.detail0_paused()
+        {
             return false;
         }
         let cap = self.max_in_flight.load(Ordering::Acquire);
@@ -701,6 +705,103 @@ fn spawn_workers(shared: &Arc<Shared>, handles: &mut Vec<JoinHandle<()>>, target
     }
 }
 
+/// Jobs the GPU answers: every coarse one, and detail 0 without a full-detail stage.
+fn gpu_job(job: &GenJob) -> bool {
+    job.pos.detail >= 1 || job.feature_stage.is_none()
+}
+
+type TileSlot = Arc<Mutex<Option<Arc<crate::far_ring::RawTile>>>>;
+/// d2 GPU tiles detail-0 surface jobs are built from (one spans 4x4 d0 sections at 4-block
+/// spacing), by (world epoch, dimension, d2 position). A slot's own lock makes siblings wait for
+/// the first request instead of asking the GPU again.
+static D2_TILES: Mutex<Option<HashMap<(u64, String, SectionPos), TileSlot>>> = Mutex::new(None);
+/// About 20 MB of tiles.
+const D2_TILE_CAP: usize = 1024;
+
+fn d2_slot(job: &GenJob, d2: SectionPos) -> TileSlot {
+    let mut map = D2_TILES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    // shortcut: drops the whole cache when full (only refetch cost); make it LRU if `lod_gpu` shows refetches.
+    if map.len() >= D2_TILE_CAP {
+        map.clear();
+    }
+    Arc::clone(
+        map.entry((job.global_epoch, job.dimension.clone(), d2))
+            .or_default(),
+    )
+}
+
+fn remember_d2(job: &GenJob, d2: SectionPos, raw: &crate::far_ring::RawTile) {
+    *d2_slot(job, d2).lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(raw.clone()));
+}
+
+/// The d2 ancestor's GPU tile of a detail-0 job, and the block position of its first sample.
+fn d2_tile(job: &GenJob) -> Option<(Arc<crate::far_ring::RawTile>, [i32; 2])> {
+    let d2 = job.pos.parent()?.parent()?;
+    let (ox, oz) = d2.block_origin();
+    let half = d2.cell_size() / 2;
+    let origin = [ox + half, oz + half];
+    let slot = d2_slot(job, d2);
+    let mut tile = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if tile.is_none() {
+        *tile = crate::far_gen_gpu::sample(
+            &job.generator,
+            &job.dimension,
+            (0, origin[0], origin[1]),
+            origin,
+            d2.cell_size(),
+            false,
+            true,
+        )
+        .map(Arc::new);
+    }
+    Some((Arc::clone(tile.as_ref()?), origin))
+}
+
+/// `side x side` detail-0 columns at `origin` from a d2 tile whose first sample is at
+/// `d2_origin` (4-block spacing): heights bilinear (clamped at the tile edge, nearest where a
+/// neighbour is missing), biome of the nearest sample.
+fn d0_from_d2(
+    tile: &crate::far_ring::RawTile,
+    d2_origin: [i32; 2],
+    origin: [i32; 2],
+    side: usize,
+) -> crate::far_ring::RawTile {
+    const STEP: f32 = 4.0;
+    let n = crate::far_ring::SUB_SIDE as usize;
+    let at = |i: f32, j: f32| {
+        (j.clamp(0.0, (n - 1) as f32) as usize) * n + i.clamp(0.0, (n - 1) as f32) as usize
+    };
+    let mut raw = crate::far_ring::RawTile::empty();
+    raw.palette = tile.palette.clone();
+    for dz in 0..side {
+        for dx in 0..side {
+            let u = (origin[0] + dx as i32 - d2_origin[0]) as f32 / STEP;
+            let v = (origin[1] + dz as i32 - d2_origin[1]) as f32 / STEP;
+            let near = at(u.round(), v.round());
+            let (h, b) = (tile.heights[near], tile.biomes[near]);
+            if !h.is_finite() || b == u8::MAX {
+                continue;
+            }
+            let (i, j) = (u.floor(), v.floor());
+            let (fu, fv) = (u - i, v - j);
+            let c = [
+                at(i, j),
+                at(i + 1.0, j),
+                at(i, j + 1.0),
+                at(i + 1.0, j + 1.0),
+            ]
+            .map(|k| tile.heights[k]);
+            let lerp =
+                (c[0] * (1.0 - fu) + c[1] * fu) * (1.0 - fv) + (c[2] * (1.0 - fu) + c[3] * fu) * fv;
+            let idx = dz * n + dx;
+            raw.heights[idx] = if lerp.is_finite() { lerp } else { h };
+            raw.biomes[idx] = b;
+        }
+    }
+    raw
+}
+
 /// Threads that take only coarse jobs while GPU sampling is up: such a job spends its time
 /// waiting a few frames for the readback, which held a CPU worker and capped coarse output at
 /// about 50 jobs/s on 5 workers.
@@ -724,7 +825,7 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         return;
                     }
                     if crate::far_gen_gpu::ready()
-                        && let Some(i) = q.iter().position(|j| j.pos.detail >= 1)
+                        && let Some(i) = q.iter().position(gpu_job)
                     {
                         break q.remove(i);
                     }
@@ -898,11 +999,25 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                             true,
                         )
                     {
+                        if job.pos.detail == 2 && side == crate::far_ring::SUB_SIDE as usize {
+                            remember_d2(&job, job.pos, &raw);
+                        }
                         gpu = Some(GpuGrid {
                             origin,
                             step,
                             side,
                             raw,
+                        });
+                    } else if job.pos.detail == 0
+                        && job.feature_stage.is_none()
+                        && let Some((tile, d2_origin)) = d2_tile(&job)
+                    {
+                        // Detail 0 surface: interpolated from the d2 ancestor's GPU tile.
+                        gpu = Some(GpuGrid {
+                            origin,
+                            step,
+                            side,
+                            raw: d0_from_d2(&tile, d2_origin, origin, side),
                         });
                     } else {
                         match job
@@ -1049,6 +1164,31 @@ fn classify_grid_error(err: &GenerationError, job_valid: bool) -> GenOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d0_columns_interpolate_the_d2_tile() {
+        let n = crate::far_ring::SUB_SIDE as usize;
+        let mut tile = crate::far_ring::RawTile::empty();
+        for i in 0..n * n {
+            // Height rises 1 per sample along x; the second column of samples is desert.
+            let name = if i % n == 1 {
+                "minecraft:desert"
+            } else {
+                "minecraft:plains"
+            };
+            tile.put(i, 60.0 + (i % n) as f32, name);
+        }
+        // Samples at block 2, 6, 10, ...; d0 columns from block 0.
+        let raw = d0_from_d2(&tile, [2, 2], [0, 0], 8);
+        assert_eq!(raw.heights[0], 60.0); // clamped before the first sample
+        assert_eq!(raw.heights[2], 60.0); // on sample 0
+        assert_eq!(raw.heights[4], 60.5); // halfway to sample 1
+        assert_eq!(raw.heights[6], 61.0);
+        let biome = |dx: usize| raw.palette[raw.biomes[dx] as usize].as_str();
+        assert_eq!(biome(3), "minecraft:plains"); // nearest is sample 0 (u = 0.25)
+        assert_eq!(biome(5), "minecraft:desert"); // nearest is sample 1 (u = 0.75)
+        assert!(raw.heights[8].is_nan()); // outside `side`
+    }
 
     #[test]
     fn unavailable_grid_marks_complete_without_retrying_as_error() {
