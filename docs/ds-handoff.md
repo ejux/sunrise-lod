@@ -98,8 +98,10 @@ Next, ranked:
 2. Coarse-first refine: sample a level at half resolution first (1/4 of the cells), draw it, refine later.
 3. Build coarse levels by downsampling finer results where the finer window covers (heights match below 128-block
    levels: no band limit there); today those tiles are skipped instead, so this only matters outside the window.
-4. The ~60-110 ms spike ~2 s after every /tp happens with `DS_RING_NO_BIOME=1` too: not ring sampling. Suspect
-   vanilla's chunk arrival or the stand-in; look at the frame log's other counters at t = 2 s.
+4. The ~60-110 ms spike ~2 s after every /tp is not the mod's: in r14fl's 83 ms frame the mod's own time is ~10 ms
+   (render_wait 4.2 ms, legacy_spent 5 ms), g_gpu_us 4.6 ms, 2 server ticks; same with `DS_RING_NO_BIOME=1`. It is
+   engine-side (likely chunk arrival after the jump): profile the engine, not the mod. Side note: `oct_saved` /
+   `oct_dropped` still tick in GPU mode, so the octree saver still runs (cheap here, but unneeded).
 5. Keep finished tiles across revisits and restarts (GPU ring kept per level + a disk cache of the 8-byte samples).
 6. Replace the 6 s stand-in guess with vanilla's real loaded chunks.
 
