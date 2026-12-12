@@ -60,15 +60,21 @@ Where it stands (bin-r6, /tp 100000): frames smooth (worst 78 ms, 1% low 25.5 fp
 surface program + biome search; ~2k cells/frame take the frame's GPU time from ~9 to ~25 ms, so ~130 tiles/s,
 ~1.1k of ~3.1k tiles missing at 14 s. Loosening the pacer only costs frames (tried, reverted).
 
+Cost cuts (same session, later):
+- `DS_RING_NO_BIOME=1` (cost switch, biome 0): the whole ring fills in < 2 s, so the biome search was nearly all of
+  a cell's cost.
+- c2ecf4c2f8: climate parameter points as a search tree (`far_gen_gpu::climate_tree`, kernel `biome_search`, exact,
+  self-checked against the scan). Fill ~2.3x: all tiles at ~9.5 s after /tp 100000 (was ~1.1k of 3.1k missing at
+  14 s); median frame 9.8 -> 7.3 ms, 1% low 25.5 -> 29 fps.
+- 24e3606f51: for 6 s after a jump the ring stands in over vanilla's square, 4 blocks under it (no more air under
+  the player after a /tp). The 6 s is a guess (`VANILLA_LOAD_SECS`).
+
 Next, in order:
-1. **Cut the cost per cell** (this is what the 3 s goal needs). Measure first: a kernel variant that skips the biome
-   (`biome_at`: 6 climate noises + a scan of every parameter point) to see its share. Ideas: biome at quart
-   resolution shared by a workgroup (fine levels have 16 cells per quart), the parameter search as a tree instead of a
-   linear scan, FINDTOP starting from a coarser level's height instead of the top bound, and fewer levels at once
-   (levels 0-1 only when the camera is low; they already switch off with altitude).
-2. Hole inside vanilla's square after a /tp until its chunks load (`over_vanilla` drops ring cells there and
-   `take_gpu_jobs` skips sampling them). Draw the ring there sunk a few blocks until vanilla's chunks are in, or pass
-   the loaded half-width instead of the render distance.
+1. Still short of the 3 s goal (~10 s now). Measure the biome's remaining share again with `DS_RING_NO_BIOME=1`, then:
+   biome once per quart (4x4 cells) on 1-2 block levels (shared in a workgroup, or a quart-resolution pass first);
+   FINDTOP starting from the coarser level's height + margin instead of the top bound; fewer noise octaves on coarse
+   levels (the band limit already drops some: `band_limited`, levels >= 128 blocks).
+2. Replace the 6 s stand-in guess with vanilla's real progress (loaded chunks around the camera).
 3. **Real cliffs:** the GPU program is vanilla's *preliminary* surface (`RouterField::ChunkSurfaceLevel`, an
    interpolated FINDTOP over 4-block cells), so the 1- and 2-block levels are sampled directly but still show no cliff
    finer than 4 blocks: the source is bilinear there. Real cliffs need a top search over `FinalDensity` with linear
