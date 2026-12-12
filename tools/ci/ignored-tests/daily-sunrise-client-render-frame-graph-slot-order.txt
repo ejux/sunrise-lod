@@ -1,0 +1,1 @@
+sunrise-client-render gfx::pack_post::mod_stage_tests::frame_graph_after_opaque_blocks_offscreen_composite_occludes_entities_on_both_routes lib daily gpu

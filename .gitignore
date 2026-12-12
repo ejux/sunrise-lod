@@ -1,0 +1,47 @@
+/game-files/
+/.local/
+/target/
+**/__pycache__/
+*.py[cod]
+/.venv/
+# Downloaded/decompiled game content and private profiling artifacts.
+*.jar
+*.class
+*.jfr
+*.hprof
+/decompiled/
+/minecraft/
+/assets/
+/run/
+/logs/
+/dist/
+/mods/sunrise/build/
+/saves/
+/backups/
+/tools/logs/
+.DS_Store
+# What the client writes to its working directory when run from the repo root.
+/options.txt
+/debug-profile.json
+/sunrise.txt
+/sunrise-graphics.txt
+/sunrise-controller.txt
+/sunrise-extras.txt
+/sunrise-player.txt
+/servers.dat
+/screenshots/
+/.sunrise-cache/
+# The same cache real-Game tests write, from a crate's own directory.
+/crates/sunrise-client/.sunrise-cache/
+/crates/sunrise-gameplay/.sunrise-cache/
+/crates/sunrise-client-gameplay/.sunrise-cache/
+/crates/sunrise-gameplay-common/.sunrise-cache/
+/crates/sunrise-client/sunrise-player.txt
+/crash-reports/
+/debug/
+
+# Release-only compiled original exporter bundle.
+/exporters/
+
+# Visual Studio editor state.
+.vs/

@@ -1,0 +1,675 @@
+//! Compiled density samplers for Java Edition 26.3.
+//!
+//! Evaluation primitives and an initial graph compiler; complete terrain
+//! generation is pending. Bulk evaluation retains its own floating-point path.
+use crate::{
+    geometry::Axis,
+    noise::{DensityError, DensityVolume, Noise},
+};
+use std::sync::Arc;
+
+mod beardifier;
+pub use beardifier::{
+    Beardifier, JigsawJunction, KernelJunction, KernelPiece, RigidPiece, StructureBounds,
+    TerrainAdjustment, TerrainKernel,
+};
+mod cache;
+pub mod export;
+pub mod export_eval;
+mod world_fields;
+pub use world_fields::{
+    BlendDensitySampler, ContextBoundSampler, DensityBlender, EmptyBlender, WorldField, WorldFields,
+};
+mod end_islands;
+pub use end_islands::EndIslandSampler;
+pub mod graph;
+pub use cache::CachingDensitySampler;
+mod arithmetic;
+mod interpolation;
+mod interval;
+pub use interpolation::InterpolatedSampler;
+pub use interval::{Interval, IntervalError};
+mod rounding;
+mod selection;
+pub use rounding::{RoundMode, RoundSampler};
+mod power;
+pub use power::{PowerSampler, compile_constant_exponent};
+mod slice;
+pub use slice::{SliceAxes, SliceSampler};
+mod spline;
+pub use spline::{CubicSpline, MultipointSpline, SplineError, SplinePoint, SplineSampler};
+mod surface;
+pub use surface::{FindTopSurfaceSampler, compile_surface_search};
+mod terrain_noise;
+pub use arithmetic::{BinaryOp, BinarySampler, UnaryOp, UnarySampler};
+pub use selection::{
+    DensityValue, IntervalSelectSampler, InvalidIntervals, LerpSampler, RangeChoiceSampler,
+};
+pub use terrain_noise::{
+    BlendedFbmSet, BlendedNoise, DistanceMetric, DistanceToPointSampler, ShiftNoiseKind,
+    compile_shift_noise, create_blended_fbm,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleError {
+    Volume(DensityError),
+    ZeroGradientPeriod,
+    ExactBufferSizeRequired,
+    CacheIdOutOfRange,
+    RecursiveCache,
+    SurfaceRequiresSingleLayer,
+    SurfaceSearchOverflow,
+}
+impl From<DensityError> for SampleError {
+    fn from(value: DensityError) -> Self {
+        Self::Volume(value)
+    }
+}
+impl std::fmt::Display for SampleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Volume(error) => error.fmt(f),
+            Self::SurfaceRequiresSingleLayer => {
+                f.write_str("surface search requires a single Y layer")
+            }
+            Self::SurfaceSearchOverflow => {
+                f.write_str("surface search crossed the integer height domain")
+            }
+            Self::CacheIdOutOfRange => f.write_str("density cache id exceeds 65535"),
+            Self::RecursiveCache => f.write_str("density cache reentered its own evaluation"),
+            Self::ExactBufferSizeRequired => {
+                f.write_str("this density sampler requires exactly a volume-sized output")
+            }
+            Self::ZeroGradientPeriod => {
+                f.write_str("repeating gradient has a zero coordinate period")
+            }
+        }
+    }
+}
+impl std::error::Error for SampleError {}
+
+/// Worker-owned temporary storage. Samplers can be shared across workers; their
+/// scratch buffers cannot. World fields are immutable for an evaluation context.
+#[derive(Debug, Default)]
+pub struct SamplerContext {
+    scratch: Vec<Vec<f32>>,
+    caches: Option<Vec<cache::CacheCell>>,
+    fields: WorldFields,
+    sparse: bool,
+    /// Planes of y-fixed slices already sampled (`with_planes`).
+    planes: Option<std::collections::HashMap<slice::PlaneKey, Vec<f32>>>,
+    /// Lattice samples kept by interpolated samplers' aligned volumes.
+    capture: Option<Vec<LatticeSamples>>,
+    /// Known lattice samples interpolated samplers may read instead of
+    /// sampling their (pointwise) input again.
+    lattice: Vec<LatticeSamples>,
+}
+/// An interpolated sampler's input values over a volume on its cell lattice.
+#[derive(Clone, Debug)]
+pub struct LatticeSamples {
+    /// The interpolated sampler's identity.
+    sampler: (u64, usize),
+    volume: DensityVolume,
+    values: Arc<[f32]>,
+}
+impl SamplerContext {
+    fn with_buffer<T>(
+        &mut self,
+        size: usize,
+        sample: impl FnOnce(&mut Self, &mut [f32]) -> Result<T, SampleError>,
+    ) -> Result<T, SampleError> {
+        let mut buffer = self.scratch.pop().unwrap_or_default();
+        buffer.resize(size, 0.0);
+        let result = sample(self, &mut buffer);
+        self.scratch.push(buffer);
+        result
+    }
+    /// Start an independent evaluation, retaining only temporary scratch buffers.
+    /// Cached scalar/volume results and world bindings must not cross chunks or
+    /// graphs, whose cache IDs can refer to different functions.
+    pub fn reset(&mut self) {
+        self.caches = self.caches.as_ref().map(|_| Vec::new());
+        self.fields = WorldFields::default();
+        if let Some(planes) = &mut self.planes {
+            planes.clear();
+        }
+        self.capture = None;
+        self.lattice = Vec::new();
+    }
+    /// Keep the input samples of interpolated samplers sampled on their own
+    /// cell lattice from now until [`Self::take_lattice_capture`].
+    pub fn capture_lattice(&mut self) {
+        self.capture = Some(Vec::new());
+    }
+    pub fn take_lattice_capture(&mut self) -> Vec<LatticeSamples> {
+        self.capture.take().unwrap_or_default()
+    }
+    /// Lattice samples (captured with the same samplers) that interpolated
+    /// samplers with a pointwise input reuse instead of sampling it again.
+    pub fn set_lattice(&mut self, lattice: Vec<LatticeSamples>) {
+        self.lattice = lattice;
+    }
+    pub fn clear_lattice(&mut self) {
+        self.lattice = Vec::new();
+    }
+    /// Release retained storage between worlds or after unusually large work.
+    pub fn clear_scratch(&mut self) {
+        self.scratch.clear();
+    }
+}
+
+pub trait DensitySampler: std::fmt::Debug + Send + Sync {
+    fn sample_value(
+        &self,
+        context: &mut SamplerContext,
+        position: [i32; 3],
+    ) -> Result<f32, SampleError>;
+
+    /// The slice length is the logical buffer size. Some samplers fill its tail;
+    /// others leave it untouched. A short buffer is rejected before any writes.
+    fn sample_volume(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        visit(volume, |index, position| {
+            buffer[index] = self.sample_value(context, position)?;
+            Ok(())
+        })
+    }
+
+    /// [`Self::sample_volume`] for a caller that reads only the Ys set in `needed`: bit `y` of
+    /// `needed[column]`, X/Z columns in buffer order. The other values may differ.
+    fn sample_needed(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        _needed: &[u64],
+    ) -> Result<(), SampleError> {
+        self.sample_volume(context, buffer, volume)
+    }
+    /// `Some(inputs)` when each value `sample_volume` writes depends only on
+    /// its own block position and on the same values of `inputs`: never on
+    /// the volume's origin, extent or other samples, nor on world fields.
+    /// Values of a pointwise graph (see [`is_pointwise`]) can then be taken
+    /// from another volume over the same lattice. `None` (the default) is the
+    /// conservative answer.
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        None
+    }
+    /// Adds this sampler to a GPU export ([`export::Exporter`]) and returns its node; `None`
+    /// (recording the type) when it cannot be exported.
+    fn export(&self, exporter: &mut export::Exporter) -> Option<u32> {
+        exporter.fail::<Self>()
+    }
+}
+/// Whether every sampler reachable from `root` is pointwise.
+pub fn is_pointwise(root: &Arc<dyn DensitySampler>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    while let Some(sampler) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(sampler) as *const () as usize) {
+            continue;
+        }
+        match sampler.pointwise_inputs() {
+            Some(inputs) => stack.extend(inputs),
+            None => return false,
+        }
+    }
+    true
+}
+/// `sample_needed` with a mask of needed Ys, `sample_volume` without one.
+fn sample_with(
+    sampler: &dyn DensitySampler,
+    context: &mut SamplerContext,
+    buffer: &mut [f32],
+    volume: DensityVolume,
+    needed: Option<&[u64]>,
+) -> Result<(), SampleError> {
+    match needed {
+        Some(needed) => sampler.sample_needed(context, buffer, volume, needed),
+        None => sampler.sample_volume(context, buffer, volume),
+    }
+}
+/// A [`DensitySampler::sample_needed`] mask that has a bit for every Y of every column of
+/// `volume`; any other mask means every value is needed.
+fn usable_mask(needed: &[u64], volume: DensityVolume) -> Option<&[u64]> {
+    let [size_x, size_y, size_z] = volume.sizes();
+    (size_y <= 64 && needed.len() >= size_x * size_z).then_some(needed)
+}
+/// The Ys of each column (one bit per Y, if at most 64) a caller that needs `needed` (all of
+/// them without a mask) reads from a sampler it consults only where `reads(values[index])`.
+fn needed_where(
+    values: &[f32],
+    volume: DensityVolume,
+    needed: Option<&[u64]>,
+    reads: impl Fn(f32) -> bool,
+) -> Option<Vec<u64>> {
+    let size_y = volume.sizes()[1];
+    if size_y > 64 {
+        return None;
+    }
+    let columns = values[..volume.size()].chunks_exact(size_y);
+    Some(
+        columns
+            .enumerate()
+            .map(|(column, values)| {
+                let read = (values.iter().enumerate())
+                    .fold(0, |bits, (y, &value)| bits | u64::from(reads(value)) << y);
+                read & needed.map_or(u64::MAX, |needed| needed[column])
+            })
+            .collect(),
+    )
+}
+fn check_buffer(buffer: &[f32], volume: DensityVolume) -> Result<(), SampleError> {
+    if buffer.len() < volume.size() {
+        Err(DensityError::BufferTooShort.into())
+    } else {
+        Ok(())
+    }
+}
+fn check_exact_buffer(buffer: &[f32], volume: DensityVolume) -> Result<(), SampleError> {
+    check_buffer(buffer, volume)?;
+    if buffer.len() != volume.size() {
+        Err(SampleError::ExactBufferSizeRequired)
+    } else {
+        Ok(())
+    }
+}
+fn visit(
+    volume: DensityVolume,
+    mut cell: impl FnMut(usize, [i32; 3]) -> Result<(), SampleError>,
+) -> Result<(), SampleError> {
+    let [sx, sy, sz] = volume.sizes();
+    let mut index = 0;
+    for z in 0..sz {
+        let bz = volume.block(Axis::Z, z).unwrap();
+        for x in 0..sx {
+            let bx = volume.block(Axis::X, x).unwrap();
+            for y in 0..sy {
+                cell(index, [bx, volume.block(Axis::Y, y).unwrap(), bz])?;
+                index += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ConstantSampler(pub f32);
+impl DensitySampler for ConstantSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        Some(e.constant(self.0))
+    }
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(Vec::new())
+    }
+    fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
+        Ok(self.0)
+    }
+    fn sample_volume(
+        &self,
+        _: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        buffer.fill(self.0);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TilingMode {
+    ClampToEdge,
+    Repeat,
+    MirroredRepeat,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GradientSampler {
+    axis: Axis,
+    tiling: TilingMode,
+    from: i32,
+    to: i32,
+    period: i32,
+    value: f32,
+    factor: f32,
+}
+impl GradientSampler {
+    pub fn new(
+        axis: Axis,
+        tiling: TilingMode,
+        from: i32,
+        to: i32,
+        from_value: f32,
+        to_value: f32,
+    ) -> Self {
+        let period = to.wrapping_sub(from);
+        Self {
+            axis,
+            tiling,
+            from,
+            to,
+            period,
+            value: from_value,
+            factor: (to_value - from_value) / period as f32,
+        }
+    }
+    pub fn compute(&self, coordinate: i32) -> Result<f32, SampleError> {
+        let distance = match self.tiling {
+            TilingMode::ClampToEdge => coordinate
+                .clamp(self.from.min(self.to), self.from.max(self.to))
+                .wrapping_sub(self.from),
+            TilingMode::Repeat | TilingMode::MirroredRepeat => {
+                if self.period == 0 {
+                    return Err(SampleError::ZeroGradientPeriod);
+                }
+                let delta = coordinate.wrapping_sub(self.from);
+                // Java floorDiv/floorMod wrap MIN / -1, and round toward -infinity.
+                let mut cycle = delta.wrapping_div(self.period);
+                let mut remainder = delta.wrapping_rem(self.period);
+                if remainder != 0 && (delta ^ self.period) < 0 {
+                    cycle = cycle.wrapping_sub(1);
+                    remainder = remainder.wrapping_add(self.period);
+                }
+                if self.tiling == TilingMode::MirroredRepeat && cycle & 1 != 0 {
+                    self.period.wrapping_sub(remainder)
+                } else {
+                    remainder
+                }
+            }
+        };
+        Ok(self.value + distance as f32 * self.factor)
+    }
+}
+impl DensitySampler for GradientSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let tiling = self.tiling as u32;
+        let axis = self.axis as u32;
+        Some(e.push(
+            export::op::GRAD,
+            [
+                axis,
+                tiling,
+                self.from as u32,
+                self.to as u32,
+                self.value.to_bits(),
+                self.factor.to_bits(),
+            ],
+            &[],
+            axis == 1,
+        ))
+    }
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(Vec::new())
+    }
+    fn sample_value(&self, _: &mut SamplerContext, position: [i32; 3]) -> Result<f32, SampleError> {
+        self.compute(position[self.axis as usize])
+    }
+    fn sample_volume(
+        &self,
+        _: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        let [sx, sy, sz] = volume.sizes();
+        if self.axis == Axis::Y {
+            // Columns are contiguous along y: compute the first, copy it.
+            let columns = sx * sz;
+            for y in 0..sy {
+                let value = self.compute(volume.block(Axis::Y, y).unwrap())?;
+                if columns != 0 {
+                    buffer[y] = value;
+                }
+            }
+            for column in 1..columns {
+                buffer.copy_within(0..sy, column * sy);
+            }
+            return Ok(());
+        }
+        for coordinate in 0..volume.sizes()[self.axis as usize] {
+            let value = self.compute(volume.block(self.axis, coordinate).unwrap())?;
+            match self.axis {
+                Axis::X => {
+                    for z in 0..sz {
+                        let start = (coordinate + z * sx) * sy;
+                        buffer[start..start + sy].fill(value);
+                    }
+                }
+                Axis::Y => unreachable!("filled above"),
+                Axis::Z => {
+                    let start = coordinate * sx * sy;
+                    buffer[start..start + sx * sy].fill(value);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+thread_local! {
+    /// Highest noise frequency (cycles per block along X/Z) pointwise samples keep on this
+    /// thread; `0` keeps everything ([`with_band_limit`]).
+    static BAND_LIMIT: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Runs `f` with pointwise noise samples ([`DensitySampler::sample_value`]) band-limited to
+/// `max_frequency` cycles per block along X/Z, so a grid of samples `step` blocks apart taken with
+/// `max_frequency = 0.5 / step` shows the terrain's shape at that scale instead of aliased detail.
+/// Volume sampling and Y are unaffected. Not vanilla: only for far-terrain previews.
+pub fn with_band_limit<T>(max_frequency: f64, f: impl FnOnce() -> T) -> T {
+    let previous = BAND_LIMIT.with(|b| b.replace(max_frequency.max(0.0)));
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BAND_LIMIT.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+/// `noise.get3` at noise-space `(x, y, z)`, band-limited when [`with_band_limit`] is active.
+fn noise_get3(noise: &dyn Noise, xz_scale: f64, x: f64, y: f64, z: f64) -> f32 {
+    let limit = BAND_LIMIT.with(std::cell::Cell::get);
+    if limit > 0.0 && xz_scale != 0.0 {
+        noise.get3_band(x, y, z, limit / xz_scale.abs())
+    } else {
+        noise.get3(x, y, z)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NoiseSampler {
+    pub noise: Arc<dyn Noise>,
+    pub xz_scale: f64,
+    pub y_scale: f64,
+}
+impl DensitySampler for NoiseSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let (first, count) = e.noise_layers(self.noise.as_ref(), self.xz_scale, self.y_scale)?;
+        let aux = e.aux_words(&[export::NONE; 3]);
+        Some(e.push(
+            export::op::NOISE,
+            [
+                first,
+                count,
+                export::NOISE_BAND,
+                (self.xz_scale.abs() as f32).to_bits(),
+                1.0f32.to_bits(),
+                aux,
+            ],
+            &[],
+            self.y_scale != 0.0,
+        ))
+    }
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(Vec::new())
+    }
+    fn sample_value(
+        &self,
+        _: &mut SamplerContext,
+        [x, y, z]: [i32; 3],
+    ) -> Result<f32, SampleError> {
+        Ok(noise_get3(
+            self.noise.as_ref(),
+            self.xz_scale,
+            x as f64 * self.xz_scale,
+            y as f64 * self.y_scale,
+            z as f64 * self.xz_scale,
+        ))
+    }
+    fn sample_volume(
+        &self,
+        _: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        buffer.fill(0.0);
+        Ok(self
+            .noise
+            .add_to_volume(buffer, volume, self.xz_scale, self.y_scale, 1.0)?)
+    }
+    fn sample_needed(
+        &self,
+        _: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        needed: &[u64],
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        buffer.fill(0.0);
+        let (xz_scale, y_scale) = (self.xz_scale, self.y_scale);
+        Ok(self
+            .noise
+            .add_to_needed(buffer, volume, xz_scale, y_scale, 1.0, needed)?)
+    }
+}
+
+/// Compiled XZ or XYZ shifted noise. `None` selects vanilla's XZ specialization;
+/// it must not add a synthetic zero Y shift (that would change signed zeros).
+#[derive(Clone, Debug)]
+pub struct ShiftedNoiseSampler {
+    pub source: NoiseSampler,
+    pub shift_x: Arc<dyn DensitySampler>,
+    pub shift_y: Option<Arc<dyn DensitySampler>>,
+    pub shift_z: Arc<dyn DensitySampler>,
+}
+impl DensitySampler for ShiftedNoiseSampler {
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        let sx = e.child(&self.shift_x)?;
+        let sy = match &self.shift_y {
+            Some(s) => e.child(s)?,
+            None => export::NONE,
+        };
+        let sz = e.child(&self.shift_z)?;
+        let (first, count) = e.noise_layers(
+            self.source.noise.as_ref(),
+            self.source.xz_scale,
+            self.source.y_scale,
+        )?;
+        let aux = e.aux_words(&[sx, sy, sz]);
+        let mut children = vec![sx, sz];
+        if sy != export::NONE {
+            children.push(sy);
+        }
+        Some(e.push(
+            export::op::NOISE,
+            [
+                first,
+                count,
+                export::NOISE_BAND,
+                (self.source.xz_scale.abs() as f32).to_bits(),
+                1.0f32.to_bits(),
+                aux,
+            ],
+            &children,
+            self.source.y_scale != 0.0,
+        ))
+    }
+    fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(
+            [
+                Some(&self.shift_x),
+                self.shift_y.as_ref(),
+                Some(&self.shift_z),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        )
+    }
+    fn sample_value(
+        &self,
+        context: &mut SamplerContext,
+        position: [i32; 3],
+    ) -> Result<f32, SampleError> {
+        let x = position[0] as f64 * self.source.xz_scale
+            + self.shift_x.sample_value(context, position)? as f64;
+        let mut y = position[1] as f64 * self.source.y_scale;
+        if let Some(shift) = &self.shift_y {
+            y += shift.sample_value(context, position)? as f64;
+        }
+        let z = position[2] as f64 * self.source.xz_scale
+            + self.shift_z.sample_value(context, position)? as f64;
+        Ok(noise_get3(
+            self.source.noise.as_ref(),
+            self.source.xz_scale,
+            x,
+            y,
+            z,
+        ))
+    }
+    fn sample_volume(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        check_buffer(buffer, volume)?;
+        self.shift_x.sample_volume(context, buffer, volume)?;
+        if let Some(shift_y) = &self.shift_y {
+            context.with_buffer(volume.size(), |context, y| {
+                shift_y.sample_volume(context, y, volume)?;
+                context.with_buffer(volume.size(), |context, z| {
+                    self.shift_z.sample_volume(context, z, volume)?;
+                    self.sample_shifted_volume(buffer, volume, Some(y), z)
+                })
+            })
+        } else {
+            context.with_buffer(volume.size(), |context, z| {
+                self.shift_z.sample_volume(context, z, volume)?;
+                self.sample_shifted_volume(buffer, volume, None, z)
+            })
+        }
+    }
+}
+impl ShiftedNoiseSampler {
+    fn sample_shifted_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        shift_y: Option<&[f32]>,
+        shift_z: &[f32],
+    ) -> Result<(), SampleError> {
+        visit(volume, |index, [x, y, z]| {
+            let x = x as f64 * self.source.xz_scale + buffer[index] as f64;
+            let mut y = y as f64 * self.source.y_scale;
+            if let Some(shift) = shift_y {
+                y += shift[index] as f64;
+            }
+            let z = z as f64 * self.source.xz_scale + shift_z[index] as f64;
+            buffer[index] = self.source.noise.get3(x, y, z);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,4 @@
+ids = [
+    "type:PackPassSlot.BeforeTranslucentGbuffers",
+]
+why = "Adds PackPassSlot::BeforeTranslucentGbuffers so pack-bound translucent mod passes (such as Distant Horizons dh_water) run after deferred* and before vanilla translucent gbuffers (gbuffers_water), matching Iris + DH's translucent pass order where depthtex0 holds only opaque vanilla terrain when dh_water runs."

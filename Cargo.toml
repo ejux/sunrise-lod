@@ -1,0 +1,200 @@
+[workspace]
+exclude = ["crates/sunrise-telemetry-server", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "third_party/winit", "tools/fixtures/paper-trace-mod", "tools/fixtures/mod-pipeline-bench"]
+members = [
+    "crates/sunrise-mod-vocab",
+    "crates/sunrise-game-discovery",
+    "crates/sunrise-telemetry",
+    "crates/sunrise-hooks",
+    "crates/sunrise-mod-host",
+    "crates/sunrise-game",
+    "crates/sunrise-official",
+    "extras/mods/*",
+    # Enable once the first library crate lands under extras/libraries/ (Cargo errors on an empty glob):
+    # "extras/libraries/*",
+    "crates/sunrise-heartbeat",
+
+    "crates/sunrise-core",
+    "crates/sunrise-platform",
+    "crates/sunrise-addresses",
+    "crates/sunrise-mod-runtime",
+    "crates/sunrise-mod-render",
+    "docs/modding/examples",
+    "crates/sunrise-dualsense",
+    "crates/sunrise-narrator",
+    "crates/sunrise-audio-input",
+    "crates/sunrise-threads",
+    "crates/sunrise-hdr",
+    "crates/sunrise-world",
+    "crates/sunrise-sim",
+    "crates/sunrise-level",
+    "crates/sunrise-entity-data",
+    "crates/sunrise-client",
+    "crates/sunrise-parity-fixtures",
+    "crates/sunrise-internals",
+    "crates/sunrise-client-lib",
+    "crates/sunrise-gameplay-common",
+    "crates/sunrise-gameplay",
+    "crates/sunrise-client-gameplay",
+    "crates/sunrise-game-data",
+    "crates/sunrise-client-input",
+    "crates/sunrise-border",
+    "crates/sunrise-client-render",
+    "crates/sunrise-render-core",
+    "crates/sunrise-render-shaderpack",
+    "crates/sunrise-command",
+    "crates/sunrise-items",
+    "crates/sunrise-server-files",
+    "crates/sunrise-server-profiles-http",
+    "crates/sunrise-java-properties",
+    "crates/sunrise-deflate",
+    # The Model Context Protocol, shared by sunrise-ctl, sunrise-server and the launcher.
+    "crates/sunrise-mcp",
+    "crates/sunrise-server",
+    "crates/sunrise-server-launch",
+    "crates/sunrise-bots",
+    "crates/sunrise-assets",
+    "crates/sunrise-protocol",
+    "crates/sunrise-theme",
+    "crates/sunrise-prepare",
+    "crates/sunrise-system",
+    "crates/sunrise-bench",
+    "crates/sunrise-perf-format",
+    "crates/sunrise-perf",
+    "crates/sunrise-perf-share",
+    "crates/sunrise-perf-overlay",
+    "crates/sunrise-friends",
+    "crates/sunrise-relay",
+    "crates/sunrise-mod-package",
+    "crates/sunrise-attestation",
+    "crates/sunrise-mod-api-gen",
+    "crates/sunrise-stage",
+    "crates/sunrise-mod-api",
+    "crates/sunrise-mod-dimension-game",
+    "crates/sunrise-hot-paths-game",
+    "crates/sunrise-mod-api-macros",
+    "crates/sunrise-mod-source",
+    "crates/sunrise-mod-surface",
+    "crates/sunrise-native-build",
+    "crates/sunrise-mod-api-gen/dispatch-tests",
+    "crates/cargo-sunrise-mod",
+    "crates/sunrise-jar-fetch",
+    "crates/sunrise-port-pack",
+    "crates/sunrise-proxy",
+    "crates/sunrise-glsl",
+    "crates/sunrise-shaders",
+    "crates/sunrise-connected",
+    "crates/sunrise-optifine",
+    "crates/sunrise-polytone",
+    "crates/sunrise-mod-pipeline",
+    "crates/sunrise-release-sign",
+    "crates/sunrise-mod-deps",
+    "crates/sunrise-dependency-rule",
+    "xtask",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "PolyForm-Shield-1.0.0"
+rust-version = "1.95"
+
+# Ports mirror vanilla's Java signatures, index loops and nested generic types
+# one to one so they can be checked against the decompiled sources.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+large_enum_variant = "allow"
+
+# wgpu-hal 30.0.1 with gfx-rs/wgpu#10124: wgpu 30 creates a Vulkan descriptor
+# pool with no pool sizes while it creates the device, which Vulkan allows only
+# since 1.3.215, and Intel's Windows driver for 6th-10th gen iGPUs (HD 520/530,
+# UHD 620/630) crashes on it with an access violation (#746). It also fixes the
+# Metal backend's lookup of the CoreGraphics HDR colour space names, which handed
+# CoreGraphics a symbol's address as the string and crashed HDR output on macOS.
+# And gfx-rs/wgpu#10714: on Windows, Vulkan waits for the acquire fence only in
+# FIFO (VSync), where it was meant to pace frames; with VSync off it made every
+# frame wait for the GPU to finish the one before (#4604).
+# Drop this and the folder once a wgpu release has these fixes.
+[patch.crates-io]
+wgpu-hal = { path = "third_party/wgpu-hal" }
+# naga 30.0.1, with the fixes to its GLSL frontend that shader packs need (THIRD_PARTY_NOTICES.md).
+naga = { path = "third_party/naga" }
+# libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
+# game died before main on CPUs without it (Core 2, #7264; THIRD_PARTY_NOTICES.md). Drop this and
+# the folder once a libmimalloc-sys release has microsoft/mimalloc#1291's fix.
+libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
+# winit 0.30.13 whose X11 raw motion comes from the slave pointers, once each under its pointer grab (#3022; THIRD_PARTY_NOTICES.md).
+winit = { path = "third_party/winit" }
+
+# Line tables keep file:line in backtraces; full debug info made every
+# example and test binary hundreds of megabytes and slow to link.
+[profile.dev]
+debug = "line-tables-only"
+
+# The 512 MiB jar-boundary test still hashes every byte; run the hash kernel optimized.
+# Likewise, the API generator repeatedly parses the game's sources with syn.
+# These dependencies stay cached in CI, unlike workspace test binaries.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.sunrise-game-discovery]
+opt-level = 3
+[profile.dev.package.sunrise-mod-api-gen]
+opt-level = 3
+# The generator and wiring checker walk and resolve the game's sources here.
+[profile.dev.package.sunrise-mod-source]
+opt-level = 3
+[profile.dev.package.sunrise-stage]
+opt-level = 3
+[profile.dev.package.syn]
+opt-level = 3
+# The perf-format tests gzip over 512 MiB; unoptimized deflate took most of their time.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.proc-macro2]
+opt-level = 3
+# shader_fuzz's fixed-seed test loads its cases through the shader pack translator (sunrise-shaders on naga): 2.5 s of
+# CPU unoptimized, which verify's busy runners stretched to 5.5-8 s against its 5 s limit; 1.0 s with both at level 3.
+[profile.dev.package.naga]
+opt-level = 3
+[profile.dev.package.sunrise-shaders]
+opt-level = 3
+# The parity runner builds at opt-level 3 (CARGO_PROFILE_DEV_OPT_LEVEL, tools/parity.py), and harnesses that run
+# `cargo test -p sunrise-client --lib` compiled its lib test there in one rustc of 15.2 GiB, whatever the job count,
+# which a 16 GiB parity runner killed (signal 9, mount_control, 2026-11-16). At opt-level 0, the test profile's own
+# level and verify's, it takes 12.0 GiB and 124 s instead of 378 s; its dependencies stay at the runner's level.
+# Its line tables went too: verify's build of this lib test (the whole game plus every in-crate test module in one
+# rustc) filled the 16 GiB runner and was killed by signal 9 at -j4 and again at -j1 (rollup 179 at 26a4df3591, run
+# 45333586536: memory.peak 16 GiB, oom_kill 2). A test's panic keeps its file and line without debuginfo; only
+# backtraces lose their lines.
+[profile.test.package.sunrise-client]
+opt-level = 0
+debug = 0
+# 256 smaller codegen units instead of the non-incremental 16: this lib test's rustc at Rollup 218 peaked at 16.4 GiB
+# with 16 and 14.1 GiB with 256 (8 jobs), and compiled in 2m54 instead of 4m04 (sunrise#5839).
+codegen-units = 256
+# The same for sunrise-client-lib's lib test, which a dozen harnesses run: 6.3 GiB and 253 s at opt-level 0 against
+# 8.7 GiB and 349 s at 3 (damage_catalog's build of it beside sunrise-client's was killed, main, run 43884739298).
+[profile.test.package.sunrise-client-lib]
+opt-level = 0
+[profile.release.package.sunrise-mod-api-gen]
+opt-level = 3
+[profile.release.package.sunrise-stage]
+opt-level = 3
+[profile.release.package.syn]
+opt-level = 3
+[profile.release.package.proc-macro2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Optimized but quick-to-link builds for iteration: cargo build --profile fast
+[profile.fast]
+inherits = "release"
+# Not `false`: mbx compiles opt-level 2+ incrementally only with lto "off", and an edit then rebuilt sunrise-client whole.
+lto = "off"
+codegen-units = 16
+incremental = true

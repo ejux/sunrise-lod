@@ -1,0 +1,26 @@
+ids = [
+    "type:TerrainColumn",
+    "handle:DetachedChunkGenerator::sample_surface_columns",
+    "handle:DetachedChunkGenerator::sample_column_grid",
+    "type:ColumnGrid",
+    "type:ColumnGridQuality",
+    "type:ColumnSpan",
+]
+why = """
+Replace point-by-point `DetachedChunkGenerator::sample_surface_columns` and `TerrainColumn` with
+`DetachedChunkGenerator::sample_column_grid(origin, step, side, quality) -> Result<ColumnGrid, GenerationError>`,
+anchored on vanilla `ChunkGenerator.getBaseColumn` / `getBaseHeight`. Evaluates an aligned grid of
+columns over a shared 3D density lattice with palette-indexed vertical spans in one flat buffer
+across the mod-API boundary (#7186). Unlike full chunk generation, both `Exact` and `Approximate`
+use `Aquifer.createDisabled` (sea-level fluid only; underground/local aquifer water and lava
+pockets and cave carvers are omitted).
+"""
+migrate = """
+- Replace `gen.sample_surface_columns(columns)` with
+  `gen.sample_column_grid(origin, step, side, ColumnGridQuality::Exact)` (or `Approximate` for
+  coarse far terrain). A single-column query is `side = 1`.
+- Read vertical non-air runs via `grid.column_spans(dx, dz)` with `grid.blocks()[span.block as usize]`,
+  biomes via `grid.column_biome(dx, dz)` / `grid.biomes()`, and vanilla `OCEAN_FLOOR` / fluid
+  heights via `grid.column_surface_y(dx, dz)` and `grid.column_water_y(dx, dz)`.
+- Remove any references to `TerrainColumn`.
+"""

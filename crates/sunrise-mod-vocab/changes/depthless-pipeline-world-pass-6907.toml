@@ -1,0 +1,5 @@
+ids = [
+    "type:PipelineDrawError.DepthlessPipelineInWorldPass",
+]
+why = "#6907: submitting a depthless RenderPipeline (`depth_stencil(None)`) to a depth-attached world pass previously succeeded at submit and was silently dropped at render time. World-stage submit (`PrepareRenderBuffersContext`) now refuses it immediately with `PipelineDrawError::DepthlessPipelineInWorldPass { pipeline, stage }`, naming the pipeline handle and stage, and the silent render-time skips are removed."
+migrate = "Additive API on non-exhaustive `PipelineDrawError`. Remove `.depth_stencil(None)` on pipelines drawn in world stages (use `WorldDepth::ThroughWalls` or `DepthState::new(DepthCompare::Always, false)` instead)."

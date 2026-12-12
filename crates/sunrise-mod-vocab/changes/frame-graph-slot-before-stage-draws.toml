@@ -1,0 +1,5 @@
+ids = [
+    "hook:frame_graph_setup",
+]
+why = "Bumps `hook:frame_graph_setup` version to 2 (signatures unchanged): `FrameGraphSlot::AfterStage(stage)` passes scheduled via `after_stage(stage)` now finish after vanilla's passes for `stage` and before that stage's `render_level_stage` mod draws on both plain and shader-pack routes, so a stage draw can composite offscreen/compute outputs (including `gl_FragDepth`) into main colour and depth (#6483)."
+migrate = "Passes scheduled with `after_stage(stage)` now run before `render_level_stage(stage)` mod draws instead of after them. A pass that reads depth written by a mod's `render_level_stage(S)` draw moves to a later stage slot (for example `after_stage(AfterTranslucentFeatures)` or `after_stage(AfterTranslucentBlocks)`)."
