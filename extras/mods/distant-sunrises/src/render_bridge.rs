@@ -1758,10 +1758,10 @@ pub fn prepare_draws(
 /// Whether this frame draws the far ring: on in the settings, no shader pack (whose programs
 /// it does not feed yet) and DS enabled.
 fn far_ring_drawn(frame: &RenderFrameParams, shader_pack_active: bool) -> bool {
-    // Under a shader pack the ring smears (walls and unlit tops against the pack's lighting):
-    // off unless `DS_FAR_RING_PACK=1`, until it is routed through the pack's programs.
+    // On under shader packs too (the walls-only-for-cliffs fix cured the smearing);
+    // `DS_FAR_RING_PACK=0` turns it off there.
     static PACK_OK: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("DS_FAR_RING_PACK").is_ok_and(|v| v == "1"));
+        LazyLock::new(|| std::env::var("DS_FAR_RING_PACK").is_ok_and(|v| v != "0") || std::env::var("DS_FAR_RING_PACK").is_err());
     frame.enabled && (!shader_pack_active || *PACK_OK) && frame.config.far_terrain_blocks > 0
 }
 
