@@ -32,7 +32,47 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
-## GPU-resident LOD: design for the next session (2026-12-12): read this first
+## GPU-resident LOD: build progress (2026-12-12, session 01SYyPZQPy): read this first
+
+Turned on with `DS_LOD_SOURCE=gpu` (env, until step 5 makes it the `lod_source` setting). Octree path unchanged.
+- **Step 1 done** 690e317115: the far-gen kernel (`ds_far_gen.csh`, `ring.x == 1`) samples a tile and colours it
+  with a per-biome table (`far_gen_gpu::lut_words`: surface block colour at the `surface_block` height thresholds,
+  water, canopy coverage) straight into the level ring. CPU only picks tiles (`far_ring::take_gpu_jobs`, nearest
+  first in each level's own cells, clipped to window and world) and marks them written. No readback, no CPU
+  sampling, no row uploads. Shots match the octree build (`run/ds-shots/r1gpu` vs `r1octree`).
+- **Step 2 done** 96439539e5: level 0 = 1 block (`far_ring::base_shift`), 18 levels; GPU mode covers the LOD reach
+  at least. Per-tile validity: `FarLevel.finer_tiles` (finer level's written tiles, 32x32 bits) and
+  `far_finer_covers` in `far_ring_geom.glsl` hide a coarse cell only where the finer tiles over it are written; centre
+  cells drawn until the finer level is complete (`all_cells`). Coarse tiles under a fully written finer window are
+  skipped (`covered_by_finer`), others deferred x4. Tiles wholly over vanilla's square are never sampled. No sink
+  in GPU mode (it made 6-24 block walls). Shots `run/ds-shots/r2g` (y 220, pitch 25, `distant_generation=false`).
+- Check recipe: `python tools/ds_far_fill.py --exe run/ds-bench/bin-<label>/sunrise-official.exe --label <l> --quick
+  --tp-x 100000 --y 220 --pitch 25 --shots 1,3,10 --watch 11 --no-poll --frame-log --env DS_LOD_SOURCE=gpu
+  --ds-setting distant_generation=false`; frame-log summary: `ring_jobs` / `ring_cells` counters per 0.5 s.
+- Fill rate today ~140 tiles/s (the old frame-time `Pace`, a unit = 1024 ring cells): mid distance still coarse at
+  3 s, far ring ~60% at 11 s. Step 6 is where the speed comes from.
+
+Next, in order:
+1. Step 3: on a small move (centre shift < HALF/2) dispatch only the entering strip per level (today edge tiles are
+   redone whole: `update_view` keeps only tiles wholly inside the old window); on a jump drop all tiles (done).
+2. Hole inside vanilla's square after a /tp until its chunks load (`over_vanilla` in the geom drops ring cells there
+   unconditionally, and `take_gpu_jobs` skips sampling those tiles). Fix: draw the ring there sunk a few blocks until
+   vanilla's chunks are in, or pass the loaded half-width instead of the render distance.
+3. Step 4 water/canopy (canopy raise and roll on fine levels: `canopy::canopy_run`), step 5 setting + octree off
+   in GPU mode, step 6 pacing by GPU time.
+4. **GPU time for pacing:** mods have no GPU timing. Plan: add `gpu_time_ns: Option<u64>` to `ClientFrameStats`
+   (`crates/sunrise-mod-vocab/src/client/client_session.rs`), stored from `r.gpu_times.last()` in
+   `game_client.rs` ~2044 (the always-on `GpuTimer`), filled in `native_client_session.rs:148` (+ its two test
+   literals ~1007), then pace ring cells so frame GPU time stays under a budget.
+5. **Real cliffs need more than 1-block sampling:** the GPU program is vanilla's *preliminary* surface
+   (`RouterField::ChunkSurfaceLevel` = interpolated FINDTOP over 4-block cells), so sampling it at 1 block equals
+   bilinear from 4-block corners. Real cliffs need a top search over `FinalDensity` with linear refinement between
+   8-block lattice points; the exporter (`sunrise-core/src/density/export.rs`) lacks BlendedNoise (base 3D noise),
+   Beardifier (0 for LOD), and the cave samplers (weird-scaled etc.): port those to `export_eval.rs` +
+   `ds_far_gen.csh`, export the final density next to the preliminary one, use it for levels 0-1.
+6. Vertex cost: every level draws 511x511 cells x 12 vertices in the VS; with 12+ levels watch "Sunrise GPU" in F3.
+
+## GPU-resident LOD: design for the next session (2026-12-12)
 
 Daniel's decision: the whole view sharp ~3 s after load or /tp (SeedGen Vulkanite shows a whole seed in ~3 s),
 smooth frames (judge by worst frame and 1% lows). Today's path (GPU sample -> readback -> CPU grid -> one-thread
