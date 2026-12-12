@@ -32,7 +32,45 @@ Shots `run/shots/2026-12-11/<build>-{nopack,flux}.png` (spawn, y=300, pitch 15, 
   cap scaled by backlog (render_bridge.rs ~836), (3) GPU generation for the near rings, (4) meshers fed,
   throttle not starving near work. Check with shots at 0.25/0.5/1/2 s after load and /tp.
 
-## Near LOD after /tp (2026-12-12 night, same session): in progress
+## Near LOD fill pass (2026-12-12, session 01SYyPZLMF): read this first
+
+Daniel's order: (1) near terrain sparse 1 s after /tp, (2) no gap (coarse parent until children are
+ready), (3) nearest first in every queue + upload cap by backlog, (4) refine coarse, 2x, 4x. Target:
+real-looking near terrain about 0.5 s after load or /tp, coarse first.
+
+| Commit | What |
+|---|---|
+| ec3ae3521d | GPU coarse jobs on 32 `ds-gpugen` threads (they held the 5 CPU workers for the readback: ~45 jobs/s cap); near-loading 4/tick cap only for detail 0; **coarse previews** (each leaf's ancestors 1 and 2 levels up, octree levels only) in `DimensionLodStore::with_previews`; list order `fill_order_key` = distance / cell (d0/d1 as 4-block cells), previews before leaves, sections wholly inside vanilla's square last; urgent GPU tiles FIFO (were LIFO); frame_log `CTRS` was one short (**every gauge column in older ds-frames.csv is shifted one left**: `g_gen_in_flight` shows under `gen_area_window`, etc.) |
+| 66e11341cd | mesh queue horizon lane nearest first by section width (was coarsest first); upload cap 1x..4x by backlog (`backlog_scale`); gauges `g_near_any` / `g_near_fine` (ring 16 chunks past RD, any detail / 2-block voxels or finer) |
+| 950d92964f | back-pressure: no gen dispatch while the ingest actor has > 32 items (it fell 500+ behind on a plain load, meshers idle); `ds_far_fill.py --no-tp` |
+
+Results (`ds_far_fill.py --quick --tp-x 100000 --y 220 --pitch 25 --frame-log`, scratch `trace.py` sums per 0.5 s):
+- Near ring covered at some detail by 1.0 s; fine (<= 2-block) ~1.5k of 2.6k columns at 3.5 s. Columns beyond
+  vanilla with LOD 23-30k at 1 s (baseline 7.7k), 50k+ at 4 s.
+- (2) is the existing GPU rule (`gpu_arena.rs` `visible()`: a meshed parent hides its children until all 8
+  resolve); the gap was parents that didn't exist near the player, which the previews now create. (4) is the
+  previews: 4-block, then 2-block GPU tiles, then the exact CPU detail 0, each replacing the last.
+- Load without /tp: fine with the back-pressure (loaded-chunk LOD 14.3k at 7 s vs 16.5k baseline, 4.2k without).
+  Fluxxy: works, no errors (`run/ds-shots/n9-flux`). Shots `run/ds-shots/n9/shots`, `n4` (1 s / 3 s).
+- Tried and reverted: urgent GPU tiles past the pacer (frames 130 ms, ~5 ms per 64x64 tile: **GPU budget is
+  ~150 tiles/s**); distance / sqrt(cell) (no gain); priority pop in the gen pool instead of FIFO (fine coverage
+  stalled at ~400, fewer mid islands at 3 s; suspect a starved ancestor job blocking its children through
+  `has_self_or_ancestor`).
+
+Next, in order:
+1. **Deep ocean has no LOD near the player** (dark flat far-ring water shows through, light-blue LOD squares only
+   where shallow; see `run/ds-shots/n6b/shots/tp05000ms.png` from y=300 pitch 55). Same as play-test issue (a)
+   below. This is why `g_near_fine` stops near half on the tp-x 100000 spot. Check what the coarse/d0 jobs
+   produce for ocean columns (GPU `grid_from_gpu_with` water spans, mesher output, empty-mesh retire).
+2. Ingest actor cost: ~8 ms per coarse grid (`actor_grids_us`), single thread; it caps coarse throughput with the
+   GPU. Parallelise grid ingest or make it cheaper; then raise `INGEST_BACKLOG_CAP`.
+3. A detail-0 child waits for its in-flight preview ancestors (`has_self_or_ancestor`), a ~0.3 s chain per level;
+   letting children start while an ancestor is in flight would shorten it (check ingest ordering first).
+4. Frames run ~50 ms (20 fps) for seconds after a /tp in every build, baseline too: find out what (vanilla
+   chunk meshing? GPU gen at 8 tiles/frame?) before raising GPU throughput.
+5. Old items below: GPU heights are the router's preliminary surface (smoother), check the look at d1-d2.
+
+## Near LOD after /tp (2026-12-12 night, previous session): earlier state
 
 Check: `ds_far_fill.py --quick --tp-x 100000 --y 220 --pitch 25 --shots ... --no-poll` (spectator, ~40 s a run;
 add `--env DS_FAR_GEN=cpu` for the CPU reference, drop `--no-poll` to log `ds status` into farfill.json,
