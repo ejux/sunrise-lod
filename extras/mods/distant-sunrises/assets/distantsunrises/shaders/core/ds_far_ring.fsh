@@ -44,6 +44,8 @@ void main() {
         light = shade;
     }
     float d = length(rel_pos.xz);
+    // Under a shader pack: nothing past its DH far plane (its depth maths breaks there).
+    if (misc.w > 0.0 && d > misc.w) discard;
     vec3 rgb = albedo * sky_light * light;
     if (water > 0.5) {
         // A sky sheen on water seen at a grazing angle.

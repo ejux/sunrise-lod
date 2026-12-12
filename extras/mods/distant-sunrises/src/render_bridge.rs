@@ -1542,6 +1542,14 @@ pub fn prepare_draws(
                 shading: frame.config.shading_enabled,
                 lod_reach: frame.config.render_distance_blocks(),
                 curvature: frame.config.far_terrain_curvature,
+                max_distance: if host.shader_pack_active() {
+                    // Matches `submit_pack_uniforms`: the pack's dhFarPlane.
+                    ((frame.config.render_distance_blocks().max(256.0) + 512.0)
+                        * std::f32::consts::SQRT_2)
+                        .max(1024.0)
+                } else {
+                    0.0
+                },
             },
             // Under a shader pack the opaque world draws at a different stage (as the LOD's).
             opaque_stage(host.shader_pack_active()),

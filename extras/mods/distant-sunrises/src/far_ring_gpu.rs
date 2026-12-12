@@ -112,6 +112,9 @@ pub struct FrameInputs {
     pub shading: bool,
     pub lod_reach: f32,
     pub curvature: bool,
+    /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
+    /// is wrong beyond it (0 = no limit).
+    pub max_distance: f32,
 }
 
 /// The viewed level's day time, set each client tick, for the sun's direction.
@@ -222,7 +225,7 @@ pub fn prepare(
         .filter(|(_, d)| d.active)
         .map(|(k, _)| 255.0 * far_ring::spacing(k) as f32)
         .fold(0.0f32, f32::max);
-    f32s(&[f32::from(u8::from(inputs.shading)), 0.6, far, 0.0]);
+    f32s(&[f32::from(u8::from(inputs.shading)), 0.6, far, inputs.max_distance]);
     let side = SIDE as i64;
     for (k, draw) in draws.iter().enumerate() {
         let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {

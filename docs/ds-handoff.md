@@ -42,6 +42,20 @@ ds-seam-edges change (translucent LOD hidden over the whole loaded disc); bisect
 pack, shader pack GPU ~8 ms: check vsync vs real cost. Launcher: copy sunrise-mods.txt, sunrise-graphics.txt and shaderpacks/
 from run/ds-play-tonight/home into a new home or DS and the pack are missing.
 
+**Far ring under a shader pack, findings (2026-12-11 night, Fluxxy, bin-play):**
+- Ring off under a pack (original gate in `far_ring_drawn`, render_bridge.rs): no smearing, but an empty ring of sky-coloured
+  floor between the loaded chunks and the far LOD while the LOD fills (and nothing under the player from y=2000).
+- Ring on under a pack (`opaque_stage(host.shader_pack_active())` in `prepare_draws`): huge bright vertical streaks
+  ("texture smearing") in tile-wide strips. Cutting cliff walls under a third of the cell (ds_far_ring.vsh, `abs(h2 - h) <
+  max(0.35 * spacing, 0.01)`) did NOT cure it (smearing came back with the ring on). Tops also render darker than the LOD.
+- Theory: the pack linearises LOD depth with a finite dhFarPlane ((rd_blocks + 512) * sqrt2, see `submit_pack_uniforms`);
+  the ring writes infinite-far reversed depth (`clip.z = cam.y` in the vsh) out to 33M blocks, so pack passes that
+  reconstruct positions from depth (SSR, fog, shadows, SSAO) smear. Attempt 1 (commit after b3ee7b5062): under a pack the
+  fragment shader discards ring pixels past dhFarPlane (`misc.w`, FrameInputs.max_distance). Untested by shot.
+- If that fails: route the ring through the pack's dh_terrain program with a DH-style vertex format and finite-far depth
+  (the plan in docs/ds-far-ring.md "Untested and open"), or draw the ring natively only before the pack's deferred pass.
+- Env switches: `DS_FAR_RING_PACK=0` turns the ring off under a pack.
+
 Resume list, in order:
 1. Frame pacing A/B bench (item 2 code is in bc320cf3e3, unbenched): build before/after binaries, `--fill-cap 180`, compare
    low1_fps / low01_fps / stutters / max. Also the GPU-ring fill showed 1% low 25 fps and worst frames 200-250 ms after /tp
