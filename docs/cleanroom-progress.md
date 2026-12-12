@@ -54,6 +54,14 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
     (GPU median 2.5 -> 3.1 ms);
   - LOD vanilla mask keeps vertical reach (no chunk-stepped hole under a high camera);
   - LOD faces under the sea lose a sky level per block of water.
+- Far ring look (after the user's Fluxxy test: smooth surface read as low-poly and blurry): back to one
+  box per cell, heights in whole blocks, textured per block from a small texture of vanilla sprites
+  (`far_ring_gpu::TEXTURE`, kind in sample flag bits 4..7 from the generator LUT's top byte); tops
+  and leaves take texture detail over the cell colour, walls the side block's own colours; both fade
+  to flat colour below a texel per pixel. Not textured under a shader pack yet (pack prelude path).
+- Octree selection deviates from spec section 11's handoff rule: a leaf (child missing) refines near
+  the camera like any node; gaps show the far ring (drawn under the LOD everywhere). Without this,
+  partial coarse mips drew as 8-16 block boxes next to vanilla.
 - Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared
@@ -63,5 +71,6 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
 - Water seam between octree LOD water (textured, lighter) and far-ring water (flat, darker): a
   straight square edge seen from high up; match the two colours.
 - Light "curtains" of LOD water side faces at the vanilla mask edge (seen from y=90).
-- Coastlines on the far ring still follow cell edges (water and land colours are not blended).
+- Far ring textures under shader packs (pack prelude only passes gl_Color).
+- The user wants the GPU (seed) path kept as the default and fast; do not switch to octree LOD.
 - Opaque commands not near-to-far.
