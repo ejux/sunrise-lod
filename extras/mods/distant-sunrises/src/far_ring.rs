@@ -356,14 +356,13 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 /// Colours one sample of level `level` at world block `(x, z)`.
 pub fn color_sample(level: usize, x: i64, z: i64, height: f32, biome: &str) -> Sample {
     if height < SEA_TOP {
-        // Flat water, shallower water lighter and greener towards its sand.
-        let depth = SEA_TOP - height;
+        // Flat water as vanilla shows it (ds_far_gen.csh's twin): the water texture (alpha
+        // 180/255) over a floor that loses one sky light level per block of depth.
+        let sky = (1.0 - (SEA_TOP - height) / 15.0).clamp(0.0, 1.0);
         let water = water_surface_color(biome, 0);
         let floor = block_color(surface_block(biome, height), biome, 0);
-        let deep = mix_rgb(water, [8, 14, 40], 0.35);
-        let shallow = mix_rgb(water, floor, 0.45);
-        let t = (-depth / 10.0).exp();
-        return Sample::new(SEA_TOP, mix_rgb(deep, shallow, t), FLAG_WATER);
+        let lit = mix_rgb([0; 3], floor, sky / (4.0 - 3.0 * sky));
+        return Sample::new(SEA_TOP, mix_rgb(lit, water, 180.0 / 255.0), FLAG_WATER);
     }
     let ground = block_color(surface_block(biome, height), biome, 0);
     let Some(kind) = canopy_for_biome(biome) else {

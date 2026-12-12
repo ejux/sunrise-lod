@@ -70,12 +70,6 @@ void main() {
         }
     }
     vec3 rgb = base * sky_light * light;
-    if (water > 0.5) {
-        // A sky sheen on water seen at a grazing angle.
-        vec3 v = normalize(rel_pos);
-        float fresnel = pow(1.0 - abs(v.y), 5.0);
-        rgb = mix(rgb, fog.rgb, 0.35 * fresnel);
-    }
     // Height fog from the camera out, as on the LOD quads (no seam between them): distance
     // haze that thickens towards the horizon. (Gating it to the outer part of the ring's range,
     // which reaches ~100k blocks, left everything in view unhazed.)

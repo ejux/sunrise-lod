@@ -105,6 +105,7 @@ pub fn quad_params_bytes(
     fog_color: [f32; 4],
     shading: bool,
     mask_chunks: f32,
+    ring_water_from: f32,
 ) -> Vec<u8> {
     let (base, sub) = camera_split(camera);
     Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
@@ -113,7 +114,7 @@ pub fn quad_params_bytes(
         .f32s(&[sub[0], sub[1], sub[2], near])
         .f32s(&fog_and_clip)
         .f32s(&fog_color)
-        .f32s(&[f32::from(shading), mask_chunks, camera[1] as f32, 0.0])
+        .f32s(&[f32::from(shading), mask_chunks, camera[1] as f32, ring_water_from])
         .0
 }
 
@@ -1576,6 +1577,12 @@ pub fn prepare_draws(
         frame.fog_color,
         frame.config.shading_enabled,
         vanilla_mask_chunks(&frame, clip_dist),
+        // Where the GPU far ring's water takes over (its `FAR_BLEND.z`); 0: no ring water.
+        if far_ring_drawn(&frame, host.shader_pack_active()) && crate::far_ring::gpu_resident() {
+            frame.vanilla_far_blocks
+        } else {
+            0.0
+        },
     );
     let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);
     let bindings = DrawBindings::new()
@@ -2206,6 +2213,7 @@ mod tests {
             [0.5; 4],
             true,
             3.0,
+            0.0,
         );
         assert_eq!(bytes.len(), QUAD_PARAMS_BYTES as usize);
         let blocks = glsl_buffer_min_sizes(

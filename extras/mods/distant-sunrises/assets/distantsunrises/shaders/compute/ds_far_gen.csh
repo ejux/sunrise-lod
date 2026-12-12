@@ -553,9 +553,10 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
     if (h < SEA_TOP) {
         vec3 water = lut_rgb(lut[b + 5u]);
         vec3 floor_c = lut_rgb(lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)]);
-        vec3 deep = mix(water, vec3(8.0, 14.0, 40.0), 0.35);
-        vec3 shallow = mix(water, floor_c, 0.45);
-        col = mix(deep, shallow, exp(-(SEA_TOP - h) / 10.0));
+        // What vanilla shows: the water texture (alpha 180/255) over a floor whose sky light
+        // falls one level per block of depth (vanilla's brightness curve), as the LOD quads draw.
+        float sky = clamp(1.0 - (SEA_TOP - h) / 15.0, 0.0, 1.0);
+        col = mix(floor_c * (sky / (4.0 - 3.0 * sky)), water, 180.0 / 255.0);
         height = SEA_TOP;
         flags |= 2u;
     } else {

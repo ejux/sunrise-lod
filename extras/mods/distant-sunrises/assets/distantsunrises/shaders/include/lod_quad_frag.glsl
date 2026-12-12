@@ -73,6 +73,10 @@ void main() {
     }
 #ifdef DS_TRANSLUCENT_PASS
     if (col.a < 1.0 / 255.0) discard;
+    // Past vanilla's square the GPU far ring's water (vanilla's look, baked) lies above this
+    // sea floor: water drawn over it would be doubled, so the ring's shows alone.
+    if (ds_q.misc.w != 0.0 && (lod_model_word(model, 18u) & 8u) != 0u && face == 1u
+        && max(abs(rel_pos.x), abs(rel_pos.z)) >= ds_q.misc.w) discard;
 #else
     if ((info & (1u << 17)) != 0u && col.a < 0.5) discard;
     col.a = 1.0;

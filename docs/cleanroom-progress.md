@@ -62,6 +62,16 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
 - Octree selection deviates from spec section 11's handoff rule: a leaf (child missing) refines near
   the camera like any node; gaps show the far ring (drawn under the LOD everywhere). Without this,
   partial coarse mips drew as 8-16 block boxes next to vanilla.
+- Water (after the user's test: three water looks, dark square from above): far ring water is
+  baked as vanilla shows it (water texture alpha 180/255 over a floor losing one sky level per
+  block, vanilla's brightness curve; `ds_far_gen.csh` and `far_ring::color_sample`). Measured from
+  400 up: loaded area (34,60,113) with the ring off, ring water (34,60,115). One water layer only:
+  the ring drops water tops wholly inside `vanilla_far_blocks`, the octree's translucent pass drops
+  water tops past it (QuadParams misc.w) when the GPU ring draws. A faint one-cell overlap line
+  remains at the boundary (preferred over a gap). Under shader packs the pack shades vanilla water
+  its own way; no match attempted.
+- Far ring textures under shader packs: not possible through the pack API (fragment prelude can
+  only discard; pack programs read one colour per vertex).
 - Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared
@@ -71,6 +81,5 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
 - Water seam between octree LOD water (textured, lighter) and far-ring water (flat, darker): a
   straight square edge seen from high up; match the two colours.
 - Light "curtains" of LOD water side faces at the vanilla mask edge (seen from y=90).
-- Far ring textures under shader packs (pack prelude only passes gl_Color).
 - The user wants the GPU (seed) path kept as the default and fast; do not switch to octree LOD.
 - Opaque commands not near-to-far.

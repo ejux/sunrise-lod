@@ -140,8 +140,12 @@ FarVertex far_ring_vertex(int vi) {
     v.albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
         float((colour_from.y >> 16) & 0xFFu)) / 255.0;
     v.face = part == 0 ? 1.0 : (part == 1 ? 0.6 : 0.8);
-    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
     v.water = (flags & 2u) != 0u && part == 0;
+    // Over the loaded square the LOD holds the real chunks at any height: a ring water top there
+    // would sit above their sea floor and double the water under the translucent surface.
+    bool loaded_water = v.water && FAR_BLEND.z > 0.0
+        && max(abs(centre.x), abs(centre.y)) + 0.5 * spacing <= FAR_BLEND.z; // whole cell inside: no gap
+    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla && !loaded_water;
     v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
     v.tex = tex;
     v.kind = (colour_from.y >> 28) & 15u;
