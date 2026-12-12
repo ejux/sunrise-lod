@@ -50,9 +50,9 @@ may depend on. "Implementer decides" means the documentation is silent; see sect
 
 ### 0.4 Out of scope
 
-Mod integrations described by `[IR:Mod Support/*]` (Distant Sunrises `dh*` programs and keys, Voxy `voxy.json`,
+Mod integrations described by `[IR:Mod Support/*]` (Distant Sunrises `dh*` programs and keys, other LOD mods' JSON files,
 Vivecraft, Photonics, Colorwheel `colorwheel.properties`), resource-pack custom skies and connected textures.
-Packs that ship such files must still load; the extra files are ignored. `[PACK]` shows `voxy.json`,
+Packs that ship such files must still load; the extra files are ignored. `[PACK]` shows other LOD mods' JSON files,
 `colorwheel.properties`, `pack.json` and `dh*` keys in real packs.
 
 ---

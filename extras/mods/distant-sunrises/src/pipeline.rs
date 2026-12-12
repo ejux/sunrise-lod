@@ -1,4 +1,4 @@
-//! Live Voxy-style octree pipeline: ingest (G1) -> mip propagation -> bakery -> 32³ greedy mesh ->
+//! Live octree pipeline: ingest (G1) -> mip propagation -> bakery -> 32³ greedy mesh ->
 //! `render_bridge` upload queue. The server thread ingests chunk snapshots and marks sections dirty;
 //! the client tick bakes block models and meshes the dirty sections into the GPU arena. Single
 //! player shares this state between both sides; a remote client fills the same store from
@@ -9,7 +9,7 @@ use crate::bakery::{
     MODEL_TRANSLUCENT, SpriteError, SpritePixels, SpriteSource, default_translucent, pack_rgba,
 };
 use crate::gen_worker::GenOutcome;
-use crate::gpu_arena::{BUCKETS, BuiltSection, MODEL_WORDS, SectionAabb};
+use crate::gpu_arena::{BuiltSection, MODEL_WORDS};
 use crate::lod::SectionPos;
 use crate::mesh::{SectionQuads, mesh_octree_section};
 use crate::network::octree_sync::{ClientEvent, MappingEntry, OctreeSectionDto, ServerSource};
@@ -76,7 +76,7 @@ fn max_pending_mesh_jobs() -> usize {
 
 /// Octree voxel ids: `0` is air, `n` is `states[n - 1]`; biome ids index `biomes`.
 #[derive(Default)]
-pub struct Mapper {
+pub struct BlockIdMap {
     states: Vec<BlockState>,
     names: Vec<String>,
     opacities: Vec<u8>,
@@ -85,7 +85,7 @@ pub struct Mapper {
     by_biome: HashMap<String, u16>,
 }
 
-impl Mapper {
+impl BlockIdMap {
     fn existing_block(&self, state: BlockState) -> Option<u32> {
         self.by_state.get(&state).copied()
     }
@@ -557,7 +557,7 @@ impl MeshJob {
             self.dim,
             self.pos,
             self.epoch,
-            built_section(&quads, self.complete),
+            BuiltSection::from_mesh(&quads, self.complete),
         )
     }
 }
@@ -699,7 +699,7 @@ static MESH_WORKER: LazyLock<MeshWorker> = LazyLock::new(MeshWorker::new);
 struct Pipeline {
     stores: HashMap<String, OctreeIngestStore>,
     #[cfg(test)]
-    mapper: Mapper,
+    mapper: BlockIdMap,
     meta_snapshot: Arc<MetaTable>,
     #[cfg(test)]
     baked: usize,
@@ -731,7 +731,7 @@ struct Pipeline {
 
 /// Short-locked palette table shared between server tick (new-entry inserts only) and client tick
 /// (reading new entries to bake). Never held across octree ingest, propagation, or meshing.
-static MAPPER: LazyLock<Mutex<Mapper>> = LazyLock::new(Default::default);
+static MAPPER: LazyLock<Mutex<BlockIdMap>> = LazyLock::new(Default::default);
 
 /// Client-only model baking state. Touched exclusively on the client main thread (zero contention
 /// with the server thread or ingest actor).
@@ -1425,7 +1425,7 @@ fn face_signatures(section: &crate::octree::OctreeSection) -> [u64; 6] {
         let slab = crate::octree::NeighborBorders::extract_slab(section, face.opposite());
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for v in slab.iter() {
-            h = (h.rotate_left(5) ^ v.0).wrapping_mul(0x517c_c1b7_2722_0a95);
+            h = (h.rotate_left(5) ^ v.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         out[face as usize] = if h == ABSENT_FACE { h - 1 } else { h };
     }
@@ -2455,7 +2455,7 @@ impl Pipeline {
         &mut self,
         loaded: Vec<OctreeLoaded>,
         is_loaded: impl Fn(&str) -> bool,
-        mut remap: impl FnMut(&mut Mapper, &OctreeSection, &OctreeMapping) -> OctreeSection,
+        mut remap: impl FnMut(&mut BlockIdMap, &OctreeSection, &OctreeMapping) -> OctreeSection,
     ) {
         for l in loaded {
             if !is_loaded(&l.dimension) {
@@ -3004,88 +3004,10 @@ const TILE: usize = crate::bakery::FACE_GRID;
 /// Faces the atlas holds; later models draw with the flat per-face colour (tile size 0).
 const ATLAS_FACES: usize = (ATLAS_SIDE / TILE) * (ATLAS_SIDE / TILE);
 
-/// One model as the 16 words `voxy_quads.vsh/fsh` read: `[0..6]` atlas tile origins (`x | y << 16`
-/// in atlas pixels), `[6..12]` per-face average colour, `[12]` flags (bit 0 translucent, bit 1 face
-/// shading, bit 2 cutout, bits 4..8 tint kind), `[13]` constant tint, `[14]` tile size
-/// (`w | h << 16`, 0 = flat colour), `[15]` block light emission. Faces of model `index` are
-/// painted into `atlas` (RGBA8, `ATLAS_SIDE²`) when they fit.
-fn model_words(index: usize, m: &BakedModel, atlas: &mut [u8]) -> [u32; MODEL_WORDS as usize] {
-    let mut w = [0u32; MODEL_WORDS as usize];
-    let textured = (index + 1) * 6 <= ATLAS_FACES;
-    for (i, face) in m.faces.iter().enumerate() {
-        w[6 + i] = pack_rgba(face.avg);
-        if textured {
-            let slot = index * 6 + i;
-            let (tx, ty) = (
-                (slot % (ATLAS_SIDE / TILE)) * TILE,
-                (slot / (ATLAS_SIDE / TILE)) * TILE,
-            );
-            w[i] = (tx as u32) | ((ty as u32) << 16);
-            for (n, texel) in face.texels.iter().enumerate() {
-                let (x, y) = (tx + n % TILE, ty + n / TILE);
-                let at = (y * ATLAS_SIDE + x) * 4;
-                atlas[at..at + 4].copy_from_slice(&texel.to_le_bytes());
-            }
-        }
-    }
-    if textured {
-        w[14] = (TILE as u32) | ((TILE as u32) << 16);
-    }
-    let tint_kind = match m.tint {
-        BakedTint::None => 0,
-        BakedTint::Grass => 1,
-        BakedTint::Foliage => 2,
-        BakedTint::Water => 3,
-    };
-    let cutout = m.faces.iter().any(|f| f.cutout);
-    let mut face_tints = 0u32;
-    for (i, face) in m.faces.iter().enumerate() {
-        face_tints |= (u32::from(face.tint_state) & 3) << (16 + i * 2);
-    }
-    w[12] = u32::from(m.flags & MODEL_TRANSLUCENT != 0)
-        | 2
-        | (u32::from(cutout) << 2)
-        | (tint_kind << 4)
-        | (u32::from(m.dh_material_id & 0xF) << 8)
-        | face_tints
-        | (u32::from(m.flags & crate::bakery::MODEL_PACK_SKIP_PLANT != 0) << 28);
-    w[15] = m.mc_entity as u32;
-    w
-}
+// CLEANROOM: `model_words` (one model's GPU record) removed; see docs/cleanroom-spec.md ("Model table").
 
-/// Buckets a mesh for the arena: bucket 0 translucent, 1 double-sided (unused), `2 + face` opaque.
-fn built_section(quads: &SectionQuads, complete: bool) -> BuiltSection {
-    let mut by_bucket: [Vec<_>; BUCKETS] = Default::default();
-    by_bucket[0] = quads.translucent.clone();
-    for q in &quads.opaque {
-        by_bucket[2 + q.face() as usize].push(*q);
-    }
-    let mut counts = [0u16; BUCKETS];
-    let mut all = Vec::with_capacity(quads.quad_count() as usize);
-    for (i, mut bucket) in by_bucket.into_iter().enumerate() {
-        if bucket.len() > u16::MAX as usize {
-            bucket.truncate(u16::MAX as usize);
-        }
-        counts[i] = bucket.len() as u16;
-        all.extend(bucket);
-    }
-    let size = |i: usize| {
-        quads.aabb_max[i]
-            .saturating_sub(quads.aabb_min[i])
-            .clamp(1, 32)
-    };
-    BuiltSection {
-        level: quads.pos.detail,
-        pos: [quads.pos.x, quads.pos.y, quads.pos.z],
-        aabb: SectionAabb {
-            offset: quads.aabb_min.map(|v| v.min(31)),
-            size: [size(0), size(1), size(2)],
-        },
-        quads: all,
-        counts,
-        complete,
-    }
-}
+// CLEANROOM: `built_section` (mesh -> arena draw groups) removed; callers use `BuiltSection::from_mesh`,
+// see docs/cleanroom-spec.md ("Section geometry arena").
 
 /// Client tick: bake pending block models, upload the model and biome tables when they grew, then
 /// ask the background ingest actor to mesh dirty sections of the active level into the GPU arena
@@ -3240,14 +3162,7 @@ pub fn maintain_kept_and_bring_back(
 }
 
 fn empty_section(pos: OctreeSectionPos, complete: bool) -> BuiltSection {
-    BuiltSection {
-        level: pos.detail,
-        pos: [pos.x, pos.y, pos.z],
-        aabb: SectionAabb::FULL,
-        quads: Vec::new(),
-        counts: [0; BUCKETS],
-        complete,
-    }
+    BuiltSection::empty(pos, complete)
 }
 
 /// Whether a finished job leaves more schedulable work at its target.
@@ -3964,7 +3879,7 @@ mod tests {
     }
 
     use crate::config::DhConfig;
-    use crate::gpu_arena::{GpuNode, test_node_tree, unpack_section_pos};
+    use crate::gpu_arena::test_node_tree;
     use crate::lod::{DimensionLodStore, SECTION_SIZE};
     use crate::octree::MAX_OCTREE_DETAIL;
     use crate::octree_ingest::{ChunkVoxelSource, IngestSource};
@@ -4083,13 +3998,6 @@ mod tests {
         } else {
             DistantCoverage::Incomplete
         }
-    }
-
-    fn fixture_node(nodes: &[GpuNode], pos: OctreeSectionPos) -> &GpuNode {
-        nodes
-            .iter()
-            .find(|n| unpack_section_pos([n.pos0, n.pos1]) == (pos.detail, [pos.x, pos.y, pos.z]))
-            .unwrap()
     }
 
     #[test]
@@ -4517,16 +4425,13 @@ mod tests {
                 .count(),
             7
         );
-        let nodes = test_node_tree(&sections, None);
-        let node = nodes
-            .iter()
-            .find(|n| unpack_section_pos([n.pos0, n.pos1]) == (1, [0; 3]))
-            .unwrap();
-        assert_ne!(node.section_id, GpuNode::NONE);
-        assert_eq!(node.child_mask, 1);
-        let child = nodes[node.child_base as usize];
-        assert_ne!(child.section_id, GpuNode::NONE);
-        assert_eq!(unpack_section_pos([child.pos0, child.pos1]), (0, [0; 3]));
+        let tree = test_node_tree(&sections, None);
+        let root = OctreeSectionPos::new(1, 0, 0, 0);
+        let leaf = OctreeSectionPos::new(0, 0, 0, 0);
+        let node = tree.node(root).unwrap();
+        assert!(node.has_section);
+        assert_eq!(node.children, vec![leaf]);
+        assert!(tree.node(leaf).unwrap().has_section);
     }
 
     #[test]
@@ -4608,11 +4513,10 @@ mod tests {
             .find(|s| s.level == 2 && s.pos == [0; 3])
             .unwrap();
         assert!(!stale.is_empty() && !stale.complete);
-        let nodes = test_node_tree(&sections, Some(bounds));
-        let node = fixture_node(&nodes, parent);
-        assert_ne!(node.section_id, GpuNode::NONE);
-        assert_ne!(node.child_base, GpuNode::NONE);
-        assert_eq!(node.child_mask, 0x0f);
+        let tree = test_node_tree(&sections, Some(bounds));
+        let node = tree.node(parent).unwrap();
+        assert!(node.has_section);
+        assert_eq!(node.children.len(), 4);
     }
 
     fn adopted_d1_leaf(dim: &str, target: SectionPos) -> Pipeline {
@@ -4876,10 +4780,10 @@ mod tests {
             let live_voxel = at_live(&p.stores[dim]);
             assert_eq!(live_voxel.block_id(), 2);
             p.requeue_dimension(dim);
-            let nodes = test_node_tree(&drain_fixture_meshes(&mut p, dim), Some(bounds));
-            let node = fixture_node(&nodes, parent);
-            assert_ne!(node.section_id, GpuNode::NONE);
-            assert_eq!((node.child_base, node.child_mask), (GpuNode::NONE, 0));
+            let tree = test_node_tree(&drain_fixture_meshes(&mut p, dim), Some(bounds));
+            let node = tree.node(parent).unwrap();
+            assert!(node.has_section);
+            assert!(node.children.is_empty());
 
             let (pos, crate::DistantTarget::Builtin(cells)) = crate::pick_distant_target(
                 cache,
@@ -4923,24 +4827,17 @@ mod tests {
             }
 
             p.requeue_dimension(dim);
-            let nodes = test_node_tree(&drain_fixture_meshes(&mut p, dim), Some(bounds));
-            let node = fixture_node(&nodes, parent);
-            assert_ne!(node.section_id, GpuNode::NONE);
-            assert_ne!(node.child_base, GpuNode::NONE);
-            assert_eq!(node.child_mask, 0b11);
-            let [fine_branch, coarse_branch] = &nodes[node.child_base as usize..][..2] else {
-                unreachable!()
-            };
-            assert_eq!(fine_branch, fixture_node(&nodes, fine));
-            assert_eq!(fine_branch.section_id, GpuNode::NONE);
-            assert_ne!(fine_branch.child_base, GpuNode::NONE);
-            assert_ne!(
-                nodes[fine_branch.child_base as usize].child_base,
-                GpuNode::NONE
-            );
-            assert_eq!(coarse_branch, fixture_node(&nodes, coarse));
-            assert_ne!(coarse_branch.child_base, GpuNode::NONE);
-            assert_ne!(fixture_node(&nodes, overlap).section_id, GpuNode::NONE);
+            let tree = test_node_tree(&drain_fixture_meshes(&mut p, dim), Some(bounds));
+            let node = tree.node(parent).unwrap();
+            assert!(node.has_section);
+            assert_eq!(node.children.len(), 2);
+            assert!(node.children.contains(&fine) && node.children.contains(&coarse));
+            let fine_branch = tree.node(fine).unwrap();
+            assert!(!fine_branch.has_section);
+            assert!(!fine_branch.children.is_empty());
+            assert!(!tree.node(fine_branch.children[0]).unwrap().children.is_empty());
+            assert!(!tree.node(coarse).unwrap().children.is_empty());
+            assert!(tree.node(overlap).unwrap().has_section);
         }
     }
 

@@ -51,9 +51,9 @@ const REGION_HEADER_BYTES: usize = HEADER_PAGE_BYTES * 2; // 9216 bytes (18 sect
 const MAX_DECOMPRESSED_SECTION_BYTES: usize = 4 * 1024 * 1024;
 const MAX_COMPRESSED_RECORD_BYTES: usize = MAX_DECOMPRESSED_SECTION_BYTES + 4096;
 const MAX_CACHED_REGIONS: usize = 32;
-/// `Mapper` field widths (`BLOCK_MASK` 20 bits, `BIOME_MASK` 9 bits in `octree.rs`).
-const BLOCK_ID_MAX: u32 = (1 << 20) - 1;
-const BIOME_ID_MAX: u32 = 0x1FF;
+/// Largest ids a `Voxel` can hold.
+const BLOCK_ID_MAX: u32 = Voxel::MAX_BLOCK_ID;
+const BIOME_ID_MAX: u32 = Voxel::MAX_BIOME_ID as u32;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -646,8 +646,7 @@ fn decompress_octree_blob(
 
 /// Encode `section`, its name tables and the caller's coverage proof as one `DHLOD003` record.
 ///
-/// Voxels are canonicalised to the `Mapper` field layout (block 20 bits, biome 9 bits, light
-/// byte); bits outside those fields are not stored.
+/// Only a voxel's block id, biome id and light byte are stored.
 pub fn encode_octree_section(
     section: &OctreeSection,
     mapping: &OctreeMapping,
@@ -2157,7 +2156,7 @@ mod tests {
                 sec.fill_column(x, z, 20, 22, Voxel::new(3, 4, 12, 7));
             }
         }
-        sec.set(31, 31, 31, Voxel::new(0xABCDE, 0x1FF, 1, 2));
+        sec.set(31, 31, 31, Voxel::new(Voxel::MAX_BLOCK_ID, Voxel::MAX_BIOME_ID, 1, 2));
         sec.set(0, 31, 0, Voxel::air_with_light(15, 0));
         sec.revision = 0xDEAD_BEEF_0123;
         let mut mapping = OctreeMapping::default();
@@ -2166,7 +2165,7 @@ mod tests {
         mapping
             .blocks
             .insert(3, "minecraft:oak_leaves[persistent=false]".into());
-        mapping.blocks.insert(0xABCDE, "mod:odd".into());
+        mapping.blocks.insert(Voxel::MAX_BLOCK_ID, "mod:odd".into());
         mapping.biomes.insert(3, "minecraft:plains".into());
         mapping.biomes.insert(4, "minecraft:forest".into());
         (sec, mapping)

@@ -1,125 +1,9 @@
-//! Greedy face-culled mesher: 32³ octree sections into Voxy-style 8-byte packed quads.
+//! Greedy face-culled mesher: 32³ octree sections into packed quads.
 
-// ---------------------------------------------------------------------------------------------
-// Voxy-style 8-byte packed quads for 32³ octree sections
-// ---------------------------------------------------------------------------------------------
+// CLEANROOM: `PackedQuad` (the GPU quad record), `MAX_QUAD_EXTENT`, `slice_voxel` and
+// `tangent_extent` were removed; rebuild them from docs/cleanroom-spec.md ("Quad record").
 
-/// One 8-byte quad in the exact bit layout of Voxy's `quad_format.glsl` (64-bit path) read by
-/// `quads3.vert`:
-///
-/// | bits  | field |
-/// |-------|-------|
-/// | 0-2   | face (`Face::id`: 0 `-Y`, 1 `+Y`, 2 `-Z`, 3 `+Z`, 4 `-X`, 5 `+X`) |
-/// | 3-6   | `w - 1` (first tangent extent, 1..=16) |
-/// | 7-10  | `h - 1` (second tangent extent, 1..=16) |
-/// | 11-15 | local z of the quad's minimum voxel |
-/// | 16-20 | local y |
-/// | 21-25 | local x |
-/// | 26-45 | model id (`extractStateId`, 20 bits): index into the baked model table; carries the
-///           `dhMaterialId` / `mc_Entity` of its model-table record (`pipeline::model_words`) |
-/// | 46-54 | biome id (`extractBiomeId`, 9 bits): biome tint row |
-/// | 55-62 | light byte (`extractLightId`): `block_light << 4 | sky_light` |
-///
-/// Tangent axes (`RenderDataFactory.Mesher`): `±Y` faces `w` along X and `h` along Z; `±Z` faces
-/// `w` along X and `h` along Y; `±X` faces `w` along Y and `h` along Z. The position is the
-/// minimum voxel of the quad (not the face plane), so it always fits 5 bits; the face id selects
-/// the side of the voxel the quad lies on. The extent limit of 16 is Voxy's
-/// (`RenderDataFactory`: "length out of bounds" check, 4-bit fields).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct PackedQuad(pub u64);
-
-impl PackedQuad {
-    /// Pack a quad; every field is masked to its width (`w`, `h` are clamped to `1..=16`).
-    #[allow(clippy::too_many_arguments)]
-    pub const fn new(
-        x: u8,
-        y: u8,
-        z: u8,
-        face: u8,
-        w: u8,
-        h: u8,
-        model_id: u32,
-        biome_id: u16,
-        sky_light: u8,
-        block_light: u8,
-    ) -> Self {
-        let w = if w == 0 {
-            1
-        } else if w > 16 {
-            16
-        } else {
-            w
-        };
-        let h = if h == 0 {
-            1
-        } else if h > 16 {
-            16
-        } else {
-            h
-        };
-        let light = ((block_light & 0xF) << 4) | (sky_light & 0xF);
-        Self(
-            (face as u64 & 0x7)
-                | (((w - 1) as u64) << 3)
-                | (((h - 1) as u64) << 7)
-                | ((z as u64 & 0x1F) << 11)
-                | ((y as u64 & 0x1F) << 16)
-                | ((x as u64 & 0x1F) << 21)
-                | ((model_id as u64 & 0xF_FFFF) << 26)
-                | ((biome_id as u64 & 0x1FF) << 46)
-                | ((light as u64) << 55),
-        )
-    }
-
-    pub const fn face(self) -> u8 {
-        (self.0 & 0x7) as u8
-    }
-    /// Width in voxels (`extractSize().x`).
-    pub const fn width(self) -> u8 {
-        ((self.0 >> 3) & 0xF) as u8 + 1
-    }
-    /// Height in voxels (`extractSize().y`).
-    pub const fn height(self) -> u8 {
-        ((self.0 >> 7) & 0xF) as u8 + 1
-    }
-    pub const fn z(self) -> u8 {
-        ((self.0 >> 11) & 0x1F) as u8
-    }
-    pub const fn y(self) -> u8 {
-        ((self.0 >> 16) & 0x1F) as u8
-    }
-    pub const fn x(self) -> u8 {
-        ((self.0 >> 21) & 0x1F) as u8
-    }
-    pub const fn model_id(self) -> u32 {
-        ((self.0 >> 26) & 0xF_FFFF) as u32
-    }
-    pub const fn biome_id(self) -> u16 {
-        ((self.0 >> 46) & 0x1FF) as u16
-    }
-    /// Raw light byte, `block_light << 4 | sky_light`.
-    pub const fn light(self) -> u8 {
-        ((self.0 >> 55) & 0xFF) as u8
-    }
-    pub const fn sky_light(self) -> u8 {
-        self.light() & 0xF
-    }
-    pub const fn block_light(self) -> u8 {
-        self.light() >> 4
-    }
-    /// `quad == 0` is Voxy's empty-quad marker (`isQuadEmpty`).
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-    /// Little-endian bytes as stored in the arena (read in GLSL as `uvec2`, low word first).
-    pub const fn to_bytes(self) -> [u8; 8] {
-        self.0.to_le_bytes()
-    }
-}
-
-/// Meshed 32³ section: opaque and translucent quads in separate slices (separate draw ranges, as
-/// Voxy keeps translucents in their own buffer), plus the section-local AABB and counts that feed
+/// Meshed 32³ section: opaque and translucent quads in separate slices (separate draw ranges), plus the section-local AABB and counts that feed
 /// the indirect draw command (`DrawIndexedIndirect`: `index_count = quads * 6`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SectionQuads {
@@ -170,32 +54,16 @@ impl SectionQuads {
     }
 }
 
-#[inline]
-fn slice_voxel(face: crate::octree::Face, s: usize, a: usize, b: usize) -> [usize; 3] {
-    match face.axis() {
-        0 => [a, s, b],
-        1 => [a, b, s],
-        _ => [s, a, b],
-    }
-}
 
-#[inline]
-fn tangent_extent(face: crate::octree::Face, w: usize, h: usize) -> [usize; 3] {
-    match face.axis() {
-        0 => [w, 0, h],
-        1 => [w, h, 0],
-        _ => [0, w, h],
-    }
-}
 
-/// Greedy-mesh one 32³ octree section into packed quads (`RenderDataFactory`): for each of the six
+/// Greedy-mesh one 32³ octree section into packed quads: for each of the six
 /// faces and each of the 32 slices, a 32×32 mask of visible faces is merged into rectangles of
-/// identical (model, biome, light, layer), at most 16×16 (4-bit size fields).
+/// identical (model, biome, light, layer), at most `MAX_QUAD_EXTENT` on each side.
 ///
 /// A face is hidden when the voxel across it is in the same section (or in a loaded neighbour
 /// slice of `borders`) and either its model occludes the opposite face
-/// (`ModelQueries.faceOccludes`) or both are the same block and the model culls itself
-/// (`cullsSame`: water, glass). A border that is not loaded reads as air, so faces on it are
+/// or both are the same block and the model culls itself
+/// (water, glass). A border that is not loaded reads as air, so faces on it are
 /// emitted. The quad's light is the light of the voxel in front of it (the voxel's own light when
 /// the neighbour is not loaded).
 pub fn mesh_octree_section(
@@ -281,7 +149,7 @@ pub fn mesh_octree_section(
     // Per slice: `mask` holds each visible face's merge key, `rows[b]` has bit `a` set while the
     // face at (a, b) is visible and not yet merged into a quad. Only cells whose bit is set are
     // read, so `mask` is never cleared.
-    let mut mask = vec![0u64; N * N];
+    let mut mask = vec![(0u32, 0u16, 0u8, false); N * N];
     let mut rows = [0u32; N];
     const { assert!(N == 32) };
 
@@ -409,10 +277,7 @@ pub fn mesh_octree_section(
                     } else {
                         0
                     };
-                    mask[b * N + a] = u64::from(meta.model_id)
-                        | (u64::from(biome) << 20)
-                        | (u64::from(light) << 29)
-                        | (u64::from(meta.translucent()) << 37);
+                    mask[b * N + a] = (meta.model_id, biome, light, meta.translucent());
                     rows[b] |= 1 << a;
                     any = true;
                 }
@@ -428,7 +293,7 @@ pub fn mesh_octree_section(
                     let key = mask[b * N + a];
                     let mut w = 1;
                     while a + w < N
-                        && w < 16
+                        && w < usize::from(MAX_QUAD_EXTENT)
                         && rows[b] & (1 << (a + w)) != 0
                         && mask[b * N + a + w] == key
                     {
@@ -437,7 +302,7 @@ pub fn mesh_octree_section(
                     let run = (((1u64 << w) - 1) << a) as u32;
                     let mut h = 1;
                     while b + h < N
-                        && h < 16
+                        && h < usize::from(MAX_QUAD_EXTENT)
                         && rows[b + h] & run == run
                         && mask[(b + h) * N + a..(b + h) * N + a + w]
                             .iter()
@@ -456,12 +321,12 @@ pub fn mesh_octree_section(
                         face.id(),
                         w as u8,
                         h as u8,
-                        (key & 0xF_FFFF) as u32,
-                        ((key >> 20) & 0x1FF) as u16,
-                        ((key >> 29) & 0xF) as u8,
-                        ((key >> 33) & 0xF) as u8,
+                        key.0,
+                        key.1,
+                        key.2 & 0xF,
+                        key.2 >> 4,
                     );
-                    if (key >> 37) & 1 == 1 {
+                    if key.3 {
                         out.translucent.push(q);
                     } else {
                         out.opaque.push(q);
@@ -517,7 +382,7 @@ pub(crate) fn mesh_octree_section_reference(
     let water_model_id = models.water_model_id();
     let mut bmin = [N as u8; 3];
     let mut bmax = [0u8; 3];
-    let mut mask = vec![0u64; N * N];
+    let mut mask = vec![(0u32, 0u16, 0u8, false); N * N];
     let mut used = vec![false; N * N];
 
     for face in Face::ALL {
@@ -639,10 +504,7 @@ pub(crate) fn mesh_octree_section_reference(
                     } else {
                         0
                     };
-                    mask[b * N + a] = u64::from(meta.model_id)
-                        | (u64::from(biome) << 20)
-                        | (u64::from(light) << 29)
-                        | (u64::from(meta.translucent()) << 37);
+                    mask[b * N + a] = (meta.model_id, biome, light, meta.translucent());
                     any = true;
                 }
             }
@@ -656,12 +518,12 @@ pub(crate) fn mesh_octree_section_reference(
                         continue;
                     }
                     let mut w = 1;
-                    while a + w < N && w < 16 && mask[b * N + a + w] == key && !used[b * N + a + w]
+                    while a + w < N && w < usize::from(MAX_QUAD_EXTENT) && mask[b * N + a + w] == key && !used[b * N + a + w]
                     {
                         w += 1;
                     }
                     let mut h = 1;
-                    'grow: while b + h < N && h < 16 {
+                    'grow: while b + h < N && h < usize::from(MAX_QUAD_EXTENT) {
                         for aa in a..a + w {
                             if mask[(b + h) * N + aa] != key || used[(b + h) * N + aa] {
                                 break 'grow;
@@ -682,12 +544,12 @@ pub(crate) fn mesh_octree_section_reference(
                         face.id(),
                         w as u8,
                         h as u8,
-                        (key & 0xF_FFFF) as u32,
-                        ((key >> 20) & 0x1FF) as u16,
-                        ((key >> 29) & 0xF) as u8,
-                        ((key >> 33) & 0xF) as u8,
+                        key.0,
+                        key.1,
+                        key.2 & 0xF,
+                        key.2 >> 4,
                     );
-                    if (key >> 37) & 1 == 1 {
+                    if key.3 {
                         out.translucent.push(q);
                     } else {
                         out.opaque.push(q);
@@ -764,32 +626,6 @@ mod octree_mesh_tests {
             .sum()
     }
 
-    #[test]
-    fn packed_quad_is_eight_bytes_and_roundtrips_every_field() {
-        assert_eq!(std::mem::size_of::<PackedQuad>(), 8);
-        let q = PackedQuad::new(31, 17, 5, 5, 16, 3, 0xF_FFFF, 0x1FF, 15, 9);
-        assert_eq!(
-            (q.x(), q.y(), q.z(), q.face(), q.width(), q.height()),
-            (31, 17, 5, 5, 16, 3)
-        );
-        assert_eq!(
-            (q.model_id(), q.biome_id(), q.sky_light(), q.block_light()),
-            (0xF_FFFF, 0x1FF, 15, 9)
-        );
-        assert_eq!(q.light(), 0x9F);
-        // Bit positions are quads3.vert's: face 0-2, w 3-6, h 7-10, z 11, y 16, x 21, model 26.
-        let q = PackedQuad::new(1, 2, 3, 4, 2, 3, 7, 0, 0, 0);
-        assert_eq!(
-            q.0,
-            4 | (1 << 3) | (2 << 7) | (3 << 11) | (2 << 16) | (1 << 21) | (7 << 26)
-        );
-        let bytes = bytemuck::bytes_of(&q);
-        assert_eq!(u64::from_le_bytes(bytes.try_into().unwrap()), q.0);
-        // Out-of-range input is masked and sizes clamp, never panic.
-        let q = PackedQuad::new(40, 0, 0, 9, 0, 99, 0, 0, 0, 0);
-        assert_eq!((q.x(), q.face(), q.width(), q.height()), (8, 1, 1, 16));
-        assert!(PackedQuad::default().is_empty());
-    }
 
     /// Every visible voxel face of a section with canopies, overhangs, caves and water is covered
     /// by exactly one quad: no missing and no overlapping faces.
@@ -905,16 +741,19 @@ mod octree_mesh_tests {
     }
 
     #[test]
-    fn full_stone_section_is_24_greedy_quads_with_aabb() {
+    fn full_stone_section_is_six_faces_of_max_extent_quads_with_aabb() {
         let s = OctreeSection::filled(pos(), Voxel::new(STONE, 0, 15, 0));
         let m = mesh_octree_section(&s, &NeighborBorders::none(), &models);
-        // 6 faces x (32/16)^2 quads of 16x16.
-        assert_eq!(m.opaque_count(), 24);
+        let e = usize::from(MAX_QUAD_EXTENT);
+        let per_face = (32_usize.div_ceil(e)).pow(2) as u32;
+        assert_eq!(m.opaque_count(), 6 * per_face);
         assert!(m.translucent.is_empty());
         assert_eq!(m.aabb_min, [0, 0, 0]);
         assert_eq!(m.aabb_max, [32, 32, 32]);
-        assert!(m.opaque.iter().all(|q| q.width() == 16 && q.height() == 16));
-        assert_eq!(m.index_counts(), (144, 0));
+        if 32 % e == 0 {
+            assert!(m.opaque.iter().all(|q| usize::from(q.width()) == e && usize::from(q.height()) == e));
+        }
+        assert_eq!(m.index_counts(), (6 * per_face * 6, 0));
     }
 
     #[test]
@@ -943,11 +782,7 @@ mod octree_mesh_tests {
                 .collect();
             assert_eq!(quads.len(), 1, "{face:?}");
             let q = quads[0];
-            let vertical = if face.axis() == 2 {
-                q.width()
-            } else {
-                q.height()
-            };
+            let vertical = tangent_extent(face, usize::from(q.width()), usize::from(q.height()))[1];
             assert_eq!(vertical, 6, "{face:?}");
         }
         // Canopy underside: 25 leaves minus the one resting on the trunk (log occludes it).

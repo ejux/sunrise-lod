@@ -1,17 +1,16 @@
 //! Distant Sunrises native mod for Sunrise.
 //!
-//! Architecture (Voxy-style 32³ octree renderer on Sunrise's general mod API, zero `[native.*]`):
+//! Architecture (32³ octree renderer on Sunrise's general mod API, zero `[native.*]`):
 //! - The server ingests loaded chunks (`ChunkSnapshot`) and distant ungenerated terrain
 //!   (`DetachedChunkGenerator::sample_column_grid`) during `level_tick_post` under
 //!   `host.server_has_time()` budgeting into 32³ octree sections (`octree`, `pipeline`), and
 //!   persists them (`DHLOD003` / `.dhoct`, `storage`) on a background IO worker.
-//! - `pipeline` greedy-meshes each section into 8-byte packed quads (`mesh`) using the baked
-//!   per-block models and 4x4 face atlas (`bakery`) and hands them to the GPU arena.
+//! - `pipeline` greedy-meshes each section into packed quads (`mesh`) using the baked
+//!   per-block models and face atlas (`bakery`) and hands them to the GPU arena.
 //! - `network::octree_sync` streams sections to remote clients over one raw play channel.
 //! - The client tracks camera, settings (`Options > Mods`), fog colors (`render_fog`) and
-//!   F3 telemetry. Five GLSL octree traversal dispatches cull and select LOD
-//!   sections into a compact `RenderQueue`. Command generation consumes it without reculling
-//!   sections, and GPU indirect draws render the quads from `gpu_arena`; shader packs use
+//!   F3 telemetry. GPU compute passes select visible LOD sections and build indirect
+//!   commands, and GPU indirect draws render the quads from `gpu_arena`; shader packs use
 //!   pack-linked pipelines.
 
 pub mod api;

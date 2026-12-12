@@ -3,8 +3,8 @@
 //!
 //! No `wgpu` types and no `[native.*]`: everything goes through Sunrise's general render API.
 //!
-//! On the plain classic transparency route, optional `voxy_ssao` samples opaque LOD depth and
-//! `voxy_ssao_apply` composites before translucent LODs. Skip both passes on OIT and under
+//! On the plain classic transparency route, optional `lod_ssao` samples opaque LOD depth and
+//! `lod_ssao_apply` composites before translucent LODs. Skip both passes on OIT and under
 //! shader packs, where the plain classic slot and depth ordering do not hold.
 
 use crate::api::{LodWorldGenerator, RemoteLodProvider};
@@ -20,43 +20,21 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
-// ---------------------------------------------------------------------------------------------
-// GPU-driven Voxy-style renderer on Sunrise's general mod API (zero `[native.*]`).
-//
-// Frame:
-//   1. `voxy_traversal.csh` culls and subdivides the octree into a compact render queue,
-//   2. `voxy_cmdgen.csh` generates indirect commands and the translucent sort places them
-//      back-to-front. Unused slots have `instance_count = 0` (ruling 18),
-//   3. one indirect draw per terrain stage pulls 8-byte quads (`voxy_quads.vsh/fsh`),
-//      or feeds a shader pack's `dh_terrain` / `dh_water` / `dh_shadow` via its vertex prelude.
-// ---------------------------------------------------------------------------------------------
-
 use crate::gpu_arena::{
-    ArenaConfig, ArenaError, BuiltSection, GpuArena, MODEL_WORDS, RENDER_QUEUE_HEADER_BYTES,
-    TRAVERSAL_ITERATIONS,
+    ArenaConfig, ArenaError, BuiltSection, GpuArena, MODEL_WORDS,
 };
 
 /// Shader ids (`assets/distantsunrises/shaders/{core,compute}/<path>`).
-pub const SHADER_QUADS: &str = "distantsunrises:core/voxy_quads";
-pub const SHADER_TRAVERSAL: &str = "distantsunrises:voxy_traversal";
-pub const SHADER_CMDGEN: &str = "distantsunrises:voxy_cmdgen";
-pub const SHADER_TRANS_CLEAR: &str = "distantsunrises:voxy_trans_clear";
-pub const SHADER_TRANS_PREFIX: &str = "distantsunrises:voxy_trans_prefix";
-pub const SHADER_TRANS_SCATTER: &str = "distantsunrises:voxy_trans_scatter";
-pub const SHADER_SSAO: &str = "distantsunrises:voxy_ssao";
-pub const SHADER_SSAO_APPLY: &str = "distantsunrises:core/voxy_ssao_apply";
+pub const SHADER_SSAO: &str = "distantsunrises:lod_ssao";
+pub const SHADER_SSAO_APPLY: &str = "distantsunrises:core/lod_ssao_apply";
 
-pub const PIPELINE_OPAQUE: &str = "distantsunrises:voxy_opaque";
-pub const PIPELINE_TRANSLUCENT: &str = "distantsunrises:voxy_translucent";
-pub const PIPELINE_SSAO_APPLY: &str = "distantsunrises:voxy_ssao_apply";
-pub const PIPELINE_PACK_SHADOW: &str = "distantsunrises:voxy_pack_shadow";
+pub const PIPELINE_OPAQUE: &str = "distantsunrises:lod_opaque";
+pub const PIPELINE_TRANSLUCENT: &str = "distantsunrises:lod_translucent";
+pub const PIPELINE_SSAO_APPLY: &str = "distantsunrises:lod_ssao_apply";
+pub const PIPELINE_PACK_SHADOW: &str = "distantsunrises:lod_pack_shadow";
 
 /// Compute workgroup sizes; must match `local_size_*` in the `.csh` files.
-pub const CMDGEN_WORKGROUP: u32 = 128;
-pub const TRAV_WORKGROUP: u32 = 64;
 const SSAO_WORKGROUP: u32 = 8;
-/// Voxy's default `subDivisionSize` (`VoxyConfig.java:35`).
-const SUBDIVISION_SIZE: f32 = 64.0;
 
 fn id(text: &str) -> mod_api::Identifier {
     mod_api::Identifier::parse(text).expect("static identifier")
@@ -78,155 +56,27 @@ fn storage(name: &str, read_only: bool, min_size: u32) -> mod_api::BindEntry {
     )
 }
 
-const QUAD_PARAMS_BYTES: u32 = 128;
-
-/// The quad pipelines' set-1 layout (`voxy_quads.vsh/fsh`).
-pub fn quad_layout() -> mod_api::BindGroupLayout {
-    use mod_api::{Sampler, SamplerAddress, SamplerFilter};
-    mod_api::BindGroupLayout::builder()
-        .uniform_buffer("QuadParams", QUAD_PARAMS_BYTES)
-        .entry(storage("QuadBuffer", true, 8))
-        .entry(storage("SectionBuffer", true, 32))
-        .entry(storage("ModelBuffer", true, 64))
-        .entry(storage("BiomeTintBuffer", true, 4))
-        .sampler(
-            "Lightmap",
-            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
-        )
-        .sampler(
-            "BlockAtlas",
-            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
-        )
-        .build()
-        .expect("static quad layout")
-}
+// CLEANROOM: `quad_layout`, `QUAD_PARAMS_BYTES` and `quad_params_bytes` (the quad pipelines'
+// bindings and uniform block) removed; see docs/cleanroom-spec.md ("Octree draw bindings").
 
 /// Registers render and compute pipelines. Called from `Hooks::register_render_pipelines`.
 pub fn register_pipelines(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
-    use mod_api::{PipelineBlend, PrimitiveTopology, RenderPipeline, WorldDepth};
-    // Opaque: depth-tested, culled by the index order of the quad mesh. Classic translucent:
-    // depth-tested and depth-writing (matching Voxy `MDICSectionRenderer.renderTranslucent` and
-    // vanilla `RenderType.translucent`) so closer water surfaces reject farther/back water faces
-    // instead of double-blending. Under a DH-aware shader pack, the vertex prelude drives the
-    // pack's own `dh_terrain` / `dh_water` / `dh_shadow` programs with separate `Aux` depth.
-    event.register(
-        RenderPipeline::new(
-            id(PIPELINE_OPAQUE),
-            id(SHADER_QUADS),
-            PipelineBlend::Opaque,
-            WorldDepth::Tested,
-        )
-        .depth_write(true)
-        .topology(PrimitiveTopology::Triangles)
-        .cull(false)
-        .bind_group_layout(quad_layout())
-        .pack_binding(crate::shader_pack::DhPackSlot::Terrain.pack_binding()),
-    );
-    event.register(
-        RenderPipeline::new(
-            id(PIPELINE_TRANSLUCENT),
-            id(SHADER_QUADS),
-            PipelineBlend::Translucent,
-            WorldDepth::Tested,
-        )
-        .define("TRANSLUCENT")
-        .order_independent()
-        .depth_write(true)
-        .topology(PrimitiveTopology::Triangles)
-        .cull(false)
-        .bind_group_layout(quad_layout())
-        .pack_binding(crate::shader_pack::DhPackSlot::Water.pack_binding()),
-    );
-    event.register(
-        RenderPipeline::new(
-            id(PIPELINE_PACK_SHADOW),
-            id(SHADER_QUADS),
-            PipelineBlend::Opaque,
-            WorldDepth::Tested,
-        )
-        .depth_write(true)
-        .topology(PrimitiveTopology::Triangles)
-        .cull(false)
-        .bind_group_layout(quad_layout())
-        .pack_binding(crate::shader_pack::DhPackSlot::Shadow.pack_binding())
-        .optional(),
-    );
+    // CLEANROOM: opaque / translucent / pack-shadow quad pipelines removed; see
+    // docs/cleanroom-spec.md ("Octree draw bindings").
     crate::far_ring_gpu::register(event);
     register_compute(event);
 }
 
-/// Traversal, indirect command generation, translucent sorting, and SSAO.
+/// Octree compute pipelines and SSAO.
 fn compute_pipelines() -> Vec<mod_api::ComputePipeline> {
     use mod_api::{
         BindGroupLayout, ComputePipeline, Sampler, SamplerAddress, SamplerFilter,
         StorageImageAccess,
     };
+    // CLEANROOM: the octree compute pipelines (traversal, command generation, translucent
+    // ordering) were removed; see docs/cleanroom-spec.md ("Octree draw bindings").
     let mut all = vec![
-        ComputePipeline::builder(id("distantsunrises:voxy_traversal"), id(SHADER_TRAVERSAL))
-            .bind_group_layout(
-                BindGroupLayout::builder()
-                    .uniform_buffer("TraversalParams", 112)
-                    .entry(storage("NodeBuffer", true, 32))
-                    .entry(storage("QueueIn", true, 4))
-                    .entry(storage("QueueOut", false, 4))
-                    .entry(storage("QueueMetaIn", true, 16))
-                    .entry(storage("QueueMetaOut", false, 16))
-                    .entry(storage("RenderQueue", false, 20))
-                    .build()
-                    .expect("static traversal layout"),
-            )
-            .build(),
-        ComputePipeline::builder(
-            id("distantsunrises:voxy_trans_clear"),
-            id(SHADER_TRANS_CLEAR),
-        )
-        .bind_group_layout(
-            BindGroupLayout::builder()
-                .entry(storage("TransSortMeta", false, 2056))
-                .build()
-                .expect("static trans_clear layout"),
-        )
-        .build(),
-        ComputePipeline::builder(id("distantsunrises:voxy_cmdgen"), id(SHADER_CMDGEN))
-            .bind_group_layout(
-                BindGroupLayout::builder()
-                    .uniform_buffer("CmdgenParams", 32)
-                    .entry(storage("SectionBuffer", true, 32))
-                    .entry(storage("RenderQueue", false, 20))
-                    .entry(storage("OpaqueCommands", false, 20))
-                    .entry(storage("TranslucentCommands", false, 20))
-                    .entry(storage("TransSortMeta", false, 2056))
-                    .entry(storage("TransSortEntries", false, 8))
-                    .build()
-                    .expect("static cmdgen layout"),
-            )
-            .build(),
-        ComputePipeline::builder(
-            id("distantsunrises:voxy_trans_prefix"),
-            id(SHADER_TRANS_PREFIX),
-        )
-        .bind_group_layout(
-            BindGroupLayout::builder()
-                .entry(storage("TransSortMeta", false, 2056))
-                .build()
-                .expect("static trans_prefix layout"),
-        )
-        .build(),
-        ComputePipeline::builder(
-            id("distantsunrises:voxy_trans_scatter"),
-            id(SHADER_TRANS_SCATTER),
-        )
-        .bind_group_layout(
-            BindGroupLayout::builder()
-                .entry(storage("SectionBuffer", true, 32))
-                .entry(storage("TranslucentCommands", false, 20))
-                .entry(storage("TransSortMeta", false, 2056))
-                .entry(storage("TransSortEntries", true, 8))
-                .build()
-                .expect("static trans_scatter layout"),
-        )
-        .build(),
-        ComputePipeline::builder(id("distantsunrises:voxy_ssao"), id(SHADER_SSAO))
+        ComputePipeline::builder(id("distantsunrises:lod_ssao"), id(SHADER_SSAO))
             .bind_group_layout(
                 BindGroupLayout::builder()
                     .uniform_buffer("SsaoParams", 32)
@@ -296,37 +146,9 @@ impl Std140 {
     }
 }
 
-/// `QuadParams` (128 bytes), shared by `voxy_quads.vsh` / `.fsh`.
-/// `fog_and_clip` holds fog start, fog end, vanilla clip distance, and spherical fog (0/1); with
-/// the far ring on, height-fog density, falloff, clip distance and minus the LOD's reach.
-/// `vanilla_mask_chunks`: LOD fragments in chunks closer than this (chunk distance from the
-/// camera's chunk) are discarded, so LOD never draws over loaded vanilla terrain; 0 disables.
-pub fn quad_params_bytes(
-    view_proj: [f32; 16],
-    camera: [f64; 3],
-    near_plane: f32,
-    fog_and_clip: [f32; 4],
-    fog_color: [f32; 4],
-    shading: bool,
-    vanilla_mask_chunks: f32,
-) -> Vec<u8> {
-    let (base, sub) = camera_split(camera);
-    Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
-        .f32s(&view_proj)
-        .i32s(&[base[0], base[1], base[2], i32::from(shading)])
-        .f32s(&[sub[0], sub[1], sub[2], near_plane])
-        .f32s(&fog_and_clip)
-        .f32s(&[
-            fog_color[0],
-            fog_color[1],
-            fog_color[2],
-            vanilla_mask_chunks,
-        ])
-        .0
-}
 
 /// Camera block position split into its 32-block section (`>> 5`) and the sub-section remainder,
-/// so shader math stays in f32 near the camera (Voxy `baseSectionPos` / `cameraSubPos`).
+/// so shader math stays in f32 near the camera.
 pub fn camera_split(camera: [f64; 3]) -> ([i32; 3], [f32; 3]) {
     let base = camera.map(|c| (c.floor() as i64 >> 5) as i32);
     let sub = std::array::from_fn(|i| (camera[i] - f64::from(base[i] << 5)) as f32);
@@ -518,8 +340,7 @@ pub(crate) fn set_upload_budget(budget: std::time::Duration) {
 /// Time of the previous `prepare_draws`, for the generation throttle's frame time.
 static LAST_FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-/// One shared GPU geometry arena ([`crate::gpu_arena::VOXY_GEOMETRY_BYTES`], 128 MiB by default)
-/// survives dimension and world changes. Like Voxy's `MixinLevelRenderer.voxy$setWorld`, only
+/// One shared GPU geometry arena survives dimension and world changes. Only
 /// the active world owns arena section slots (flushed to the GPU on the next enabled upload tick).
 /// `RenderResourceReuse` recycles the geometry buffer via `getOrCreateGeometryBuffer` /
 /// `giveBackGeometryBuffer` rather than reallocating VRAM.
@@ -554,7 +375,7 @@ static PENDING_TABLES: Mutex<Option<PendingTables>> = Mutex::new(None);
 static ATLAS_CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Id of the dynamic texture holding the baked per-face texels.
-pub const ATLAS_TEXTURE: &str = "distantsunrises:voxy_atlas";
+pub const ATLAS_TEXTURE: &str = "distantsunrises:lod_atlas";
 
 /// Queues the baked model words and biome tint words for the next `upload_pending` (they replace
 /// the previous tables, which a resource reload or new block id makes stale).
@@ -1227,14 +1048,11 @@ fn opaque_stage(shader_pack_active: bool) -> mod_api::RenderLevelStage {
 /// Whether this adapter draws with GPU-written command counts (`multi_draw_indirect_count`):
 /// `0` unknown, `1` no, `2` yes. Read once; the adapter doesn't change while the game runs, and
 /// `render_capabilities` builds a `Vec` on every call.
-/// Render queue header words written by `voxy_cmdgen.csh` in compact mode.
-const OPAQUE_COUNT_OFFSET: u64 = 4;
-const TRANSLUCENT_COUNT_OFFSET: u64 = 8;
 
 static COUNT_DRAWS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Whether command generation compacts visible commands and the draws read their count from the
-/// render queue header (`voxy_cmdgen.csh`, `flags.y`), instead of walking every slot up to the
+/// render queue, instead of walking every slot up to the
 /// section ID high-water.
 fn count_draws(host: &dyn mod_api::ClientHost) -> bool {
     match COUNT_DRAWS.load(Ordering::Relaxed) {
@@ -1307,158 +1125,10 @@ pub fn setup_compute(
         return;
     };
     let assets = host.render_assets();
-    let pipelines = [
-        "voxy_traversal",
-        "voxy_trans_clear",
-        "voxy_cmdgen",
-        "voxy_trans_prefix",
-        "voxy_trans_scatter",
-    ]
-    .map(|n| assets.compute_pipeline(&id(&format!("distantsunrises:{n}"))));
-    let [
-        Ok(traversal),
-        Ok(trans_clear),
-        Ok(cmdgen),
-        Ok(trans_prefix),
-        Ok(trans_scatter),
-    ] = pipelines
-    else {
-        return;
-    };
-
-    let root_count = arena.root_count();
-    let root_groups = root_count.div_ceil(TRAV_WORKGROUP);
-    // The engine applies these writes in order before the graph runs. Each dispatch reads
-    // one metadata buffer (also its indirect args after iter 0) and writes a distinct one.
-    for (iter, meta) in arena.queue_meta.iter().enumerate() {
-        let words = if iter == 0 {
-            [root_groups, 1, 1, root_count]
-        } else {
-            [0, 1, 1, 0]
-        };
-        if report(
-            "queue meta reset",
-            meta.write_range(host, 0, bytemuck::cast_slice(&words.map(u32::to_le))),
-        )
-        .is_none()
-        {
-            return;
-        }
-    }
-    if report(
-        "render queue reset",
-        arena
-            .render_queue
-            .write_range(host, 0, &[0; RENDER_QUEUE_HEADER_BYTES]),
-    )
-    .is_none()
-    {
-        return;
-    }
-
-    let view_proj = camera.view_projection();
-    let (base, sub) = camera_split(camera.position);
-    let min_sss = SUBDIVISION_SIZE.powi(2) / (w as f32 * h as f32);
-    let render_distance = frame.config.render_distance_blocks();
-    // Traversal and command generation do not read WorldDepth, so `.before_stage(OPAQUE_STAGE)`
-    // alone places them in unconditional `BeforeWorld` (works in skyless dimensions such as the
-    // Nether) and feeds same-frame indirect draws to both `AfterOpaqueBlocks` and
-    // `AfterOpaqueFeatures` without a cycle.
-    let desc =
-        ComputePassDescriptor::new("distantsunrises:traverse_cmdgen").before_stage(OPAQUE_STAGE);
-    let sort_translucent =
-        sort_translucent_commands(improved_transparency, host.shader_pack_active());
-    let compact = count_draws(host);
-    let slices = arena.slices;
-    let section_groups = [sections.div_ceil(CMDGEN_WORKGROUP), 1, 1];
     let mut compute_dispatches = 0u32;
-    let added = graph.add_compute_pass(desc, &mut |ctx| {
-        // Detail-4 roots guarantee detail-0 leaves in iteration 4. Bind a distinct (unused)
-        // output metadata buffer on that last dispatch; the shader never enqueues from it.
-        for iter in 0..TRAVERSAL_ITERATIONS {
-            let (q_in, q_out) = match iter {
-                0 => (slices.roots, slices.queue_b),
-                i if i % 2 == 0 => (slices.queue_a, slices.queue_b),
-                _ => (slices.queue_b, slices.queue_a),
-            };
-            let next = (iter + 1) % TRAVERSAL_ITERATIONS;
-            let trav_params = Std140(Vec::with_capacity(112))
-                .f32s(&view_proj)
-                .i32s(&[base[0], base[1], base[2], arena.trav_queue_cap() as i32])
-                .f32s(&[sub[0], sub[1], sub[2], 0.0])
-                .f32s(&[min_sss, render_distance])
-                .u32s(&[u32::from(next == 0), arena.max_sections()])
-                .0;
-            let bindings = DrawBindings::new()
-                .inline_uniform("TraversalParams", &trav_params)
-                .storage_buffer("NodeBuffer", slices.nodes)
-                .storage_buffer("QueueIn", q_in)
-                .storage_buffer("QueueOut", q_out)
-                .storage_buffer("QueueMetaIn", slices.queue_meta[iter])
-                .storage_buffer("QueueMetaOut", slices.queue_meta[next])
-                .storage_buffer("RenderQueue", slices.render_queue);
-            let dispatched = if iter == 0 {
-                ctx.dispatch(traversal, &bindings, [root_groups, 1, 1])
-            } else {
-                ctx.dispatch_indirect(traversal, &bindings, arena.queue_meta[iter], 0)
-            };
-            compute_dispatches += u32::from(report("traversal dispatch", dispatched).is_some());
-        }
-        if sort_translucent {
-            let clear_bindings =
-                DrawBindings::new().storage_buffer("TransSortMeta", slices.trans_sort_meta);
-            compute_dispatches += u32::from(
-                report(
-                    "trans_clear dispatch",
-                    ctx.dispatch(trans_clear, &clear_bindings, [1, 1, 1]),
-                )
-                .is_some(),
-            );
-        }
-        let params = Std140(Vec::with_capacity(32))
-            .i32s(&[base[0], base[1], base[2], sections as i32])
-            .u32s(&[u32::from(sort_translucent), u32::from(compact), 0, 0])
-            .0;
-        let bindings = DrawBindings::new()
-            .inline_uniform("CmdgenParams", &params)
-            .storage_buffer("SectionBuffer", slices.sections)
-            .storage_buffer("RenderQueue", slices.render_queue)
-            .storage_buffer("OpaqueCommands", slices.opaque_commands)
-            .storage_buffer("TranslucentCommands", slices.translucent_commands)
-            .storage_buffer("TransSortMeta", slices.trans_sort_meta)
-            .storage_buffer("TransSortEntries", slices.trans_sort_entries);
-        compute_dispatches += u32::from(
-            report(
-                "cmdgen dispatch",
-                ctx.dispatch(cmdgen, &bindings, section_groups),
-            )
-            .is_some(),
-        );
-        if sort_translucent {
-            let prefix_bindings =
-                DrawBindings::new().storage_buffer("TransSortMeta", slices.trans_sort_meta);
-            compute_dispatches += u32::from(
-                report(
-                    "trans_prefix dispatch",
-                    ctx.dispatch(trans_prefix, &prefix_bindings, [1, 1, 1]),
-                )
-                .is_some(),
-            );
-            let scatter_bindings = DrawBindings::new()
-                .storage_buffer("SectionBuffer", slices.sections)
-                .storage_buffer("TranslucentCommands", slices.translucent_commands)
-                .storage_buffer("TransSortMeta", slices.trans_sort_meta)
-                .storage_buffer("TransSortEntries", slices.trans_sort_entries);
-            compute_dispatches += u32::from(
-                report(
-                    "trans_scatter dispatch",
-                    ctx.dispatch(trans_scatter, &scatter_bindings, section_groups),
-                )
-                .is_some(),
-            );
-        }
-    });
-    report("add_compute_pass", added);
+    // CLEANROOM: octree traversal, indirect command generation and translucent ordering passes
+    // were removed; see docs/cleanroom-spec.md ("Octree draw bindings"). Add each successful dispatch to
+    // `compute_dispatches`.
 
     // OIT collapses the two ordering anchors into one. A pack can reorder them or export
     // WorldDepth before opaque LODs, even if it doesn't bind the LOD terrain pipeline.
@@ -1469,7 +1139,7 @@ pub fn setup_compute(
         improved_transparency,
         host.shader_pack_active(),
     ) && let (Ok(ssao_pipe), Some(ssao_target)) = (
-        assets.compute_pipeline(&id("distantsunrises:voxy_ssao")),
+        assets.compute_pipeline(&id("distantsunrises:lod_ssao")),
         ensure_ssao(host, [sw, sh], &SSAO, &SSAO_WRITTEN),
     ) {
         let aspect = (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs();
@@ -1598,7 +1268,7 @@ pub fn prepare_draws(
     let atlas_id = id(ATLAS_TEXTURE);
     let aspect = (camera.projection[5] / camera.projection[0].abs().max(1e-4)).abs();
     let clip_dist = vanilla_clip_dist(&frame, aspect);
-    // Keep mid-ground hills crisp like Voxy (`NormalRenderPipeline.java`), respecting
+    // Keep mid-ground hills crisp, respecting
     // `fog_enabled` and `fog_spherical`.
     let (fog_start, fog_end) = if frame.config.fog_enabled {
         let start = (rd_blocks * 0.55).max(frame.vanilla_far_blocks + 64.0);
@@ -1624,17 +1294,7 @@ pub fn prepare_draws(
             f32::from(frame.config.fog_spherical),
         ]
     };
-    let quad_params = quad_params_bytes(
-        view_proj,
-        camera.position,
-        camera.near,
-        fog_and_clip,
-        frame.fog_color,
-        frame.config.shading_enabled,
-        vanilla_mask_chunks(&frame, clip_dist),
-    );
     let shader_pack_active = host.shader_pack_active();
-    let s = arena.slices;
     // Apply compute SSAO multiplicatively onto opaque LODs before sorted translucent water draws.
     if plain_ssao_enabled(
         frame.config.ssao_enabled,
@@ -1668,98 +1328,9 @@ pub fn prepare_draws(
             PREPARED.lock().unwrap().push((TRANSLUCENT_STAGE, batch));
         }
     }
-    let quad_bindings = DrawBindings::new()
-        .inline_uniform("QuadParams", &quad_params)
-        .storage_buffer("QuadBuffer", s.quads)
-        .storage_buffer("SectionBuffer", s.sections)
-        .storage_buffer("ModelBuffer", s.models)
-        .storage_buffer("BiomeTintBuffer", s.biome_tints)
-        .texture("Lightmap", TextureSource::Lightmap)
-        .texture("BlockAtlas", TextureSource::DynamicTexture(&atlas_id));
-    let opaque_draw_stage = opaque_stage(shader_pack_active);
-    // Where the GPU writes command counts, the draws read them (`voxy_cmdgen.csh` compact mode):
-    // opaque at render queue header word 1, direct translucent at word 2, and the sorted
-    // translucent prefix at `TransSortMeta.visible_count`.
-    let compact = count_draws(host);
-    let opaque_count = compact.then_some((arena.render_queue, OPAQUE_COUNT_OFFSET));
-    let translucent_count = compact.then(|| {
-        if sort_translucent_commands(improved_transparency, shader_pack_active) {
-            (arena.trans_sort_meta, 0)
-        } else {
-            (arena.render_queue, TRANSLUCENT_COUNT_OFFSET)
-        }
-    });
-    for (stage, name, cmds, count, count_buffer) in [
-        (
-            opaque_draw_stage,
-            PIPELINE_OPAQUE,
-            arena.opaque_commands,
-            arena.opaque_command_count(),
-            opaque_count,
-        ),
-        (
-            TRANSLUCENT_STAGE,
-            PIPELINE_TRANSLUCENT,
-            arena.translucent_commands,
-            arena.translucent_command_count(),
-            translucent_count,
-        ),
-    ] {
-        let Ok(pipeline) = assets.render_pipeline(&id(name)) else {
-            continue;
-        };
-        let mut draw =
-            IndirectDraw::new(pipeline, cmds, count, &quad_bindings).with_mesh(quad_mesh);
-        if let Some((buffer, offset)) = count_buffer {
-            draw = draw.with_count_buffer(buffer, offset);
-        }
-        let stages = if stage == TRANSLUCENT_STAGE {
-            translucent_stages(improved_transparency, assets.pipeline_pack_bound(pipeline))
-        } else {
-            std::slice::from_ref(&stage)
-        };
-        for &stage in stages {
-            let drawn = context.draw_indirect(stage, &draw);
-            // Stale after proxy reconfiguration (`raw_ingress.rs:518`, sunrise-org/sunrise#6622).
-            if let Err(e) = &drawn
-                && is_mesh_stale(e)
-            {
-                state.quad_mesh = None;
-            }
-            if let Some(batch) = report("draw_indirect", drawn) {
-                PREPARED.lock().unwrap().push((stage, batch));
-                prepared_terrain_draws += 1;
-            }
-        }
-    }
-    // The shadow pass takes the pack-linked shadow pipeline through the same world stage when the
-    // pack compiled `dh_shadow` (`pipeline_pack_bound`); the pack's `dh_shadow.vsh` projects
-    // `gl_Vertex` (camera-relative world space from the vertex prelude) with shadow matrices.
-    if host.shader_pack_state().and_then(|s| s.shadow).is_some()
-        && let Ok(p) = assets.render_pipeline(&id(PIPELINE_PACK_SHADOW))
-        && assets.pipeline_pack_bound(p)
-    {
-        let mut draw = IndirectDraw::new(
-            p,
-            arena.opaque_commands,
-            arena.opaque_command_count(),
-            &quad_bindings,
-        )
-        .with_mesh(quad_mesh);
-        if let Some((buffer, offset)) = opaque_count {
-            draw = draw.with_count_buffer(buffer, offset);
-        }
-        let drawn = context.draw_indirect(opaque_draw_stage, &draw);
-        // Stale after proxy reconfiguration (`raw_ingress.rs:518`, sunrise-org/sunrise#6622).
-        if let Err(e) = &drawn
-            && is_mesh_stale(e)
-        {
-            state.quad_mesh = None;
-        }
-        if let Some(batch) = report("shadow draw_indirect", drawn) {
-            PREPARED.lock().unwrap().push((opaque_draw_stage, batch));
-        }
-    }
+    // CLEANROOM: the opaque, translucent and pack-shadow indirect quad draws were removed; see
+    // docs/cleanroom-spec.md ("Octree draw bindings"). They use `fog_and_clip`, `clip_dist`, `quad_mesh`
+    // and push each prepared batch to `PREPARED`, counting terrain draws in `prepared_terrain_draws`.
     let counts = prepared_frame_counts(prepared_terrain_draws, sections, arena.live_sections());
     drop(guard);
     match counts {
@@ -2322,50 +1893,6 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn quad_params_match_both_shader_blocks() {
-        let layout = quad_layout();
-        let entry = layout
-            .entries()
-            .iter()
-            .find(|entry| entry.name.as_str() == "QuadParams")
-            .unwrap();
-        let BindingKind::UniformBuffer { min_size, .. } = entry.kind else {
-            panic!("QuadParams must be a uniform buffer");
-        };
-        for source in [
-            include_str!("../assets/distantsunrises/shaders/core/voxy_quads.vsh"),
-            include_str!("../assets/distantsunrises/shaders/core/voxy_quads.fsh"),
-        ] {
-            assert_eq!(
-                glsl_buffer_min_sizes("voxy_quads", source)["QuadParams"],
-                (true, min_size)
-            );
-        }
-        for shading in [false, true] {
-            let bytes = quad_params_bytes(
-                [0.0; 16],
-                [-31.0, 34.0, 67.0],
-                0.25,
-                [256.0, 512.0, 64.0, 1.0],
-                [0.5, 0.75, 1.0, 1.0],
-                shading,
-                0.0,
-            );
-            assert_eq!(bytes.len(), min_size as usize);
-            assert_eq!(bytes.len(), 128);
-            let base_and_shading = [-1i32, 1, 2, i32::from(shading)];
-            assert_eq!(
-                &bytes[64..80],
-                base_and_shading.map(i32::to_le_bytes).as_flattened()
-            );
-            let remaining = [
-                1.0f32, 2.0, 3.0, 0.25, 256.0, 512.0, 64.0, 1.0, 0.5, 0.75, 1.0, 0.0,
-            ];
-            assert_eq!(&bytes[80..], remaining.map(f32::to_le_bytes).as_flattened());
-        }
-    }
-
-    #[test]
     fn far_ring_uniforms_match_both_shader_blocks() {
         let layout = crate::far_ring_gpu::layout();
         for name in ["FarFrame", "FarLevel"] {
@@ -2872,14 +2399,9 @@ mod tests {
     }
 
     fn mesh() -> BuiltSection {
-        BuiltSection {
-            level: 0,
-            pos: [0; 3],
-            aabb: crate::gpu_arena::SectionAabb::FULL,
-            quads: vec![crate::gpu_arena::PackedQuad::default()],
-            counts: [1, 0, 0, 0, 0, 0, 0, 0],
-            complete: false,
-        }
+        let mut quads = crate::mesh::SectionQuads::default();
+        quads.opaque.push(crate::mesh::PackedQuad::default());
+        BuiltSection::from_mesh(&quads, false)
     }
 
     fn key(dim: &str) -> SectionKey {

@@ -1,38 +1,18 @@
-//! Voxy-style 32³ voxel octree sections for Distant Sunrises.
+//! 32³ voxel octree sections for Distant Sunrises.
 //!
 //! Replaces the single-heightmap `LodColumn` pillar assumption with true 3D voxel sections so
 //! tree canopies keep their air gaps and trunks, and overhangs, arches, bridges, caves and water
 //! over underwater terrain survive at every detail level.
-//!
-//! Upstream anchors (`/box/shared/references/voxy`, `me.cortex.voxy.common.world`):
-//! - `WorldSection`: a 32×32×32 region (`SECTION_VOLUME = 32*32*32`), data index
-//!   `(y << 10) | (z << 5) | x`.
-//! - `WorldEngine.MAX_LOD_LAYER = 4` (detail levels `0..=4`) and `getWorldSectionId`
-//!   (`lvl << 60 | (y & 0xFF) << 52 | (z & 0xFFFFFF) << 28 | (x & 0xFFFFFF) << 4`).
-//! - `other.Mapper`: a voxel is one `long`: block id in 20 bits at bit 27, biome id in 9 bits at
-//!   bit 47, light byte in 8 bits at bit 56 (`block_light << 4 | sky_light`). Block id 0 is air.
-//! - `other.Mipper.mip` + `voxelization.WorldVoxilizedSectionMipper`: each parent voxel is chosen
-//!   from its 2×2×2 children by highest block-state opacity (leaves count as 15), ties going to the
-//!   child with the highest `x<<2 | y<<1 | z`; all-air children average their light.
-//! - `client.core.rendering.building.RenderDataFactory`: the six neighbour face slices
-//!   (`neighboringFaces`) used to cull faces across section borders.
 
 use crate::lod::{EMPTY_Y, LodColumn, LodSection, MAX_DETAIL as LOD_MAX_DETAIL, SECTION_SIZE};
 use std::collections::HashMap;
 
-/// Voxels along one edge of a section (`WorldSection`: 32).
+/// Voxels along one edge of a section.
 pub const SECTION_EDGE: usize = 32;
-/// Voxels per section (`WorldSection.SECTION_VOLUME`).
+/// Voxels per section.
 pub const SECTION_VOLUME: usize = SECTION_EDGE * SECTION_EDGE * SECTION_EDGE;
-/// Highest octree detail level (`WorldEngine.MAX_LOD_LAYER`).
+/// Highest octree detail level.
 pub const MAX_OCTREE_DETAIL: u8 = 4;
-
-/// Mapper bit layout (`Mapper.getBlockId/getBiomeId/getLightId`).
-const BLOCK_SHIFT: u32 = 27;
-const BLOCK_MASK: u64 = (1 << 20) - 1;
-const BIOME_SHIFT: u32 = 47;
-const BIOME_MASK: u64 = 0x1FF;
-const LIGHT_SHIFT: u32 = 56;
 
 /// Linear voxel index inside a section: `(y << 10) | (z << 5) | x`.
 #[inline]
@@ -40,154 +20,8 @@ pub const fn voxel_index(x: usize, y: usize, z: usize) -> usize {
     (y << 10) | (z << 5) | x
 }
 
-/// Face direction ids follow Voxy's `face = (axis << 1) | side` with axis `0=Y, 1=Z, 2=X` and
-/// side `1` positive (`RenderDataFactory.Mesher.emitQuad`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum Face {
-    NegY = 0,
-    PosY = 1,
-    NegZ = 2,
-    PosZ = 3,
-    NegX = 4,
-    PosX = 5,
-}
-
-impl Face {
-    pub const ALL: [Face; 6] = [
-        Face::NegY,
-        Face::PosY,
-        Face::NegZ,
-        Face::PosZ,
-        Face::NegX,
-        Face::PosX,
-    ];
-
-    #[inline]
-    pub const fn id(self) -> u8 {
-        self as u8
-    }
-
-    pub const fn from_id(id: u8) -> Option<Face> {
-        match id {
-            0 => Some(Face::NegY),
-            1 => Some(Face::PosY),
-            2 => Some(Face::NegZ),
-            3 => Some(Face::PosZ),
-            4 => Some(Face::NegX),
-            5 => Some(Face::PosX),
-            _ => None,
-        }
-    }
-
-    /// Axis index: `0 = Y`, `1 = Z`, `2 = X`.
-    #[inline]
-    pub const fn axis(self) -> u8 {
-        (self as u8) >> 1
-    }
-
-    /// World axis index the face is perpendicular to: `0 = X`, `1 = Y`, `2 = Z`.
-    #[inline]
-    pub const fn world_axis(self) -> usize {
-        match self.axis() {
-            0 => 1,
-            1 => 2,
-            _ => 0,
-        }
-    }
-
-    #[inline]
-    pub const fn is_positive(self) -> bool {
-        (self as u8) & 1 == 1
-    }
-
-    #[inline]
-    pub const fn opposite(self) -> Face {
-        match self {
-            Face::NegY => Face::PosY,
-            Face::PosY => Face::NegY,
-            Face::NegZ => Face::PosZ,
-            Face::PosZ => Face::NegZ,
-            Face::NegX => Face::PosX,
-            Face::PosX => Face::NegX,
-        }
-    }
-
-    /// Unit block offset `(dx, dy, dz)` of the neighbour this face looks at.
-    #[inline]
-    pub const fn offset(self) -> (i32, i32, i32) {
-        match self {
-            Face::NegY => (0, -1, 0),
-            Face::PosY => (0, 1, 0),
-            Face::NegZ => (0, 0, -1),
-            Face::PosZ => (0, 0, 1),
-            Face::NegX => (-1, 0, 0),
-            Face::PosX => (1, 0, 0),
-        }
-    }
-}
-
-/// One voxel (`Mapper` long layout): block id (20 bits), biome id (9 bits), light byte
-/// (`block_light << 4 | sky_light`). Block id `0` is air; air still carries light.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Voxel(pub u64);
-
-impl Voxel {
-    pub const AIR: Voxel = Voxel(0);
-
-    /// Build a voxel; out-of-range ids and light are masked to the Mapper field widths.
-    #[inline]
-    pub const fn new(block_id: u32, biome_id: u16, sky_light: u8, block_light: u8) -> Voxel {
-        let light = (((block_light & 0xF) as u64) << 4) | ((sky_light & 0xF) as u64);
-        Voxel(
-            ((block_id as u64 & BLOCK_MASK) << BLOCK_SHIFT)
-                | ((biome_id as u64 & BIOME_MASK) << BIOME_SHIFT)
-                | (light << LIGHT_SHIFT),
-        )
-    }
-
-    /// Air carrying only light (`Mapper.airWithLight`).
-    #[inline]
-    pub const fn air_with_light(sky_light: u8, block_light: u8) -> Voxel {
-        Voxel::new(0, 0, sky_light, block_light)
-    }
-
-    #[inline]
-    pub const fn block_id(self) -> u32 {
-        ((self.0 >> BLOCK_SHIFT) & BLOCK_MASK) as u32
-    }
-
-    #[inline]
-    pub const fn biome_id(self) -> u16 {
-        ((self.0 >> BIOME_SHIFT) & BIOME_MASK) as u16
-    }
-
-    /// Raw light byte (`Mapper.getLightId`): `block_light << 4 | sky_light`.
-    #[inline]
-    pub const fn light(self) -> u8 {
-        (self.0 >> LIGHT_SHIFT) as u8
-    }
-
-    #[inline]
-    pub const fn sky_light(self) -> u8 {
-        self.light() & 0xF
-    }
-
-    #[inline]
-    pub const fn block_light(self) -> u8 {
-        self.light() >> 4
-    }
-
-    #[inline]
-    pub const fn is_air(self) -> bool {
-        self.block_id() == 0
-    }
-
-    #[inline]
-    pub const fn with_light_byte(self, light: u8) -> Voxel {
-        Voxel((self.0 & !(0xFFu64 << LIGHT_SHIFT)) | ((light as u64) << LIGHT_SHIFT))
-    }
-}
+// CLEANROOM: `Face` (direction enum and its ids) and `Voxel` (the packed voxel value) were
+// removed; rebuild them from docs/cleanroom-spec.md ("Face directions", "Voxel value").
 
 /// Section position: `detail` 0 = 1 block per voxel, each level doubles the voxel size. `x`, `y`,
 /// `z` are section coordinates at that detail (`32 << detail` blocks per section).
@@ -291,13 +125,7 @@ impl OctreeSectionPos {
         Self::new(self.detail, self.x + dx, self.y + dy, self.z + dz)
     }
 
-    /// Voxy's packed section id (`WorldEngine.getWorldSectionId`).
-    pub const fn key(self) -> u64 {
-        ((self.detail as u64 & 0xF) << 60)
-            | ((self.y as u64 & 0xFF) << 52)
-            | ((self.z as u64 & 0xFF_FFFF) << 28)
-            | ((self.x as u64 & 0xFF_FFFF) << 4)
-    }
+    // CLEANROOM: `key()` removed; see docs/cleanroom-spec.md ("Section key").
 }
 
 /// Child slot of a parent section: `cx | cz << 1 | cy << 2`.
@@ -885,9 +713,9 @@ impl OctreeSection {
     }
 }
 
-/// The six neighbour face slices of one section (`RenderDataFactory.neighboringFaces`): for each
+/// The six neighbour face slices of one section: for each
 /// face, the 32×32 layer of the *neighbouring* section that touches this section. A missing slice
-/// reads as air, as Voxy's empty sections do.
+/// reads as air.
 ///
 /// Slice index per face: `±X` -> `(y << 5) | z`, `±Y` -> `(z << 5) | x`, `±Z` -> `(y << 5) | x`.
 #[derive(Clone, Debug, Default)]
@@ -902,9 +730,9 @@ impl NeighborBorders {
 
     #[inline]
     fn slab_index(face: Face, x: usize, y: usize, z: usize) -> usize {
-        match face.axis() {
-            2 => (y << 5) | z,
-            0 => (z << 5) | x,
+        match face.world_axis() {
+            0 => (y << 5) | z,
+            1 => (z << 5) | x,
             _ => (y << 5) | x,
         }
     }
@@ -920,9 +748,9 @@ impl NeighborBorders {
         let mut out = vec![Voxel::AIR; SECTION_EDGE * SECTION_EDGE];
         for a in 0..SECTION_EDGE {
             for b in 0..SECTION_EDGE {
-                let (x, y, z) = match face.axis() {
-                    2 => (fixed, a, b),
-                    0 => (b, fixed, a),
+                let (x, y, z) = match face.world_axis() {
+                    0 => (fixed, a, b),
+                    1 => (b, fixed, a),
                     _ => (b, a, fixed),
                 };
                 out[Self::slab_index(face, x, y, z)] = neighbor.get(x, y, z);
@@ -961,73 +789,10 @@ impl NeighborBorders {
     }
 }
 
-/// Pick the parent voxel from eight `children[x << 2 | y << 1 | z]`:
-/// each of the four `(x, z)` sub-columns contributes its visible top voxel in this 2×2×2 cell
-/// (the upper child `y = 1` when non-air, otherwise the lower child `y = 0`). First decide
-/// opaque-vs-translucent coverage by column majority (translucent wins only on a strict majority
-/// of active columns so mixed-land 50/50 shorelines stay land, while shallow oceans and rivers
-/// stay water); within the winning class pick the majority `block_id`, breaking ties by higher
-/// `opacity(block_id)` (Voxy's `Mipper.mip` rule), then higher `y`, then higher index.
-pub fn mip_voxels(children: [Voxel; 8], opacity: &dyn Fn(u32) -> u8) -> Voxel {
-    let mut votes: [(usize, Voxel); 4] = [(0, Voxel::AIR); 4];
-    let mut vote_count = 0usize;
-    let mut opaque_count = 0usize;
-    for xz in 0..4usize {
-        let x = xz >> 1;
-        let z = xz & 1;
-        let hi = (x << 2) | 2 | z;
-        let lo = (x << 2) | z;
-        let chosen = if !children[hi].is_air() {
-            (hi, children[hi])
-        } else if !children[lo].is_air() {
-            (lo, children[lo])
-        } else {
-            continue;
-        };
-        if opacity(chosen.1.block_id()) > 1 {
-            opaque_count += 1;
-        }
-        votes[vote_count] = chosen;
-        vote_count += 1;
-    }
-    if vote_count > 0 {
-        let active = &votes[..vote_count];
-        let translucent_count = vote_count - opaque_count;
-        let pick_translucent = translucent_count > opaque_count;
-        let mut best_idx = 0usize;
-        let mut best_key = (0u8, 0u8, 0u8, 0usize);
-        for &(idx, v) in active {
-            let bid = v.block_id();
-            let op = opacity(bid);
-            if (op <= 1) != pick_translucent {
-                continue;
-            }
-            let count = active.iter().filter(|(_, u)| u.block_id() == bid).count() as u8;
-            let y = ((idx >> 1) & 1) as u8;
-            let key = (count, op, y, idx);
-            if key > best_key {
-                best_key = key;
-                best_idx = idx;
-            }
-        }
-        return children[best_idx];
-    }
-    let mut block = 0u32;
-    let mut sky = 0u32;
-    for v in &children {
-        // Treat unwritten air (light == 0) as open sky (15) when mipping air light so a mix of
-        // lit air and unwritten air never averages down to sky 1..2 and darkens coarse cliffs.
-        let l = if v.light() == 0 { 0x0F } else { v.light() };
-        block += (l & 0xF0) as u32;
-        sky += (l & 0x0F) as u32;
-    }
-    let block = (block / 8) & 0xF0;
-    let sky = sky.div_ceil(8);
-    children[7].with_light_byte((block | sky) as u8)
-}
+// CLEANROOM: `mip_voxels` removed; see docs/cleanroom-spec.md ("Voxel downsampling rule").
 
 /// Multi-level 2×2×2 octree mip: eight child sections at `detail - 1` become one parent section
-/// at `detail` (`WorldVoxilizedSectionMipper.mipSection` applied across sections). Children are
+/// at `detail`. Children are
 /// indexed by `child_index(cx, cy, cz)`; `None` is air.
 pub fn downsample_2x2x2(
     parent_pos: OctreeSectionPos,
@@ -1457,32 +1222,14 @@ mod tests {
 
     fn opacity(id: u32) -> u8 {
         match id {
-            LEAVES => 15, // Mapper.StateEntry: leaves forced to 15
+            LEAVES => 15,
             WATER => 1,
             0 => 0,
             _ => 15,
         }
     }
 
-    #[test]
-    fn voxel_mapper_layout_roundtrips() {
-        let v = Voxel::new(0xABCDE, 0x1FF, 9, 5);
-        assert_eq!(v.block_id(), 0xABCDE);
-        assert_eq!(v.biome_id(), 0x1FF);
-        assert_eq!(v.sky_light(), 9);
-        assert_eq!(v.block_light(), 5);
-        assert_eq!(v.light(), 0x59);
-        assert_eq!((v.0 >> 27) & ((1 << 20) - 1), 0xABCDE);
-        assert!(Voxel::air_with_light(15, 0).is_air());
-        assert_eq!(Voxel::air_with_light(15, 0).sky_light(), 15);
-    }
 
-    #[test]
-    fn section_key_matches_voxy_world_section_id() {
-        let p = OctreeSectionPos::new(3, -1, 2, 5);
-        let expect = (3u64 << 60) | (2u64 << 52) | (5u64 << 28) | (0xFF_FFFFu64 << 4);
-        assert_eq!(p.key(), expect);
-    }
 
     #[test]
     fn uniform_then_paletted_storage() {
@@ -1543,105 +1290,10 @@ mod tests {
         assert_eq!(rle.runs[0].length as usize, SECTION_VOLUME);
     }
 
-    #[test]
-    fn mip_prefers_opaque_over_water_and_top_corner_on_ties() {
-        let mut kids = [Voxel::AIR; 8];
-        kids[0b001] = Voxel::new(WATER, 0, 15, 0);
-        kids[0b100] = Voxel::new(STONE, 0, 15, 0);
-        assert_eq!(mip_voxels(kids, &opacity).block_id(), STONE);
 
-        let mut kids = [Voxel::AIR; 8];
-        kids[0b000] = Voxel::new(STONE, 0, 0, 0);
-        kids[0b110] = Voxel::new(LOG, 0, 0, 0);
-        assert_eq!(mip_voxels(kids, &opacity).block_id(), LOG);
 
-        // Surface-wins rule: upper Y (dy=1, idx=0b010) always beats lower Y (dy=0, idx=0b101)
-        // even when the lower voxel has a higher x index.
-        let mut slope = [Voxel::AIR; 8];
-        slope[0b101] = Voxel::new(STONE, 0, 15, 0);
-        slope[0b010] = Voxel::new(LOG, 0, 15, 0);
-        assert_eq!(mip_voxels(slope, &opacity).block_id(), LOG);
 
-        // Majority vote in the upper layer beats a single corner outlier.
-        let mut maj = [Voxel::AIR; 8];
-        maj[0b010] = Voxel::new(LOG, 0, 15, 0);
-        maj[0b011] = Voxel::new(LOG, 0, 15, 0);
-        maj[0b110] = Voxel::new(LOG, 0, 15, 0);
-        maj[0b111] = Voxel::new(STONE, 0, 15, 0);
-        assert_eq!(mip_voxels(maj, &opacity).block_id(), LOG);
 
-        // Water wins over air.
-        let mut kids = [Voxel::AIR; 8];
-        kids[0b010] = Voxel::new(WATER, 0, 0, 0);
-        assert_eq!(mip_voxels(kids, &opacity).block_id(), WATER);
-    }
-
-    #[test]
-    fn mip_preserves_upper_water_over_stone() {
-        // Shallow water directly above floor in the same column stays water.
-        let mut kids = [Voxel::AIR; 8];
-        kids[0b010] = Voxel::new(WATER, 0, 15, 0);
-        kids[0b000] = Voxel::new(STONE, 0, 15, 0);
-        assert_eq!(mip_voxels(kids, &opacity), kids[0b010]);
-
-        // Four shallow-water columns (water at y=1 over sand at y=0) stay water.
-        let mut shallow = [Voxel::AIR; 8];
-        for xz in 0..4usize {
-            let x = xz >> 1;
-            let z = xz & 1;
-            shallow[(x << 2) | z] = Voxel::new(SAND, 0, 15, 0);
-            shallow[(x << 2) | 2 | z] = Voxel::new(WATER, 0, 15, 0);
-        }
-        assert_eq!(mip_voxels(shallow, &opacity).block_id(), WATER);
-    }
-
-    #[test]
-    fn mip_sparse_water_puddle_does_not_flood_dry_land() {
-        // Three dry columns (land at y=0) + one wet puddle (water at y=1 over floor at y=0):
-        // land majority (3 vs 1) wins instead of the single upper water flooding the cell.
-        let mut swamp = [Voxel::AIR; 8];
-        swamp[0b000] = Voxel::new(STONE, 0, 15, 0);
-        swamp[0b001] = Voxel::new(STONE, 0, 15, 0);
-        swamp[0b100] = Voxel::new(STONE, 0, 15, 0);
-        swamp[0b101] = Voxel::new(SAND, 0, 15, 0);
-        swamp[0b111] = Voxel::new(WATER, 0, 15, 0);
-        assert_eq!(mip_voxels(swamp, &opacity).block_id(), STONE);
-
-        // Two dry columns + two wet columns (even with mixed land blocks like grass + mud):
-        // opaque coverage ties translucent (2 vs 2), so opaque land wins.
-        swamp[0b010] = Voxel::new(WATER, 0, 15, 0);
-        assert_eq!(mip_voxels(swamp, &opacity).block_id(), STONE);
-        let mut mixed_shore = [Voxel::AIR; 8];
-        mixed_shore[0b000] = Voxel::new(STONE, 0, 15, 0);
-        mixed_shore[0b001] = Voxel::new(SAND, 0, 15, 0);
-        mixed_shore[0b110] = Voxel::new(WATER, 0, 15, 0);
-        mixed_shore[0b111] = Voxel::new(WATER, 0, 15, 0);
-        assert_ne!(mip_voxels(mixed_shore, &opacity).block_id(), WATER);
-
-        // Three wet columns + one dry column (river / ocean edge): water majority (3 vs 1) wins.
-        swamp[0b011] = Voxel::new(WATER, 0, 15, 0);
-        assert_eq!(mip_voxels(swamp, &opacity).block_id(), WATER);
-    }
-
-    #[test]
-    fn mip_prefers_upper_sand_over_water_in_the_same_layer() {
-        let mut kids = [Voxel::AIR; 8];
-        kids[0b010] = Voxel::new(SAND, 0, 15, 0);
-        kids[0b111] = Voxel::new(WATER, 0, 15, 0);
-        kids[0b101] = Voxel::new(STONE, 0, 15, 0);
-        assert_eq!(mip_voxels(kids, &opacity), kids[0b010]);
-    }
-
-    #[test]
-    fn mip_all_air_averages_light() {
-        let mut kids = [Voxel::air_with_light(15, 0); 8];
-        kids[0] = Voxel::air_with_light(7, 8);
-        let m = mip_voxels(kids, &opacity);
-        assert!(m.is_air());
-        // sky: ceil((7 + 7*15) / 8) = 14, block: ((8 << 4) / 8) & 0xF0 = 0x10
-        assert_eq!(m.sky_light(), 14);
-        assert_eq!(m.light() & 0xF0, 0x10);
-    }
 
     #[test]
     fn downsample_keeps_canopy_air_gap_and_trunk() {

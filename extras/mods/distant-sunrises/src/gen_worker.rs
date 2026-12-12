@@ -163,7 +163,7 @@ fn gen_thread_budget(preset: ThreadPreset) -> usize {
 }
 
 /// Run-time share (percent) the workers allow themselves, lowered while the server tick or the
-/// frame runs over budget and raised again once both recover (Voxy-style back-off). Updated
+/// frame runs over budget and raised again once both recover (back-off). Updated
 /// once per server tick by [`update_throttle`].
 static THROTTLE_PCT: AtomicU8 = AtomicU8::new(100);
 /// Smoothed client frame time (µs), fed by [`record_frame`].

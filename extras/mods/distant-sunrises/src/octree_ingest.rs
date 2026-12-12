@@ -9,7 +9,7 @@
 //!
 //! Layout references (Distant Horizons `FullDataSourceV2`, under
 //! `coreSubProjects/core/src/main/java/com/seibel/distanthorizons/core/dataObjects/fullData/sources/`):
-//! - `FullDataSourceV2.java:77` `WIDTH = 64` columns per DH data source; Voxy-style octree
+//! - `FullDataSourceV2.java:77` `WIDTH = 64` columns per DH data source; octree
 //!   sections are 32³ instead (`octree::SECTION_EDGE`), so a DH source maps onto 2×2 sections
 //!   horizontally and the 16×16×16 vanilla chunk sections used here nest exactly 2×2×2 inside one.
 //! - `FullDataSourceV2.java:605-616` `downsampleFromOneDetailLevelBelow`: a 2×2 block of input
@@ -55,7 +55,7 @@ pub enum IngestSource {
 /// Read access to one chunk's voxels. Implemented for `mod_api::ChunkSnapshot` below and by test
 /// doubles. `y` is an absolute world Y; `lx`/`lz` are chunk-local `0..16`.
 pub trait ChunkVoxelSource {
-    /// Opaque block handle resolved to a Mapper block id by the caller's closure.
+    /// Opaque block handle resolved to a block id by the caller's closure.
     type Block: Copy + Eq + Hash;
 
     fn min_y(&self) -> i32;
@@ -1268,7 +1268,7 @@ fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Ve
 /// Ingest one chunk (G1 when `src == Loaded`, G3 when `Saved`) at chunk coordinate `chunk`.
 /// Returns `false` without writing when a higher-priority source already owns the chunk.
 ///
-/// `block_id` maps a block handle to its Mapper id (`0` = air), `biome_id` maps a biome
+/// `block_id` maps a block handle to its block id (`0` = air), `biome_id` maps a biome
 /// identifier. Every 16³ vanilla section lands in exactly one 32³ octree section.
 pub fn ingest_chunk<S: ChunkVoxelSource>(
     store: &mut OctreeIngestStore,

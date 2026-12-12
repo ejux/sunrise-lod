@@ -227,173 +227,8 @@ pub fn aux_depth_target() -> PackDepthTarget {
     target
 }
 
-/// Shared GLSL vertex prelude body for pack-linked `dh_terrain` / `dh_water` / `dh_shadow`
-/// programs. Uses `quad_layout()`'s set-1 bindings (`QuadParams` at 0, `QuadBuffer` at 1,
-/// `SectionBuffer` at 2, `ModelBuffer` at 3, `BiomeTintBuffer` at 4, `BlockAtlas` at 7 after
-/// `Lightmap` at 5..=6) and populates standard compatibility inputs plus `dhMaterialId` inside
-/// `sunrise_pack_vertex_init()`.
-const VOXY_PACK_VERTEX_PRELUDE_BODY: &str = r#"
-layout(set = 1, binding = 0, std140) uniform QuadParams {
-    mat4 ds_view_proj;
-    ivec3 ds_base_section;
-    int ds_shading_enabled;
-    vec3 ds_camera_sub_pos;
-    float ds_near_plane;
-    vec4 ds_fog_and_clip;
-    vec3 ds_fog_color;
-};
-layout(set = 1, binding = 1, std430) readonly buffer QuadBuffer { uvec2 ds_quads[]; };
-struct DsSectionMeta {
-    uvec4 a;
-    uvec4 b;
-};
-layout(set = 1, binding = 2, std430) readonly buffer SectionBuffer { DsSectionMeta ds_sections[]; };
-layout(set = 1, binding = 3, std430) readonly buffer ModelBuffer { uint ds_models[]; };
-layout(set = 1, binding = 4, std430) readonly buffer BiomeTintBuffer { uint ds_biome_tints[]; };
-layout(set = 1, binding = 7) uniform sampler2D ds_block_atlas;
-
-uniform mat4 dhProjection;
-uniform mat4 dhProjectionInverse;
-
-int dhMaterialId;
-
-const vec3 DS_FACE_NORMALS[6] = vec3[6](
-    vec3(0.0, -1.0, 0.0),
-    vec3(0.0, 1.0, 0.0),
-    vec3(0.0, 0.0, -1.0),
-    vec3(0.0, 0.0, 1.0),
-    vec3(-1.0, 0.0, 0.0),
-    vec3(1.0, 0.0, 0.0)
-);
-const float DS_FACE_SHADE[6] = float[6](0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
-
-vec3 ds_swizzle_axis(uint axis, vec3 d) {
-    if (axis == 0u) return d.xzy;
-    if (axis == 2u) return d.zxy;
-    return d;
-}
-
-uint ds_field(uvec2 q, uint bits, uint shift) {
-    uint v = shift >= 32u ? (q.y >> (shift - 32u)) : (q.x >> shift);
-    if (shift < 32u && shift + bits > 32u) {
-        v |= q.y << (32u - shift);
-    }
-    return v & ((1u << bits) - 1u);
-}
-
-void sunrise_pack_vertex_init() {
-    uint ds_quad_idx = uint(gl_VertexIndex) >> 2;
-    uint ds_corner = uint(gl_VertexIndex) & 3u;
-    uvec2 ds_q = ds_quads[ds_quad_idx];
-    DsSectionMeta ds_meta = ds_sections[uint(gl_InstanceIndex)];
-
-    uint ds_face = ds_field(ds_q, 3u, 0u);
-    uvec2 ds_size = uvec2(ds_field(ds_q, 4u, 3u), ds_field(ds_q, 4u, 7u)) + 1u;
-    vec3 ds_qpos = vec3(ds_field(ds_q, 5u, 21u), ds_field(ds_q, 5u, 16u), ds_field(ds_q, 5u, 11u));
-    uint ds_model_id = ds_field(ds_q, 20u, 26u);
-    uint ds_biome = ds_field(ds_q, 9u, 46u);
-    uint ds_light = ds_field(ds_q, 8u, 55u);
-
-    uint ds_detail = ds_meta.a.x >> 28;
-    float ds_lod_scale = float(1u << ds_detail);
-    int ds_sy = (int(ds_meta.a.x) << 4) >> 24;
-    int ds_sx = (int(ds_meta.a.y) << 4) >> 8;
-    int ds_sz = (int(((ds_meta.a.x & 0xFFFFFu) << 4) | (ds_meta.a.y >> 28)) << 8) >> 8;
-    ivec3 ds_section = (ivec3(ds_sx, ds_sy, ds_sz) << int(ds_detail)) - ds_base_section;
-
-    uint ds_axis = ds_face >> 1;
-    vec3 ds_base = ds_qpos + ds_swizzle_axis(ds_axis, vec3(0.0, 0.0, float(ds_face & 1u)));
-    vec2 ds_corner_mask = vec2(float((ds_corner >> 1) & 1u), float(ds_corner & 1u));
-    vec3 ds_local = ds_base + ds_swizzle_axis(ds_axis, vec3(vec2(ds_size) * ds_corner_mask, 0.0));
-    vec3 ds_world = ds_local * ds_lod_scale + vec3(ds_section << 5) - ds_camera_sub_pos;
-
-    uint ds_mbase = ds_model_id * 16u;
-    uint ds_mflags = ds_models[ds_mbase + 12u];
-    // Non-colliding plants (`EDhApiBlocksToAvoid.NON_COLLIDING`) are kept in the octree for the
-    // no-pack Voxy path, and collapsed to a zero-area vertex under DH-format shader packs.
-    if ((ds_mflags & (1u << 28)) != 0u) {
-        ds_world = vec3(0.0);
-    }
-    uint ds_tint_kind = (ds_mflags >> 4) & 15u;
-    bool ds_is_water = (ds_mflags & 1u) != 0u && ds_tint_kind == 3u;
-    if (ds_face == 1u && ds_is_water) {
-        if (ds_detail >= 1u) {
-            int ds_top_y = ((ds_sy << int(ds_detail)) << 5) + int(ds_local.y) * int(1u << ds_detail);
-            if (ds_top_y == 64) {
-                ds_world.y -= 1.0;
-            }
-        }
-        ds_world.y -= 1.0 / 9.0;
-    }
-
-    uint ds_tile_origin = ds_models[ds_mbase + ds_face];
-    uint ds_tile_size = ds_models[ds_mbase + 14u];
-    vec2 ds_tile_px = vec2(float(ds_tile_size & 0xFFFFu), float(ds_tile_size >> 16));
-    vec2 ds_face_uv = vec2(0.0);
-    if (ds_tile_px.x > 0.0) {
-        vec2 ds_origin_px = vec2(float(ds_tile_origin & 0xFFFFu), float(ds_tile_origin >> 16));
-        ds_face_uv = (ds_origin_px + ds_tile_px * 0.5) / vec2(textureSize(ds_block_atlas, 0));
-    }
-    uint ds_avg = ds_models[ds_mbase + 6u + ds_face];
-    vec4 ds_color = vec4(
-        float(ds_avg & 0xFFu),
-        float((ds_avg >> 8) & 0xFFu),
-        float((ds_avg >> 16) & 0xFFu),
-        float(ds_avg >> 24)
-    ) / 255.0;
-    uint ds_tint = 0xFFFFFFFFu;
-    if (ds_tint_kind == 4u) {
-        ds_tint = ds_models[ds_mbase + 13u];
-    } else if (ds_tint_kind >= 1u && ds_tint_kind <= 3u) {
-        ds_tint = ds_biome_tints[ds_biome * 3u + (ds_tint_kind - 1u)];
-    }
-    uint ds_face_tint_state = (ds_mflags >> (16u + ds_face * 2u)) & 3u;
-    if (ds_tint != 0xFFFFFFFFu && ds_tint != 0u) {
-        vec3 ds_tint_rgb = vec3(
-            float(ds_tint & 0xFFu),
-            float((ds_tint >> 8) & 0xFFu),
-            float((ds_tint >> 16) & 0xFFu)
-        ) / 255.0;
-        if (ds_tint_kind == 4u || ds_face_tint_state == 2u) {
-            ds_color.rgb *= ds_tint_rgb;
-        } else if (ds_face_tint_state == 1u && ds_tile_px.x > 0.0) {
-            ivec2 ds_iorigin = ivec2(int(ds_tile_origin & 0xFFFFu), int(ds_tile_origin >> 16));
-            ivec2 ds_itile = ivec2(ds_tile_px);
-            vec4 ds_q0 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(0, 0), 0);
-            vec4 ds_q1 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(ds_itile.x - 1, 0), 0);
-            vec4 ds_q2 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(0, ds_itile.y - 1), 0);
-            vec4 ds_q3 = texelFetch(ds_block_atlas, ds_iorigin + ivec2(ds_itile.x - 1, ds_itile.y - 1), 0);
-            if (abs(ds_q0.r - ds_q0.g) < 0.06 && abs(ds_q0.g - ds_q0.b) < 0.06) ds_q0.rgb *= ds_tint_rgb;
-            if (abs(ds_q1.r - ds_q1.g) < 0.06 && abs(ds_q1.g - ds_q1.b) < 0.06) ds_q1.rgb *= ds_tint_rgb;
-            if (abs(ds_q2.r - ds_q2.g) < 0.06 && abs(ds_q2.g - ds_q2.b) < 0.06) ds_q2.rgb *= ds_tint_rgb;
-            if (abs(ds_q3.r - ds_q3.g) < 0.06 && abs(ds_q3.g - ds_q3.b) < 0.06) ds_q3.rgb *= ds_tint_rgb;
-            ds_color = 0.25 * (ds_q0 + ds_q1 + ds_q2 + ds_q3);
-        }
-    }
-    ds_color.a = DS_TRANSLUCENT ? max(ds_color.a, 1.0 / 255.0) : 1.0;
-    float ds_shade = (ds_shading_enabled != 0 && (ds_mflags & 2u) != 0u) ? DS_FACE_SHADE[ds_face] : 1.0;
-    ds_color.rgb *= ds_shade;
-
-    gl_Vertex = vec4(ds_world, 1.0);
-    gl_Normal = DS_FACE_NORMALS[ds_face];
-    gl_Color = ds_color;
-    gl_MultiTexCoord0 = vec4(ds_face_uv, 0.0, 1.0);
-    gl_TextureMatrix[1] = mat4(1.0);
-    gl_MultiTexCoord1 = vec4(
-        (float((ds_light >> 4) & 0xFu) + 0.5) / 16.0,
-        (float(ds_light & 0xFu) + 0.5) / 16.0,
-        0.0,
-        1.0
-    );
-    gl_MultiTexCoord2 = gl_MultiTexCoord1;
-    dhMaterialId = int((ds_mflags >> 8) & 0xFu);
-    if (!DS_SHADOW) {
-        gl_ProjectionMatrix = dhProjection;
-        gl_ProjectionMatrixInverse = dhProjectionInverse;
-        gl_ModelViewProjectionMatrix = dhProjection * gl_ModelViewMatrix;
-    }
-}
-"#;
+// CLEANROOM: `PACK_VERTEX_PRELUDE_BODY` (GLSL that decodes a quad for pack programs) removed;
+// see docs/cleanroom-spec.md ("Shader-pack vertex prelude").
 
 /// The three pack-bound LOD pipelines (`#5370` / `#5371` / `#5700`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -439,7 +274,7 @@ impl DhPackSlot {
         let translucent = matches!(self, DhPackSlot::Water);
         let shadow = matches!(self, DhPackSlot::Shadow);
         format!(
-            "const bool DS_TRANSLUCENT = {translucent};\nconst bool DS_SHADOW = {shadow};\n{VOXY_PACK_VERTEX_PRELUDE_BODY}"
+            "const bool DS_TRANSLUCENT = {translucent};\nconst bool DS_SHADOW = {shadow};\n{PACK_VERTEX_PRELUDE_BODY}"
         )
     }
 
@@ -490,8 +325,6 @@ fn dh_frame_uniform_decls() -> Vec<PackUniformDecl> {
 
 /// Stencil state of the LOD opaque / translucent slots against vanilla terrain (`#5700` part A +
 /// D2): vanilla terrain writes stencil `1`; LOD draws only where it reads `0` and never writes.
-/// Voxy keeps its own buffer with the opposite polarity (`AbstractRenderPipeline.initDepthStencil`:
-/// clear `1`, vanilla pixels `0`, test `GL_EQUAL 1`); the design inverts it for the shared buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StencilMask {
     pub reference: u8,
@@ -582,8 +415,7 @@ impl PackSession {
 }
 
 /// Per-generation cache of the pack's `block.properties` ids (`RenderAssets::shader_pack_block_id`,
-/// `#5699`). Unmapped states get `0`, as Voxy's `ModelFactory` writes `0` when
-/// `customBlockStateIdMapping` has no entry.
+/// `#5699`). Unmapped states get `0`.
 #[derive(Debug)]
 pub struct MaterialIdTable<K> {
     ids: std::collections::HashMap<K, i32>,
@@ -867,7 +699,7 @@ mod tests {
                 None
             }),
             0
-        ); // unmapped -> 0 (voxy)
+        ); // unmapped -> 0
         assert_eq!(calls, 2);
         let epoch = t.epoch();
         t.clear();

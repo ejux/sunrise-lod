@@ -558,8 +558,7 @@ fn scale_rgb(rgb: [u8; 3], factor: f32) -> [u8; 3] {
     ]
 }
 
-/// What colours a baked face at draw time (`ModelFactory.getTintSources`; Voxy keeps a per-model
-/// biome colour LUT indexed by biome id, `quads3.vert` `colourData[tintColour + biomeId]`).
+/// What colours a baked face at draw time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TintSource {
     None,
@@ -652,9 +651,8 @@ pub struct LightmapParams {
     pub night_vision_color: [f32; 3],
 }
 
-/// CPU port of `lightmap.fsh`: the lit colour for 4-bit block and sky light levels. Voxy samples
-/// the live lightmap texture at the voxel's light byte (`lighting.glsl getLightmapUv`); this
-/// reproduces the texel for CPU-side previews and tests.
+/// CPU port of `lightmap.fsh`: the lit colour for 4-bit block and sky light levels. The GPU
+/// samples the live lightmap texture; this reproduces the texel for CPU-side previews and tests.
 pub fn vanilla_lightmap_color(block_light: u8, sky_light: u8, p: &LightmapParams) -> [f32; 3] {
     let block_level = f32::from(block_light.min(15)) / 15.0;
     let sky_level = f32::from(sky_light.min(15)) / 15.0;

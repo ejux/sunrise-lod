@@ -48,8 +48,8 @@ Decisions made without asking, and anything skipped. Newest last. Measurements a
   single `ds-ingest` actor; no `PIPELINE` lock remains in the mod.
 - Per-column biome `String`: `2e3a8aa`/`d866f7e` replaced `sample_surface_columns` with
   `sample_column_grid` (u32 palette indices, memoized biomes); ingest uses `u16` biome ids.
-- `VOXY_MAX_SECTIONS` pre-allocation: `f991388` starts the arena at 16k sections / 16 MiB and grows it
-  in place up to the old maximum.
+- Arena section-cap pre-allocation: `f991388` starts the arena small and grows it in place up to the
+  old maximum.
 
 ## Questions answered alone
 
@@ -63,14 +63,13 @@ Decisions made without asking, and anything skipped. Newest last. Measurements a
 
 ## Work queue (in lod-design.md order, adjusted to what DS already has)
 
-DS is Voxy-style: GPU octree traversal with frustum and screen-size cut, compute command generation,
-32³ greedy meshing from palette-packed sections, prefix-sum translucent sort. So the eight items
+DS has GPU octree traversal with frustum and detail cut, compute command generation,
+32³ greedy meshing from palette-packed sections, and a GPU translucent sort. So the eight items
 map to:
 
-1. Count-driven indirect draws: **missing.** `voxy_cmdgen.csh` writes 7 commands per section id up to
+1. Count-driven indirect draws: **missing.** command generation writes commands for every section id up to
    the id high-water every frame ("until count-driven draws are available (#5931)"); the draws walk
-   all of them. Change written: compact visible buckets + `with_count_buffer` (render queue header
-   words 1–2, `TransSortMeta.visible_count`), fallback kept where the adapter lacks count draws.
+   all of them. Change written: compact visible buckets + `with_count_buffer` (counts written by the GPU), fallback kept where the adapter lacks count draws.
 2. Clipmap planner: the desired list is rebuilt and sorted every 64 blocks and all fill cursors
    restart at 0. Measuring first (fill trace, commit `14585b0`): if the re-scan per reset is large,
    keep fill progress across moves, not just drop the sort (Daniel's note).
@@ -158,7 +157,7 @@ map to:
 ## Near-to-far, uniform fast path, Hi-Z scoping (2026-12-09)
 
 - Near-to-far opaque order: the traversal emits coarse (far) cut nodes early and fine (near) ones
-  late, and compact command generation appends in about invocation order. `voxy_cmdgen.csh` now reads
+  late, and compact command generation appends in about invocation order. Command generation now reads
   the render queue back to front in compact mode, with no sort. To be measured as its own row.
 - Uniform-section fast path: storage already keeps uniform sections without an index array, and the
   palette mesher returns at once for all-air ones and skips every interior slice of a uniform solid
@@ -197,7 +196,7 @@ map to:
 ## The refused cmdgen pipeline (2026-12-09, ~04:15)
 
 - Found while wiring the shadow traversal: the game log of every run since `count` says "compute
-  pipeline distantsunrises:voxy_cmdgen refused: storage buffer RenderQueue is declared read-only in the
+  pipeline distantsunrises:<cmdgen> refused: storage buffer RenderQueue is declared read-only in the
   layout but without `readonly` in the shader", and `/ds status` shows `compute_dispatches=0`. The
   count-draw commit made the shader write the queue header but left the layout read-only. The
   binding test compared sizes and std140-ness only, not `readonly`.
@@ -401,7 +400,7 @@ map to:
 - **rustfmt-only commit:** `fill_trace.rs` and `mesh.rs`. They were formatted as a side effect of
   running rustfmt on `lib.rs`.
 - **CPU load preset: kept.** `thread_preset` sets workers, meshers, the ingest and upload
-  budgets, below-normal worker priority and a Voxy-style throttle.
+  budgets, below-normal worker priority and a throttle.
   - Aggressive fills less (8-15/s against 28): the single ingest actor saturates and starves
     mesh dispatch.
   - A deeper mesher queue was tried and reverted: it cost Balanced 1.6 ms of outbound P99.
@@ -455,7 +454,7 @@ map to:
   columns (Direct proof or partial stack) instead of merging partial children over them; (4) mesh
   queue no longer drops proven-air positions, so the GPU gets their empty submission.
 - With fixes 1-3 the count stayed at 34; adding fix 4 took it to 2. Not yet perf-benched.
-- Remaining: dithered fade band 99..149 blocks (voxy_quads.fsh) and LOD over loaded chunks.
+- Remaining: dithered fade band 99..149 blocks (quad fragment shader) and LOD over loaded chunks.
 
 ## 2026-12-10 — Review fixes + vanilla-chunk mask
 - Flight-bench A/B on the handoff fix looked like a latency regression (out p50 6.5-8.3 s vs
@@ -468,7 +467,7 @@ map to:
   stacks complete); floor rule on both halves; mask capped by the loaded-chunk disc; mask maths
   relative to the camera section; at most 256 empty submissions per dispatch.
 - LOD fragments inside vanilla's loaded chunk disc (less one chunk) are discarded in
-  voxy_quads.fsh, so LOD no longer draws over vanilla (removes the dither speckle band).
+  the quad fragment shader, so LOD no longer draws over vanilla (removes the dither speckle band).
 - Spawn check (bin-review): 0 blocked parents; screenshot clean (no cubes, speckle or holes).
 
 ## 2026-12-10 — Status at handover
@@ -627,7 +626,7 @@ landed at 261, so g6 looks like a low draw); full/s 51.4 → 51.1. Kept as neutr
 
 Daniel's play test showed sky-coloured holes in the ocean when looking down from high up. Same on
 the build before the eviction fix (g3), so not caused by it. The hole under the camera is the
-LOD mask: `voxy_quads.fsh` discarded LOD over every loaded vanilla chunk (a 2D disc), but from
+LOD mask: the quad fragment shader discarded LOD over every loaded vanilla chunk (a 2D disc), but from
 y=600 the sea is ~540 blocks below, past vanilla's render distance, so vanilla shows only fog and
 LOD was hidden. Fix: discard only within `(mask_chunks + 1) * 16` blocks in 3D. Checked with
 `tools/ds_shots.py` (`run/ds-shots/holes-fin` vs `holes-mask3d-b`): hole under the camera gone at
@@ -639,7 +638,7 @@ children were missing, so those octants stay empty. Not proven.
 
 ## Giant cubes during a fill: no over-coarse stand-ins (kept, 006d12dd7b)
 
-`voxy_traversal.csh` drew a coarse parent whenever finer detail was wanted but missing. Now it
+The traversal drew a coarse parent whenever finer detail was wanted but missing. Now it
 draws it only if its screen area is within 16x the subdivision threshold (about two levels too
 coarse); otherwise the spot stays empty. 25 s fill shots (`run/ds-shots/early-before` vs
 `early-nocubes`): the big blocky water slab near the vanilla edge is gone; the rest is the same.

@@ -606,7 +606,7 @@ sets a `CpuProfile` (`config.rs`), scaled to the logical CPU count L:
 On 16 threads Balanced stays at 5 + 3 (as before) and Aggressive is 9 + 3. Also:
 - **Priority:** generation workers run at below-normal priority (Windows `SetThreadPriority`; a
   no-op elsewhere; the mod API exposes no priority call).
-- **Voxy-style throttle:** once per server tick, if the server lacks tick time or the smoothed
+- **Throttle:** once per server tick, if the server lacks tick time or the smoothed
   frame time is above 25 ms, the workers' run-time share drops 10 points (floor 50 %). It
   recovers 5 points per tick (`g_throttle_pct`).
 - **Bench option:** `ds_bench.py --ds-cmd "ds threads aggressive"` sets the preset before the

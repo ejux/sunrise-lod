@@ -192,31 +192,8 @@ pub mod octree_sync {
 
     // ------------------------------------------------------------------ section position on the wire
 
-    /// DH sends `long sectionPos` (`FullDataSourceRequestMessage.java:129,163`). DH's position is
-    /// 2D; ours is 3D, so the one `long` is Voxy's world-section id
-    /// (`detail << 60 | (y & 0xFF) << 52 | (z & 0xFFFFFF) << 28 | (x & 0xFFFFFF) << 4`, see
-    /// [`OctreeSectionPos::key`]). Refuses a position that does not survive the round trip
-    /// (|x|,|z| < 2^23 sections, y in -128..=127, detail <= `MAX_OCTREE_DETAIL`).
-    pub fn pos_to_wire(pos: OctreeSectionPos) -> Result<i64, SyncError> {
-        let wire = pos.key() as i64;
-        if pos_from_wire(wire)? != pos {
-            return Err(SyncError::BadPos);
-        }
-        Ok(wire)
-    }
+    // CLEANROOM: `pos_to_wire` / `pos_from_wire` removed; see docs/cleanroom-spec.md ("Section key").
 
-    /// Inverse of [`pos_to_wire`]; the low four bits must be zero.
-    pub fn pos_from_wire(wire: i64) -> Result<OctreeSectionPos, SyncError> {
-        let k = wire as u64;
-        let detail = (k >> 60) as u8;
-        if detail > MAX_OCTREE_DETAIL || k & 0xF != 0 {
-            return Err(SyncError::BadPos);
-        }
-        let y = i32::from(((k >> 52) & 0xFF) as u8 as i8);
-        let z = ((((k >> 28) & 0xFF_FFFF) as i32) << 8) >> 8;
-        let x = ((((k >> 4) & 0xFF_FFFF) as i32) << 8) >> 8;
-        Ok(OctreeSectionPos::new(detail, x, y, z))
-    }
 
     // ------------------------------------------------------------------ session config
 
@@ -728,7 +705,7 @@ pub mod octree_sync {
             let mut raw = Vec::with_capacity(8 + rle.palette.len() * 8 + rle.runs.len() * 4);
             put_i32(&mut raw, rle.palette.len() as i32);
             for v in &rle.palette {
-                raw.extend_from_slice(&v.0.to_be_bytes());
+                raw.extend_from_slice(&v.to_bits().to_be_bytes());
             }
             put_i32(&mut raw, rle.runs.len() as i32);
             for run in &rle.runs {
@@ -771,7 +748,7 @@ pub mod octree_sync {
             }
             let mut palette = Vec::with_capacity(palette_len);
             for _ in 0..palette_len {
-                palette.push(Voxel(r.u64()?));
+                palette.push(Voxel::from_bits(r.u64()?));
             }
             let run_count = r.len(4)?;
             if run_count == 0 || run_count > SECTION_VOLUME {
