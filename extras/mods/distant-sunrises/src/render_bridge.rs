@@ -1601,7 +1601,7 @@ pub fn prepare_draws(
     } else {
         (far_dh * 4.0, far_dh * 8.0)
     };
-    // With the far ring, the LOD takes its height fog and dithers out over the seam
+    // With the far ring, the LOD takes its height fog and draws to its own edge
     // (`fog_and_clip.w < 0` carries the LOD's reach).
     let fog_and_clip = if far_ring_on {
         let (density, falloff) = crate::far_ring_gpu::fog_params(frame.config.fog_enabled);

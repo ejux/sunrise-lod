@@ -362,7 +362,11 @@ pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> 
                     let x = (i0 + di as i64) * s + sub_offset(s, a as i32);
                     let z = (j0 + dj as i64) * s + sub_offset(s, b as i32);
                     let one = color_sample(level, x, z, height, &raw.palette[biome as usize]);
-                    match found.iter_mut().find(|(f, _, _)| f.rgbf == one.rgbf) {
+                    // Water counts as one colour (its depth shading varies per sub-sample).
+                    let same = |f: &Sample| {
+                        f.rgbf == one.rgbf || (f.rgbf >> 24) & one.rgbf >> 24 & FLAG_WATER != 0
+                    };
+                    match found.iter_mut().find(|(f, _, _)| same(f)) {
                         Some(entry) => {
                             entry.1 += 1;
                             entry.2 += one.height;

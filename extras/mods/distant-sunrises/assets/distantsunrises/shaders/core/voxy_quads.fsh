@@ -93,22 +93,7 @@ void main() {
         }
     }
 
-    // Far ring on: dither out over the last 12% of the LOD's reach, where the far ring dithers in.
     bool far_ring = fog_and_clip.w < 0.0;
-    if (far_ring) {
-        float reach = -fog_and_clip.w;
-        float fade_out = smoothstep(reach * 0.88, reach, length(rel_pos.xz));
-        if (fade_out > 0.0) {
-            const float BAYER[16] = float[16](
-                0.0 / 16.0,  8.0 / 16.0,  2.0 / 16.0, 10.0 / 16.0,
-               12.0 / 16.0,  4.0 / 16.0, 14.0 / 16.0,  6.0 / 16.0,
-                3.0 / 16.0, 11.0 / 16.0,  1.0 / 16.0,  9.0 / 16.0,
-               15.0 / 16.0,  7.0 / 16.0, 13.0 / 16.0,  5.0 / 16.0
-            );
-            ivec2 b = ivec2(gl_FragCoord.xy) & 3;
-            if (fade_out > BAYER[(b.y << 2) | b.x] + 0.001) discard;
-        }
-    }
 
     uint tile_origin = models[mbase + face];
     uint tile_size_packed = models[mbase + 14u];

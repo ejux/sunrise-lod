@@ -50,12 +50,6 @@ float height_of(uvec2 s) {
     return float(s.x & 0xFFFFu) / 8.0 - 128.0;
 }
 
-float hash(ivec2 p) {
-    uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(origin.w) * 2246822519u;
-    h = (h ^ (h >> 13)) * 1274126177u;
-    return float((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
-}
-
 void main() {
     int vi = gl_VertexIndex;
     int cell = vi / 12;
@@ -76,9 +70,8 @@ void main() {
         uvec2 t = inside ? fetch(other) : s;
         both = ok && inside && usable(t, other);
         h2 = both ? height_of(t) : h;
-        // Walls only for real cliffs: a step under a third of the cell is hidden by the overlap,
-        // and the per-cell canopy raise would otherwise grow a picket fence of walls.
-        if (abs(h2 - h) < max(0.35 * spacing, 0.01)) both = false;
+        // Every step gets its wall: without one, sky shows through the gap at grazing angles.
+        if (abs(h2 - h) < 0.01) both = false;
     }
 
     // Corner position in cell units from the sample centre.
@@ -116,15 +109,12 @@ void main() {
     gl_Position = clip;
 
     float face = part == 0 ? 1.0 : (part == 1 ? 0.6 : 0.8);
-    // A few percent of brightness per cell, so flat colour reads as ground, fading with range.
-    float dist = length(xz);
-    float grain = (hash(uv + ivec2(slots.zw) ) - 0.5) * 0.10 * (1.0 - smoothstep(2000.0, 20000.0, dist));
 
     rel_pos = world;
     albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
         float((colour_from.y >> 16) & 0xFFu)) / 255.0;
     normal = n;
-    shade = face * (1.0 + grain);
+    shade = face;
     valid = (part == 0 ? ok : both) ? 1.0 : 0.0;
     window = vec2(uv);
     water = (flags & 2u) != 0u && part == 0 ? 1.0 : 0.0;

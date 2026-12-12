@@ -32,6 +32,7 @@ def main() -> int:
     p.add_argument("--no-poll", action="store_true", help="shots only (status chat covers the view)")
     p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
     p.add_argument("--ds-setting", action="append", default=[])
+    p.add_argument("--pack", help="shader pack zip (copied into the run's home)")
     a = p.parse_args()
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
@@ -39,7 +40,7 @@ def main() -> int:
     out.mkdir(parents=True)
     ns = argparse.Namespace(
         exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
-        mode="ds", label=a.label, out=str(out.parent), pack=None, graphics=None, rd=12,
+        mode="ds", label=a.label, out=str(out.parent), pack=a.pack, graphics=None, rd=12,
         far=128, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
         frame_log=a.frame_log, env=[], seed=1234,
     )
