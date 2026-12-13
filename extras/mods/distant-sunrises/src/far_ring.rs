@@ -763,7 +763,13 @@ pub fn provide_source(
     }
     crate::vegetation::provide(&generator, cache_dir.clone(), dimension, block_key);
     if gpu_resident() {
-        crate::tree_lod::provide(&generator, dimension, block_key, default_state);
+        crate::tree_lod::provide(
+            &generator,
+            dimension,
+            cache_dir.clone(),
+            block_key,
+            default_state,
+        );
     }
     ensure_workers();
     let mut st = sh.state.lock().unwrap();
@@ -900,7 +906,7 @@ pub fn restart_levels() {
 pub fn update_view(view: View) {
     crate::vegetation::set_center(view.camera[0], view.camera[2]);
     if gpu_resident() {
-        crate::tree_lod::set_camera(view.camera);
+        crate::tree_lod::set_camera(view.camera, view.vanilla_blocks, view.look);
     }
     let sh = shared();
     let mut st = sh.state.lock().unwrap();

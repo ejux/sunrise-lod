@@ -88,8 +88,8 @@ float far_sink(ivec2 uv) {
 // Box mode (FAR_FINE.w == 2, `tree_lod`): FAR_SAMPLES holds boxes, two words pairs each:
 // x = x | z << 16 (int16, blocks from the anchor at FAR_ORIGIN.xy), y = (y0 + 1024) | height << 16;
 // then rgb | kind << 24, and the box's width (1, 2 or 4 blocks). Vertex id = box * 36 + face * 6
-// + corner of its two triangles; faces top, bottom, +x, -x, +z, -z. Hidden over the chunks
-// vanilla draws, as the ring is.
+// + corner of its two triangles; faces top, bottom, +x, -x, +z, -z. Hidden inside vanilla's
+// square.
 FarVertex far_box_vertex(int vi) {
     int b = vi / 36;
     int face = (vi % 36) / 6;
@@ -114,8 +114,10 @@ FarVertex far_box_vertex(int vi) {
     vec2 xz = FAR_ORIGIN.xy + at + l.xz * s;
     float y = y0 + l.y * tall;
     vec2 centre = FAR_ORIGIN.xy + at + 0.5 * s;
-    bool over_vanilla = FAR_BLEND.z > 0.0 && max(abs(centre.x), abs(centre.y)) < FAR_BLEND.z
-        && far_vanilla_drawn(centre);
+    // Never inside vanilla's square, drawn there yet or not: vanilla grows its own trees there,
+    // on its real ground (the stand-in ground is a few blocks off, so these looked sunk into
+    // it or stood in rivers), and the ring stands in under it while it loads.
+    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z);
     FarVertex v;
     float drop = FAR_CAM.w * dot(xz, xz);
     // A block under its height, as the ring's cells are drawn (the trees stand on them).

@@ -21,7 +21,10 @@ const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
 /// Bytes of one tile's output: a f32 height and a biome entry per sub-sample.
 const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback.
-const SLOTS: usize = 48;
+const SLOTS: usize = 64;
+/// GPU-resident, urgent tiles a frame may take whatever the frame-time pacer allows (4096 cells
+/// each, charged to the ring's GPU budget).
+const URGENT_TILES: usize = 12;
 const GEN_PARAMS_BYTES: u32 = 192;
 /// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
 const MAX_SET_NODES: u32 = 256;
@@ -580,6 +583,8 @@ static PACE: Mutex<Pace> = Mutex::new(Pace::new());
 struct GpuPace {
     cells: usize,
     recent: VecDeque<f32>,
+    /// Recent frame times (ms), for what counts as a slow frame here.
+    frames: VecDeque<f32>,
     last: Option<u64>,
 }
 
@@ -592,13 +597,17 @@ impl GpuPace {
             // Low start: readings lag ~5 frames, so a high start piled up 25k-cell frames (60+ ms GPU).
             cells: 2 * 1024,
             recent: VecDeque::new(),
+            frames: VecDeque::new(),
             last: None,
         }
     }
 
     /// The budget for this frame, `None` without GPU readings. Backs off on a slow frame as
     /// well: under a shader pack the GPU timer misses this work (it read 3.7 ms while 262k-cell
-    /// frames took 300+ ms).
+    /// frames took 300+ ms). A slow frame is one well over the typical (median) frame of the last
+    /// few seconds, and never over three times the quickest, rather than over a fixed 20 ms:
+    /// under a heavy shader pack every frame was over 20 ms, so the budget sat at its floor and
+    /// the rings took a minute or more to fill.
     fn next(&mut self, gpu_ns: Option<u64>, frame_ns: Option<u64>, pending: bool) -> Option<usize> {
         let ns = gpu_ns?;
         if self.last != Some(ns) {
@@ -610,7 +619,19 @@ impl GpuPace {
             }
             let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
             if pending {
-                let slow_frame = frame_ns.is_some_and(|f| f > 20_000_000);
+                let slow_frame = frame_ns.is_some_and(|f| {
+                    let f = f as f32 / 1e6;
+                    self.frames.push_back(f);
+                    if self.frames.len() > 240 {
+                        self.frames.pop_front();
+                    }
+                    let mut sorted: Vec<f32> = self.frames.iter().copied().collect();
+                    sorted.sort_by(f32::total_cmp);
+                    let (quick, typical) = (sorted[0], sorted[sorted.len() / 2]);
+                    f > (typical + (typical * 0.35).max(6.0))
+                        .min(quick * 3.0)
+                        .max(20.0)
+                });
                 let target = (quiet * 1.25 + 2.0).max(8.0) - quiet;
                 // The ring's share of the reading; a reading at the quiet floor grows fully.
                 let share = (ms - quiet).max(0.1);
@@ -892,7 +913,15 @@ pub fn setup(
     {
         let mut sh = SHARED.lock().unwrap();
         let pending = !sh.queue.is_empty() || ring_pending;
-        allowed = PACE.lock().unwrap().next(pending);
+        let paced = PACE.lock().unwrap().next(pending);
+        // GPU-resident, a tile's cells come out of the ring's GPU-timed budget below, so near
+        // (urgent) tiles, the trees' ground, need not wait on the frame-time pacer as well.
+        let urgent = sh.queue.iter().take_while(|r| r.urgent).count();
+        allowed = if resident {
+            paced.max(urgent.min(URGENT_TILES))
+        } else {
+            paced
+        };
         while batch.len() < allowed && !gpu.free.is_empty() {
             let Some(req) = sh.queue.pop_front() else {
                 break;
@@ -913,7 +942,9 @@ pub fn setup(
             .lock()
             .unwrap()
             .next(gpu_ns, frame_ns, ring_pending)
-            .unwrap_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS);
+            .map_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS, |b| {
+                b.saturating_sub(batch.len() * SAMPLES)
+            });
         crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
         crate::frame_log::gauge(crate::frame_log::Gauge::GpuUs, gpu_ns.unwrap_or(0) / 1000);
         crate::far_ring::take_gpu_jobs(budget)
@@ -1086,6 +1117,20 @@ mod tests {
             cells = pace.next(Some(3_700_000 + i), Some(frame), true).unwrap();
         }
         assert!(cells < 20_000, "{cells}");
+    }
+
+    #[test]
+    fn ring_pace_grows_when_every_frame_is_slow_anyway() {
+        // A heavy shader pack or a frame cap: 33 ms frames whatever the ring does, the GPU
+        // reading quiet. The budget must grow, not sit at its floor.
+        let mut pace = GpuPace::new();
+        let mut cells = 0;
+        for i in 0..40u64 {
+            // Swinging 19-42 ms, as measured under a shader pack in an unfocused window.
+            let frame = [19_000_000, 33_000_000, 42_000_000, 30_000_000][i as usize % 4];
+            cells = pace.next(Some(4_000_000 + i), Some(frame), true).unwrap();
+        }
+        assert!(cells > 100_000, "{cells}");
     }
 
     #[test]

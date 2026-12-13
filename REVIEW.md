@@ -112,8 +112,30 @@ raising cells. `DS_TREES=0` turns the trees off.
 - Grass step walls use `grass_block_side` (its green fringe) instead of plain dirt: LOD hills read browner than
   vanilla's at the edge.
 
+### 37. Trees in the ground and in rivers next to vanilla's chunks (player report)
+`far_ring_geom.glsl` (`far_box_vertex`). Tree boxes were hidden only over chunks vanilla had drawn, like the ring.
+Inside vanilla's square but not drawn yet, they stood on the stand-in ground, a few blocks off the real one, so
+crowns showed sunk into vanilla's hills or standing in its rivers. They are now hidden anywhere inside vanilla's
+square (vanilla grows its own trees there), and areas wholly inside it are not grown at all.
+
+### 38. Trees took 90 s to fill the reach after a /tp; the far ring's GPU budget stuck at its floor under a shader pack
+`src/tree_lod.rs`, `src/far_gen_gpu.rs` (`GpuPace`, the tile batch). `/ds status` now splits an area's time
+(`trees=held/growing/boxes/ms(gpu wait)/from disk`): 147 of 170 ms was waiting for the GPU tile, and with three
+blocking workers at most three tiles were in flight. Now 40 workers wait on tiles (urgent, ahead of other tiles,
+up to 12 a frame charged to the ring's GPU budget) and at most cores - 4 of them grow trees at a time. On-screen
+areas go first. Grown areas are written to `trees/` beside the far ring's cache (`DSTR` v1: paint names, then
+runs), so a place seen before has its trees at once (3,120 areas read back at launch). Separately, `GpuPace`
+treated every frame over 20 ms as slow and halved: under the player's shader pack every frame is, so the ring
+budget sat at 1,024 cells a frame. A slow frame is now one well over the median of recent frames (and never over
+three times the quickest). Measured in an unfocused window capped near 30 fps with the shader pack on: after a
+/tp to unseen ground the terrain is in by 3 s, near trees by about 6 s, the full 1,024-block reach of trees by
+about 30 s (was 90). A focused window at a higher frame rate dispatches more tiles a second.
+- Tests: `a_saved_area_reads_back_with_its_paints`, `areas_inside_vanilla_are_left_to_vanilla`,
+  `ring_pace_grows_when_every_frame_is_slow_anyway`.
+
 ### Open (sixth pass)
-- Trees are not kept on disk: every /tp or new session grows them again (about 90 s for the full reach).
+- The full tree reach still takes ~30 s on unseen ground: about 20 ms of CPU an area (16 chunks' biomes for 4
+  chunks of trees). Bigger areas (needing a larger GPU tile) would roughly halve it.
 - No frustum culling for the tree boxes: all are drawn each frame (36 vertices each, most collapsed).
 - `DS_RING_NO_BIOME=4` (level hues) stays as a debug switch.
 

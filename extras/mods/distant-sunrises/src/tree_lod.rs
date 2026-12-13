@@ -11,10 +11,16 @@
 //!
 //! Their blocks are kept as vertical runs and drawn as boxes by the far ring's pipeline (its box
 //! mode, `far_ring_geom.glsl`): whole blocks near the camera, 2 and 4-block voxels farther out,
-//! hidden over the chunks vanilla draws. `DS_TREES=0` turns them off.
+//! hidden inside vanilla's render distance (vanilla draws its own trees there, and the stand-in
+//! ground is not the real one). Areas on screen go first, then the rest, nearest first; the
+//! workers mostly wait on the GPU tile, so there are many of them. Grown areas are kept on disk
+//! beside the far ring's cache, so a place seen before has its trees at once. `DS_TREES=0` turns
+//! them off.
 
 use mod_api::{BlockKey, BlockState, DetachedChunkGenerator};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,7 +33,25 @@ const WINDOW: usize = ((AREA + 2) * 16) as usize;
 pub const REACH: i32 = 1024;
 /// Areas are dropped past this.
 const KEEP: i32 = REACH + 256;
-const WORKERS: usize = 3;
+/// Areas nearer than this ask the GPU ahead of other tiles (the vegetation survey): all of them.
+const URGENT: f64 = REACH as f64 + 64.0;
+/// The on-disk format of a grown area ([`save`]).
+const CACHE_VERSION: u8 = 1;
+
+/// Worker threads. Most of an area's time is the wait for its GPU tile (a few frames), so many
+/// wait at once; only [`growers`] of them grow trees at a time. They run at low priority.
+const WORKERS: usize = 40;
+
+/// Areas growing at once (CPU): the cores less four for the game, at least two.
+fn growers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(4).clamp(2, 12))
+}
+
+/// Counts the areas growing, against [`growers`].
+fn growing() -> &'static (Mutex<usize>, Condvar) {
+    static G: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
 /// Bytes a box: position, height range, colour and kind, size.
 pub const BOX_BYTES: usize = 16;
 /// Vertices a box (six faces of two triangles, not indexed).
@@ -57,12 +81,20 @@ struct State {
     blocks: HashMap<BlockKey, (String, u32)>,
     /// Surface blocks by `minecraft:` name, for the stand-in ground.
     tops: HashMap<String, BlockState>,
-    /// rgb | kind << 24 of each paint, and the paint of a (block, biome).
+    /// Tree blocks by name (cached areas name their blocks).
+    keys: HashMap<String, BlockKey>,
+    /// rgb | kind << 24 of each paint, its (block, biome), and the paint of a (block, biome).
     palette: Vec<u32>,
+    paint_names: Vec<(String, String)>,
     paint_of: HashMap<(BlockKey, String), u16>,
     areas: HashMap<[i32; 2], Vec<Run>>,
     in_flight: HashSet<[i32; 2]>,
     camera: Option<[f64; 3]>,
+    /// Half-width of vanilla's square (blocks) and the look direction (x, z, cos of the half
+    /// angle that counts as on screen), as `far_ring::View` has them.
+    vanilla: f64,
+    look: [f64; 3],
+    cache_dir: Option<PathBuf>,
     /// The areas changed since the last build.
     dirty: bool,
     started: bool,
@@ -122,6 +154,7 @@ const GROUNDS: [&str; 22] = [
 pub fn provide(
     generator: &DetachedChunkGenerator,
     dimension: &str,
+    cache_dir: Option<PathBuf>,
     block_key: &dyn Fn(&str) -> Option<BlockKey>,
     default_state: &dyn Fn(BlockKey) -> Option<BlockState>,
 ) {
@@ -137,7 +170,9 @@ pub fn provide(
     st.areas.clear();
     st.in_flight.clear();
     st.palette.clear();
+    st.paint_names.clear();
     st.paint_of.clear();
+    st.cache_dir = cache_dir.map(|d| d.join("trees"));
     st.dirty = true;
     st.blocks.clear();
     let woods = [
@@ -180,6 +215,11 @@ pub fn provide(
         put(name.to_owned(), kind);
     }
     st.tops.clear();
+    st.keys = st
+        .blocks
+        .iter()
+        .map(|(k, (n, _))| (n.clone(), *k))
+        .collect();
     for name in GROUNDS {
         let id = format!("minecraft:{name}");
         if let Some(s) = block_key(&id).and_then(default_state) {
@@ -201,8 +241,8 @@ pub fn provide(
     wake.notify_all();
 }
 
-/// The camera this frame (world position).
-pub fn set_camera(camera: [f64; 3]) {
+/// The camera this frame (world position), vanilla's square and the look direction.
+pub fn set_camera(camera: [f64; 3], vanilla: f64, look: [f64; 3]) {
     if !enabled() {
         return;
     }
@@ -212,6 +252,11 @@ pub fn set_camera(camera: [f64; 3]) {
         .camera
         .is_none_or(|c| (c[0] - camera[0]).abs() > 16.0 || (c[2] - camera[2]).abs() > 16.0);
     st.camera = Some(camera);
+    st.look = look;
+    if (st.vanilla - vanilla).abs() > 0.5 {
+        st.vanilla = vanilla;
+        st.dirty = true;
+    }
     if moved {
         st.dirty = true;
         let area = area_of(camera);
@@ -229,39 +274,51 @@ fn area_of(camera: [f64; 3]) -> [i32; 2] {
     ]
 }
 
-/// The nearest area within reach not yet grown or growing (by rings around the camera's).
+/// The next area to grow: within reach, not wholly inside vanilla's square, not grown or
+/// growing; on-screen ones first (off-screen ones count three times as far), nearest first.
 fn next_area(st: &State) -> Option<[i32; 2]> {
-    let c = area_of(st.camera?);
+    let cam = st.camera?;
+    let c = area_of(cam);
     let reach = REACH / AREA_BLOCKS;
-    for r in 0..=reach {
-        let mut best: Option<(i64, [i32; 2])> = None;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() != r && dz.abs() != r {
-                    continue;
-                }
-                let a = [c[0] + dx, c[1] + dz];
-                if st.areas.contains_key(&a) || st.in_flight.contains(&a) {
-                    continue;
-                }
-                let d = i64::from(dx).pow(2) + i64::from(dz).pow(2);
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, a));
-                }
+    let half = f64::from(AREA_BLOCKS) / 2.0;
+    let mut best: Option<(f64, [i32; 2])> = None;
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            let a = [c[0] + dx, c[1] + dz];
+            let centre = [
+                f64::from(a[0] * AREA_BLOCKS) + half - cam[0],
+                f64::from(a[1] * AREA_BLOCKS) + half - cam[2],
+            ];
+            let d = centre[0].hypot(centre[1]);
+            if d > f64::from(REACH) || inside_vanilla(centre, st.vanilla) {
+                continue;
             }
-        }
-        if let Some((_, a)) = best {
-            return Some(a);
+            let on_screen = d < 2.0 * half
+                || (centre[0] * st.look[0] + centre[1] * st.look[1]) / d >= st.look[2];
+            let score = if on_screen { d } else { 3.0 * d };
+            if best.is_some_and(|b| score >= b.0) {
+                continue;
+            }
+            if st.areas.contains_key(&a) || st.in_flight.contains(&a) {
+                continue;
+            }
+            best = Some((score, a));
         }
     }
-    None
+    best.map(|b| b.1)
+}
+
+/// Whether the area centred `centre` (camera-relative) lies wholly inside vanilla's square.
+fn inside_vanilla(centre: [f64; 2], vanilla: f64) -> bool {
+    let half = f64::from(AREA_BLOCKS) / 2.0;
+    centre[0].abs().max(centre[1].abs()) + half + 16.0 < vanilla
 }
 
 fn work() {
     crate::gen_worker::lower_current_thread_priority();
     let (lock, wake) = state();
     loop {
-        let (generator, dimension, epoch, area, tops) = {
+        let (generator, dimension, epoch, area, tops, urgent, cache) = {
             let mut st = lock.lock().unwrap();
             loop {
                 if st.source.is_some()
@@ -269,18 +326,41 @@ fn work() {
                 {
                     st.in_flight.insert(a);
                     let (g, d) = st.source.clone().unwrap();
-                    break (g, d, st.epoch, a, st.tops.clone());
+                    let cam = st.camera.unwrap_or_default();
+                    let centre = [
+                        f64::from(a[0] * AREA_BLOCKS + AREA_BLOCKS / 2) - cam[0],
+                        f64::from(a[1] * AREA_BLOCKS + AREA_BLOCKS / 2) - cam[2],
+                    ];
+                    let urgent = centre[0].hypot(centre[1]) < URGENT;
+                    break (
+                        g,
+                        d,
+                        st.epoch,
+                        a,
+                        st.tops.clone(),
+                        urgent,
+                        st.cache_dir.clone(),
+                    );
                 }
                 st = wake.wait(st).unwrap();
             }
         };
         let at = Instant::now();
-        let runs = grow(&generator, &dimension, area, &tops, epoch);
-        if runs.is_some() {
-            use std::sync::atomic::Ordering::Relaxed;
-            GROWN.fetch_add(1, Relaxed);
-            GROW_NS.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
-        }
+        let runs = match load(cache.as_deref(), area, epoch) {
+            Some(runs) => {
+                LOADED.fetch_add(1, Relaxed);
+                Some(runs)
+            }
+            None => {
+                let runs = grow(&generator, &dimension, area, &tops, epoch, urgent);
+                if let Some(r) = &runs {
+                    GROWN.fetch_add(1, Relaxed);
+                    GROW_NS.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
+                    save(cache.as_deref(), area, r);
+                }
+                runs
+            }
+        };
         let mut st = lock.lock().unwrap();
         st.in_flight.remove(&area);
         if st.epoch != epoch {
@@ -308,10 +388,13 @@ fn grow(
     area: [i32; 2],
     tops: &HashMap<String, BlockState>,
     epoch: u64,
+    urgent: bool,
 ) -> Option<Vec<Run>> {
     let chunk = [area[0] * AREA, area[1] * AREA];
     let origin = [(chunk[0] - 1) * 16, (chunk[1] - 1) * 16];
-    let raw = crate::far_gen_gpu::sample(generator, dimension, origin, 1, false, false)?;
+    let wait = Instant::now();
+    let raw = crate::far_gen_gpu::sample(generator, dimension, origin, 1, false, urgent)?;
+    GPU_NS.fetch_add(wait.elapsed().as_nanos() as u64, Relaxed);
     let sub = crate::far_ring::SUB_SIDE as usize;
     let mut levels = Vec::with_capacity(WINDOW * WINDOW);
     let mut ground = Vec::with_capacity(WINDOW * WINDOW);
@@ -328,9 +411,20 @@ fn grow(
             ground.push(tops.get(raw.top(usize::from(b))).copied());
         }
     }
-    let blocks = generator
-        .stand_in_trees(chunk, [AREA as usize, AREA as usize], &levels, &ground)
-        .ok()?;
+    let blocks = {
+        let (count, freed) = growing();
+        let mut n = count.lock().unwrap();
+        while *n >= growers() {
+            n = freed.wait(n).unwrap();
+        }
+        *n += 1;
+        drop(n);
+        let blocks =
+            generator.stand_in_trees(chunk, [AREA as usize, AREA as usize], &levels, &ground);
+        *count.lock().unwrap() -= 1;
+        freed.notify_one();
+        blocks.ok()?
+    };
     let biome_at = |x: i32, z: i32| -> Option<&str> {
         let (dx, dz) = (x - origin[0], z - origin[1]);
         if dx < 0 || dz < 0 || dx >= WINDOW as i32 || dz >= WINDOW as i32 {
@@ -355,20 +449,7 @@ fn grow(
             let biome = biome_at(pos[0], pos[2])
                 .unwrap_or("minecraft:plains")
                 .to_owned();
-            let paint = match st.paint_of.get(&(key, biome.clone())) {
-                Some(&p) => p,
-                None => {
-                    let c = crate::colors::block_color(&name, &biome, 0);
-                    let word =
-                        u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16 | kind << 24;
-                    let p = st.palette.len().min(usize::from(u16::MAX)) as u16;
-                    if st.palette.len() < usize::from(u16::MAX) {
-                        st.palette.push(word);
-                    }
-                    st.paint_of.insert((key, biome), p);
-                    p
-                }
-            };
+            let paint = paint(&mut st, key, &name, kind, biome);
             cols.entry([pos[0], pos[2]])
                 .or_default()
                 .push((pos[1], paint));
@@ -398,6 +479,142 @@ fn grow(
     Some(runs)
 }
 
+/// The paint of `key` (`name`, far-ring `kind`) in `biome`, added on first use.
+fn paint(st: &mut State, key: BlockKey, name: &str, kind: u32, biome: String) -> u16 {
+    if let Some(&p) = st.paint_of.get(&(key, biome.clone())) {
+        return p;
+    }
+    let c = crate::colors::block_color(name, &biome, 0);
+    let word = u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16 | kind << 24;
+    let p = st.palette.len().min(usize::from(u16::MAX) - 1) as u16;
+    if st.palette.len() < usize::from(u16::MAX) - 1 {
+        st.palette.push(word);
+        st.paint_names.push((name.to_owned(), biome.clone()));
+    }
+    st.paint_of.insert((key, biome), p);
+    p
+}
+
+fn cache_file(dir: &std::path::Path, area: [i32; 2]) -> PathBuf {
+    dir.join(format!("{}.{}.dstr", area[0], area[1]))
+}
+
+/// Writes `area`'s runs ([`encode`]).
+fn save(dir: Option<&std::path::Path>, area: [i32; 2], runs: &[Run]) {
+    let Some(dir) = dir else {
+        return;
+    };
+    let names = {
+        let (lock, _) = state();
+        lock.lock().unwrap().paint_names.clone()
+    };
+    let out = encode(runs, &names);
+    let _ = std::fs::create_dir_all(dir);
+    let path = cache_file(dir, area);
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// "DSTR", version, the paints the runs use (block and biome names), then the runs, each
+/// with its paint's index in that table. Runs whose paint has no name are left out.
+fn encode(runs: &[Run], names: &[(String, String)]) -> Vec<u8> {
+    let mut local: HashMap<u16, u16> = HashMap::new();
+    let mut table: Vec<&(String, String)> = Vec::new();
+    let mut body = Vec::with_capacity(runs.len() * 13);
+    for r in runs {
+        let Some(n) = names.get(usize::from(r.paint)) else {
+            continue;
+        };
+        let l = *local.entry(r.paint).or_insert_with(|| {
+            table.push(n);
+            (table.len() - 1) as u16
+        });
+        body.extend_from_slice(&r.x.to_le_bytes());
+        body.extend_from_slice(&r.z.to_le_bytes());
+        body.extend_from_slice(&r.y.to_le_bytes());
+        body.push(r.len);
+        body.extend_from_slice(&l.to_le_bytes());
+    }
+    let mut out = Vec::with_capacity(body.len() + 64);
+    out.extend_from_slice(b"DSTR");
+    out.push(CACHE_VERSION);
+    out.extend_from_slice(&(table.len() as u16).to_le_bytes());
+    for (block, biome) in table {
+        for s in [block, biome] {
+            let n = s.len().min(255);
+            out.push(n as u8);
+            out.extend_from_slice(&s.as_bytes()[..n]);
+        }
+    }
+    out.extend_from_slice(&body);
+    out
+}
+
+/// [`encode`]'s paint names and runs (their `paint` the index in the names), `None` when
+/// the bytes are not a whole file of this version.
+fn decode(bytes: &[u8]) -> Option<(Vec<(String, String)>, Vec<Run>)> {
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let s = bytes.get(at..at + n)?;
+        at += n;
+        Some(s)
+    };
+    if take(4)? != b"DSTR" || take(1)?[0] != CACHE_VERSION {
+        return None;
+    }
+    let count = u16::from_le_bytes(take(2)?.try_into().ok()?);
+    let mut names = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let mut pair = [String::new(), String::new()];
+        for s in &mut pair {
+            let n = usize::from(take(1)?[0]);
+            *s = String::from_utf8(take(n)?.to_vec()).ok()?;
+        }
+        let [block, biome] = pair;
+        names.push((block, biome));
+    }
+    let mut runs = Vec::new();
+    loop {
+        let Some(r) = take(13) else {
+            break;
+        };
+        let paint = u16::from_le_bytes([r[11], r[12]]);
+        if usize::from(paint) >= names.len() {
+            return None;
+        }
+        runs.push(Run {
+            x: i32::from_le_bytes(r[0..4].try_into().ok()?),
+            z: i32::from_le_bytes(r[4..8].try_into().ok()?),
+            y: i16::from_le_bytes([r[8], r[9]]),
+            len: r[10],
+            paint,
+        });
+    }
+    (at == bytes.len()).then_some((names, runs))
+}
+
+/// [`save`]'s runs of `area`, with their paints in this session's palette.
+fn load(dir: Option<&std::path::Path>, area: [i32; 2], epoch: u64) -> Option<Vec<Run>> {
+    let (names, mut runs) = decode(&std::fs::read(cache_file(dir?, area)).ok()?)?;
+    let (lock, _) = state();
+    let mut st = lock.lock().unwrap();
+    if st.epoch != epoch {
+        return None;
+    }
+    let mut paints = Vec::with_capacity(names.len());
+    for (block, biome) in names {
+        let key = *st.keys.get(&block)?;
+        let kind = st.blocks.get(&key)?.1;
+        paints.push(paint(&mut st, key, &block, kind, biome));
+    }
+    for r in &mut runs {
+        r.paint = paints[usize::from(r.paint)];
+    }
+    Some(runs)
+}
+
 /// Voxel size (blocks) for an area `d` blocks from the camera.
 fn scale_at(d: f64) -> i32 {
     if d < 320.0 {
@@ -419,7 +636,7 @@ fn build_loop() {
         if last.elapsed() < Duration::from_millis(400) {
             continue;
         }
-        let (camera, areas, palette) = {
+        let (camera, areas, palette, vanilla) = {
             let mut st = lock.lock().unwrap();
             let Some(camera) = st.camera else {
                 continue;
@@ -430,7 +647,7 @@ fn build_loop() {
             st.dirty = false;
             let areas: Vec<([i32; 2], Vec<Run>)> =
                 st.areas.iter().map(|(a, r)| (*a, r.clone())).collect();
-            (camera, areas, st.palette.clone())
+            (camera, areas, st.palette.clone(), st.vanilla)
         };
         last = Instant::now();
         version += 1;
@@ -457,8 +674,9 @@ fn build_loop() {
                 f64::from(area[0] * AREA_BLOCKS + AREA_BLOCKS / 2),
                 f64::from(area[1] * AREA_BLOCKS + AREA_BLOCKS / 2),
             ];
-            let d = (centre[0] - camera[0]).hypot(centre[1] - camera[2]);
-            if d > f64::from(REACH) + 64.0 {
+            let rel = [centre[0] - camera[0], centre[1] - camera[2]];
+            let d = rel[0].hypot(rel[1]);
+            if d > f64::from(REACH) + 64.0 || inside_vanilla(rel, vanilla) {
                 continue;
             }
             let s = scale_at(d);
@@ -521,22 +739,96 @@ fn build_loop() {
     }
 }
 
-/// Areas grown and the time they took (ns), for the status line.
-static GROWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static GROW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Areas grown and loaded, the time growing took and the part of it spent waiting for the GPU
+/// (ns), for the status line.
+static GROWN: AtomicU64 = AtomicU64::new(0);
+static LOADED: AtomicU64 = AtomicU64::new(0);
+static GROW_NS: AtomicU64 = AtomicU64::new(0);
+static GPU_NS: AtomicU64 = AtomicU64::new(0);
 
-/// `/ds status`: `trees=areas held/growing/boxes drawn/ms an area`.
+/// `/ds status`: `trees=held/growing/boxes/ms an area (of it GPU wait)/loaded from disk`.
 pub fn status() -> String {
-    use std::sync::atomic::Ordering::Relaxed;
     let (lock, _) = state();
     let st = lock.lock().unwrap();
     let boxes = built().map_or(0, |b| b.boxes);
     let grown = GROWN.load(Relaxed).max(1);
     format!(
-        "trees={}/{}/{}/{}ms",
+        "trees={}/{}/{}/{}ms({}gpu)/{}disk",
         st.areas.len(),
         st.in_flight.len(),
         boxes,
-        GROW_NS.load(Relaxed) / grown / 1_000_000
+        GROW_NS.load(Relaxed) / grown / 1_000_000,
+        GPU_NS.load(Relaxed) / grown / 1_000_000,
+        LOADED.load(Relaxed)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_area_reads_back_with_its_paints() {
+        let names = vec![
+            ("oak_leaves".to_owned(), "minecraft:forest".to_owned()),
+            ("oak_log".to_owned(), "minecraft:forest".to_owned()),
+            ("jungle_leaves".to_owned(), "minecraft:jungle".to_owned()),
+        ];
+        let runs = vec![
+            Run {
+                x: -40000,
+                z: 40017,
+                y: 71,
+                len: 5,
+                paint: 1,
+            },
+            Run {
+                x: -40000,
+                z: 40017,
+                y: 76,
+                len: 3,
+                paint: 0,
+            },
+            Run {
+                x: 12,
+                z: -7,
+                y: -3,
+                len: 255,
+                paint: 0,
+            },
+            // No name for this paint: left out.
+            Run {
+                x: 1,
+                z: 1,
+                y: 1,
+                len: 1,
+                paint: 9,
+            },
+        ];
+        let (got_names, got_runs) = decode(&encode(&runs, &names)).unwrap();
+        let back: Vec<(i32, i32, i16, u8, &(String, String))> = got_runs
+            .iter()
+            .map(|r| (r.x, r.z, r.y, r.len, &got_names[usize::from(r.paint)]))
+            .collect();
+        let want: Vec<(i32, i32, i16, u8, &(String, String))> = runs[..3]
+            .iter()
+            .map(|r| (r.x, r.z, r.y, r.len, &names[usize::from(r.paint)]))
+            .collect();
+        assert_eq!(back, want);
+        assert_eq!(got_names.len(), 2, "only the paints used are written");
+        let bytes = encode(&runs, &names);
+        assert!(
+            decode(&bytes[..bytes.len() - 1]).is_none(),
+            "a cut file is refused"
+        );
+    }
+
+    #[test]
+    fn areas_inside_vanilla_are_left_to_vanilla() {
+        assert!(inside_vanilla([0.0, 0.0], 192.0));
+        assert!(inside_vanilla([120.0, -120.0], 192.0));
+        // Reaching within a chunk of vanilla's edge: grown (vanilla may not have it yet).
+        assert!(!inside_vanilla([165.0, 0.0], 192.0));
+        assert!(!inside_vanilla([0.0, 0.0], 0.0));
+    }
 }
