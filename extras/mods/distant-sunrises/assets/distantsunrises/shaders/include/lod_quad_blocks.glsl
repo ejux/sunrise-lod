@@ -7,6 +7,9 @@ layout(std140) uniform QuadParams {
     vec4 fog_color;
     vec4 misc;       // x: face shading on, y: vanilla mask (chunks), z: camera y (blocks), w: GPU far ring water past (blocks)
     vec4 far;        // x: far-ring fog start (blocks; <= 0: from the camera)
+    // Chunk columns vanilla draws, around the camera's chunk: bit (dz + 40) * 81 + (dx + 40)
+    // (`render_bridge::vanilla_drawn_bits`).
+    uvec4 vdrawn[52];
 } ds_q;
 layout(std430) readonly buffer Quads { uvec2 quads[]; } ds_quads;
 layout(std430) readonly buffer Owners { uint owners[]; } ds_owners;

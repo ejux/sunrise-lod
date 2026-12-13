@@ -18,6 +18,13 @@ const float BAYER4[16] = float[16](
     3.0, 11.0, 1.0, 9.0,
     15.0, 7.0, 13.0, 5.0);
 
+bool ds_vanilla_drawn(ivec2 c) {
+    // Past the bitmap: as before the bitmap, assume drawn.
+    if (abs(c.x) > 40 || abs(c.y) > 40) return true;
+    uint i = uint((c.y + 40) * 81 + (c.x + 40));
+    return (ds_q.vdrawn[i >> 7u][(i >> 5u) & 3u] & (1u << (i & 31u))) != 0u;
+}
+
 void main() {
     uint model = ids.x, face = ids.y, biome = ids.z;
     // Derivatives before any discard: the dither below kills single pixels of a quad, after
@@ -27,19 +34,25 @@ void main() {
     float d = length(rel_pos);
     float clip_dist = ds_q.fog_clip.z;
 
-    // Never over loaded vanilla chunks (translucent: one more chunk, docs/ds-seam-edges.md).
+    // Never over chunks vanilla draws (translucent: from one chunk further in).
+    vec2 c = floor((ds_q.cam_sub.xz + rel_pos.xz) / 16.0) - floor(ds_q.cam_sub.xz / 16.0);
+    bool vanilla_here = ds_vanilla_drawn(ivec2(c));
     float mask = ds_q.misc.y;
 #ifdef DS_TRANSLUCENT_PASS
-    if (mask > 0.0) mask += 1.0;
+    // Water starts a chunk inside the floor's cut: over vanilla's outermost drawn ring its water
+    // did not always cover the LOD floor past it, leaving bare sea floor along the seam.
+    if (mask > 1.0) mask -= 1.0;
 #endif
     if (mask > 0.0) {
-        vec2 c = floor((ds_q.cam_sub.xz + rel_pos.xz) / 16.0) - floor(ds_q.cam_sub.xz / 16.0);
         // Vanilla also skips sections farther above or below than its reach (as the far ring
         // assumes): high above, the LOD stays.
-        if (dot(c, c) < mask * mask && abs(rel_pos.y) < mask * 16.0 - 16.0) discard;
+        // Only over chunks vanilla really draws: elsewhere (an unmeshed edge chunk, a chunk
+        // still loading) the LOD stays, sea floor and water together.
+        if (dot(c, c) < mask * mask && abs(rel_pos.y) < mask * 16.0 - 16.0
+            && vanilla_here) discard;
     }
     // Fade in past vanilla's terrain with an ordered dither.
-    if (clip_dist > 0.0 && d < 1.5 * clip_dist) {
+    if (clip_dist > 0.0 && d < 1.5 * clip_dist && vanilla_here) {
         if (d < clip_dist) discard;
         float coverage = smoothstep(clip_dist, 1.5 * clip_dist, d);
         ivec2 px = ivec2(gl_FragCoord.xy) & 3;

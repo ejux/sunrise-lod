@@ -92,12 +92,41 @@ pub fn quad_layout() -> mod_api::BindGroupLayout {
 }
 
 /// Bytes of the `QuadParams` block (`shaders/include/lod_quad_blocks.glsl`).
-pub const QUAD_PARAMS_BYTES: u32 = 160;
+pub const QUAD_PARAMS_BYTES: u32 = 160 + VANILLA_DRAWN_WORDS as u32 * 4;
+
+/// Radius (chunks) of the square around the camera's chunk that [`vanilla_drawn_bits`] covers.
+pub const VANILLA_DRAWN_RADIUS: i32 = 40;
+const VANILLA_DRAWN_SIDE: i32 = 2 * VANILLA_DRAWN_RADIUS + 1;
+/// `u32`s of the bitmap, rounded up to whole `uvec4`s (std140 array stride).
+pub const VANILLA_DRAWN_WORDS: usize =
+    ((VANILLA_DRAWN_SIDE * VANILLA_DRAWN_SIDE) as usize).div_ceil(128) * 4;
+
+/// The chunk columns vanilla draws (`visit_rendered_chunk_columns`) as a bitmap around
+/// `cam_chunk`: bit `(dz + R) * (2R + 1) + (dx + R)`. The LOD is cut only where vanilla really
+/// draws: a radius alone left LOD sea floor bare (its water cut a chunk further out) wherever
+/// vanilla had not meshed an edge chunk, and holes over chunks still loading.
+pub fn vanilla_drawn_bits(
+    host: &dyn mod_api::ClientHost,
+    cam_chunk: [i32; 2],
+) -> [u32; VANILLA_DRAWN_WORDS] {
+    let mut bits = [0u32; VANILLA_DRAWN_WORDS];
+    let _ = host.visit_rendered_chunk_columns(&mut |[x, z]| {
+        let (dx, dz) = (x - cam_chunk[0], z - cam_chunk[1]);
+        if dx.abs() <= VANILLA_DRAWN_RADIUS && dz.abs() <= VANILLA_DRAWN_RADIUS {
+            let i = ((dz + VANILLA_DRAWN_RADIUS) * VANILLA_DRAWN_SIDE + dx + VANILLA_DRAWN_RADIUS)
+                as usize;
+            bits[i / 32] |= 1 << (i % 32);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    bits
+}
 
 /// The `QuadParams` block: camera-relative view-projection, the camera split, near plane,
 /// `fog_and_clip` (as `prepare_draws` computes it), fog colour, then shading, the vanilla mask
 /// (chunks), the camera's y and where the GPU far ring's water starts, then where the far-ring
-/// fog starts (the far ring's own, [`crate::far_ring_gpu::fog_near`]).
+/// fog starts (the far ring's own, [`crate::far_ring_gpu::fog_near`]), then the chunks vanilla
+/// draws ([`vanilla_drawn_bits`]).
 #[allow(clippy::too_many_arguments)]
 pub fn quad_params_bytes(
     view_proj: &[f32; 16],
@@ -109,6 +138,7 @@ pub fn quad_params_bytes(
     mask_chunks: f32,
     ring_water_from: f32,
     far_fog_near: f32,
+    vanilla_drawn: &[u32; VANILLA_DRAWN_WORDS],
 ) -> Vec<u8> {
     let (base, sub) = camera_split(camera);
     Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
@@ -119,6 +149,7 @@ pub fn quad_params_bytes(
         .f32s(&fog_color)
         .f32s(&[f32::from(shading), mask_chunks, camera[1] as f32, ring_water_from])
         .f32s(&[far_fog_near, 0.0, 0.0, 0.0])
+        .u32s(vanilla_drawn)
         .0
 }
 
@@ -1745,6 +1776,13 @@ pub fn prepare_draws(
             0.0
         },
         crate::far_ring_gpu::fog_near(),
+        &vanilla_drawn_bits(
+            host,
+            [
+                (camera.position[0].floor() as i64 >> 4) as i32,
+                (camera.position[2].floor() as i64 >> 4) as i32,
+            ],
+        ),
     );
     let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);
     let bindings = DrawBindings::new()
@@ -2381,6 +2419,7 @@ mod tests {
             3.0,
             0.0,
             0.0,
+            &[0; VANILLA_DRAWN_WORDS],
         );
         assert_eq!(bytes.len(), QUAD_PARAMS_BYTES as usize);
         let blocks = glsl_buffer_min_sizes(

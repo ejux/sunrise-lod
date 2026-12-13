@@ -233,6 +233,7 @@ pub fn aux_depth_target() -> PackDepthTarget {
 pub const PACK_VERTEX_PRELUDE_BODY: &str = concat!(
     r#"layout(set = 1, binding = 0, std140) uniform QuadParams {
     mat4 view_proj; ivec4 cam_base; vec4 cam_sub; vec4 fog_clip; vec4 fog_color; vec4 misc; vec4 far;
+    uvec4 vdrawn[52];
 } ds_q;
 layout(set = 1, binding = 1, std430) readonly buffer Quads { uvec2 quads[]; } ds_quads;
 layout(set = 1, binding = 2, std430) readonly buffer Owners { uint owners[]; } ds_owners;
