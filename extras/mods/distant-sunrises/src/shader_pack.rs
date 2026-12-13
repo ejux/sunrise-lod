@@ -257,6 +257,11 @@ void sunrise_pack_vertex_init() {
     gl_Vertex = vec4(skip ? vec3(0.0) : v.rel, 1.0);
     gl_Normal = lod_face_normal(v.face);
     vec4 c = lod_flat_colour(v.model, v.face, v.biome);
+    // Under the sea (y < 63, the core shader's shortcut too) the floor is drawn as the far ring
+    // draws it under a pack: water-coloured at full sky. Packs' DH water shows the floor almost
+    // unchanged, so the real floor at its own sky light read as a dark square with no water.
+    bool sea_floor = !DS_TRANSLUCENT && !DS_SHADOW && v.rel.y + ds_q.misc.z < 63.0;
+    if (sea_floor) c.rgb = DS_SEA_FLOOR;
     if (ds_q.misc.x != 0.0 && (flags & 4u) != 0u) c.rgb *= lod_face_shade(v.face);
     c.a = DS_TRANSLUCENT ? max(c.a, 1.0 / 255.0) : 1.0;
     gl_Color = c;
@@ -265,7 +270,7 @@ void sunrise_pack_vertex_init() {
     gl_MultiTexCoord0 = tile == 0xFFFFu ? vec4(0.0, 0.0, 0.0, 1.0)
         : vec4((vec2(tile & 127u, tile >> 7) * 8.0 + 4.0) / 1024.0, 0.0, 1.0);
     gl_TextureMatrix[1] = mat4(1.0);
-    gl_MultiTexCoord1 = vec4((vec2(v.block_light, v.sky_light) + 0.5) / 16.0, 0.0, 1.0);
+    gl_MultiTexCoord1 = vec4((vec2(v.block_light, sea_floor ? 15u : v.sky_light) + 0.5) / 16.0, 0.0, 1.0);
     gl_MultiTexCoord2 = gl_MultiTexCoord1;
     dhMaterialId = int((flags >> 8) & 0xFFu);
     if (!DS_SHADOW) {
@@ -320,8 +325,14 @@ impl DhPackSlot {
     pub fn vertex_prelude(self) -> String {
         let translucent = matches!(self, DhPackSlot::Water);
         let shadow = matches!(self, DhPackSlot::Shadow);
+        let sea = crate::colors::water_surface_color("minecraft:ocean", 0);
         format!(
-            "const bool DS_TRANSLUCENT = {translucent};\nconst bool DS_SHADOW = {shadow};\n{PACK_VERTEX_PRELUDE_BODY}"
+            "const bool DS_TRANSLUCENT = {translucent};\nconst bool DS_SHADOW = {shadow};\n\
+             const vec3 DS_SEA_FLOOR = vec3({:.3}, {:.3}, {:.3});\n{PACK_VERTEX_PRELUDE_BODY}",
+            // The far ring's pack floor: ocean water colour x 0.5 (far_ring_gpu::pack_prelude).
+            sea[0] as f32 / 510.0,
+            sea[1] as f32 / 510.0,
+            sea[2] as f32 / 510.0,
         )
     }
 
