@@ -247,36 +247,58 @@ pub fn sample(
     band: bool,
     urgent: bool,
 ) -> Option<RawTile> {
+    sample_tiles(generator, dimension, &[origin], step, band, urgent)?.pop()
+}
+
+/// [`sample`] for several tiles at once: all are queued before any is waited on, so they are
+/// answered in the same frames. `None` when any of them is not had.
+pub fn sample_tiles(
+    generator: &mod_api::DetachedChunkGenerator,
+    dimension: &str,
+    origins: &[[i32; 2]],
+    step: i32,
+    band: bool,
+    urgent: bool,
+) -> Option<Vec<RawTile>> {
     let program = ensure_program(generator, dimension)?;
     if !READY.load(Ordering::Relaxed) {
         return None;
     }
-    let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
-    let req = Request {
-        grid: Grid {
-            origin,
-            step,
-            side: SUB_SIDE,
-            band,
-        },
-        urgent,
-        reply: tx,
-        program: program.id,
-    };
+    let mut replies = Vec::with_capacity(origins.len());
     let mut sh = SHARED.lock().unwrap();
-    if urgent {
-        // Behind the other urgent ones: they were asked for in nearest-first order.
-        let at = sh.queue.iter().take_while(|r| r.urgent).count();
-        sh.queue.insert(at, req);
-    } else {
-        sh.queue.push_back(req);
+    for &origin in origins {
+        let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
+        let req = Request {
+            grid: Grid {
+                origin,
+                step,
+                side: SUB_SIDE,
+                band,
+            },
+            urgent,
+            reply: tx,
+            program: program.id,
+        };
+        if urgent {
+            // Behind the other urgent ones: they were asked for in nearest-first order.
+            let at = sh.queue.iter().take_while(|r| r.urgent).count();
+            sh.queue.insert(at, req);
+        } else {
+            sh.queue.push_back(req);
+        }
+        replies.push(rx);
     }
     drop(sh);
-    let raw = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
-    if urgent && raw.is_some() {
-        LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
+    let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
+    let mut tiles = Vec::with_capacity(origins.len());
+    for rx in replies {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        tiles.push(rx.recv_timeout(left).ok().flatten()?);
+        if urgent {
+            LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    raw
+    Some(tiles)
 }
 
 /// Words per climate tree node: the box (7 x min, max: the six parameters and the offset),

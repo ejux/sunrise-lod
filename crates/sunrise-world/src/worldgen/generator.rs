@@ -96,6 +96,64 @@ impl From<serde_json::Error> for GeneratorError {
         Self::Decode(e.into())
     }
 }
+/// The quart biomes of chunk `pos` from the biomes of a window of columns (`side` a side from
+/// block `base * 16`, z outer), each the biome `Level.getBiome` gives at the column's surface:
+/// the quart its zoom picks at the surface (`BiomeZoom::quart_at_block`) holds that biome. Each
+/// quart column takes the nearest such quart above or below it; one no column's zoom picked takes
+/// the biome of the column at its middle. Underground and sky quarts are the surface's (only
+/// the trees on the surface are wanted from them).
+fn stand_in_biomes(
+    pos: ChunkPos,
+    [min_y, height]: [i32; 2],
+    zoom: BiomeZoom,
+    base: [i32; 2],
+    side: usize,
+    columns: &[Option<(f32, Option<BlockStateId>, Option<BiomeId>)>],
+) -> Result<BiomeChunk<BiomeId>, String> {
+    let column = |x: i32, z: i32| -> Option<(f32, BiomeId)> {
+        let (dx, dz) = (x - base[0] * 16, z - base[1] * 16);
+        if dx < 0 || dz < 0 || dx >= side as i32 || dz >= side as i32 {
+            return None;
+        }
+        let c = columns[dz as usize * side + dx as usize]?;
+        Some((c.0, c.2?)).filter(|c| c.0.is_finite())
+    };
+    let top = min_y + height - 1;
+    // A quart [q, q + 1) is picked by blocks 4q - 2 ..= 4q + 5 (the zoom looks one quart on).
+    let mut picked: [Vec<(i32, BiomeId)>; 16] = Default::default();
+    for z in pos.z * 16 - 2..pos.z * 16 + 18 {
+        for x in pos.x * 16 - 2..pos.x * 16 + 18 {
+            let Some((level, biome)) = column(x, z) else {
+                continue;
+            };
+            let y = (level as i32).clamp(min_y, top);
+            let q = zoom.quart_at_block(BlockPos::new(x, y, z));
+            if q[0] >> 2 == pos.x && q[2] >> 2 == pos.z {
+                picked[((q[2] & 3) * 4 + (q[0] & 3)) as usize].push((q[1], biome));
+            }
+        }
+    }
+    let middle = |i: usize| {
+        let (qx, qz) = (pos.x * 4 + (i % 4) as i32, pos.z * 4 + (i / 4) as i32);
+        column(qx * 4 + 2, qz * 4 + 2).map(|c| c.1)
+    };
+    let any = (0..16)
+        .find_map(|i| picked[i].first().map(|p| p.1).or_else(|| middle(i)))
+        .ok_or_else(|| "no column of the chunk has a biome".to_owned())?;
+    let mut chunk = BiomeChunk::new(pos, min_y, height, any).map_err(|e| e.to_string())?;
+    chunk
+        .fill(min_y, top, |q| -> Result<BiomeId, String> {
+            let i = ((q[2] & 3) * 4 + (q[0] & 3)) as usize;
+            Ok(picked[i]
+                .iter()
+                .min_by_key(|p| (p.0 - q[1]).abs())
+                .map(|p| p.1)
+                .or_else(|| middle(i))
+                .unwrap_or(any))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(chunk)
+}
 fn stage<E: std::fmt::Display>(name: &'static str) -> impl FnOnce(E) -> GeneratorError {
     move |e| GeneratorError::Stage(name, e.to_string())
 }
@@ -2212,6 +2270,8 @@ trait SeededPipeline: Send + Sync {
     fn disable_mob_generation(&self) -> bool;
     /// The level's build range (minimum Y, height).
     fn level(&self) -> (i32, i32);
+    /// `BiomeManager`'s block-to-quart zoom of this level's seed.
+    fn zoom(&self) -> BiomeZoom;
     fn surface_sample(
         &self,
         worker: &mut WorkerState,
@@ -2389,6 +2449,9 @@ where
     }
     fn level(&self) -> (i32, i32) {
         (self.settings.level_min_y, self.settings.level_height)
+    }
+    fn zoom(&self) -> BiomeZoom {
+        self.zoom
     }
     fn structure_starts(
         &self,
@@ -3630,15 +3693,17 @@ impl GeneratorWorker {
     /// where vanilla grows it as far as the estimate matches the real ground; costs a small
     /// part of a decorated chunk (no noise fill, aquifers, carvers or other features).
     ///
-    /// `ground`, when given, is that estimate and the surface block of each column of the window
-    /// (the area and one chunk around it, `(size + 2) * 16` columns a side, z outer): the GPU
-    /// already holds them, and they are most of the cost here. `None` columns get no ground; a
-    /// `None` block, grass.
+    /// `ground`, when given, is that estimate, the surface block and the biome of each column of
+    /// the window (the area and one chunk around it, `(size + 2) * 16` columns a side, z outer):
+    /// the GPU already holds them, and they are most of the cost here. `None` columns get no
+    /// ground; a `None` block, grass. When columns carry their biome (the biome at the column's
+    /// surface, through the block zoom, as `Level.getBiome` gives it), the chunks' quart biomes
+    /// are taken from them ([`stand_in_biomes`]) instead of being generated.
     pub fn tree_blocks_area(
         &mut self,
         origin: [i32; 2],
         size: [usize; 2],
-        ground: Option<&[Option<(f32, Option<BlockStateId>)>]>,
+        ground: Option<&[Option<(f32, Option<BlockStateId>, Option<BiomeId>)>]>,
     ) -> Result<Vec<([i32; 3], BlockStateId)>, GeneratorError> {
         const PAD: i32 = 1;
         let [sx, sz] = size.map(|s| i32::try_from(s).unwrap_or(i32::MAX));
@@ -3651,7 +3716,7 @@ impl GeneratorWorker {
         let (w, h) = (sx + 2 * PAD, sz + 2 * PAD);
         let base = [origin[0] - PAD, origin[1] - PAD];
         let side = (w * 16) as usize;
-        let columns: Vec<Option<(f32, Option<BlockStateId>)>> = match ground {
+        let columns: Vec<Option<(f32, Option<BlockStateId>, Option<BiomeId>)>> = match ground {
             Some(g) if g.len() == side * side => g.to_vec(),
             Some(_) => {
                 return Err(GeneratorError::Stage("trees", "ground size".to_owned()));
@@ -3659,14 +3724,15 @@ impl GeneratorWorker {
             None => self
                 .surface_level_grid([base[0] * 16, base[1] * 16], 1, side, false)?
                 .into_iter()
-                .map(|s| s.map(|(level, _)| (level, None)))
+                .map(|s| s.map(|(level, _)| (level, None, None)))
                 .collect(),
         };
+        let given_biomes = columns.iter().any(|c| c.is_some_and(|c| c.2.is_some()));
         // Top solid block of each window column (the far ring's cell top is round(level)).
         let ground: Vec<i32> = columns
             .iter()
             .map(|s| match s {
-                Some((level, _)) if level.is_finite() => (level + 0.5).floor() as i32 - 1,
+                Some((level, ..)) if level.is_finite() => (level + 0.5).floor() as i32 - 1,
                 _ => i32::MIN,
             })
             .collect();
@@ -3675,7 +3741,42 @@ impl GeneratorWorker {
         for dz in 0..h {
             for dx in 0..w {
                 let pos = ChunkPos::new(base[0] + dx, base[1] + dz);
-                let mut proto = self.generate_proto_stage(pos, ProtoStage::Biomes)?;
+                let mut proto = if given_biomes {
+                    let (min_y, height) = self.pipeline.level();
+                    let biomes = stand_in_biomes(
+                        pos,
+                        [min_y, height],
+                        self.pipeline.zoom(),
+                        base,
+                        side,
+                        &columns,
+                    )
+                    .map_err(stage("biomes"))?;
+                    let data = self.pipeline.data().clone();
+                    let mut terrain = TerrainChunk::new(
+                        pos,
+                        min_y,
+                        height,
+                        data.registry,
+                        data.states.clone(),
+                    )
+                    .map_err(stage("biomes"))?;
+                    terrain.set_generation_stage(PreLightChunkStage::Biomes);
+                    ProtoChunk {
+                        terrain,
+                        biomes,
+                        data,
+                        decorated: false,
+                        block_entities: Vec::new(),
+                        structure_starts: Vec::new(),
+                        own_starts: Starts::default(),
+                        entities: Vec::new(),
+                        saved_root: Default::default(),
+                        full: false,
+                    }
+                } else {
+                    self.generate_proto_stage(pos, ProtoStage::Biomes)?
+                };
                 let registry = proto.data().registry();
                 let state = |name: &str| {
                     registry
@@ -4423,6 +4524,44 @@ mod tests {
     /// exactly (height, noise biome, water) are taken from the real column here; the rest is
     /// computed the way the GPU computes it (noise set, stand-ins for the positional random and
     /// the temperature noise), so misses measure the export and those stand-ins.
+    /// Quart biomes rebuilt from each column's surface biome (what the GPU gives,
+    /// `stand_in_biomes`) grow the trees the generated biomes grow.
+    #[test]
+    #[ignore = "daily"]
+    fn column_biomes_grow_the_trees_generated_biomes_do() {
+        let data = prepared_data();
+        let generator =
+            OverworldGenerator::without_structures(data.clone(), 1234).expect("generator");
+        let mut worker = generator.worker();
+        let (mut same, mut total) = (0usize, 0usize);
+        for origin in [[10, 10], [-200, 340], [512, -96], [-3000, 2500], [77, 1800], [-2500, 2500]] {
+            let size = 6usize;
+            let side = (size + 2) * 16;
+            let base = [(origin[0] - 1) * 16, (origin[1] - 1) * 16];
+            let columns = worker.surface_level_grid(base, 1, side, false).expect("grid");
+            let ground = |biomes: bool| -> Vec<_> {
+                columns
+                    .iter()
+                    .map(|c| c.map(|(level, b)| (level, None, biomes.then_some(b))))
+                    .collect()
+            };
+            let mut trees = |biomes: bool| -> std::collections::HashSet<[i32; 3]> {
+                worker
+                    .tree_blocks_area(origin, [size, size], Some(&ground(biomes)))
+                    .expect("trees")
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect()
+            };
+            let generated = trees(false);
+            let rebuilt = trees(true);
+            same += generated.intersection(&rebuilt).count();
+            total += generated.union(&rebuilt).count();
+        }
+        eprintln!("tree blocks in both: {same} of {total}");
+        assert!(total > 1000, "the areas grow trees");
+        assert!(same * 100 >= total * 97, "{same} of {total}");
+    }
     /// `tree_blocks_area`'s trees stand where the generated chunks grow theirs: the columns
     /// holding logs or leaves in a few forest areas, stand-in ground against real chunks.
     #[test]

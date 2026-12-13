@@ -406,6 +406,7 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         size: [usize; 2],
         levels: &[f32],
         tops: &[Option<BlockState>],
+        biomes: &[Option<&str>],
     ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
         let terrain = self.active_terrain()?;
         let side = size.map(|s| (s + 2) * 16);
@@ -414,6 +415,7 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
             .any(|&s| s == 0 || s > DetachedChunkGenerator::MAX_AREA_SIDE)
             || levels.len() != side[0] * side[1]
             || tops.len() != levels.len()
+            || !(biomes.is_empty() || biomes.len() == levels.len())
             || side[0] != side[1]
         {
             return Err(GenerationError::InvalidPos);
@@ -430,13 +432,23 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         if !chunk_pos_is_valid((x0, z0)) || !chunk_pos_is_valid((x1, z1)) {
             return Err(GenerationError::InvalidPos);
         }
-        let ground: Vec<Option<(f32, Option<_>)>> = levels
+        let mut ids = std::collections::HashMap::new();
+        let ground: Vec<Option<(f32, Option<_>, Option<_>)>> = levels
             .iter()
             .zip(tops)
-            .map(|(&level, top)| {
-                level
-                    .is_finite()
-                    .then(|| (level, top.and_then(|t| self.states.to_engine(t).ok())))
+            .enumerate()
+            .map(|(i, (&level, top))| {
+                let biome = biomes.get(i).copied().flatten().and_then(|name| {
+                    *ids.entry(name)
+                        .or_insert_with(|| terrain.biome_id(name))
+                });
+                level.is_finite().then(|| {
+                    (
+                        level,
+                        top.and_then(|t| self.states.to_engine(t).ok()),
+                        biome,
+                    )
+                })
             })
             .collect();
         let mut worker = self.state.checkout(&terrain);

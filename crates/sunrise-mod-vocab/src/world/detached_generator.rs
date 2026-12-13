@@ -408,8 +408,9 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
         size: [usize; 2],
         levels: &[f32],
         tops: &[Option<BlockState>],
+        biomes: &[Option<&str>],
     ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
-        let _ = (origin, size, levels, tops);
+        let _ = (origin, size, levels, tops, biomes);
         Err(GenerationError::Unavailable)
     }
 }
@@ -555,8 +556,14 @@ impl DetachedChunkGenerator {
     /// GPU); far cheaper than [`Self::generate_area`] at `Features` (no noise fill, aquifers,
     /// carvers or other features). Not vanilla: for far-terrain previews.
     ///
-    /// - Each side of `size` must be `1..=`[`Self::MAX_AREA_SIDE`], and `levels` and `tops`
-    ///   one entry a window column, or `Err(GenerationError::InvalidPos)`.
+    ///
+    /// `biomes`, when not empty, is each window column's biome at its surface as
+    /// [`Self::gpu_surface_program`]'s search gives it (through the block zoom); the chunks'
+    /// biomes are then taken from it instead of generated, which is most of the cost otherwise.
+    /// Unknown names count as none.
+    ///
+    /// - Each side of `size` must be `1..=`[`Self::MAX_AREA_SIDE`], `levels` and `tops` one
+    ///   entry a window column and `biomes` that or empty, or `Err(GenerationError::InvalidPos)`.
     /// - Returns `Err(GenerationError::Unavailable)` once the level closes or for generators
     ///   without a noise router.
     pub fn stand_in_trees(
@@ -565,8 +572,9 @@ impl DetachedChunkGenerator {
         size: [usize; 2],
         levels: &[f32],
         tops: &[Option<BlockState>],
+        biomes: &[Option<&str>],
     ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
-        self.backend.stand_in_trees(origin, size, levels, tops)
+        self.backend.stand_in_trees(origin, size, levels, tops, biomes)
     }
 }
 

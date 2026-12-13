@@ -160,13 +160,38 @@ Benchmark: 3.46 -> 1.59 ms a coarse grid, 1.31 -> 0.81 ms a detail-0 grid. In ga
 frame 198 ms (2.8 s before), 1% low 9.9 fps (6.6), on a 30 fps capped unfocused window with the shader pack on.
 Octree memory unchanged (266 MB). Test: `fill_columns_matches_fill_column`.
 
+## Seventh pass: the tree reach in 3 s
+
+Goal: after a /tp to unseen ground the full 1,024-block tree reach fills in about 3 s (it took ~30, item 38).
+Checks: `run/shots/2026-12-13/<run>/<x>_<z>/` (1 s, 3 s and done shots, `fill.txt`: `/ds status` every
+0.3 s), frame logs `ds-frames-<run>.csv` in the scratch home. GPU mode, unfocused window (~30 fps cap),
+shader pack on. `/ds status` now ends the trees part with `trees_missing=` (areas in reach not held or
+growing); the reach is in when it and the growing count are 0.
+
+### 40. Tree areas 6 x 6 chunks, their biomes from the GPU
+Engine: `GeneratorWorker::tree_blocks_area` (`stand_in_biomes`), `SeededPipeline::zoom`,
+`VanillaTerrain::biome_id`, `DetachedChunkGenerator::stand_in_trees` (new `biomes` argument). Mod:
+`src/tree_lod.rs` (`AREA` 6, four tiles an area), `src/far_gen_gpu.rs` (`sample_tiles`). A release
+benchmark (since removed) put a 2 x 2 area at 0.99 ms a chunk of trees, 0.71 of it biomes: every chunk
+of the 4 x 4 window got all 1,536 of its quarts from the climate noises. Areas are now 6 x 6 chunks
+(an 8 x 8 window: four 64 x 64 tiles, asked for together), and the chunks' quart biomes are rebuilt from
+the biome the GPU tile already gives each column (the zoomed biome at its surface): each column's zoom
+picks a quart at the surface, which gets that biome; a quart column takes the nearest such quart above
+or below, else its middle column's biome. Underground quarts are the surface's (only surface trees are
+kept). Daily test `column_biomes_grow_the_trees_generated_biomes_do`: 18,708 of 18,708 tree blocks the
+same over six 6 x 6 areas, at about half the time (8-10 ms an area of 36 chunks; 33 in a forest).
+Saved areas: `DSTR` v2 (v1 files were 2 x 2 areas and are grown again).
+- In game, three /tps to unseen ground: the full reach in 5.6-5.9 s (was ~30). An area takes ~440 ms,
+  ~390 of it waiting for its four GPU tiles: the tile rate (`URGENT_TILES` a frame) is the limit now.
+- Frames during the fill, trees on / off (`DS_TREES=0`, other unseen spots): 1% low 3-4 / 3-6 fps,
+  worst 415-675 / 234-1,013 ms. The stalls are the terrain and vanilla side (DS's render-thread
+  times stay small in them); the trees cost a little of the 1% low.
+
 ### Open (sixth pass)
 - Octree mode, next: propagation (`propagate_with_opacities`) is now the actor's largest share during a fill
   (260-435 ms a second from 2 to 10 s after a /tp). Measure it the same way (scratch benchmark of a propagation
   after a batch of grids, then the frame log's `actor_propagate_us`) before changing it; the per-level
   `parallel_map` thread spawns (item 15) are one known cost.
-- The full tree reach still takes ~30 s on unseen ground: about 20 ms of CPU an area (16 chunks' biomes for 4
-  chunks of trees). Bigger areas (needing a larger GPU tile) would roughly halve it.
 - No frustum culling for the tree boxes: all are drawn each frame (36 vertices each, most collapsed).
 - `DS_RING_NO_BIOME=4` (level hues) stays as a debug switch.
 

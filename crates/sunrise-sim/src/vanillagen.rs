@@ -975,6 +975,10 @@ impl VanillaTerrain {
                 .collect(),
         ))
     }
+    /// The generator's id of the biome `name` (`minecraft:plains`).
+    pub fn biome_id(&self, name: &str) -> Option<sunrise_world::worldgen::biome::BiomeId> {
+        self.generator.data().biome_id(name)
+    }
     /// Vanilla's trees over the `size` chunks from `origin` on stand-in ground
     /// ([`GeneratorWorker::tree_blocks_area`]). Returns `Ok(None)` for custom mod-terrain
     /// dimensions that do not use the noise pipeline.
@@ -984,7 +988,11 @@ impl VanillaTerrain {
         worker: &mut GeneratorWorker,
         origin: [i32; 2],
         size: [usize; 2],
-        ground: &[Option<(f32, Option<BlockStateId>)>],
+        ground: &[Option<(
+            f32,
+            Option<BlockStateId>,
+            Option<sunrise_world::worldgen::biome::BiomeId>,
+        )>],
     ) -> std::result::Result<
         Option<Vec<([i32; 3], BlockStateId)>>,
         sunrise_world::worldgen::generator::GeneratorError,

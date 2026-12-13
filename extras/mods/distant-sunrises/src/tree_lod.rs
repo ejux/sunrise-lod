@@ -1,11 +1,11 @@
 //! Vanilla's own trees in the far terrain, where they grow and as they are shaped.
 //!
 //! The far ring's 1, 2 and 4-block levels draw ground only. These trees stand on it instead: for
-//! each 2 x 2-chunk area out to [`REACH`] blocks (nearest first, on low-priority threads), the
-//! GPU sampler gives the ground of the area and the chunk around it (one 64 x 64-block tile at
-//! 1-block spacing: the ring's own heights and surface blocks), and
+//! each 6 x 6-chunk area out to [`REACH`] blocks (nearest first, on low-priority threads), the
+//! GPU sampler gives the ground of the area and the chunk around it (four 64 x 64-block tiles at
+//! 1-block spacing: the ring's own heights, surface blocks and biomes), and
 //! `DetachedChunkGenerator::stand_in_trees` grows the biome tree features on it with vanilla's
-//! seeds, placement and shapes. A tree stands where the live world grows it as far as the
+//! seeds, placement and shapes, taking the chunks' biomes from the GPU's. A tree stands where the live world grows it as far as the
 //! estimate matches the real ground (a feature's trees share one random: where the ground
 //! differs, a tree can fail and the feature's later ones move).
 //!
@@ -24,8 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Chunks a side of one area: with the chunk around it, one GPU tile of 64 x 64 blocks.
-const AREA: i32 = 2;
+/// Chunks a side of one area: with the chunk around it, 2 x 2 GPU tiles of 64 x 64 blocks. The
+/// ring chunk's ground is had for every area, so a bigger area wastes less of it.
+const AREA: i32 = 6;
 const AREA_BLOCKS: i32 = AREA * 16;
 /// Window side in blocks (the area and one chunk around it).
 const WINDOW: usize = ((AREA + 2) * 16) as usize;
@@ -35,8 +36,9 @@ pub const REACH: i32 = 1024;
 const KEEP: i32 = REACH + 256;
 /// Areas nearer than this ask the GPU ahead of other tiles (the vegetation survey): all of them.
 const URGENT: f64 = REACH as f64 + 64.0;
-/// The on-disk format of a grown area ([`save`]).
-const CACHE_VERSION: u8 = 1;
+/// The on-disk format of a grown area ([`save`]). 2: 6 x 6-chunk areas (1 had 2 x 2 under the
+/// same names).
+const CACHE_VERSION: u8 = 2;
 
 /// Worker threads. Most of an area's time is the wait for its GPU tile (a few frames), so many
 /// wait at once; only [`growers`] of them grow trees at a time. They run at low priority.
@@ -393,22 +395,36 @@ fn grow(
     let chunk = [area[0] * AREA, area[1] * AREA];
     let origin = [(chunk[0] - 1) * 16, (chunk[1] - 1) * 16];
     let wait = Instant::now();
-    let raw = crate::far_gen_gpu::sample(generator, dimension, origin, 1, false, urgent)?;
-    GPU_NS.fetch_add(wait.elapsed().as_nanos() as u64, Relaxed);
     let sub = crate::far_ring::SUB_SIDE as usize;
+    let per = WINDOW / sub;
+    let origins: Vec<[i32; 2]> = (0..per * per)
+        .map(|t| {
+            [
+                origin[0] + ((t % per) * sub) as i32,
+                origin[1] + ((t / per) * sub) as i32,
+            ]
+        })
+        .collect();
+    let raws = crate::far_gen_gpu::sample_tiles(generator, dimension, &origins, 1, false, urgent)?;
+    GPU_NS.fetch_add(wait.elapsed().as_nanos() as u64, Relaxed);
+    // The window column (x, z): its tile and the sample's index in it.
+    let at = |x: usize, z: usize| (&raws[(z / sub) * per + x / sub], (z % sub) * sub + x % sub);
     let mut levels = Vec::with_capacity(WINDOW * WINDOW);
     let mut ground = Vec::with_capacity(WINDOW * WINDOW);
+    let mut biomes = Vec::with_capacity(WINDOW * WINDOW);
     for z in 0..WINDOW {
         for x in 0..WINDOW {
-            let i = z * sub + x;
+            let (raw, i) = at(x, z);
             let (h, b) = (raw.heights[i], raw.biomes[i]);
             if !h.is_finite() || b == u8::MAX {
                 levels.push(f32::NAN);
                 ground.push(None);
+                biomes.push(None);
                 continue;
             }
             levels.push(h);
             ground.push(tops.get(raw.top(usize::from(b))).copied());
+            biomes.push(raw.palette.get(usize::from(b)).map(String::as_str));
         }
     }
     let blocks = {
@@ -420,7 +436,7 @@ fn grow(
         *n += 1;
         drop(n);
         let blocks =
-            generator.stand_in_trees(chunk, [AREA as usize, AREA as usize], &levels, &ground);
+            generator.stand_in_trees(chunk, [AREA as usize, AREA as usize], &levels, &ground, &biomes);
         *count.lock().unwrap() -= 1;
         freed.notify_one();
         blocks.ok()?
@@ -430,8 +446,7 @@ fn grow(
         if dx < 0 || dz < 0 || dx >= WINDOW as i32 || dz >= WINDOW as i32 {
             return None;
         }
-        let b = raw.biomes[dz as usize * sub + dx as usize];
-        raw.palette.get(usize::from(b)).map(String::as_str)
+        biomes[dz as usize * WINDOW + dx as usize]
     };
     // Column by column, bottom up: runs of one paint.
     let mut cols: HashMap<[i32; 2], Vec<(i32, u16)>> = HashMap::new();
@@ -746,20 +761,40 @@ static LOADED: AtomicU64 = AtomicU64::new(0);
 static GROW_NS: AtomicU64 = AtomicU64::new(0);
 static GPU_NS: AtomicU64 = AtomicU64::new(0);
 
-/// `/ds status`: `trees=held/growing/boxes/ms an area (of it GPU wait)/loaded from disk`.
+/// The areas in reach that are neither held nor growing (what [`next_area`] would still pick).
+fn missing(st: &State) -> usize {
+    let mut probe = State {
+        camera: st.camera,
+        vanilla: st.vanilla,
+        look: st.look,
+        ..Default::default()
+    };
+    let mut n = 0;
+    while let Some(a) = next_area(&probe) {
+        if !st.areas.contains_key(&a) && !st.in_flight.contains(&a) {
+            n += 1;
+        }
+        probe.in_flight.insert(a);
+    }
+    n
+}
+
+/// `/ds status`: `trees=held/growing/boxes/ms an area (of it GPU wait)/loaded from disk`, then
+/// `trees_missing=` the areas in reach not had or growing yet.
 pub fn status() -> String {
     let (lock, _) = state();
     let st = lock.lock().unwrap();
     let boxes = built().map_or(0, |b| b.boxes);
     let grown = GROWN.load(Relaxed).max(1);
     format!(
-        "trees={}/{}/{}/{}ms({}gpu)/{}disk",
+        "trees={}/{}/{}/{}ms({}gpu)/{}disk trees_missing={}",
         st.areas.len(),
         st.in_flight.len(),
         boxes,
         GROW_NS.load(Relaxed) / grown / 1_000_000,
         GPU_NS.load(Relaxed) / grown / 1_000_000,
-        LOADED.load(Relaxed)
+        LOADED.load(Relaxed),
+        missing(&st)
     )
 }
 
