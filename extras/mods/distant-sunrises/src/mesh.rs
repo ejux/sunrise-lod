@@ -164,6 +164,26 @@ impl SectionQuads {
 
 
 
+/// The 32×32 bit matrix `rows` (row `r`, bit `c`) transposed: row `c` has bit `r` set.
+fn transpose32(mut rows: [u32; 32]) -> [u32; 32] {
+    // Swap ever smaller off-diagonal blocks (Hacker's Delight 7-3), in the row/bit convention
+    // where row 0 bit 0 is the top-left corner.
+    let mut width = 16;
+    let mut mask: u32 = 0x0000_FFFF;
+    while width != 0 {
+        let mut k = 0;
+        while k < 32 {
+            let t = ((rows[k] >> width) ^ rows[k + width]) & mask;
+            rows[k] ^= t << width;
+            rows[k + width] ^= t;
+            k = (k + width + 1) & !width;
+        }
+        width >>= 1;
+        mask ^= mask << width;
+    }
+    rows
+}
+
 /// Greedy-mesh one 32³ octree section into packed quads: for each of the six
 /// faces and each of the 32 slices, a 32×32 mask of visible faces is merged into rectangles of
 /// identical (model, biome, light, layer), at most `MAX_QUAD_EXTENT` on each side.
@@ -212,32 +232,74 @@ pub fn mesh_octree_section(
     // for every voxel (each emission path rejects a non-air neighbour that occludes it).
     let mut has_model = [[false; N]; 3];
     let mut occluders = [[0u16; N]; 3];
+    // The same per voxel, as bit rows: `modeled[y][z]` / `full[y][z]` have bit `x` set, and the
+    // `_t` copies `[y][x]` have bit `z`, so a slice row of any face is one word. A face whose
+    // voxel has no model, or whose neighbour inside the section is a full occluder, emits
+    // nothing on any path below, so the slice scan visits only the other cells.
+    let mut modeled = [[0u32; N]; N];
+    let mut full = [[0u32; N]; N];
+    let mut modeled_t = [[0u32; N]; N];
+    let mut full_t = [[0u32; N]; N];
     if indices.is_none() {
         // Uniform section: every layer of every axis is the one palette entry.
         let m = pmeta[0];
-        let full = !palette[0].is_air() && m.face_occludes & 0x3F == 0x3F;
+        let is_full = !palette[0].is_air() && m.face_occludes & 0x3F == 0x3F;
         has_model = [[!m.is_empty(); N]; 3];
-        occluders = [[if full { (N * N) as u16 } else { 0 }; N]; 3];
-    } else {
+        occluders = [[if is_full { (N * N) as u16 } else { 0 }; N]; 3];
+        let row = |set: bool| if set { u32::MAX } else { 0 };
+        modeled = [[row(!m.is_empty()); N]; N];
+        full = [[row(is_full); N]; N];
+        modeled_t = modeled;
+        full_t = full;
+    } else if let Some(ix) = indices.as_ref() {
+        // Per palette entry: bit 0 has a model, bit 1 is a full occluder.
+        let class: Vec<u8> = palette
+            .iter()
+            .zip(&pmeta)
+            .map(|(v, m)| {
+                u8::from(!m.is_empty())
+                    | u8::from(!v.is_air() && m.face_occludes & 0x3F == 0x3F) << 1
+            })
+            .collect();
         for y in 0..N {
             for z in 0..N {
-                for x in 0..N {
-                    let pi = pidx(voxel_index(x, y, z));
-                    let m = pmeta[pi];
-                    if !m.is_empty() {
-                        has_model[0][x] = true;
-                        has_model[1][y] = true;
-                        has_model[2][z] = true;
-                    }
-                    if !palette[pi].is_air() && m.face_occludes & 0x3F == 0x3F {
-                        occluders[0][x] += 1;
-                        occluders[1][y] += 1;
-                        occluders[2][z] += 1;
-                    }
+                let row = &ix[voxel_index(0, y, z)..voxel_index(0, y, z) + N];
+                let (mut m, mut f) = (0u32, 0u32);
+                for (x, &i) in row.iter().enumerate() {
+                    let c = class[usize::from(i)];
+                    m |= u32::from(c & 1) << x;
+                    f |= u32::from(c >> 1) << x;
                 }
+                modeled[y][z] = m;
+                full[y][z] = f;
+            }
+            modeled_t[y] = transpose32(modeled[y]);
+            full_t[y] = transpose32(full[y]);
+        }
+        for y in 0..N {
+            for i in 0..N {
+                // Row `i` of layer `y` along Z (bits x), and along X (bits z).
+                has_model[1][y] |= modeled[y][i] != 0;
+                has_model[2][i] |= modeled[y][i] != 0;
+                has_model[0][i] |= modeled_t[y][i] != 0;
+                occluders[1][y] += full[y][i].count_ones() as u16;
+                occluders[2][i] += full[y][i].count_ones() as u16;
+                occluders[0][i] += full_t[y][i].count_ones() as u16;
             }
         }
     }
+    // Slice row `b` of layer `s` on `axis`: bit `a` of the voxel at `slice_voxel(face, s, a, b)`.
+    let slice_row = |bits: &[[u32; N]; N], bits_t: &[[u32; N]; N], axis: usize, s: i32, b: usize| {
+        if !(0..N as i32).contains(&s) {
+            return 0;
+        }
+        let s = s as usize;
+        match axis {
+            0 => bits_t[b][s],
+            1 => bits[s][b],
+            _ => bits[b][s],
+        }
+    };
     let full_occluder = |axis: usize, layer: i32| {
         (0..N as i32).contains(&layer) && usize::from(occluders[axis][layer as usize]) == N * N
     };
@@ -272,7 +334,11 @@ pub fn mesh_octree_section(
             rows = [0u32; N];
             let mut any = false;
             for b in 0..N {
-                for a in 0..N {
+                let mut cells = slice_row(&modeled, &modeled_t, axis, s as i32, b)
+                    & !slice_row(&full, &full_t, axis, s as i32 + step, b);
+                while cells != 0 {
+                    let a = cells.trailing_zeros() as usize;
+                    cells &= cells - 1;
                     let [x, y, z] = slice_voxel(face, s, a, b);
                     let pi = pidx(voxel_index(x, y, z));
                     let v = palette[pi];
@@ -737,6 +803,23 @@ mod octree_mesh_tests {
 
     /// Every visible voxel face of a section with canopies, overhangs, caves and water is covered
     /// by exactly one quad: no missing and no overlapping faces.
+    #[test]
+    fn transpose32_swaps_rows_and_bits() {
+        let mut seed = 0x9e37_79b9_u32;
+        let rows: [u32; 32] = std::array::from_fn(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        });
+        let t = super::transpose32(rows);
+        for r in 0..32 {
+            for c in 0..32 {
+                assert_eq!(t[c] >> r & 1, rows[r] >> c & 1, "row {r} bit {c}");
+            }
+        }
+    }
+
     #[test]
     fn greedy_quads_cover_each_visible_face_exactly_once() {
         use std::collections::HashMap;

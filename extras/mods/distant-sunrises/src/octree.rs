@@ -355,6 +355,20 @@ impl PackedIndices {
         ((word >> shift) & mask) as u16
     }
 
+    /// Every entry in index order (`get(0..SECTION_VOLUME)`), a word at a time.
+    fn decode_all(&self) -> Vec<u16> {
+        let bits = 1u32 << self.log2_bits;
+        let mask = (1u64 << bits) - 1;
+        let per_word = 64 / bits as usize;
+        let mut out = Vec::with_capacity(SECTION_VOLUME);
+        for &word in &self.words {
+            for slot in 0..per_word {
+                out.push(((word >> (slot as u32 * bits)) & mask) as u16);
+            }
+        }
+        out
+    }
+
     #[inline]
     fn set(&mut self, idx: usize, val: u16) {
         if val > self.max_index() {
@@ -597,7 +611,7 @@ impl OctreeSection {
         let indices = self
             .indices
             .as_ref()
-            .map(|ix| (0..SECTION_VOLUME).map(|i| ix.get(i)).collect());
+            .map(PackedIndices::decode_all);
         (&self.palette, indices)
     }
 
@@ -1258,6 +1272,21 @@ pub fn lod_section_to_octree(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decode_all_matches_get_at_every_width() {
+        use super::*;
+        for log2_bits in 0..=4u8 {
+            let mut ix = PackedIndices::zeros(log2_bits);
+            let max = u64::from(ix.max_index());
+            for i in 0..SECTION_VOLUME {
+                ix.set(i, ((i as u64).wrapping_mul(2_654_435_761) % (max + 1)) as u16);
+            }
+            let all = ix.decode_all();
+            assert_eq!(all.len(), SECTION_VOLUME);
+            assert!((0..SECTION_VOLUME).all(|i| all[i] == ix.get(i)), "{log2_bits}");
+        }
+    }
+
     #[test]
     fn downsample_matches_the_reference() {
         use super::*;
