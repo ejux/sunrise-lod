@@ -735,6 +735,7 @@ pub fn provide_source(
     seed: Option<i64>,
     generator: impl FnOnce() -> Option<DetachedChunkGenerator>,
     block_key: &dyn Fn(&str) -> Option<mod_api::BlockKey>,
+    default_state: &dyn Fn(mod_api::BlockKey) -> Option<mod_api::BlockState>,
 ) {
     let sh = shared();
     {
@@ -761,6 +762,9 @@ pub fn provide_source(
         std::thread::spawn(move || report_accuracy(&g));
     }
     crate::vegetation::provide(&generator, cache_dir.clone(), dimension, block_key);
+    if gpu_resident() {
+        crate::tree_lod::provide(&generator, dimension, block_key, default_state);
+    }
     ensure_workers();
     let mut st = sh.state.lock().unwrap();
     st.source = Some(Source {
@@ -895,6 +899,9 @@ pub fn restart_levels() {
 /// level's window, dropping the tiles it leaves and marking the rows it enters.
 pub fn update_view(view: View) {
     crate::vegetation::set_center(view.camera[0], view.camera[2]);
+    if gpu_resident() {
+        crate::tree_lod::set_camera(view.camera);
+    }
     let sh = shared();
     let mut st = sh.state.lock().unwrap();
     let changed_dim = st
@@ -1089,8 +1096,14 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
             continue;
         };
         let origin = [c[0] - i64::from(HALF), c[1] - i64::from(HALF)];
+        // Cut out wherever the finer level draws. (On the GPU path `finer_hole`, the hole the
+        // fill skips, closes early, while the finer level is about to switch off, so that this
+        // level's centre is written by then; drawing that centre meanwhile put two levels over
+        // the same ground, the finer one's crowns poking through the coarser cells, at every
+        // flying height in [0.6, 1] of a level's switch-off altitude. The finer level's written
+        // tiles still decide which cells hide.)
         let hole = if gpu {
-            level.finer_hole
+            (k > 0 && active[k - 1]).then(|| hole_of(k, cam)).flatten()
         } else {
             (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten()
         };
@@ -1399,8 +1412,9 @@ pub fn status_line() -> String {
         ));
     }
     format!(
-        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} {} far_levels={}",
+        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} {} {} far_levels={}",
         crate::far_gen_gpu::status(),
+        crate::tree_lod::status(),
         per.join(",")
     )
 }

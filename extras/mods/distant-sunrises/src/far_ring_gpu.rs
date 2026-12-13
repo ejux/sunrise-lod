@@ -69,8 +69,9 @@ pub const TEXTURE: &str = "distantsunrises:far_surfaces";
 const TEX_W: u32 = 256;
 const TEX_H: u32 = 48;
 /// `(top sprite, side sprite)` by kind; [`surface_kind`] maps surface block names here.
-const SURFACES: [(&str, &str); 9] = [
-    ("grass_block_top", "dirt"),
+const SURFACES: [(&str, &str); 10] = [
+    // The side with its grass fringe, as vanilla's steps show it (plain dirt read browner).
+    ("grass_block_top", "grass_block_side"),
     ("snow", "snow"),
     ("red_sand", "red_sand"),
     ("sand", "sand"),
@@ -79,9 +80,13 @@ const SURFACES: [(&str, &str); 9] = [
     ("mycelium_top", "dirt"),
     ("mud", "mud"),
     ("oak_leaves", "oak_leaves"),
+    // Logs and other wood (`tree_lod`): the bark's detail over the block's own colour.
+    ("oak_log", "oak_log"),
 ];
 /// The leaves kind (canopy cells).
 pub const KIND_LEAVES: u32 = 8;
+/// Logs and wood (`tree_lod`'s trunks).
+pub const KIND_LOG: u32 = 9;
 static TEXTURE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The kind of a `far_ring::surface_block` name (grass for anything unlisted).
@@ -428,6 +433,10 @@ struct Gpu {
     /// Cell tops only, for the water pass (counts: a third of `mesh`'s).
     tops: Option<mod_api::MeshRef>,
     spans: Vec<BlockSpan>,
+    /// `tree_lod`'s boxes: their buffer (and its size), the version in it, and a vertex-less mesh.
+    trees: Option<(mod_api::StorageBufferRef, u64)>,
+    trees_version: u64,
+    trees_mesh: Option<mod_api::MeshRef>,
 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
@@ -487,6 +496,9 @@ pub fn ring_buffer(
         mesh: None,
         tops: None,
         spans: Vec::new(),
+        trees: None,
+        trees_version: 0,
+        trees_mesh: None,
     });
     if gpu.rings[level].is_none() {
         gpu.rings[level] = host
@@ -524,7 +536,7 @@ pub fn prepare(
 ) {
     use mod_api::{DrawBindings, MeshDraw, TextureSource};
     let (uploads, draws) = far_ring::take_uploads(ROWS_PER_FRAME);
-    if !draws.iter().any(|d| d.active) && uploads.is_empty() {
+    if !draws.iter().any(|d| d.active) && uploads.is_empty() && crate::tree_lod::built().is_none() {
         return;
     }
     let mut guard = GPU.lock().unwrap();
@@ -533,6 +545,9 @@ pub fn prepare(
         mesh: None,
         tops: None,
         spans: Vec::new(),
+        trees: None,
+        trees_version: 0,
+        trees_mesh: None,
     });
     let mut lost = [false; LEVELS];
     for (level, row, bytes) in merge_rows(uploads) {
@@ -787,6 +802,126 @@ pub fn prepare(
             }
         }
     }
+    draw_trees(
+        host,
+        gpu,
+        camera,
+        &frame,
+        vanilla_reach,
+        textured,
+        far_tex,
+        pipeline,
+        stage,
+        context,
+        prepared,
+    );
+}
+
+/// `tree_lod`'s boxes, through the ring's pipeline in its box mode (`FarLevel.fine.w` 2).
+#[allow(clippy::too_many_arguments)]
+fn draw_trees(
+    host: &dyn mod_api::ClientHost,
+    gpu: &mut Gpu,
+    camera: &CameraMatrices,
+    frame: &[u8],
+    vanilla_reach: f32,
+    textured: f32,
+    far_tex: mod_api::TextureSource<'_>,
+    pipeline: mod_api::RenderPipelineRef,
+    stage: mod_api::RenderLevelStage,
+    context: &mut dyn mod_api::PrepareRenderBuffersContext,
+    prepared: &mut Vec<(mod_api::RenderLevelStage, mod_api::PreparedWorldDraw)>,
+) {
+    use mod_api::{DrawBindings, MeshDraw, TextureSource};
+    let Some(built) = crate::tree_lod::built() else {
+        return;
+    };
+    if built.boxes == 0 {
+        return;
+    }
+    if gpu.trees_version != built.version {
+        let need = built.bytes.len() as u64;
+        if gpu.trees.is_none_or(|(_, size)| size < need) {
+            if let Some((old, _)) = gpu.trees.take() {
+                let _ = old.release(host);
+            }
+            let size = need.next_power_of_two().max(1 << 16);
+            let Ok(b) = host.create_storage_buffer(&mod_api::StorageBufferDescriptor::new(size))
+            else {
+                return;
+            };
+            gpu.trees = Some((b, size));
+        }
+        let Some((buffer, _)) = gpu.trees else {
+            return;
+        };
+        if buffer.write_range(host, 0, &built.bytes).is_err() {
+            let _ = buffer.release(host);
+            gpu.trees = None;
+            return;
+        }
+        gpu.trees_version = built.version;
+    }
+    let Some((buffer, size)) = gpu.trees else {
+        return;
+    };
+    let mesh = match gpu.trees_mesh {
+        Some(m) => m,
+        None => {
+            let dummy = [0u8; 24];
+            let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
+            let Ok(m) = host.create_mesh(&mod_api::MeshDescriptor::new(&vertex)) else {
+                return;
+            };
+            gpu.trees_mesh = Some(m);
+            m
+        }
+    };
+    let mut level = Vec::with_capacity(LEVEL_UNIFORM_BYTES as usize);
+    for v in [0i32; 4] {
+        level.extend_from_slice(&v.to_le_bytes());
+    }
+    let rel = [
+        (built.anchor[0] as f64 - camera.position[0]) as f32,
+        (built.anchor[1] as f64 - camera.position[2]) as f32,
+    ];
+    for v in [
+        rel[0],
+        rel[1],
+        1.0,
+        -1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        BLEND_START,
+        BLEND_END,
+        vanilla_reach,
+        textured,
+    ] {
+        level.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [0i32, 0, 0, 2] {
+        level.extend_from_slice(&v.to_le_bytes());
+    }
+    level.resize(LEVEL_UNIFORM_BYTES as usize, 0);
+    let bindings = DrawBindings::new()
+        .inline_uniform("FarFrame", frame)
+        .inline_uniform("FarLevel", &level)
+        .storage_buffer("FarSamples", buffer.slice(0, size))
+        .texture("Lightmap", TextureSource::Lightmap)
+        .texture("FarTex", far_tex);
+    match context.draw_mesh(
+        stage,
+        pipeline,
+        mesh,
+        MeshDraw::vertices(0..built.boxes * crate::tree_lod::BOX_VERTICES),
+        &bindings,
+    ) {
+        Ok(batch) => prepared.push((stage, batch)),
+        Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => gpu.trees_mesh = None,
+        Err(_) => {}
+    }
 }
 
 /// The direction to the sun for a day time in ticks (vanilla `DimensionType.timeOfDay`, the sun
@@ -810,6 +945,12 @@ pub fn release(host: &dyn mod_api::ClientHost) {
         if let Some(m) = gpu.tops {
             let _ = m.release(host);
         }
+        if let Some((b, _)) = gpu.trees {
+            let _ = b.release(host);
+        }
+        if let Some(m) = gpu.trees_mesh {
+            let _ = m.release(host);
+        }
     }
 }
 
@@ -818,6 +959,7 @@ pub fn forget_mesh() {
     if let Some(gpu) = GPU.lock().unwrap().as_mut() {
         gpu.mesh = None;
         gpu.tops = None;
+        gpu.trees_mesh = None;
     }
 }
 

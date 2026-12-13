@@ -741,6 +741,25 @@ uint frost_at(float h, uint biome) {
     return cold_enough(biome, int(floor(h)) + 1) ? 1u : 0u;
 }
 
+// A ring cell `step` blocks wide stands for all the ground it covers, not the one point at its
+// centre: water or land by the majority of four sub-samples (ties keep the centre's), at the mean
+// height of that majority. Point samples put a narrow river in or out of a coarse cell by chance,
+// so it jumped sideways, broke up or vanished from one level to the next; the majority follows
+// the finer level's cells.
+float cell_level(int x, int z, int step, float limit, float centre) {
+    int lo = -((step + 2) >> 2), hi = step >> 2;
+    float wet = 0.0, dry = 0.0, nwet = 0.0, ndry = 0.0;
+    for (int n = 0; n < 4; n++) {
+        float h = surface_level(x + ((n & 1) == 0 ? lo : hi), z + ((n & 2) == 0 ? lo : hi), limit);
+        if (isnan(h) || isinf(h)) continue;
+        if (h < SEA_TOP) { wet += h; nwet += 1.0; } else { dry += h; ndry += 1.0; }
+    }
+    bool water = nwet == ndry ? centre < SEA_TOP : nwet > ndry;
+    if (water && nwet > 0.0) return wet / nwet;
+    if (!water && ndry > 0.0) return dry / ndry;
+    return centre;
+}
+
 uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint rule_w, uint frost) {
     uint b = biome * 8u;
     uint flags = 1u;
@@ -771,15 +790,10 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint 
         if (rules_d.w != 0u && cold_enough(biome, int(floor(h)) + int((lut[b + 7u] >> 24) & 255u))) {
             leaf = mix(leaf, lut_rgb(lut[rules_d.w]), 0.75);
         }
-        if (cover > 0.0 && step <= 128) {
-            uint shape = lut[b + 7u];
-            if (canopy_covered(shape, cover, x, z, step)) {
-                col = leaf;
-                height = h + clamp(float(int(h) + int(shape >> 24)) - h, 5.0, 8.0);
-                flags |= 8u;
-                kind = 8u; // far_ring_gpu::KIND_LEAVES
-            }
-        } else if (cover > 0.0) {
+        // Out to 4-block cells the real trees stand on the ground (`tree_lod`, vanilla's own
+        // trees); farther out the canopy only tints the ground by its cover (raised cells
+        // there were blobs nothing like the trees).
+        if (cover > 0.0 && step > 4) {
             col = mix(col, leaf, cover);
             flags |= 8u;
         }
@@ -802,6 +816,9 @@ void main() {
     float level = surface_level(x, z, limit);
     // The preliminary surface (a node of the same lattice corner) before `v` is reused.
     float preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
+    if (ring.x == 1 && grid.z >= 2 && !isnan(level) && !isinf(level)) {
+        level = cell_level(x, z, grid.z, limit, level);
+    }
     uint biome = 0xFFFFu;
     if (!isnan(level) && !isinf(level)) {
         int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
@@ -815,6 +832,13 @@ void main() {
         uint rule_w = ok && rules_a.x != 0u ? rule_color(level, biome, x, z, limit, preliminary) : 0u;
         if (ring.w == 3 && rule_w != 0u) rule_w = 0xFF00FFu | (rule_w & 0xFF000000u); // debug: rule cells
         uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z, rule_w, frost_at(level, biome)) : uvec2(0u);
+        if (ring.w == 4 && ok) {
+            // debug: each level its own hue (spacing 1, 2, 4, ... blocks).
+            const uint hues[6] = uint[6](0x0000FFu, 0x00FF00u, 0xFF0000u, 0x00FFFFu, 0xFF00FFu, 0xFFFF00u);
+            uint lvl = uint(findMSB(uint(grid.z)));
+            vec3 tint = lut_rgb(hues[lvl % 6u]);
+            w.y = (w.y & 0xFF000000u) | pack_rgb(mix(lut_rgb(w.y), tint, 0.6));
+        }
         outv[slot * 2u] = w.x;
         outv[slot * 2u + 1u] = w.y;
         return;

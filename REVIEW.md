@@ -69,6 +69,54 @@ temperature at the block, and snows over cold crowns. Checked against vanilla at
   CPU. The far ring already overlays real LOD data. A compute mesher would replace a lot of tested code for
   little gain.
 
+## Sixth pass: trees and level seams (player report)
+
+Report: distant trees were blobs unlike the real ones and changed colour on approach; the far levels showed where
+they met, with rivers jumping sideways from one level to the next. Checked in GPU mode with `DS_RING_NO_BIOME=4`
+(each level its own hue: level 0 red, 1 green, 2 blue, 3 yellow, 4 magenta, 5 cyan) and A/B against vanilla 32 at
+(-40000, 40000). Shots: `run/shots/2026-12-13/tint-*.png`, `trees-*.png`, `ab/trees-jungle*`.
+
+### 34. Two far levels drawn over the same ground
+`src/far_ring.rs` (`take_uploads`). On the GPU path a level's draw hole was `finer_hole`, the fill hole, which
+closes while the finer level is about to switch off (flying height 0.6-1 of its switch-off altitude) so that the
+coarser level's centre is written in time. Both levels then drew there: the finer one's crowns poked through the
+coarser cells. The draw hole now follows the finer level being active; its written tiles still decide which cells
+hide, so nothing opens before they are in.
+
+### 35. Rivers jumping sideways between levels
+`ds_far_gen.csh` (`cell_level`). A cell 2 or more blocks wide took one point at its centre, so a narrow river fell in
+or out of it by chance and broke up, moved or vanished from one level to the next. The cell is now water or land by
+the majority of four sub-samples at its quarters (ties keep the centre's), at the mean height of that majority:
+what the finer level's cells show. Four more surface evaluations per coarse cell, on the GPU.
+
+### 36. Distant trees: vanilla's own, where vanilla grows them
+Engine: `GeneratorWorker::tree_blocks_area` (`sunrise-world`), `VanillaTerrain::detached_trees`,
+`DetachedChunkGenerator::stand_in_trees` (vocab change `stand-in-trees`). Mod: `src/tree_lod.rs`, box mode in
+`far_ring_geom.glsl`, `far_ring_gpu.rs` (`draw_trees`), `ds_far_gen.csh` (`ring_cell`). Item 31 measured canopy
+per biome but still drew raised cells at made-up spots. Now, for each 2 x 2-chunk area out to 1024 blocks (nearest
+first, three low-priority threads), the GPU gives the ground of the area and the chunk around it (one 64 x 64 tile
+at 1-block spacing: the ring's own heights and surface blocks); the engine fills stand-in chunks with it (biomes
+generated, dirt under that surface block, water to sea level) and decorates them with the biome tree features only,
+with vanilla's seeds, placement and tree code. The blocks those leave are kept as vertical runs and drawn by the
+ring's pipeline as boxes: whole blocks to 320 blocks, 2-block voxels to 640, 4-block beyond, hidden over the chunks
+vanilla draws. The 1-4 block levels draw ground only; coarser levels tint the ground by canopy cover instead of
+raising cells. `DS_TREES=0` turns the trees off.
+- Daily test `stand_in_trees_stand_where_the_real_ones_do`: tree columns against generated chunks, 252 of 465
+  shared over six areas (one forest area 170 of 170). A feature's trees share one random: where the stand-in ground
+  differs from the real one (estimate height, a missing cave or rock), a tree can fail or change shape and the
+  feature's later trees move.
+- In game: the A/B shows the same acacias and jungle as vanilla 32. About 90 ms of one background core per area
+  (`/ds status` `trees=held/growing/boxes/ms`); 3,300 areas within 90 s of a /tp. GPU time per frame went from
+  6.3 to 8.4 ms (median, `g_gpu_us`) with about 350,000 boxes; the frame rate was capped at 30 by the unfocused
+  window in both runs.
+- Grass step walls use `grass_block_side` (its green fringe) instead of plain dirt: LOD hills read browner than
+  vanilla's at the edge.
+
+### Open (sixth pass)
+- Trees are not kept on disk: every /tp or new session grows them again (about 90 s for the full reach).
+- No frustum culling for the tree boxes: all are drawn each frame (36 vertices each, most collapsed).
+- `DS_RING_NO_BIOME=4` (level hues) stays as a debug switch.
+
 ## Fixed (committed)
 
 ### 25. Holes next to the player after `/tp`: sections dropped from the mesh queue were never queued again (fourth pass)

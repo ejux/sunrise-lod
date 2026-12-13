@@ -18,6 +18,7 @@ pub mod bakery;
 pub mod bluemap;
 pub mod bluemap_feed;
 pub mod canopy;
+pub mod tree_lod;
 pub mod vegetation;
 pub mod colors;
 pub mod commands;
@@ -593,6 +594,7 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         host.level(dim).and_then(|l| l.seed(host)),
         || host.level(dim).and_then(|l| l.detached_generator(host)),
         &|name| host.block_key(name),
+        &|key| host.block_state_default(key),
     );
     frame_log::count(frame_log::Ctr::ServerTicks, 1);
     let mut lap = std::time::Instant::now();

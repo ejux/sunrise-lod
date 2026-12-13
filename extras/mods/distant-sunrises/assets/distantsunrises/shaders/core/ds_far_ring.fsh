@@ -69,7 +69,8 @@ void main() {
         ivec2 txy = ivec2(fract(tex) * 16.0) & 15;
         bool top = shade > 0.99;
         if (!top) txy.y = 15 - txy.y;
-        if (top || kind == 8u) {
+        // Leaves and logs (kind 9, `tree_lod`) keep their own colour on every face.
+        if (top || kind == 8u || kind == 9u) {
             float detail = texelFetch(FarTex, ivec2(k, 0) + txy, 0).r * 2.0;
             base = base * mix(detail, 1.0, far_mix);
         } else {

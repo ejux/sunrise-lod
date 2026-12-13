@@ -85,7 +85,57 @@ float far_sink(ivec2 uv) {
     return length(centre) < FAR_CAM.z ? 1.5 * FAR_ORIGIN.z : 0.0;
 }
 
+// Box mode (FAR_FINE.w == 2, `tree_lod`): FAR_SAMPLES holds boxes, two words pairs each:
+// x = x | z << 16 (int16, blocks from the anchor at FAR_ORIGIN.xy), y = (y0 + 1024) | height << 16;
+// then rgb | kind << 24, and the box's width (1, 2 or 4 blocks). Vertex id = box * 36 + face * 6
+// + corner of its two triangles; faces top, bottom, +x, -x, +z, -z. Hidden over the chunks
+// vanilla draws, as the ring is.
+FarVertex far_box_vertex(int vi) {
+    int b = vi / 36;
+    int face = (vi % 36) / 6;
+    const int CORNER[6] = int[6](0, 1, 2, 2, 1, 3);
+    int corner = CORNER[vi % 6];
+    uvec2 p = FAR_SAMPLES[b * 2];
+    uvec2 q = FAR_SAMPLES[b * 2 + 1];
+    vec2 at = vec2(float(int(p.x << 16) >> 16), float(int(p.x) >> 16));
+    float y0 = float(p.y & 0xFFFFu) - 1024.0;
+    float tall = float(p.y >> 16);
+    float s = float(q.y & 0xFFu);
+    vec2 uv = vec2(float(corner & 1), float(corner >> 1));
+    vec3 l;
+    vec3 n;
+    float shade;
+    if (face == 0) { l = vec3(uv.x, 1.0, uv.y); n = vec3(0.0, 1.0, 0.0); shade = 1.0; }
+    else if (face == 1) { l = vec3(uv.x, 0.0, uv.y); n = vec3(0.0, -1.0, 0.0); shade = 0.5; }
+    else if (face == 2) { l = vec3(1.0, uv.y, uv.x); n = vec3(1.0, 0.0, 0.0); shade = 0.6; }
+    else if (face == 3) { l = vec3(0.0, uv.y, uv.x); n = vec3(-1.0, 0.0, 0.0); shade = 0.6; }
+    else if (face == 4) { l = vec3(uv.x, uv.y, 1.0); n = vec3(0.0, 0.0, 1.0); shade = 0.8; }
+    else { l = vec3(uv.x, uv.y, 0.0); n = vec3(0.0, 0.0, -1.0); shade = 0.8; }
+    vec2 xz = FAR_ORIGIN.xy + at + l.xz * s;
+    float y = y0 + l.y * tall;
+    vec2 centre = FAR_ORIGIN.xy + at + 0.5 * s;
+    bool over_vanilla = FAR_BLEND.z > 0.0 && max(abs(centre.x), abs(centre.y)) < FAR_BLEND.z
+        && far_vanilla_drawn(centre);
+    FarVertex v;
+    float drop = FAR_CAM.w * dot(xz, xz);
+    // A block under its height, as the ring's cells are drawn (the trees stand on them).
+    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop, xz.y);
+    v.normal = n;
+    v.albedo = vec3(float(q.x & 0xFFu), float((q.x >> 8) & 0xFFu), float((q.x >> 16) & 0xFFu)) / 255.0;
+    v.face = shade;
+    v.keep = !over_vanilla;
+    v.cull = over_vanilla;
+    v.water = false;
+    v.kind = (q.x >> 24) & 15u;
+    v.canopy = v.kind == 8u;
+    v.tex = face < 2 ? l.xz * s : vec2((face < 4 ? l.z : l.x) * s, y);
+    v.height = y0 + tall;
+    v.block_y = y;
+    return v;
+}
+
 FarVertex far_ring_vertex(int vi) {
+    if (FAR_FINE.w == 2) return far_box_vertex(vi);
     int cell = vi / 12;
     int part = (vi % 12) / 4;
     int corner = vi % 4;
