@@ -947,6 +947,9 @@ enum ControlCmd {
         OctreeSectionPos,
         Arc<(Mutex<Option<Option<OctreeSectionDto>>>, Condvar)>,
     ),
+    /// A player's section request, answered into [`SERVED`] without anyone waiting: the section
+    /// if it is newer than the client's timestamp. `(dim, pos, client timestamp, token)`.
+    ServeSection(String, OctreeSectionPos, Option<i64>, u64),
     /// `/ds handoff`: the actor-side state of each position.
     QueryStates(
         String,
@@ -1160,6 +1163,9 @@ impl IngestQueue {
                     let (lock, cv) = &*reply;
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
                     cv.notify_all();
+                }
+                ControlCmd::ServeSection(_, _, _, token) => {
+                    SERVED.lock().unwrap_or_else(|e| e.into_inner()).push((token, None));
                 }
                 _ => {}
             }
@@ -1825,24 +1831,23 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
                     cv.notify_one();
                 }
+                ControlCmd::ServeSection(dim, pos, client_timestamp, token) => {
+                    let section = p.stores.get(&dim).and_then(|s| s.section(pos));
+                    let timestamp = section.map(|s| s.revision as i64);
+                    let ans = if crate::network::octree_sync::is_up_to_date(timestamp, client_timestamp)
+                    {
+                        None
+                    } else {
+                        section.and_then(section_dto)
+                    };
+                    SERVED.lock().unwrap_or_else(|e| e.into_inner()).push((token, ans));
+                }
                 ControlCmd::QueryDto(dim, pos, reply) => {
                     let ans = p
                         .stores
                         .get(&dim)
                         .and_then(|s| s.section(pos))
-                        .and_then(|sec| {
-                            let (entries, _) = MAPPER
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .mapping_of(sec);
-                            OctreeSectionDto::from_section(
-                                sec,
-                                &entries,
-                                DEFAULT_OCTREE_COMPRESSION,
-                                0,
-                            )
-                            .ok()
-                        });
+                        .and_then(section_dto);
                     let (lock, cv) = &*reply;
                     *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(ans);
                     cv.notify_one();
@@ -3732,6 +3737,18 @@ pub fn set_player_positions(positions: Vec<(PlayerRef, (i32, i32))>) {
 /// What `octree_sync` serves from: the pipeline's own sections, named by block and biome.
 struct PipelineSource;
 
+/// Answers to [`ControlCmd::ServeSection`], `(token, section if newer)`, taken by the server tick.
+static SERVED: Mutex<Vec<(u64, Option<OctreeSectionDto>)>> = Mutex::new(Vec::new());
+
+/// The wire form of a stored section.
+fn section_dto(sec: &OctreeSection) -> Option<OctreeSectionDto> {
+    let (entries, _) = MAPPER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .mapping_of(sec);
+    OctreeSectionDto::from_section(sec, &entries, DEFAULT_OCTREE_COMPRESSION, 0).ok()
+}
+
 impl ServerSource<PlayerRef> for PipelineSource {
     fn section_timestamp(&self, level: &str, pos: OctreeSectionPos) -> Option<i64> {
         let reply = Arc::new((Mutex::new(None), Condvar::new()));
@@ -3771,6 +3788,31 @@ impl ServerSource<PlayerRef> for PipelineSource {
             ans = next;
         }
         ans.take().flatten()
+    }
+
+    fn begin_section(
+        &self,
+        level: &str,
+        pos: OctreeSectionPos,
+        client_timestamp: Option<i64>,
+        token: u64,
+    ) -> bool {
+        if INGEST_ACTOR.is_dead() {
+            return false;
+        }
+        INGEST_ACTOR.with_queue(|q| {
+            q.push_control(ControlCmd::ServeSection(
+                level.to_owned(),
+                pos,
+                client_timestamp,
+                token,
+            ));
+        });
+        true
+    }
+
+    fn take_answers(&self) -> Vec<(u64, Option<OctreeSectionDto>)> {
+        std::mem::take(&mut *SERVED.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn player_block_xz(&self, player: PlayerRef) -> Option<(i32, i32)> {

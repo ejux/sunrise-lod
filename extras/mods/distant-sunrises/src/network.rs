@@ -1233,6 +1233,22 @@ pub mod octree_sync {
         /// `getTimestampForPos`.
         fn section_timestamp(&self, level: &str, pos: OctreeSectionPos) -> Option<i64>;
         fn section_dto(&self, level: &str, pos: OctreeSectionPos) -> Option<OctreeSectionDto>;
+        /// Starts answering a request without blocking: the section if it is newer than
+        /// `client_timestamp` arrives from [`Self::take_answers`] under `token`. `false` when the
+        /// source can only answer on the spot ([`Self::section_timestamp`], [`Self::section_dto`]).
+        fn begin_section(
+            &self,
+            _level: &str,
+            _pos: OctreeSectionPos,
+            _client_timestamp: Option<i64>,
+            _token: u64,
+        ) -> bool {
+            false
+        }
+        /// Answers to [`Self::begin_section`] since the last call: `(token, section if newer)`.
+        fn take_answers(&self) -> Vec<(u64, Option<OctreeSectionDto>)> {
+            Vec::new()
+        }
         /// The player's block position, used for the distance checks.
         fn player_block_xz(&self, player: K) -> Option<(i32, i32)>;
     }
@@ -1241,6 +1257,9 @@ pub mod octree_sync {
     pub struct ServerSyncRegistry<K> {
         server_config: SessionConfig,
         players: HashMap<K, PlayerSyncState>,
+        /// Requests begun on the source: token -> (player, future id, limiter slot held).
+        waiting: HashMap<u64, (K, i32, Admission)>,
+        next_token: u64,
     }
 
     impl<K: Copy + Eq + Hash> ServerSyncRegistry<K> {
@@ -1248,11 +1267,14 @@ pub mod octree_sync {
             Self {
                 server_config,
                 players: HashMap::new(),
+                waiting: HashMap::new(),
+                next_token: 0,
             }
         }
 
         fn reset(&mut self) {
             self.players.clear();
+            self.waiting.clear();
         }
 
         pub fn remove_player(&mut self, player: K) {
@@ -1288,10 +1310,13 @@ pub mod octree_sync {
                         Ok(a) => a,
                         Err(e) => return vec![Message::Exception(e)],
                     };
-                    let not_modified = Message::Response(OctreeSectionResponse {
-                        future_id: req.future_id,
-                        payload: None,
-                    });
+                    // A source that answers in the background: no wait on the server thread.
+                    let token = self.next_token;
+                    if source.begin_section(&req.level, req.pos, req.client_timestamp, token) {
+                        self.next_token += 1;
+                        self.waiting.insert(token, (player, req.future_id, admission));
+                        return Vec::new();
+                    }
                     let timestamp = source.section_timestamp(&req.level, req.pos);
                     let dto = if is_up_to_date(timestamp, req.client_timestamp) {
                         None
@@ -1299,30 +1324,57 @@ pub mod octree_sync {
                         source.section_dto(&req.level, req.pos)
                     };
                     state.release(admission);
-                    let Some(dto) = dto else {
-                        return vec![not_modified];
-                    };
-                    match OctreePayload::new(&dto, Vec::new()) {
-                        Ok((payload, buffer)) => {
-                            let buffer_id = payload.buffer_id;
-                            let response = Message::Response(OctreeSectionResponse {
-                                future_id: req.future_id,
-                                payload: Some(payload),
-                            });
-                            match response.encode() {
-                                Ok(final_message) => {
-                                    state
-                                        .sender
-                                        .send_in_chunks(buffer_id, buffer, final_message);
-                                    Vec::new()
-                                }
-                                Err(_) => vec![not_modified],
-                            }
-                        }
-                        Err(_) => vec![not_modified],
-                    }
+                    Self::respond(state, req.future_id, dto).into_iter().collect()
                 }
                 _ => Vec::new(),
+            }
+        }
+
+        /// Hands out the source's answers to begun requests: section data goes on the player's
+        /// sender, and the returned `(player, message)` replies (not modified) go out now.
+        pub fn collect_answers(&mut self, source: &dyn ServerSource<K>) -> Vec<(K, Message)> {
+            let mut out = Vec::new();
+            for (token, dto) in source.take_answers() {
+                let Some((player, future_id, admission)) = self.waiting.remove(&token) else {
+                    continue;
+                };
+                let Some(state) = self.players.get_mut(&player) else {
+                    continue;
+                };
+                state.release(admission);
+                out.extend(Self::respond(state, future_id, dto).map(|m| (player, m)));
+            }
+            out
+        }
+
+        /// Queues `dto` for `future_id` on the player's sender, or returns the reply to send
+        /// now (not modified, or a failed encode).
+        fn respond(
+            state: &mut PlayerSyncState,
+            future_id: i32,
+            dto: Option<OctreeSectionDto>,
+        ) -> Option<Message> {
+            let not_modified = Message::Response(OctreeSectionResponse {
+                future_id,
+                payload: None,
+            });
+            let Some(dto) = dto else {
+                return Some(not_modified);
+            };
+            let Ok((payload, buffer)) = OctreePayload::new(&dto, Vec::new()) else {
+                return Some(not_modified);
+            };
+            let buffer_id = payload.buffer_id;
+            let response = Message::Response(OctreeSectionResponse {
+                future_id,
+                payload: Some(payload),
+            });
+            match response.encode() {
+                Ok(final_message) => {
+                    state.sender.send_in_chunks(buffer_id, buffer, final_message);
+                    None
+                }
+                Err(_) => Some(not_modified),
             }
         }
 
@@ -1648,8 +1700,24 @@ pub mod octree_sync {
 
     /// Drain every player's budget for this server tick (20 Hz).
     pub fn server_tick(host: &mut dyn ServerHost) -> u32 {
-        let out = server_registry().lock().unwrap().tick();
         let mut sent = 0;
+        let (replies, out) = {
+            let mut registry = server_registry().lock().unwrap();
+            let replies = server_source()
+                .get()
+                .map(|source| registry.collect_answers(source.as_ref()))
+                .unwrap_or_default();
+            (replies, registry.tick())
+        };
+        for (player, reply) in replies {
+            if let Ok(bytes) = reply.encode() {
+                sent += host.players_send_payload(
+                    &[player],
+                    &octree_sync_channel_id(),
+                    PayloadBytes(bytes),
+                );
+            }
+        }
         for (player, messages) in out {
             for message in messages {
                 sent += host.players_send_payload(
@@ -1707,6 +1775,64 @@ pub mod octree_sync {
             fn player_block_xz(&self, _: u32) -> Option<(i32, i32)> {
                 Some((0, 0))
             }
+        }
+
+        /// A source that answers in the background, like the ingest actor.
+        struct Deferred {
+            dto: OctreeSectionDto,
+            begun: Mutex<Vec<(u64, Option<i64>)>>,
+        }
+        impl ServerSource<u32> for Deferred {
+            fn section_timestamp(&self, _: &str, _: OctreeSectionPos) -> Option<i64> {
+                unreachable!("answered in the background")
+            }
+            fn section_dto(&self, _: &str, _: OctreeSectionPos) -> Option<OctreeSectionDto> {
+                unreachable!("answered in the background")
+            }
+            fn begin_section(&self, _: &str, _: OctreeSectionPos, ts: Option<i64>, token: u64) -> bool {
+                self.begun.lock().unwrap().push((token, ts));
+                true
+            }
+            fn take_answers(&self) -> Vec<(u64, Option<OctreeSectionDto>)> {
+                let modified = self.dto.last_modified;
+                std::mem::take(&mut *self.begun.lock().unwrap())
+                    .into_iter()
+                    .map(|(token, ts)| {
+                        (token, (!is_up_to_date(Some(modified), ts)).then(|| self.dto.clone()))
+                    })
+                    .collect()
+            }
+            fn player_block_xz(&self, _: u32) -> Option<(i32, i32)> {
+                Some((0, 0))
+            }
+        }
+
+        #[test]
+        fn a_background_source_answers_on_the_next_tick_without_blocking() {
+            let pos = OctreeSectionPos::new(0, 0, 0, 0);
+            let mut section = varied_section(pos, 3);
+            section.revision = 77;
+            let dto = OctreeSectionDto::from_section(&section, &[], DEFAULT_COMPRESSION, 0).unwrap();
+            let source = Deferred { dto, begun: Mutex::new(Vec::new()) };
+            let mut registry = ServerSyncRegistry::<u32>::new(SessionConfig::default());
+            let mut client = ClientSession::default();
+            let now = Instant::now();
+            registry.handle(1, Message::SessionConfig(SessionConfig::default()), now, &source);
+            // Up to date: answered "not modified" from collect_answers.
+            let req = client.request(LEVEL, pos, Some(77)).unwrap();
+            assert!(registry.handle(1, Message::decode(&req).unwrap(), now, &source).is_empty());
+            let replies = registry.collect_answers(&source);
+            assert_eq!(replies.len(), 1);
+            let events = client.on_message(&replies[0].1.encode().unwrap(), now).unwrap();
+            assert!(matches!(events.as_slice(), [ClientEvent::UpToDate { .. }]));
+            // Newer: the section goes on the sender and arrives through tick().
+            let req = client.request(LEVEL, pos, None).unwrap();
+            assert!(registry.handle(1, Message::decode(&req).unwrap(), now, &source).is_empty());
+            assert!(registry.collect_answers(&source).is_empty());
+            let wire = registry.tick().pop().unwrap().1;
+            let events = deliver(&mut client, wire, now);
+            assert!(matches!(events.as_slice(), [ClientEvent::Section { .. }]));
+            assert!(registry.waiting.is_empty(), "every limiter slot given back");
         }
 
         #[test]
