@@ -2694,12 +2694,13 @@ fn evict_legacy_out_of_range(host: &dyn ServerHost, dim: &str) {
 
 /// `Hooks::client_tick_pre`'s work (timed by the hook).
 fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
+    let rt = runtime();
+    // Blocking locks on the render thread: take `inner` as few times per tick as possible.
+    let active_dim_now = rt.inner.lock().unwrap().active_dimension.clone();
     if host.on(MOD_ID) {
-        let dim = runtime().inner.lock().unwrap().active_dimension.clone();
-        let active_dim = host.level(&dim).is_some().then_some(dim.as_str());
+        let active_dim = host.level(&active_dim_now).is_some().then_some(active_dim_now.as_str());
         pipeline::client_tick(host, active_dim);
     }
-    let rt = runtime();
     // Auto detail distances: the window's height and the FOV option (not sprint or potion
     // zoom). No render scale is exposed to mods, so the window height is the render height.
     let screen_changed = host
@@ -2724,7 +2725,6 @@ fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
     // Don't publish a camera from menu ticks when play is obstructed.
     let cam = host.playing().then(|| host.camera()).flatten();
     let gfx_opts = host.graphics_options();
-    let active_dim_now = rt.inner.lock().unwrap().active_dimension.clone();
     let (rain_level, thunder_level) = host
         .level(&active_dim_now)
         .and_then(|lvl| lvl.weather(host))
@@ -2736,9 +2736,9 @@ fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
         far_ring_gpu::set_day_time(t);
     }
 
-    let (remote_batch, kept_args) = {
+    let (remote_batch, kept_args, (bm_dim, bm_cam, bm_rd)) = {
         let mut st = rt.inner.lock().unwrap();
-        st.config = DhConfig::read_from_host(host);
+        st.config = cfg;
         st.vanilla_render_distance_chunks = gfx_opts.render_distance.max(2);
         frame_log::VANILLA_RD.store(
             st.vanilla_render_distance_chunks,
@@ -2830,29 +2830,22 @@ fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
                         }
                     }
                 }
-                Some((provider, active_dim, to_request))
+                Some((provider, active_dim.clone(), to_request))
             } else {
                 None
             }
         } else {
             None
         };
-        (remote_batch, kept_args)
+        // A server's BlueMap, where the player named it (or let DS find it).
+        let bm = (active_dim, st.has_camera.then_some(st.camera_pos), vanilla_rd);
+        (remote_batch, kept_args, bm)
     };
 
     if let Some((dim, pos, max_dist, rd_chunks)) = kept_args {
         pipeline::maintain_kept_and_bring_back(&dim, pos, max_dist, rd_chunks);
     }
 
-    // A server's BlueMap, where the player named it (or let DS find it).
-    let (bm_dim, bm_cam, bm_rd) = {
-        let st = rt.inner.lock().unwrap();
-        (
-            st.active_dimension.clone(),
-            st.has_camera.then_some(st.camera_pos),
-            st.vanilla_render_distance_chunks.max(0) as u32,
-        )
-    };
     bluemap_feed::tick(host, &bm_dim, bm_cam, cfg, bm_rd);
 
     if let Some((provider, dim, positions)) = remote_batch {
