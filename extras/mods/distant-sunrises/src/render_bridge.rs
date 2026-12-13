@@ -893,8 +893,13 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
             }
             continue;
         }
-        match state.arena.upload_replace(host, old, &section) {
-            Err(ArenaError::GeometryFull | ArenaError::SectionsFull) => {
+        let res = if state.arena.node_room_for_one() {
+            state.arena.upload_replace(host, old, &section)
+        } else {
+            Err(ArenaError::NodesFull)
+        };
+        match res {
+            Err(ArenaError::GeometryFull | ArenaError::SectionsFull | ArenaError::NodesFull) => {
                 // The tick grows the arena: put this and the rest back in front, in order.
                 let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
                 let newer = std::mem::take(&mut *queue);

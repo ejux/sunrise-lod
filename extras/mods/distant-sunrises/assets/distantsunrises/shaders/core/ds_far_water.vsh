@@ -47,10 +47,13 @@ void main() {
     vec3 world = v.world + vec3(0.0, FAR_SEA_TOP - v.height, 0.0);
     vec4 clip = view_proj * vec4(world, 1.0);
     clip.z = cam.y;
-    gl_Position = clip;
+    // Tops only: keep and water are the same at all four corners, so land cells (most of the
+    // ring) collapse here instead of covering the screen at sea level and discarding.
+    bool shown = v.keep && v.water;
+    gl_Position = shown ? clip : vec4(0.0, 0.0, 0.0, 1.0);
     rel_pos = world;
     albedo = v.albedo;
-    valid = v.keep && v.water ? 1.0 : 0.0;
+    valid = shown ? 1.0 : 0.0;
     floor_depth = FAR_SEA_TOP - v.height;
     kind = v.kind;
     sky_light = textureLod(Lightmap, vec2(0.5, 15.5) / 16.0, 0.0).rgb;

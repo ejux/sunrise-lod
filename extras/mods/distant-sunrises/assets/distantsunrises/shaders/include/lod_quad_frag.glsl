@@ -20,6 +20,10 @@ const float BAYER4[16] = float[16](
 
 void main() {
     uint model = ids.x, face = ids.y, biome = ids.z;
+    // Derivatives before any discard: the dither below kills single pixels of a quad, after
+    // which dFdx/dFdy are undefined (texture/flat-colour flicker along the fade band).
+    vec2 t = uv * 8.0;
+    float texels_per_px = max(length(dFdx(t)), length(dFdy(t)));
     float d = length(rel_pos);
     float clip_dist = ds_q.fog_clip.z;
 
@@ -52,8 +56,6 @@ void main() {
     if (tile != 0xFFFFu) {
         // The 8x8 tile repeats per voxel; far away it blends into the flat colour so distant
         // faces do not shimmer (a two-level software mip).
-        vec2 t = uv * 8.0;
-        float texels_per_px = max(length(dFdx(t)), length(dFdy(t)));
         float far_mix = smoothstep(1.0, 3.0, texels_per_px);
         ivec2 txy = ivec2(fract(uv) * 8.0) & 7;
         ivec2 at = ivec2(int(tile & 127u) * 8, int(tile >> 7) * 8) + txy;

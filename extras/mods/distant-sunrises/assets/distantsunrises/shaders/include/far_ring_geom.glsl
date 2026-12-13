@@ -19,6 +19,7 @@ struct FarVertex {
     vec3 albedo;
     float face;    // per-face shade: top 1, +-z 0.8, +-x 0.6
     bool keep;     // false: missing sample, no wall here, or inside the finer level's hole
+    bool cull;     // !keep for a reason shared by the quad's four corners (safe to collapse)
     bool water;
     bool canopy;
     vec2 tex;      // block-space face coordinates (one texture tile per block)
@@ -160,6 +161,8 @@ FarVertex far_ring_vertex(int vi) {
     if (!FAR_SEABED && v.water && FAR_BLEND.z > 0.0
         && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z) v.world.y -= 128.0;
     v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
+    // A wall's over_vanilla depends on the corner's height; everything else is per cell or wall.
+    v.cull = !(part == 0 ? ok : both) || in_hole || (part == 0 && over_vanilla);
     v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
     v.tex = tex;
     v.height = h;

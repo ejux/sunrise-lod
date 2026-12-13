@@ -49,7 +49,8 @@ void main() {
     FarVertex v = far_ring_vertex(gl_VertexIndex);
     vec4 clip = view_proj * vec4(v.world, 1.0);
     clip.z = cam.y; // reversed depth over an infinite far plane: depth = near / w
-    gl_Position = clip;
+    // Dropped quads collapse to a point instead of rasterizing only to be discarded.
+    gl_Position = v.cull ? vec4(0.0, 0.0, 0.0, 1.0) : clip;
 
     rel_pos = v.world;
     albedo = v.albedo;

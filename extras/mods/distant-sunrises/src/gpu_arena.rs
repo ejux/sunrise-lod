@@ -849,6 +849,13 @@ impl GpuArena {
         Ok(())
     }
 
+    /// Whether one more upload surely fits the node buffer: a section adds at most its own node
+    /// and its ancestors'. Callers that cannot grow the arena stop before `flush` hits
+    /// `NodesFull` (which unpublishes the arena: nothing drawn until it grows).
+    pub fn node_room_for_one(&self) -> bool {
+        self.core.tree.node_count() + u32::from(MAX_OCTREE_DETAIL) + 1 <= self.config.nodes
+    }
+
     pub fn max_models(&self) -> u64 {
         u64::from(self.config.models)
     }
@@ -1247,6 +1254,13 @@ mod tests {
         assert!(!cfg.grow_for_error(&ArenaError::EmptySection));
         assert!(cfg.grow_models_for(5000) && cfg.models >= 5000);
         assert!(!cfg.grow_models_for(10));
+    }
+
+    #[test]
+    fn one_section_adds_at_most_the_nodes_node_room_for_one_reserves() {
+        let mut c = core(u64::from(BLOCK_QUADS) * 4, 4);
+        c.place(None, &built(OctreeSectionPos::new(0, -3, 1, 7), 1, true)).unwrap();
+        assert_eq!(c.tree.node_count(), u32::from(MAX_OCTREE_DETAIL) + 1);
     }
 
     #[test]
