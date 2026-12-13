@@ -5,8 +5,9 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 
 ## How the fixes were checked
 
-- `cargo check -p distantsunrises --tests`: no errors. The five dead-code warnings in item 15 were already there.
-- `cargo test -p distantsunrises --lib`: 284 passed at the start of the first pass, 292 after the second (new tests are named under each fix). 2 ignored.
+- `cargo check -p distantsunrises --tests` and `cargo check -p distantsunrises`: no errors, and since the third pass no warnings from the mod either (item 15's dead code is gone).
+- `cargo test -p distantsunrises --lib`: 284 passed at the start of the first pass, 292 after the second, 294 after the third (new tests are named under each fix). 2 ignored.
+- Third pass: no shader was edited, so nothing needed the translator.
 - Edited shaders were run through the engine's translator (`sunrise_mod_pipeline::translate`, which calls `sunrise_glsl::translate`, with backend checks on) using the bindings the mod declares, in a scratch test that was deleted afterwards. First pass: the far ring and water programs. Second pass: `lod_quad` and `lod_quad_translucent` after item 12. A deliberately broken member name made the check fail, so it does catch errors. The shader-pack prelude change (item 12) only goes through pack linking, which needs a pack, so it was checked by reading only.
 - **No in-game checks were possible.** The snapshot has no prepared Minecraft resources (`--resources`), and the rules didn't allow fetching them from elsewhere on the machine. Every "check in game" below still needs doing. Judge by worst frame and 1% lows in the frame log, not average fps. Take screenshots about 1 s and 3 s after a `/tp`.
 - Scratch release-build timings (first pass, since removed): `plan_desired_sections` + `with_previews` takes 107 µs at rd 128, 152 µs at rd 512 and 224 µs at rd 2048. Far-ring per-frame bookkeeping (item 7, before its fix) takes 165 µs with 9 active levels.
@@ -28,12 +29,35 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Fix:** The derivatives are now computed at the top of `main()`, before any discard.
 - **Check:** Walk slowly with the LOD/vanilla boundary in view. The dither band should not shimmer between textured and flat.
 
+### 19. Distant trees too light (third pass)
+`src/bakery.rs` (`bake_model`), `src/resource_colors.rs` (`reload_from_resources`), `src/colors.rs` (`leaf_hole_factor`)
+
+- **Problem:** Far away a face is drawn in its flat colour (`lod_flat_colour`, once a texel is under about a third of a pixel), and that colour was the average of the leaf texture's *opaque* texels only, at full alpha. A canopy therefore turned into solid, sunlit leaf texels in the distance. Up close the textured LOD shows the holes, and through them darker leaves behind; vanilla does the same, and its ambient occlusion darkens those inner leaf faces to a shade brightness of 0.2 (`getShadeBrightness` for full-collision blocks, which leaves are). So trees brightened with distance, and were lighter than vanilla's. The far ring's canopy colour and every other distant leaf colour (`block_color`) came from the same opaque-only texture average.
+- **Fix:** A leaf face's flat colour is now `coverage × colour + (1 − coverage) × 0.2 × colour`: holes count as AO-shaded leaves. The same factor goes onto the leaf texture averages in `resource_colors`, so the far ring's canopy and the other distant leaf colours match the LOD. Only blocks named `*leaves` change. Textured faces close by and glass and other cutout blocks look the same as before.
+- **Test:** `a_leaf_faces_flat_colour_counts_its_holes_as_shaded_leaves`.
+- **Check in game:** In a forest (oak, birch, jungle, dark oak), screenshot the view ~1 s and ~3 s after `/tp` with the LOD filled out to the horizon. Trees should no longer get lighter with distance: the textured near LOD, the flat-coloured LOD further out and the far ring's canopy should be the same shade, and close to vanilla's trees at the vanilla edge. Compare a screenshot from before the fix: distant canopies should be visibly darker, open grass unchanged.
+
+### 21. Mangrove leaves took the biome's foliage colour (third pass)
+`src/colors.rs` (`tint_source_for_block`, `block_color`, `MANGROVE_FOLIAGE`)
+
+- **Problem:** Vanilla tints mangrove leaves with a fixed colour (`FoliageColor` mangrove, `0x92C648`), as it does spruce and birch. The mod gave them the biome's foliage tint, so mangrove swamps' trees were the wrong green in the LOD, the far ring's canopy and every other distant colour.
+- **Fix:** Mangrove leaves use the fixed tint everywhere the mod picks a leaf tint.
+- **Test:** `tint_sources_follow_vanilla_providers` gained the mangrove case.
+- **Check in game:** In a mangrove swamp, screenshot at the vanilla/LOD edge: LOD mangrove canopies should match vanilla's colour.
+
 ### 3. Blank LOD for several frames when the node buffer filled
 `src/render_bridge.rs:852` (`upload_frame_slice`), `src/gpu_arena.rs:855` (`node_room_for_one`)
 
 - **Problem:** A frame-slice upload could add octree nodes past the node buffer's capacity. The flush then failed with `NodesFull` and set `published = false`, so all LOD draws were skipped until the next 20 Hz client tick grew the buffer. The whole LOD visibly blinked out.
 - **Fix:** Before a frame-slice upload, check that one section's worst case (`MAX_OCTREE_DETAIL + 1` nodes) still fits. If it doesn't, the section goes back to the queue for the tick path, which grows the buffer first, just like `GeometryFull` and `SectionsFull`. A new test pins the worst-case node count.
 - **Check:** Fly fast over a large new area with the frame log on. There should be no frames with zero LOD draws.
+
+### 20. A throttled generation worker held its finished section back (third pass)
+`src/gen_worker.rs` (`worker_loop`)
+
+- **Problem:** A worker running under a run-time ratio below 1 (the Minimal Impact preset, a small machine while vanilla chunks load, or the frame/server throttle, which kicks in exactly when frames run slower than 40 fps) slept `busy × (1/ratio − 1)` *before* handing the finished section over. At ratio 0.5 a 300 ms CPU job reached the screen 300 ms late, and its in-flight slot stayed taken for that time. The sleep is meant to give the CPU back, not to delay data that is already done.
+- **Fix:** The result is pushed first; the worker idles afterwards, before its next job (cancelled jobs idle the same way). Throughput and CPU share are unchanged; only the delivery comes earlier.
+- **Check in game:** With the thread preset at Minimal Impact (or in a scene that runs under 40 fps), `/tp` 20k blocks and screenshot ~1 s and ~3 s later: more LOD should be filled at both shots than before. In the frame log, the chunk-to-screen latency the fill trace records for generated chunks should drop by about the job time; worst frame and 1% lows should not change.
 
 ### 4. Client tick waited on the runtime lock four times per tick on the render thread
 `src/lib.rs:2696` (`client_tick_body`)
@@ -134,13 +158,15 @@ See item 11: the lost level's rows are all marked dirty, and nothing else of the
 - **Fix:** The plan is cached per camera chunk, config and render distance. Within a chunk, the populated and requested checks still run every tick on the cached list.
 - **Check in game:** On a server with a legacy LOD provider, tick frames' render-thread time should drop by about 0.1–0.2 ms while standing still.
 
-## Open, ranked
-
 ### 17. Coverage snapshot copied from scratch up to 20 times a second
-`src/pipeline.rs` (`publish_dim_status_delta` with `refresh_coverage`), `src/octree_ingest.rs` (`coverage_snapshot`)
+`src/pipeline.rs` (`publish_dim_status_delta`), `src/octree_ingest.rs` (`Logged`, `CoverageCache`, `coverage_snapshot`)
 
-- **Problem:** While ingest runs, the actor copies every complete section key and partial column stack into fresh hash maps every 50 ms. That is O(stored sections) per publish, and it slows ingest (and so fill speed). It is not on the render thread.
-- **Next step:** Have `DimensionLodStore` keep the snapshot as an `Arc<CoverageSnapshot>` and update it in place (`Arc::make_mut`) where `complete_sections`, `partial_column_stacks` and `terminal_coarse_targets` change. `publish_dim_status_delta` then only clones the `Arc`. Check: the actor's `ActorPublishUs` counter in the frame log during a `/tp` fill.
+- **Problem:** While ingest runs, the actor copied every complete section key and partial column stack into fresh hash maps every 50 ms: O(stored sections) per publish, which slowed ingest and so the fill.
+- **Fix:** The three coverage maps are wrapped in `Logged`, which records each key written (reads go through `Deref`, so the compiler rejects any write that skips the log). The store keeps the published snapshot and the one before it (the spare). A refresh patches the spare in place with the keys written since it was current, looking each key's current state up, and publishes it. It copies whole only when a reader still holds the spare (server-thread picks hold one only for the pick) or more than 65536 keys changed. `Arc::make_mut` alone would not have helped: `STATUS` always holds the published snapshot, so it would copy every time. Cost: one extra snapshot per dimension in memory.
+- **Test:** `a_patched_coverage_snapshot_matches_a_full_copy` (random writes, held snapshots, log overflow; checks the patched snapshot equals a full copy and that the spare is reused).
+- **Check in game:** The actor's `ActorPublishUs` counter in the frame log during a `/tp` fill in a world with a lot of stored LOD should fall from growing with the store size to roughly flat. The fill after `/tp` (screenshots ~1 s and ~3 s) should be at least as far along as before.
+
+## Open, ranked
 
 ### 15. Minor
 - `lod_reset.csh` clears `2*misc.x` translucent commands even when compaction is on. The cost is tiny.
@@ -148,12 +174,12 @@ See item 11: the lost level's rows are all marked dirty, and nothing else of the
 - Shader-pack prelude: per-vertex `!keep` collapses wall quads whose corners disagree into slivers.
 - The far-ring worker calls `needed_tiles(...).contains(..)` per finished tile (`far_ring.rs` `worker_loop`), which allocates the whole needed list for one membership test. That is on a worker, so it is cheap to leave.
 - The far ring now issues up to about 16 draws per level and pass (one per visible block row, item 6). If the engine's per-draw cost ever shows up, merge rows whose gap is small.
-- Dead code reported by the compiler:
-  - `far_gen_gpu.rs:76`: field `key` is never read
-  - `gpu_arena.rs:606`: `Slot.complete` is never read
-  - `mesh.rs:261`: the `rows` assignment is never read
-  - `octree.rs:1427`: unused `SAND`
-  - `pipeline.rs:14`: unused import `SectionQuads`
+- Dead code: fixed in the third pass. The five test-build warnings went (`far_gen_gpu` `Request.key` and the `key` argument of `sample`, `gpu_arena` `Slot.complete`, `mesh` `rows` initial value, the test `SAND`, the `SectionQuads` import), and so did the plain build's three (`ingest_chunk_snapshot` import, `ensure_desired_cache`, `free_blocks`/`largest_free`, all test-only and now `#[cfg(test)]`).
+- Found in the third pass, all off the render thread and small:
+  - The IO worker (`storage.rs` `run_io_worker`) scans the whole legacy load queue for each task and clones a `PathBuf` and a `String` per queued load to probe `pending_saves`, under the queue lock that the render thread's `drain_responses` also takes. The queue is short in practice (8 loads a tick); key the saves by a borrowed tuple or keep a set of keys if it ever grows.
+  - The ingest actor clones the whole block opacity table (`opacities_snapshot`, one byte per block state) for each propagation. Keep it in an `Arc` swapped on change.
+  - `mesh_queue` re-buckets an entry on pop whenever its 64-block ring changed since it was pushed, so while flying one pop can walk many stale entries. Ordering stays right; the cost is on the actor.
+  - `gen_worker::detail0_paused` walks the done list and the in-flight map on every detail-0 enqueue. Both are small (bounded by `MAX_DONE_CHUNKS` and the pool capacity).
 
 ## Checked and found correct
 - `lod_ssao_apply` UVs: `gl_FragCoord / (2 × SSAO size)` maps full-resolution pixel `p` to SSAO texel `p / 2` exactly, odd viewports included. The first pass listed this as a bug; it isn't one.
@@ -168,6 +194,9 @@ See item 11: the lost level's rows are all marked dirty, and nothing else of the
 - Found correct: ring sample tags and toroidal slots agree between the generator and the vertex shader; the mesh worker skips superseded jobs before meshing; the actor's control queue survives `ClearAll`, so a queued answer is never lost.
 - `ds_far_gen.csh` keeps `float v[256]` per invocation (1 KiB of private memory, so it spills). That is inherent to the node-program interpreter and is paced by the GPU budget, so it is not listed as a bug.
 
+## Reviewed in the third pass
+- `octree.rs` (packed palette storage, `set_cached`, RLE encode and decode, `mip_voxels`, `downsample_2x2x2_onto`, the legacy `LodSection` adapter), `gen_worker.rs` (queueing, back-pressure, throttle, the worker loop, GPU and d2 paths), `mesh_queue.rs`, `canopy.rs`, `colors.rs`, `resource_colors.rs` (texture averages, colormap sampling; the PNG decoder only skimmed), `bakery.rs`, `storage.rs` (the IO worker, `RegionCache` save and load paths, the queue).
+- Found correct: the mip's translucent class is meant for water and stained glass, and the real opacity table gives leaves 15 (`default_translucent`), so canopies don't erode at coarse levels. The IO worker never holds its queue lock during disk work, and saves coalesce per key. `set_cached` agrees with `set` (it has a randomized test). The mesh queue terminates and serves the horizon its share.
+
 ## Not reviewed
-Next step for a third pass: these files, then item 17.
-- `api.rs`, `bakery.rs`, `bluemap.rs`, `canopy.rs`, `colors.rs`, `commands.rs`, `config.rs`, `dh_v2.rs`, `kept.rs`, `mesh.rs` (beyond the light fallback), `mesh_queue.rs`, `octree.rs` (beyond `mip_voxels`), most of `octree_ingest.rs`, `resource_colors.rs`, `storage.rs`, `fill_trace.rs`, `gen_worker.rs`, most of `lod.rs`. None of these runs on the render thread per frame, except through the paths reviewed above.
+Next step for a fourth pass, in this order: `kept.rs` and the rest of `lod.rs` (what is kept or dropped as the camera moves, so holes after `/tp`), the rest of `octree_ingest.rs` (propagation cost per ingest batch, so fill speed), `mesh.rs` beyond the light fallback (quad counts, so GPU memory and draw cost), then `api.rs`, `bluemap.rs`, `commands.rs`, `config.rs`, `dh_v2.rs` and `fill_trace.rs`. None of these runs on the render thread per frame, except through the paths reviewed above.
