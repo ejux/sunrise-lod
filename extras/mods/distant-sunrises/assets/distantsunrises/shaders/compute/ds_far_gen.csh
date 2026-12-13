@@ -15,6 +15,15 @@ layout(std140) uniform GenParams {
     uvec4 roots_b;   // climate roots 4-5, clamp min y, clamp max y (as two's complement)
     uvec4 zoom;      // zoom seed: x = high word, y = low word; z = first sample, w = sample count
     ivec4 ring;      // x: 1 = write far-ring samples into a level ring; y, z: sample i, j of the first
+    // Surface rules (`export_rules`, 0 words = none): rule code at rules_a.x in Prog (rule and
+    // condition offsets relative to it), noise set [rules_a.y, rules_a.z), rules_a.w noise roots
+    // at rules_d.x in Prog. rules_b: preliminary node, its offset (f32 bits), block x biome colour
+    // table and bands (Lut words). rules_c: temperatures (Lut words), biome count, default block,
+    // sea level. rules_d: noise roots, lattice cell x, z (for steepness), 0.
+    uvec4 rules_a;
+    uvec4 rules_b;
+    uvec4 rules_c;
+    uvec4 rules_d;
 };
 
 layout(std430) readonly buffer Prog { uint prog[]; };
@@ -560,23 +569,180 @@ bool canopy_covered(uint shape, float cover, int bx, int bz, int step) {
     return false;
 }
 
+// ---- surface rules (`export_rules::SurfaceRules::top_block`, kept in step with it) ----
+const uint R_BLOCK = 0u, R_SEQUENCE = 1u, R_CONDITION = 2u, R_BANDS = 3u;
+const uint C_BIOME = 0u, C_NOISE = 1u, C_Y_ABOVE = 2u, C_WATER = 3u, C_STONE_DEPTH = 4u,
+    C_GRADIENT = 5u, C_NOT = 6u, C_HOLE = 7u, C_STEEP = 8u, C_TEMPERATURE = 9u,
+    C_ABOVE_PRELIMINARY = 10u, C_CONSTANT = 11u;
+const int INT_MIN = -2147483647 - 1;
+
+float rule_noise[32];
+uint last_rule_block = 0u;
+struct RuleColumn {
+    int x;
+    int y;
+    int z;
+    uint biome;
+    int water_height;
+    int depth;
+    float preliminary;
+    float level;
+    float limit;
+    int steep; // -1 unknown, 0, 1
+};
+
+uint rc(uint i) { return prog[rules_a.x + i]; }
+int rci(uint i) { return int(prog[rules_a.x + i]); }
+
+uint column_hash(int x, int z, uint salt) { return canopy_hash(x, z, salt); }
+float column_random(int x, int z, uint salt) { return float(column_hash(x, z, salt) >> 8) / 16777216.0; }
+
+bool cold_enough(uint biome, int y) {
+    if (biome >= rules_c.y) return false;
+    float base = uintBitsToFloat(lut[rules_c.x + biome * 2u]);
+    float frozen = uintBitsToFloat(lut[rules_c.x + biome * 2u + 1u]);
+    int snow_line = int(rules_c.w) + 17;
+    float t = y > snow_line ? base - float(y - snow_line) * 0.05 / 40.0 : base;
+    return t < 0.15 || (frozen > 0.5 && base < 0.2);
+}
+
+// Vanilla's per-block gradient (h(x+1) - h(x-1), h(z+1) - h(z-1)) from the lattice neighbours
+// (one surface evaluation each, run only when a rule asks).
+bool column_steep(inout RuleColumn c) {
+    if (c.steep < 0) {
+        int cx = max(int(rules_d.y), 1), cz = max(int(rules_d.z), 1);
+        float hx = surface_level(c.x + cx, c.z, c.limit);
+        float hz = surface_level(c.x, c.z + cz, c.limit);
+        float gx = (hx - c.level) * 2.0 / float(cx);
+        float gz = (hz - c.level) * 2.0 / float(cz);
+        c.steep = (gx <= -4.0 || gz >= 4.0) ? 1 : 0;
+    }
+    return c.steep == 1;
+}
+
+bool rule_test(uint at, inout RuleColumn c) {
+    bool negate = false;
+    for (int k = 0; k < 16 && rc(at) == C_NOT; k++) {
+        negate = !negate;
+        at = rc(at + 1u);
+    }
+    uint op = rc(at);
+    bool r = false;
+    const int stone_above = 1;
+    if (op == C_BIOME) {
+        uint words = rc(at + 1u);
+        uint word = c.biome / 32u;
+        r = word < words && ((rc(at + 2u + word) >> (c.biome % 32u)) & 1u) == 1u;
+    } else if (op == C_NOISE) {
+        float value = rule_noise[min(rc(at + 1u), 31u)];
+        r = value >= uintBitsToFloat(rc(at + 2u)) && value <= uintBitsToFloat(rc(at + 3u));
+    } else if (op == C_Y_ABOVE) {
+        int y = c.y + (rc(at + 3u) != 0u ? stone_above : 0);
+        r = y >= rci(at + 1u) + c.depth * rci(at + 2u);
+    } else if (op == C_WATER) {
+        r = c.water_height == INT_MIN
+            || c.y + (rc(at + 3u) != 0u ? stone_above : 0) >= c.water_height + rci(at + 1u) + c.depth * rci(at + 2u);
+    } else if (op == C_STONE_DEPTH) {
+        int stone = rc(at + 4u) != 0u ? 64 : stone_above;
+        int surface_add = rc(at + 2u) != 0u ? c.depth : 0;
+        int range = rci(at + 3u);
+        int secondary = range == 0 ? 0 : int((rule_noise[1] + 1.0) / 2.0 * float(range));
+        r = stone <= 1 + rci(at + 1u) + surface_add + secondary;
+    } else if (op == C_GRADIENT) {
+        int low = rci(at + 1u), high = rci(at + 2u);
+        if (c.y <= low) r = true;
+        else if (c.y >= high) r = false;
+        else r = column_random(c.x, c.z, 0x6AD1u) < 1.0 - float(c.y - low) / float(high - low);
+    } else if (op == C_HOLE) {
+        r = c.depth <= 0;
+    } else if (op == C_STEEP) {
+        r = column_steep(c);
+    } else if (op == C_TEMPERATURE) {
+        r = cold_enough(c.biome, c.y);
+    } else if (op == C_ABOVE_PRELIMINARY) {
+        r = c.y >= int(floor(c.preliminary)) + c.depth - 8;
+    } else if (op == C_CONSTANT) {
+        r = rc(at + 1u) != 0u;
+    }
+    return r != negate;
+}
+
+// The top block (an index into the program's rule blocks); the default block where no rule applies.
+uint rule_block(inout RuleColumn c) {
+    uint stack[32];
+    int sp = 0;
+    uint pc = 0u;
+    for (int guard = 0; guard < 4096; guard++) {
+        uint op = rc(pc);
+        uint failed_end;
+        if (op == R_BLOCK) return rc(pc + 1u);
+        if (op == R_BANDS) {
+            int offset = int(floor(rule_noise[2] * 4.0 + 0.5));
+            int index = (c.y + offset + 192) % 192;
+            if (index < 0) index += 192;
+            return lut[rules_b.w + uint(index)];
+        }
+        if (op == R_SEQUENCE) {
+            if (sp == 32) return rules_c.z;
+            stack[sp] = rc(pc + 2u);
+            sp++;
+            pc += 3u;
+            continue;
+        }
+        if (op == R_CONDITION) {
+            if (rule_test(rc(pc + 1u), c)) {
+                pc += 3u;
+                continue;
+            }
+            failed_end = rc(pc + 2u);
+        } else {
+            failed_end = pc + 1u;
+        }
+        pc = failed_end;
+        while (sp > 0 && pc == stack[sp - 1]) sp--;
+        if (sp == 0) return rules_c.z;
+    }
+    return rules_c.z;
+}
+
+// The rule block's colour word (rgb | surface kind << 24) for the column at height `h`: water
+// height is the sea's for a floor under it. Runs the rule noise set (overwrites `v`).
+uint rule_color(float h, uint biome, int x, int z, float limit, float preliminary) {
+    int y = int(floor(h));
+    run(rules_a.y, rules_a.z, ivec3(x, y, z), limit);
+    uint n = min(rules_a.w, 32u);
+    for (uint k = 0u; k < n; k++) rule_noise[k] = v[prog[rules_d.x + k] - rules_a.y];
+    RuleColumn c;
+    c.x = x; c.y = y; c.z = z;
+    c.biome = biome;
+    c.water_height = h < SEA_TOP ? int(rules_c.w) : INT_MIN;
+    c.depth = int(float(rule_noise[0]) * 2.75 + 3.0 + column_random(x, z, 0x5EEDu) * 0.25);
+    c.preliminary = preliminary;
+    c.level = h;
+    c.limit = limit;
+    c.steep = -1;
+    uint block = rule_block(c);
+    last_rule_block = block;
+    return lut[rules_b.z + block * rules_c.y + biome];
+}
+
 // The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
 // (1 valid, 2 water, 8 canopy). Water cells keep their sea floor's height and kind (drawn under a
 // translucent surface at y = 63) and carry the water's own colour (texture times biome tint, as
 // the LOD's water quads), which the surface pass draws at vanilla's alpha.
 // (block x, z; spacing step). Levels up to 128 blocks roll the canopy per cell: covered cells are
 // leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage.
-uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
+uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint rule_w) {
     uint b = biome * 8u;
     uint flags = 1u;
     vec3 col;
     float height = h;
     if (h < SEA_TOP) {
         col = lut_rgb(lut[b + 5u]);
-        uint floor_w = lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)];
+        uint floor_w = rule_w != 0u ? rule_w : lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)];
         flags |= 2u | (((floor_w >> 24) & 15u) << 4);
     } else {
-        uint ground = lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))];
+        uint ground = rule_w != 0u ? rule_w : lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))];
         col = lut_rgb(ground);
         uint kind = ground >> 24;
         uint leaves = lut[b + 6u];
@@ -614,6 +780,8 @@ void main() {
     int z = grid.y + int(index / uint(side)) * grid.z;
     float limit = band.x;
     float level = surface_level(x, z, limit);
+    // The preliminary surface (a node of the same lattice corner) before `v` is reused.
+    float preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
     uint biome = 0xFFFFu;
     if (!isnan(level) && !isinf(level)) {
         int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
@@ -624,11 +792,19 @@ void main() {
         int sj = ring.z + int(index / uint(side));
         uint slot = uint(rem_euclid(sj, RING_SIDE) * RING_SIDE + rem_euclid(si, RING_SIDE));
         bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
-        uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z) : uvec2(0u);
+        uint rule_w = ok && rules_a.x != 0u ? rule_color(level, biome, x, z, limit, preliminary) : 0u;
+        if (ring.w == 3 && rule_w != 0u) rule_w = 0xFF00FFu | (rule_w & 0xFF000000u); // debug: rule cells
+        uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z, rule_w) : uvec2(0u);
         outv[slot * 2u] = w.x;
         outv[slot * 2u + 1u] = w.y;
         return;
     }
+    // The readback's biome word carries the rule block + 1 in its high half (0: none).
+    uint block_w = 0u;
+    if (rules_a.x != 0u && biome != 0xFFFFu && !isnan(level) && !isinf(level)) {
+        uint col = rule_color(level, biome, x, z, limit, preliminary);
+        block_w = (last_rule_block + 1u) << 16;
+    }
     outv[index * 2u] = floatBitsToUint(level);
-    outv[index * 2u + 1u] = biome;
+    outv[index * 2u + 1u] = biome | block_w;
 }

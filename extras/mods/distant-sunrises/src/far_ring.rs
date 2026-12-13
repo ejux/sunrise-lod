@@ -199,33 +199,46 @@ pub const SUPER: i32 = 2;
 pub const SUB_SIDE: i32 = TILE * SUPER;
 
 /// A sampled tile before colouring: `SUB_SIDE x SUB_SIDE` sub-sample heights (`NAN`: none) and
-/// biome palette indices (`u8::MAX`: none), row-major.
+/// palette indices (`u8::MAX`: none), row-major. A palette entry is a biome and, in `tops`, the
+/// top block the generator's surface rules give there (empty: unknown, colour by biome).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RawTile {
     pub palette: Vec<String>,
+    pub tops: Vec<String>,
     pub heights: Vec<f32>,
     pub biomes: Vec<u8>,
 }
 
 impl RawTile {
     const MAGIC: &'static [u8; 4] = b"DSFR";
-    const VERSION: u8 = 3; // 3: heights from the sloped_cheese surface (2 had the preliminary one)
+    // 3: heights from the sloped_cheese surface (2 had the preliminary one); 4: top blocks.
+    const VERSION: u8 = 4;
     const CELLS: usize = (SUB_SIDE * SUB_SIDE) as usize;
 
     pub fn empty() -> Self {
         Self {
             palette: Vec::new(),
+            tops: Vec::new(),
             heights: vec![f32::NAN; Self::CELLS],
             biomes: vec![u8::MAX; Self::CELLS],
         }
     }
 
-    /// Sets sub-sample `idx`; false when the tile's palette is full (255 biomes).
+    /// Sets sub-sample `idx`; false when the tile's palette is full (255 entries).
     pub fn put(&mut self, idx: usize, height: f32, biome: &str) -> bool {
-        let id = match self.palette.iter().position(|b| b == biome) {
+        self.put_top(idx, height, biome, "")
+    }
+
+    /// [`Self::put`] with the top block (`""`: unknown).
+    pub fn put_top(&mut self, idx: usize, height: f32, biome: &str, top: &str) -> bool {
+        let found =
+            (0..self.palette.len()).find(|&i| self.palette[i] == biome && self.top(i) == top);
+        let id = match found {
             Some(i) => i,
             None if self.palette.len() < usize::from(u8::MAX) => {
+                self.tops.resize(self.palette.len(), String::new());
                 self.palette.push(biome.to_owned());
+                self.tops.push(top.to_owned());
                 self.palette.len() - 1
             }
             None => return false,
@@ -235,17 +248,23 @@ impl RawTile {
         true
     }
 
-    /// Disk bytes: "DSFR", version, palette, then per sub-sample a u16 height
+    /// Palette entry `i`'s top block (`""`: unknown).
+    pub fn top(&self, i: usize) -> &str {
+        self.tops.get(i).map_or("", String::as_str)
+    }
+
+    /// Disk bytes: "DSFR", version, palette (biome, top block), then per sub-sample a u16 height
     /// ([`encode_height`], `0xFFFF` none) and a u8 biome.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(8 + Self::CELLS * 3);
         out.extend_from_slice(Self::MAGIC);
         out.push(Self::VERSION);
         out.push(self.palette.len() as u8);
-        for name in &self.palette {
-            let b = name.as_bytes();
-            out.push(b.len().min(255) as u8);
-            out.extend_from_slice(&b[..b.len().min(255)]);
+        for (i, name) in self.palette.iter().enumerate() {
+            for b in [name.as_bytes(), self.top(i).as_bytes()] {
+                out.push(b.len().min(255) as u8);
+                out.extend_from_slice(&b[..b.len().min(255)]);
+            }
         }
         for (h, b) in self.heights.iter().zip(&self.biomes) {
             let enc = if *b == u8::MAX || !h.is_finite() {
@@ -271,12 +290,16 @@ impl RawTile {
         }
         let names = take(1)?[0] as usize;
         let mut palette = Vec::with_capacity(names);
+        let mut tops = Vec::with_capacity(names);
         for _ in 0..names {
             let len = take(1)?[0] as usize;
             palette.push(String::from_utf8(take(len)?.to_vec()).ok()?);
+            let len = take(1)?[0] as usize;
+            tops.push(String::from_utf8(take(len)?.to_vec()).ok()?);
         }
         let mut raw = Self {
             palette,
+            tops,
             ..Self::empty()
         };
         for idx in 0..Self::CELLS {
@@ -356,12 +379,32 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 
 /// Colours one sample of level `level` at world block `(x, z)`.
 pub fn color_sample(level: usize, x: i64, z: i64, height: f32, biome: &str) -> Sample {
+    color_sample_top(level, x, z, height, biome, "")
+}
+
+/// [`color_sample`] with the top block the surface rules give (`""`: the biome's usual one).
+pub fn color_sample_top(
+    level: usize,
+    x: i64,
+    z: i64,
+    height: f32,
+    biome: &str,
+    top: &str,
+) -> Sample {
     if height < SEA_TOP {
         // The sea floor's height and the water's own colour (ds_far_gen.csh's twin): the far
         // ring draws the floor under a translucent surface of this colour at SEA_TOP.
         return Sample::new(height, water_surface_color(biome, 0), FLAG_WATER);
     }
-    let ground = block_color(surface_block(biome, height), biome, 0);
+    let ground = block_color(
+        if top.is_empty() {
+            surface_block(biome, height)
+        } else {
+            top
+        },
+        biome,
+        0,
+    );
     let Some(kind) = canopy_for_biome(biome) else {
         return Sample::new(height, ground, 0);
     };
@@ -411,7 +454,8 @@ pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> 
                     }
                     let x = (i0 + di as i64) * s + sub_offset(s, a as i32);
                     let z = (j0 + dj as i64) * s + sub_offset(s, b as i32);
-                    let one = color_sample(level, x, z, height, &raw.palette[biome as usize]);
+                    let b = biome as usize;
+                    let one = color_sample_top(level, x, z, height, &raw.palette[b], raw.top(b));
                     // Water counts as one colour (its depth shading varies per sub-sample).
                     let same = |f: &Sample| {
                         f.rgbf == one.rgbf || (f.rgbf >> 24) & one.rgbf >> 24 & FLAG_WATER != 0
@@ -1841,6 +1885,7 @@ mod tests {
             0,
             &RawTile {
                 palette: vec!["minecraft:plains".into()],
+                tops: Vec::new(),
                 heights: vec![70.0; RawTile::CELLS],
                 biomes: vec![0; RawTile::CELLS],
             },

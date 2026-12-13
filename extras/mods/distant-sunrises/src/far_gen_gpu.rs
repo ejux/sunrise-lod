@@ -22,7 +22,7 @@ const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
 const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback.
 const SLOTS: usize = 48;
-const GEN_PARAMS_BYTES: u32 = 128;
+const GEN_PARAMS_BYTES: u32 = 192;
 /// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
 const MAX_SET_NODES: u32 = 256;
 /// Far-ring cells one pace unit buys (a pace unit was one 64 x 64 readback tile; a ring cell
@@ -388,16 +388,88 @@ fn lut_words(biomes: &[String]) -> Vec<u32> {
     out
 }
 
-/// The raw tile from one tile's output words (height bits, biome entry per sub-sample).
-pub fn raw_from_words(words: &[u32], biomes: &[String]) -> RawTile {
+/// Where the surface rules (`SurfaceProgram::rules`) sit in the kernel's buffers: rule code and
+/// noise roots after the program words in `Prog`; the block x biome colour table, the bands and
+/// the biome temperatures after the biome table in `Lut` (`ds_far_gen.csh` `rules_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RuleLayout {
+    code: u32,
+    roots: u32,
+    prog_words: u32,
+    table: u32,
+    bands: u32,
+    temps: u32,
+    lut_words: u32,
+}
+
+fn rule_layout(p: &mod_api::SurfaceProgram) -> Option<RuleLayout> {
+    let r = p.rules.as_ref()?;
+    if r.code.is_empty() || r.blocks.is_empty() || r.bands.len() != 192 {
+        return None;
+    }
+    let roots = p.words.len() as u32;
+    let code = roots + r.noise_roots.len() as u32;
+    let table = (p.biomes.len().max(1) * LUT_WORDS) as u32;
+    let bands = table + (r.blocks.len() * p.biomes.len()) as u32;
+    let temps = bands + 192;
+    Some(RuleLayout {
+        code,
+        roots,
+        prog_words: code + r.code.len() as u32,
+        table,
+        bands,
+        temps,
+        lut_words: temps + 2 * p.biomes.len() as u32,
+    })
+}
+
+/// `Prog` words: the program, then (with rules) the noise roots and the rule code.
+fn prog_words(p: &mod_api::SurfaceProgram) -> Vec<u32> {
+    let mut out = p.words.clone();
+    if let (Some(r), Some(_)) = (p.rules.as_ref(), rule_layout(p)) {
+        out.extend(&r.noise_roots);
+        out.extend(&r.code);
+    }
+    out
+}
+
+/// `Lut` words: the biome table, then (with rules) the colour of every rule block in every biome
+/// (rgb | surface kind << 24, `block * biomes + biome`), the bands and the temperatures.
+fn all_lut_words(p: &mod_api::SurfaceProgram) -> Vec<u32> {
+    let mut out = lut_words(&p.biomes);
+    if let (Some(r), Some(_)) = (p.rules.as_ref(), rule_layout(p)) {
+        let rgb = |c: [u8; 3]| u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16;
+        for block in &r.blocks {
+            let kind = crate::far_ring_gpu::surface_kind(block) << 24;
+            for biome in &p.biomes {
+                out.push(rgb(crate::colors::block_color(block, biome, 0)) | kind);
+            }
+        }
+        out.extend(&r.bands);
+        for biome in 0..p.biomes.len() {
+            let t = r.temperatures.get(biome).copied().unwrap_or([0.8, 0.0]);
+            out.extend([t[0].to_bits(), t[1].to_bits()]);
+        }
+    }
+    out
+}
+
+/// The raw tile from one tile's output words (height bits; biome entry, with the surface rules'
+/// top block + 1 in the high half, per sub-sample).
+pub fn raw_from_words(words: &[u32], p: &mod_api::SurfaceProgram) -> RawTile {
     let mut raw = RawTile::empty();
+    let blocks = p.rules.as_ref().map_or(&[][..], |r| r.blocks.as_slice());
     for idx in 0..SAMPLES.min(words.len() / 2) {
         let h = f32::from_bits(words[idx * 2]);
-        let b = words[idx * 2 + 1] as usize;
+        let word = words[idx * 2 + 1];
+        let b = (word & 0xFFFF) as usize;
+        let top = (word >> 16)
+            .checked_sub(1)
+            .and_then(|t| blocks.get(t as usize));
         if h.is_finite()
-            && let Some(name) = biomes.get(b)
+            && let Some(name) = p.biomes.get(b)
         {
-            raw.put(idx, h, name);
+            raw.put_top(idx, h, name, top.map_or("", String::as_str));
         }
     }
     raw
@@ -618,6 +690,48 @@ fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4])
     let seed = p.zoom_seed as u64;
     u(&mut out, &[(seed >> 32) as u32, seed as u32, 0, count]);
     u(&mut out, &ring.map(|v| v as u32));
+    match (p.rules.as_ref(), rule_layout(p)) {
+        (Some(r), Some(l)) => {
+            let at = p.words.first().map_or(usize::MAX / 2, |&n| n as usize)
+                + p.surface_root as usize * 8;
+            let cell = |k: usize| {
+                if at + 7 < p.words.len() && p.words[at] & 255 == 12 {
+                    p.words[at + k]
+                } else {
+                    4
+                }
+            };
+            u(
+                &mut out,
+                &[
+                    l.code,
+                    r.noise_set[0],
+                    r.noise_set[1],
+                    r.noise_roots.len() as u32,
+                ],
+            );
+            u(
+                &mut out,
+                &[
+                    r.preliminary_root,
+                    r.preliminary_offset.to_bits(),
+                    l.table,
+                    l.bands,
+                ],
+            );
+            u(
+                &mut out,
+                &[
+                    l.temps,
+                    p.biomes.len() as u32,
+                    r.default_block,
+                    r.sea_level as u32,
+                ],
+            );
+            u(&mut out, &[l.roots, cell(5), cell(6), 0]);
+        }
+        _ => out.extend_from_slice(&[0u8; 64]),
+    }
     out
 }
 
@@ -644,7 +758,7 @@ pub fn setup(
                         .chunks_exact(4)
                         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect();
-                    let raw = raw_from_words(&words, &gpu.program.program.biomes);
+                    let raw = raw_from_words(&words, &gpu.program.program);
                     ANSWERED.fetch_add(1, Ordering::Relaxed);
                     let _ = req.reply.send(Some(raw));
                     gpu.free.push(slot);
@@ -687,10 +801,10 @@ pub fn setup(
             Some(b)
         };
         let built = (|| {
-            let prog = make(&words_bytes(&p.words), false)?;
+            let prog = make(&words_bytes(&prog_words(p)), false)?;
             let ent = make(&words_bytes(&entries), false)?;
             let out = make(&vec![0u8; (TILE_BYTES as usize) * SLOTS], true)?;
-            let lut = make(&words_bytes(&lut_words(&p.biomes)), false)?;
+            let lut = make(&words_bytes(&all_lut_words(p)), false)?;
             Some((prog, ent, out, lut))
         })();
         let Some((prog, ent, out, lut)) = built else {
@@ -779,7 +893,11 @@ pub fn setup(
     let desc = mod_api::ComputePassDescriptor::new("distantsunrises:far_gen").before_stage(stage);
     let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
     let p = Arc::clone(&gpu.program.program);
-    let lut_len = (p.biomes.len().max(1) * LUT_WORDS * 4) as u64;
+    let layout = rule_layout(&p);
+    let lut_len = layout.map_or((p.biomes.len().max(1) * LUT_WORDS) as u64, |l| {
+        u64::from(l.lut_words)
+    }) * 4;
+    let prog_len = layout.map_or(p.words.len() as u64, |l| u64::from(l.prog_words)) * 4;
     let entries_bytes = gpu.entries_bytes;
     let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
     let added = graph.add_compute_pass(desc, &mut |ctx| {
@@ -788,7 +906,7 @@ pub fn setup(
             let params = gen_params(&req.grid, &p, SAMPLES as u32, [0; 4]);
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
-                .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
+                .storage_buffer("Prog", prog.slice(0, prog_len))
                 .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", out.slice(offset, TILE_BYTES))
                 .storage_buffer("Lut", lut.slice(0, lut_len));
@@ -814,7 +932,7 @@ pub fn setup(
                 band: crate::far_ring::band_limited(job.level),
             };
             let cells = job.w * job.h;
-            // shortcut: DS_RING_NO_BIOME=1 skips the biome, =2 runs its noises but not the search (cost measurement only).
+            // shortcut: DS_RING_NO_BIOME=1 skips the biome, =2 runs its noises but not the search (cost measurement only), =3 tints surface-rule cells magenta (debug).
             static NO_BIOME: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
                 std::env::var("DS_RING_NO_BIOME")
                     .ok()
@@ -829,7 +947,7 @@ pub fn setup(
             );
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
-                .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
+                .storage_buffer("Prog", prog.slice(0, prog_len))
                 .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", ring.slice(0, crate::far_ring::LEVEL_BYTES))
                 .storage_buffer("Lut", lut.slice(0, lut_len));
@@ -984,13 +1102,30 @@ mod tests {
             words[i * 2 + 1] = 0xFFFF;
         }
         words[0] = 70.5f32.to_bits();
-        words[1] = 1;
+        words[1] = 1 | 1 << 16;
         words[2] = 64.0f32.to_bits();
         words[3] = 0;
-        let raw = raw_from_words(&words, &biomes);
+        let program = mod_api::SurfaceProgram {
+            words: vec![],
+            surface_set: [0, 1],
+            surface_root: 0,
+            climate_set: [1, 2],
+            climate_roots: [1; 6],
+            clamp_y: [-64, 319],
+            zoom_seed: 0,
+            entries: vec![],
+            biomes,
+            rules: Some(mod_api::SurfaceRules {
+                blocks: vec!["minecraft:sand".into()],
+                ..Default::default()
+            }),
+        };
+        let raw = raw_from_words(&words, &program);
         assert_eq!(raw.heights[0], 70.5);
         assert_eq!(raw.palette[raw.biomes[0] as usize], "minecraft:desert");
+        assert_eq!(raw.top(raw.biomes[0] as usize), "minecraft:sand");
         assert_eq!(raw.palette[raw.biomes[1] as usize], "minecraft:plains");
+        assert_eq!(raw.top(raw.biomes[1] as usize), "");
         assert!(raw.heights[2].is_nan() && raw.biomes[2] == u8::MAX);
     }
 
@@ -1006,6 +1141,7 @@ mod tests {
             zoom_seed: -5,
             entries: vec![],
             biomes: vec![],
+            rules: None,
         };
         let req = Grid {
             origin: [-8, 8],
@@ -1038,6 +1174,7 @@ mod tests {
             zoom_seed: 0,
             entries: vec![],
             biomes: vec![],
+            rules: None,
         };
         let make = |origin: [i32; 2], step: i32| Grid {
             origin,

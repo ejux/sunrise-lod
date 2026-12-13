@@ -176,7 +176,7 @@ fn grid_from_gpu_with(
 ) -> Option<ColumnGrid> {
     use crate::far_ring::{SUB_SIDE, surface_block};
     let mut blocks = vec![state("stone")?, state("water")?];
-    let mut block_names: Vec<&'static str> = vec!["stone", "water"];
+    let mut block_names: Vec<String> = vec!["stone".into(), "water".into()];
     let biomes: Vec<mod_api::BiomeKey> = g
         .raw
         .palette
@@ -230,12 +230,16 @@ fn grid_from_gpu_with(
             }
             let biome = &g.raw.palette[b as usize];
             let top = h.floor() as i32;
-            let name = surface_block(biome, h);
-            let block = match block_names.iter().position(|&n| n == name) {
+            // The surface rules' top block when the GPU gave one, else the biome's usual one.
+            let rule_top = g.raw.top(b as usize);
+            let name = rule_top
+                .strip_prefix("minecraft:")
+                .unwrap_or_else(|| surface_block(biome, h));
+            let block = match block_names.iter().position(|n| n == name) {
                 Some(i) => i as u32,
                 None => {
                     blocks.push(state(name)?);
-                    block_names.push(name);
+                    block_names.push(name.to_owned());
                     (blocks.len() - 1) as u32
                 }
             };
