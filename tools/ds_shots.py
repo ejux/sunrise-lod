@@ -47,18 +47,18 @@ def main() -> int:
     p.add_argument("--far", type=int, default=128)
     p.add_argument("--settle", type=int, default=12, help="seconds after each move before the shot")
     p.add_argument("--ds-setting", action="append", default=[])
-    p.add_argument("--resources", default=str(ROOT / "run/res-fresh"))
+    p.add_argument("--resources", default=str(ROOT / ".local/sunrise-client/26.3"))
     p.add_argument("--view", action="append", default=[],
                    help="name:y:pitch[:dz], repeatable; replaces the default views (dz: blocks along +z, the view direction)")
     a = p.parse_args()
     views = [(f[0], int(f[1]), int(f[2]), int(f[3]) if len(f) > 3 else None)
              for f in (v.split(":") for v in a.view)] or VIEWS
-    out = ROOT / "run/ds-shots" / a.label
+    out = ROOT / "run/shots" / time.strftime("%Y-%m-%d") / a.label
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     ns = argparse.Namespace(
-        exe=a.exe, ctl=str(ROOT / "run/native-g0/sunrise-ctl.exe"), resources=a.resources,
+        exe=a.exe, ctl=str(ROOT / "target/fast/sunrise-ctl.exe"), resources=a.resources,
         mode="ds", label=a.label, out=str(out.parent), pack=a.pack, graphics=a.graphics, rd=12,
         far=a.far, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
         frame_log=False, env=[], seed=1234,
@@ -66,7 +66,7 @@ def main() -> int:
     ds_bench.write_settings(out, ns)
     # Clouds off: from high up they look like sky-coloured holes in the terrain.
     with (out / "options.txt").open("a", encoding="utf-8") as f:
-        f.write('renderClouds:"false"\n')
+        f.write('renderClouds:"false"\nchatVisibility:2\n')
     g = ds_bench.Game(ns, out)
     shots = out / "shots"
     shots.mkdir()
@@ -94,8 +94,7 @@ def main() -> int:
             hold(y, pitch, dz or 0)
             time.sleep(a.settle)
             g.call("screenshot", str(shots / f"{name}.png"), timeout=60)
-            status = g.call("command", "ds status").get("chat")
-            record["steps"].append({"name": name, "y": y, "pitch": pitch, "status": status})
+            record["steps"].append({"name": name, "y": y, "pitch": pitch})
     finally:
         g.stop()
     log = out / "logs" / "latest.log"
