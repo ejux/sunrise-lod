@@ -15,6 +15,8 @@
 //! variable is unset, [`TimedMutex::lock`] is a plain lock plus one `OnceLock` read.
 
 use std::cell::Cell;
+
+use crate::gen_worker::PriorityBoost;
 use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
@@ -884,15 +886,17 @@ impl<T> TimedMutex<T> {
 
     #[track_caller]
     pub fn lock(&self) -> LockResult<TimedGuard<'_, T>> {
+        // Raised before taking the lock, so the holder never runs below normal.
+        let boost = PriorityBoost::new();
         if !lock_timing() {
-            return wrap(self.inner.lock(), None);
+            return wrap(self.inner.lock(), None, boost);
         }
         let at = Location::caller();
         let t0 = Instant::now();
         let r = self.inner.lock();
         let got = Instant::now();
         record_wait(at, got - t0);
-        wrap(r, Some((at, got)))
+        wrap(r, Some((at, got)), boost)
     }
 }
 
@@ -900,11 +904,17 @@ impl<T> TimedMutex<T> {
     /// The lock if it is free right now (a poisoned lock counts as free), else `None`: the
     /// render thread uses this so a busy server tick never stalls a frame.
     pub fn try_lock(&self) -> Option<TimedGuard<'_, T>> {
+        let boost = PriorityBoost::new();
         match self.inner.try_lock() {
-            Ok(guard) => Some(TimedGuard { guard, held: None }),
+            Ok(guard) => Some(TimedGuard {
+                guard,
+                held: None,
+                _boost: boost,
+            }),
             Err(std::sync::TryLockError::Poisoned(p)) => Some(TimedGuard {
                 guard: p.into_inner(),
                 held: None,
+                _boost: boost,
             }),
             Err(std::sync::TryLockError::WouldBlock) => None,
         }
@@ -914,12 +924,18 @@ impl<T> TimedMutex<T> {
 fn wrap<T>(
     r: LockResult<MutexGuard<'_, T>>,
     held: Option<(Site, Instant)>,
+    boost: Option<PriorityBoost>,
 ) -> LockResult<TimedGuard<'_, T>> {
     match r {
-        Ok(guard) => Ok(TimedGuard { guard, held }),
+        Ok(guard) => Ok(TimedGuard {
+            guard,
+            held,
+            _boost: boost,
+        }),
         Err(p) => Err(PoisonError::new(TimedGuard {
             guard: p.into_inner(),
             held,
+            _boost: boost,
         })),
     }
 }
@@ -927,6 +943,8 @@ fn wrap<T>(
 pub struct TimedGuard<'a, T> {
     guard: MutexGuard<'a, T>,
     held: Option<(Site, Instant)>,
+    /// Declared after `guard`: dropped after the lock is released.
+    _boost: Option<PriorityBoost>,
 }
 
 impl<T> Deref for TimedGuard<'_, T> {

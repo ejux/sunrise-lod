@@ -194,21 +194,66 @@ pub fn update_throttle(server_has_time: bool) -> u8 {
     new
 }
 
-/// Lowers the calling worker below normal priority, so the main, render and server threads win
-/// a contended core. Windows only; elsewhere a no-op.
-pub(crate) fn lower_current_thread_priority() {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentThread() -> *mut std::ffi::c_void;
-            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
-        }
-        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+#[cfg(windows)]
+mod prio {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+    }
+    pub const BELOW_NORMAL: i32 = -1;
+    pub const NORMAL: i32 = 0;
+    pub fn set(priority: i32) {
         // SAFETY: GetCurrentThread returns a pseudo handle for the calling thread, which needs
         // no closing; SetThreadPriority only reads it.
         unsafe {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            SetThreadPriority(GetCurrentThread(), priority);
+        }
+    }
+}
+
+thread_local! {
+    /// This thread called [`lower_current_thread_priority`].
+    static LOWERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Live [`PriorityBoost`]s on this thread (locks nest).
+    static BOOSTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Lowers the calling worker below normal priority, so the main, render and server threads win
+/// a contended core. Windows only; elsewhere a no-op.
+pub(crate) fn lower_current_thread_priority() {
+    LOWERED.with(|l| l.set(true));
+    #[cfg(windows)]
+    prio::set(prio::BELOW_NORMAL);
+}
+
+/// Normal priority for a lowered thread while it holds a lock the render thread may need: a
+/// below-normal holder preempted on a busy machine stalled frames for hundreds of ms (priority
+/// inversion). `None` on threads that never lowered themselves, so they pay nothing.
+pub(crate) struct PriorityBoost(());
+
+impl PriorityBoost {
+    pub(crate) fn new() -> Option<Self> {
+        if !LOWERED.with(std::cell::Cell::get) {
+            return None;
+        }
+        if BOOSTS.with(|b| b.replace(b.get() + 1)) == 0 {
+            #[cfg(windows)]
+            prio::set(prio::NORMAL);
+        }
+        Some(Self(()))
+    }
+}
+
+impl Drop for PriorityBoost {
+    fn drop(&mut self) {
+        if BOOSTS.with(|b| {
+            b.set(b.get() - 1);
+            b.get()
+        }) == 0
+        {
+            #[cfg(windows)]
+            prio::set(prio::BELOW_NORMAL);
         }
     }
 }
