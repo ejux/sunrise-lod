@@ -90,6 +90,26 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   16.7 fps after tp); ring full in <10 s. Dropped accuracy: cave mouths, overhangs, horizontal
   cell interpolation, the top slide above y ~240 (peaks there may stand slightly high). Shots:
   run/shots/2026-12-12/flyto-before-cr16, flyto-after-cr21 (`ds_shots --view name:y:pitch:dz`).
+- OPEN (user, after playing cr34 under Fluxxy, screenshots in run/ds-play-cr10/screenshots
+  21.39-21.48): "LOD quality significantly better while having better performance".
+  1. Water disappears below you past a height. Seen under Fluxxy at 500-2000 up: inside
+     vanilla's square the water below reads dark and flat, outside the ring's water is the
+     pack's. Without a pack at 500 up the square is single water already (cr34-high), so the
+     near water exists there. Ruled out: Fluxxy's DH overdraw discard (DH_translucent.fsh:305,
+     spherical `length(playerPos) < far-64`, not hit 400+ blocks below). Tried making the
+     ring's water skip vanilla's square only within vanilla's vertical reach (as the floor's
+     over_vanilla): doubled the water without a pack (cr35, reverted). Next: check what draws
+     the inside under a pack (LOD quads via dh_water? their dhMaterialId, model `dh_material`
+     -> MATERIAL_SHIFT in pipeline.rs) and whether it is the pack's straight-down water look
+     against the ring's grazing-angle reflections, or no water at all.
+  2. Trees white/light. Seen as pale grey-leaved trees with white trunks in the near LOD (no
+     pack, 21.48.37) and pale specks in the far forest under Fluxxy (21.42.29). Birch/spruce
+     leaves have constant tints (colors.rs tint_source_for_block, BakedTint::Constant, model
+     word 20) and pale oak leaves are grey in vanilla, so first find the biome/blocks there;
+     unverified.
+  3. LOD quality: hard to tell trees from ground. Far ring cells are one flat colour per
+     sample with a canopy raise; next: per-cell variation or real tree silhouettes.
+  4. Fill too slow: ring full in ~5.5-7.5 s after a tp (cr29); the user wants faster.
 - Frame cost (user: better frames before the next test). Findings, all `ds_far_fill --quick`:
   - Screenshots in the run (`--shots 1,3`) are 70-150 ms frames by themselves and the run's end
     adds one: with them, worst frame and 1% low mostly measure the screenshots. Use `--shots ""`.
