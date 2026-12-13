@@ -760,6 +760,16 @@ pub fn setup(
         .iter()
         .map(|j| crate::far_ring_gpu::ring_buffer(host, j.level))
         .collect();
+    // No ring buffer: those jobs are skipped below, so their tiles must not count as written.
+    let unbuffered: Vec<_> = jobs
+        .iter()
+        .zip(&rings)
+        .filter(|(_, r)| r.is_none())
+        .map(|(j, _)| *j)
+        .collect();
+    if !unbuffered.is_empty() {
+        crate::far_ring::forget_gpu_jobs(&unbuffered);
+    }
     let assets = host.render_assets();
     let Ok(pipeline) = assets.compute_pipeline(&id(SHADER)) else {
         FAILED.store(true, Ordering::Relaxed);

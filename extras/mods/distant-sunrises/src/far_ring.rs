@@ -1252,13 +1252,21 @@ fn tile_job(k: usize, tile: (i32, i32), center: [i64; 2]) -> Option<GpuJob> {
     })
 }
 
-/// Takes back jobs that were never dispatched: their tiles count as missing again.
+/// Takes back jobs that were never dispatched: every tile they overlap counts as missing again
+/// (a gained strip spans many tiles, and its cells are only redone through them).
 pub fn forget_gpu_jobs(jobs: &[GpuJob]) {
-    let mut st = shared().state.lock().unwrap();
+    forget_jobs_in(&mut shared().state.lock().unwrap(), jobs);
+}
+
+fn forget_jobs_in(st: &mut State, jobs: &[GpuJob]) {
     let t = i64::from(TILE);
     for j in jobs {
-        let key = (j.i0.div_euclid(t) as i32, j.j0.div_euclid(t) as i32);
-        st.levels[j.level].tiles.remove(&key);
+        let tiles = &mut st.levels[j.level].tiles;
+        for tz in j.j0.div_euclid(t)..=(j.j0 + i64::from(j.h) - 1).div_euclid(t) {
+            for tx in j.i0.div_euclid(t)..=(j.i0 + i64::from(j.w) - 1).div_euclid(t) {
+                tiles.remove(&(tx as i32, tz as i32));
+            }
+        }
     }
 }
 
@@ -1598,6 +1606,27 @@ mod tests {
         assert_eq!((s[0].i0, s[0].w, s[0].j0, s[0].h), (256, 2, -257, 511));
         assert_eq!((s[1].i0, s[1].w, s[1].j0, s[1].h), (-253, 509, -257, 2));
         assert!(entered_strips(0, [4, 4], [4, 4]).is_empty());
+    }
+
+    #[test]
+    fn a_forgotten_strip_marks_every_tile_it_crosses_missing() {
+        let mut st = State {
+            levels: (0..LEVELS).map(|_| Level::default()).collect(),
+            ..State::default()
+        };
+        for tx in -10..10 {
+            for tz in -10..10 {
+                st.levels[0].tiles.insert((tx, tz), gpu_written());
+            }
+        }
+        let strip = entered_strips(0, [0, 0], [2, 0]).pop().unwrap();
+        forget_jobs_in(&mut st, &[strip]);
+        let t = i64::from(TILE);
+        // Columns 256..257, rows -255..255: tile column 8, every tile row it spans.
+        for tz in (-255i64).div_euclid(t)..=255i64.div_euclid(t) {
+            assert!(!st.levels[0].tiles.contains_key(&(8, tz as i32)), "tile 8,{tz} kept");
+        }
+        assert!(st.levels[0].tiles.contains_key(&(7, 0)), "tiles off the strip stay");
     }
 
     #[test]
