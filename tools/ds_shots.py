@@ -49,10 +49,10 @@ def main() -> int:
     p.add_argument("--ds-setting", action="append", default=[])
     p.add_argument("--resources", default=str(ROOT / ".local/sunrise-client/26.3"))
     p.add_argument("--view", action="append", default=[],
-                   help="name:y:pitch[:dz], repeatable; replaces the default views (dz: blocks along +z, the view direction)")
+                   help="name:y:pitch[:dz[:dx]], repeatable; replaces the default views (dz: blocks along +z; dx: x of the view direction, z being 1)")
     a = p.parse_args()
-    views = [(f[0], int(f[1]), int(f[2]), int(f[3]) if len(f) > 3 else None)
-             for f in (v.split(":") for v in a.view)] or VIEWS
+    views = [(f[0], int(f[1]), int(f[2]), int(f[3]) if len(f) > 3 else None, float(f[4]) if len(f) > 4 else 0.0)
+             for f in (v.split(":") for v in a.view)] or [v + (0.0,) for v in VIEWS]
     out = ROOT / "run/shots" / time.strftime("%Y-%m-%d") / a.label
     if out.exists():
         shutil.rmtree(out)
@@ -84,14 +84,14 @@ def main() -> int:
         pos = (st.get("player") or {}).get("pos") or [0, 0, 0]
         x, z = round(pos[0]), round(pos[2])
 
-        def hold(y: int, pitch: int, dz: int = 0) -> None:
+        def hold(y: int, pitch: int, dz: int = 0, dx: float = 0.0) -> None:
             zz = z + dz
-            g.call("fly", str(x), str(y), str(zz), str(x), str(y), str(zz + 1), "1", str(pitch), timeout=120)
+            g.call("fly", str(x), str(y), str(zz), str(x + dx), str(y), str(zz + 1), "1", str(pitch), timeout=120)
 
         hold(160, 0)
         time.sleep(a.fill)
-        for name, y, pitch, dz in views:
-            hold(y, pitch, dz or 0)
+        for name, y, pitch, dz, dx in views:
+            hold(y, pitch, dz or 0, dx)
             time.sleep(a.settle)
             g.call("screenshot", str(shots / f"{name}.png"), timeout=60)
             record["steps"].append({"name": name, "y": y, "pitch": pitch})
