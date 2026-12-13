@@ -249,6 +249,42 @@ pub struct OctreeIngestStore {
     /// Sections drawn from a server's BlueMap (`put_bluemap_section`): the lowest source. Any
     /// other write takes the position over and drops the mark.
     bluemap: crate::octree::PosSet,
+    /// What the last eviction scan found, so a request scans the store only when that can
+    /// have changed ([`Self::take_evictable_out_of_range`]).
+    evict_scan: EvictScan,
+}
+
+/// The last full eviction scan: candidates still to hand out, and when a new scan is due.
+#[derive(Default)]
+struct EvictScan {
+    /// Candidates of the last scan, nearest first (handed out from the back), re-checked
+    /// against the current request when taken.
+    queue: Vec<OctreeSectionPos>,
+    /// Camera and radii of the last scan, and when it ran.
+    at: Option<(f64, f64, [f64; 5], std::time::Instant)>,
+    /// How far the camera can move before a section of the last scan crosses its radius.
+    margin: f64,
+    /// Section count after the last scan, less the sections evicted since: a larger count means
+    /// new positions to check.
+    len: usize,
+    /// The last scan passed over out-of-range sections that were unsaved or excluded.
+    blocked: bool,
+}
+
+impl EvictScan {
+    /// Every section stays where the last scan put it (`horizontal_min_dist` moves at most as
+    /// far as the camera does), unless new ones came in or the radii changed. Sections passed
+    /// over as unsaved are retried once a second.
+    fn still_valid(&self, cam_x: f64, cam_z: f64, dists: [f64; 5], len: usize) -> bool {
+        let Some((x, z, d, at)) = self.at else {
+            return false;
+        };
+        let moved = ((cam_x - x).powi(2) + (cam_z - z).powi(2)).sqrt();
+        d == dists
+            && len <= self.len
+            && moved < self.margin
+            && !(self.blocked && at.elapsed() >= std::time::Duration::from_secs(1))
+    }
 }
 
 pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize) -> bool {
@@ -671,29 +707,57 @@ impl OctreeIngestStore {
             return Vec::new();
         }
         let max_sq = evict_dists.map(|d| d * d);
-        // Farthest first, ties by position: the same sections leave in every run (map order is
-        // per process), and the ones the camera is least likely to come back to go first.
-        let mut candidates: Vec<(f64, OctreeSectionPos)> = self
-            .sections
-            .keys()
-            .copied()
-            .filter_map(|pos| {
-                let d_sq = crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z);
-                (d_sq > max_sq[(pos.detail as usize).min(4)]
-                    && !self.dirty.contains(&pos)
-                    && !skip(pos))
-                .then_some((d_sq, pos))
-            })
-            .collect();
-        let farthest_first = |a: &(f64, OctreeSectionPos), b: &(f64, OctreeSectionPos)| {
-            b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+        let evictable = |store: &Self, pos: OctreeSectionPos, d_sq: f64| {
+            d_sq > max_sq[(pos.detail as usize).min(4)] && !store.dirty.contains(&pos)
         };
-        if candidates.len() > limit {
-            candidates.select_nth_unstable_by(limit, farthest_first);
-            candidates.truncate(limit);
+        // The scan visits every stored section: run it only when its result can have changed,
+        // and hand out what it found over the following requests.
+        let rescan = self.evict_scan.queue.is_empty()
+            && !self
+                .evict_scan
+                .still_valid(cam_x, cam_z, evict_dists, self.sections.len());
+        if rescan {
+            let mut margin = f64::INFINITY;
+            let mut blocked = false;
+            // Farthest first, ties by position: the same sections leave in every run (map order
+            // is per process), and the ones the camera is least likely to come back to go first.
+            let mut candidates: Vec<(f64, OctreeSectionPos)> = Vec::new();
+            for &pos in self.sections.keys() {
+                let d_sq = crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z);
+                let r = evict_dists[(pos.detail as usize).min(4)];
+                if d_sq <= r * r {
+                    margin = margin.min(r - d_sq.sqrt());
+                } else if evictable(self, pos, d_sq) && !skip(pos) {
+                    candidates.push((d_sq, pos));
+                } else {
+                    blocked = true;
+                }
+            }
+            // Nearest first, so the farthest come off the back.
+            candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+            self.evict_scan = EvictScan {
+                queue: candidates.into_iter().map(|(_, p)| p).collect(),
+                at: Some((cam_x, cam_z, evict_dists, std::time::Instant::now())),
+                margin,
+                len: self.sections.len(),
+                blocked,
+            };
         }
-        candidates.sort_unstable_by(farthest_first);
-        let candidates: Vec<OctreeSectionPos> = candidates.into_iter().map(|(_, p)| p).collect();
+        let mut candidates = Vec::new();
+        while candidates.len() < limit {
+            let Some(pos) = self.evict_scan.queue.pop() else {
+                break;
+            };
+            // Re-checked for this request: the camera may have moved, and the section may have
+            // gone, been rewritten or be unsaved since the scan.
+            let d_sq = crate::kept::horizontal_min_dist_sq(pos, cam_x, cam_z);
+            if self.sections.contains_key(&pos) && evictable(self, pos, d_sq) && !skip(pos) {
+                candidates.push(pos);
+            } else {
+                // Left for a later scan, which runs once the queue is empty.
+                self.evict_scan.blocked = true;
+            }
+        }
         let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
         for pos in candidates {
@@ -711,6 +775,8 @@ impl OctreeIngestStore {
                 out.push((section, complete));
             }
         }
+        // Removals lower the count the next request compares against; arrivals don't.
+        self.evict_scan.len = self.evict_scan.len.saturating_sub(out.len());
         // A d0 stack with no row left loses its chunk owners: a stale Loaded/Saved owner would
         // refuse the columns' re-generation and re-ingest, and mark them known with no data.
         let gone_stacks: BTreeSet<(i32, i32)> = evicted_d0
@@ -2361,6 +2427,49 @@ mod tests {
         ingest(&mut store, [0, 0], &empty, IngestSource::Loaded);
         assert!(store.voxel_at(1, 50, 1).is_air());
         assert_eq!(empty.block_calls.get(), 0);
+    }
+
+    #[test]
+    fn eviction_hands_out_one_scan_farthest_first_and_rescans_when_it_can_differ() {
+        let mut store = OctreeIngestStore::new();
+        let put = |store: &mut OctreeIngestStore, x: i32| {
+            let pos = OctreeSectionPos::new(0, x, 0, 0);
+            store
+                .sections_mut_for_test()
+                .insert(pos, OctreeSection::new(pos));
+        };
+        for x in 0..10 {
+            put(&mut store, x);
+        }
+        let take = |store: &mut OctreeIngestStore, cam: f64, limit| -> Vec<i32> {
+            store
+                .take_evictable_out_of_range(cam, 0.0, [100.0; 5], limit, |_| false)
+                .into_iter()
+                .map(|(s, _)| s.pos.x)
+                .collect()
+        };
+        // Sections 4..10 lie beyond 100 blocks of x = 0: farthest first, over several requests.
+        assert_eq!(take(&mut store, 0.0, 2), vec![9, 8]);
+        assert_eq!(take(&mut store, 0.0, 2), vec![7, 6]);
+        // A section that arrives is found once the scan's own candidates are handed out.
+        put(&mut store, 20);
+        assert_eq!(take(&mut store, 0.0, 2), vec![5, 4]);
+        assert_eq!(take(&mut store, 0.0, 2), vec![20]);
+        assert!(take(&mut store, 0.0, 2).is_empty());
+        // A small move can't put section 3 (96..128, 96 blocks away) past its radius...
+        assert!(take(&mut store, -3.0, 2).is_empty());
+        // ...a larger one does.
+        assert_eq!(take(&mut store, -40.0, 8), vec![3, 2]);
+        // A candidate that came back in range is not evicted.
+        for x in 10..12 {
+            put(&mut store, x);
+        }
+        store.evict_scan.queue.clear();
+        store.evict_scan.at = None;
+        assert_eq!(take(&mut store, -40.0, 1), vec![11]);
+        assert!(take(&mut store, 300.0, 8).is_empty());
+        // The next request scans from the new camera.
+        assert_eq!(take(&mut store, 300.0, 8), vec![0, 1]);
     }
 
     #[test]

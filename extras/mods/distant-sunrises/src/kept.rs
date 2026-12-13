@@ -39,6 +39,10 @@ pub struct KeptSections {
     budget: usize,
     retention: Duration,
     last_trimmed: Instant,
+    /// The last bring-back scan found nothing in range: its camera, radii and how far the
+    /// camera can move before an entry could come within its radius. Dropped when an entry is
+    /// kept.
+    idle: Option<(f64, f64, [f64; 5], f64)>,
 }
 
 impl Default for KeptSections {
@@ -55,6 +59,7 @@ impl KeptSections {
             budget,
             retention,
             last_trimmed: Instant::now(),
+            idle: None,
         }
     }
 
@@ -89,6 +94,7 @@ impl KeptSections {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
+        self.idle = None;
     }
 
     /// Compress `section` to RLE and store it in the retention cache.
@@ -98,6 +104,7 @@ impl KeptSections {
             + rle.palette.len() * std::mem::size_of::<Voxel>()
             + rle.runs.len() * std::mem::size_of::<Run>();
         let pos = rle.pos;
+        self.idle = None;
         let entry = KeptEntry {
             rle,
             complete,
@@ -175,7 +182,16 @@ impl KeptSections {
         if self.entries.is_empty() || limit == 0 {
             return Vec::new();
         }
+        // No entry was in range at the last scan, and none can be yet (`horizontal_min_dist`
+        // moves at most as far as the camera does): skip the scan of every entry.
+        if let Some((x, z, dists, margin)) = self.idle
+            && dists == max_dist_blocks
+            && ((cam_x - x).powi(2) + (cam_z - z).powi(2)).sqrt() < margin
+        {
+            return Vec::new();
+        }
         let max_sq = max_dist_blocks.map(|d| d * d);
+        let mut margin = f64::INFINITY;
         // Find the coarsest detail level that currently has at least one in-range kept section.
         let mut best_detail: Option<u8> = None;
         let mut candidates: Vec<(OctreeSectionPos, f64)> = Vec::new();
@@ -183,6 +199,7 @@ impl KeptSections {
             let detail = pos.detail.min(MAX_OCTREE_DETAIL);
             let d_sq = horizontal_min_dist_sq(pos, cam_x, cam_z);
             if d_sq > max_sq[detail as usize] {
+                margin = margin.min(d_sq.sqrt() - max_dist_blocks[detail as usize]);
                 continue;
             }
             match best_detail {
@@ -199,8 +216,10 @@ impl KeptSections {
             }
         }
         if candidates.is_empty() {
+            self.idle = Some((cam_x, cam_z, max_dist_blocks, margin));
             return Vec::new();
         }
+        self.idle = None;
         // Nearest first; a column's stacked sections tie on distance, so ties go by position
         // (map order is per process and would change which rows come back first).
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -305,5 +324,30 @@ mod tests {
                 .is_empty()
         );
         assert!(kept.contains(&far.pos));
+    }
+
+    #[test]
+    fn an_idle_scan_is_skipped_only_while_nothing_can_be_in_range() {
+        let mut kept = KeptSections::new(KEPT_FOR, KEPT_BYTES);
+        // Detail 0 at x 320..352: 320 blocks from the origin, radius 300.
+        let far = filled_section(0, 10, 0, 0, 1);
+        kept.keep(&far, true);
+        assert!(kept.take_coarsest_in_range(0.0, 0.0, [300.0; 5], 8).is_empty());
+        assert_eq!(kept.idle.map(|i| i.3), Some(20.0));
+        // Within the margin nothing can have come in range.
+        assert!(kept.take_coarsest_in_range(19.0, 0.0, [300.0; 5], 8).is_empty());
+        // Past it the scan runs again and finds it.
+        let back = kept.take_coarsest_in_range(21.0, 0.0, [300.0; 5], 8);
+        assert_eq!(back.len(), 1);
+        // A newly kept entry ends the idle state, wherever the camera is.
+        kept.keep(&far, true);
+        assert!(kept.take_coarsest_in_range(0.0, 0.0, [300.0; 5], 8).is_empty());
+        let near = filled_section(0, 1, 0, 0, 2);
+        kept.keep(&near, true);
+        let back = kept.take_coarsest_in_range(0.0, 0.0, [300.0; 5], 8);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].0.pos, near.pos);
+        // Other radii scan again.
+        assert_eq!(kept.take_coarsest_in_range(0.0, 0.0, [400.0; 5], 8).len(), 1);
     }
 }
