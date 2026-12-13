@@ -15,14 +15,6 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 
 ## Fixed (committed)
 
-### 22. Meshing limited how fast terrain filled in after `/tp` (fourth pass)
-`src/mesh.rs` (`mesh_octree_section`, `transpose32`), `src/octree.rs` (`PackedIndices::decode_all`)
-
-- **Problem:** The mesher read every cell of every slice of all six faces (6 × 32³ cells) to find the visible faces, though in terrain most cells have no model or sit against a full occluder inside the section. That took about 350 µs per section on the timing test. The pool has one mesher thread on machines with 8 cores or fewer (`meshing_threads`), so a fill of tens of thousands of sections after a `/tp` queued for many seconds behind it.
-- **Fix:** The first pass now builds bit rows of "has a model" and "full occluder" per voxel (each row also transposed, so a slice row of any face is one word). The slice scan visits only cells whose voxel has a model and whose neighbour inside the section isn't a full occluder. Every emission path already rejects the other cells, so the quads are the same. The rows come straight from the palette indices through a per-entry class table, and the indices are decoded a word at a time. About 99 µs per section, 3.5× faster.
-- **Tests:** `palette_mesher_matches_the_reference_quad_for_quad` (unchanged, still passes: same quads, order and AABB as the reference mesher, with and without loaded borders, at detail 0 and 1, and for uniform sections), new `transpose32_swaps_rows_and_bits` and `decode_all_matches_get_at_every_width`.
-- **Check in game:** `/tp` 20k blocks into new terrain with the frame log on. Screenshots ~1 s and ~3 s after: noticeably more LOD meshed at both, most visibly on machines with 8 cores or fewer. In the frame log, `MesherBusyUs` per meshed section should fall by about 3×, and the `MeshPending`/`MeshDirty` gauges should drain sooner. Worst frame and 1% lows should not get worse (the meshers run at lowered priority). `DS_MESH_ORACLE=1` compares both meshers on every section in game and logs any mismatch: there should be none.
-
 ### 25. Holes next to the player after `/tp`: sections dropped from the mesh queue were never queued again (fourth pass)
 `src/pipeline.rs` (`Pipeline::parked`, `unpark`, `dispatch_meshes_for_camera`)
 
@@ -30,6 +22,14 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Fix:** A section dropped for distance is parked. Each eviction request queues the parked sections that are back within range, and forgets those that left the store (evicted ones come back through bring-back, which queues them).
 - **Test:** `a_section_dropped_beyond_a_stale_eviction_limit_is_meshed_once_back_in_range`.
 - **Check in game:** `/tp` 20k blocks several times in a row (to generated and to saved terrain) and screenshot ~1 s and ~3 s after each, then again after 10 s: no square holes in the LOD next to the vanilla edge that stay. `MeshCancelled` in the frame log may still count drops right after a `/tp`; the sections should still mesh within a tick or two.
+
+### 22. Meshing limited how fast terrain filled in after `/tp` (fourth pass)
+`src/mesh.rs` (`mesh_octree_section`, `transpose32`), `src/octree.rs` (`PackedIndices::decode_all`)
+
+- **Problem:** The mesher read every cell of every slice of all six faces (6 × 32³ cells) to find the visible faces, though in terrain most cells have no model or sit against a full occluder inside the section. That took about 350 µs per section on the timing test. The pool has one mesher thread on machines with 8 cores or fewer (`meshing_threads`), so a fill of tens of thousands of sections after a `/tp` queued for many seconds behind it.
+- **Fix:** The first pass now builds bit rows of "has a model" and "full occluder" per voxel (each row also transposed, so a slice row of any face is one word). The slice scan visits only cells whose voxel has a model and whose neighbour inside the section isn't a full occluder. Every emission path already rejects the other cells, so the quads are the same. The rows come straight from the palette indices through a per-entry class table, and the indices are decoded a word at a time. About 99 µs per section, 3.5× faster.
+- **Tests:** `palette_mesher_matches_the_reference_quad_for_quad` (unchanged, still passes: same quads, order and AABB as the reference mesher, with and without loaded borders, at detail 0 and 1, and for uniform sections), new `transpose32_swaps_rows_and_bits` and `decode_all_matches_get_at_every_width`.
+- **Check in game:** `/tp` 20k blocks into new terrain with the frame log on. Screenshots ~1 s and ~3 s after: noticeably more LOD meshed at both, most visibly on machines with 8 cores or fewer. In the frame log, `MesherBusyUs` per meshed section should fall by about 3×, and the `MeshPending`/`MeshDirty` gauges should drain sooner. Worst frame and 1% lows should not get worse (the meshers run at lowered priority). `DS_MESH_ORACLE=1` compares both meshers on every section in game and logs any mismatch: there should be none.
 
 ### 26. Actor time per touched section and per mesh job (fourth pass)
 `src/octree.rs` (`NeighborBorders::extract_slab`, `PackedIndices::decode_run`), `src/pipeline.rs` (`face_signatures`)
