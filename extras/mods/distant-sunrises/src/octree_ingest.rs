@@ -109,6 +109,37 @@ pub fn changed_sections<S: ChunkVoxelSource>(prev: &S, next: &S) -> Option<Vec<b
     )
 }
 
+/// One column run of a grid's writes: voxels `ly0..ly1` of column `(lx, lz)` of a section.
+#[derive(Clone, Copy)]
+struct ColumnFill {
+    pos: OctreeSectionPos,
+    lx: u8,
+    lz: u8,
+    ly0: u8,
+    ly1: u8,
+    voxel: Voxel,
+}
+
+impl ColumnFill {
+    fn new(
+        pos: OctreeSectionPos,
+        (lx, lz): (usize, usize),
+        ly0: usize,
+        ly1: usize,
+        voxel: Voxel,
+    ) -> Self {
+        // All within one section edge (32).
+        Self {
+            pos,
+            lx: lx as u8,
+            lz: lz as u8,
+            ly0: ly0 as u8,
+            ly1: ly1 as u8,
+            voxel,
+        }
+    }
+}
+
 /// A loaded-chunk re-ingest that may skip sections: `seq` names this snapshot, and `base` (when
 /// given) is the earlier snapshot `changed` is relative to (see [`changed_sections`]). Sections
 /// are only skipped when the store still holds what `base`'s ingest wrote.
@@ -974,6 +1005,11 @@ impl OctreeIngestStore {
         let origin = pos.block_origin();
         let step = pos.cell_size();
         let mut written = 0usize;
+        // The grid's column runs, written to each section once at the end ([`Self::apply_fills`]):
+        // a grid touches a handful of sections thousands of times, and each `write` costs four
+        // map lookups. The columns are marked known after them, as each was after its own writes.
+        let mut fills: Vec<ColumnFill> = Vec::new();
+        let mut known: Vec<(u8, i32, i32, usize, usize)> = Vec::new();
 
         if level == 0 {
             for &(cx, cz) in cells {
@@ -983,7 +1019,7 @@ impl OctreeIngestStore {
                 let (lx, lz) = (bx.rem_euclid(edge) as usize, bz.rem_euclid(edge) as usize);
                 if !self.accept([bx >> 4, bz >> 4], IngestSource::Distant) {
                     // A loaded/saved owner holds the whole column: it is known.
-                    self.mark_column_known(0, sx, sz, lx, lz);
+                    known.push((0, sx, sz, lx, lz));
                     continue;
                 }
                 let (Some(dx), Some(dz)) = (
@@ -995,16 +1031,20 @@ impl OctreeIngestStore {
                 let spans = grid.column_spans(dx, dz);
                 if let Some((lo_sy, hi_sy)) = self.distant_column_ys.remove(&(bx, bz)) {
                     for sy in i32::from(lo_sy)..=i32::from(hi_sy) {
-                        self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
-                            s.fill_column(lx, lz, 0, SECTION_EDGE, Voxel::AIR);
-                        });
+                        fills.push(ColumnFill::new(
+                            OctreeSectionPos::new(0, sx, sy, sz),
+                            (lx, lz),
+                            0,
+                            SECTION_EDGE,
+                            Voxel::AIR,
+                        ));
                     }
                 }
                 // The column is generated top to bottom: once every column of the d0 stack is,
                 // the stack is complete (unwritten sections are proven air), so coarse parents
                 // can hand off to it. Marked after the column's writes, which strip proofs.
                 if spans.is_empty() {
-                    self.mark_column_known(0, sx, sz, lx, lz);
+                    known.push((0, sx, sz, lx, lz));
                     continue;
                 }
                 let biome = grid
@@ -1026,9 +1066,13 @@ impl OctreeIngestStore {
                         let sec_y0 = sy * edge;
                         let ly0 = (y0 - sec_y0).max(0) as usize;
                         let ly1 = (y1 - sec_y0).min(edge) as usize;
-                        self.write(OctreeSectionPos::new(0, sx, sy, sz), false, |s| {
-                            s.fill_column(lx, lz, ly0, ly1, voxel);
-                        });
+                        fills.push(ColumnFill::new(
+                            OctreeSectionPos::new(0, sx, sy, sz),
+                            (lx, lz),
+                            ly0,
+                            ly1,
+                            voxel,
+                        ));
                     }
                 };
                 for span in spans {
@@ -1060,7 +1104,7 @@ impl OctreeIngestStore {
                     max_y = max_y.max(y1);
                 }
                 if min_y > max_y {
-                    self.mark_column_known(0, sx, sz, lx, lz);
+                    known.push((0, sx, sz, lx, lz));
                     continue;
                 }
                 let sky_top = max_y + edge;
@@ -1074,9 +1118,10 @@ impl OctreeIngestStore {
                     .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
                     as i16;
                 self.distant_column_ys.insert((bx, bz), (lo_sy, hi_sy));
-                self.mark_column_known(0, sx, sz, lx, lz);
+                known.push((0, sx, sz, lx, lz));
                 written += 1;
             }
+            self.apply_fills(&mut fills, &known);
             return written;
         }
 
@@ -1177,6 +1222,7 @@ impl OctreeIngestStore {
                     *span = (span.0.min(lo), span.1.max(hi));
                     *span
                 });
+                let sections = &self.sections;
                 let mut fill_span = |y0: i32, y1: i32, voxel: Voxel| {
                     let (y0, y1) = (y0.max(lo), y1.min(hi + 1));
                     if y0 >= y1 {
@@ -1184,13 +1230,15 @@ impl OctreeIngestStore {
                     }
                     for sy in y0.div_euclid(edge)..=(y1 - 1).div_euclid(edge) {
                         let sec_pos = OctreeSectionPos::new(level, sx, sy, sz);
-                        if voxel == Voxel::AIR && !self.sections.contains_key(&sec_pos) {
+                        // Air into a section not stored changes nothing (one this grid creates
+                        // holds air in this column already).
+                        if voxel == Voxel::AIR && !sections.contains_key(&sec_pos) {
                             continue;
                         }
                         let sec_y0 = sy * edge;
                         let ly0 = (y0 - sec_y0).max(0) as usize;
                         let ly1 = (y1 - sec_y0).min(edge) as usize;
-                        self.write(sec_pos, false, |s| s.fill_column(lx, lz, ly0, ly1, voxel));
+                        fills.push(ColumnFill::new(sec_pos, (lx, lz), ly0, ly1, voxel));
                     }
                 };
                 if spans.is_empty() {
@@ -1237,11 +1285,50 @@ impl OctreeIngestStore {
             }
 
             if level <= MAX_OCTREE_DETAIL {
-                self.mark_column_known(level, sx, sz, lx, lz);
+                known.push((level, sx, sz, lx, lz));
             }
         }
+        self.apply_fills(&mut fills, &known);
 
         written
+    }
+
+    /// Writes a grid's buffered column runs, each section once with its runs in the order they
+    /// were made, then marks its columns known.
+    fn apply_fills(&mut self, fills: &mut [ColumnFill], known: &[(u8, i32, i32, usize, usize)]) {
+        // Grouped by section in arrival order (a column's air before its blocks); a grid touches
+        // few sections, so a linear search from the last one used finds each.
+        let mut groups: Vec<(OctreeSectionPos, Vec<u32>)> = Vec::new();
+        let mut at = 0usize;
+        for (i, f) in fills.iter().enumerate() {
+            if groups.get(at).is_none_or(|g| g.0 != f.pos) {
+                at = match groups.iter().position(|g| g.0 == f.pos) {
+                    Some(g) => g,
+                    None => {
+                        groups.push((f.pos, Vec::new()));
+                        groups.len() - 1
+                    }
+                };
+            }
+            groups[at].1.push(i as u32);
+        }
+        for (pos, members) in groups {
+            self.write(pos, false, |s| {
+                s.fill_columns(members.iter().map(|&i| {
+                    let f = &fills[i as usize];
+                    (
+                        usize::from(f.lx),
+                        usize::from(f.lz),
+                        usize::from(f.ly0),
+                        usize::from(f.ly1),
+                        f.voxel,
+                    )
+                }));
+            });
+        }
+        for &(level, sx, sz, lx, lz) in known {
+            self.mark_column_known(level, sx, sz, lx, lz);
+        }
     }
 
     /// Whether any detail-0 section of the `(x, z)` column stack is still stored.

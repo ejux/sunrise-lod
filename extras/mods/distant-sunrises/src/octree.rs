@@ -402,6 +402,31 @@ impl PackedIndices {
         *w = (*w & !(mask << shift)) | ((val as u64 & mask) << shift);
     }
 
+    /// Sets `count` entries `start, start + stride, ..` to `val`; whether any changed. The
+    /// shift and mask are worked out once, not per entry.
+    fn fill_strided(&mut self, start: usize, count: usize, stride: usize, val: u16) -> bool {
+        if val > self.max_index() {
+            let needed = Self::log2_bits_for_palette(val as usize + 1);
+            self.widen_to(needed);
+        }
+        let log2 = self.log2_bits;
+        let per_word_shift = 6 - log2;
+        let slot_mask = (1usize << per_word_shift) - 1;
+        let mask = (1u64 << (1u32 << log2)) - 1;
+        let v = u64::from(val) & mask;
+        let mut changed = false;
+        let mut idx = start;
+        for _ in 0..count {
+            let shift = (idx & slot_mask) << log2;
+            let w = &mut self.words[idx >> per_word_shift];
+            let next = (*w & !(mask << shift)) | (v << shift);
+            changed |= next != *w;
+            *w = next;
+            idx += stride;
+        }
+        changed
+    }
+
     fn widen_to(&mut self, new_log2_bits: u8) {
         debug_assert!(new_log2_bits > self.log2_bits && new_log2_bits <= 4);
         let mut next = Self::zeros(new_log2_bits);
@@ -586,13 +611,43 @@ impl OctreeSection {
         let ix = self
             .indices
             .get_or_insert_with(|| PackedIndices::zeros(init_log2));
+        if ix.fill_strided(voxel_index(x, y0, z), end - y0, voxel_index(0, 1, 0), pi) {
+            self.revision += 1;
+        }
+    }
+
+    /// [`Self::fill_column`] for many runs `(x, z, y0, y1, voxel)` in order: the palette is
+    /// searched once for each run whose voxel differs from the one before, and the revision
+    /// moves once if anything changed.
+    pub fn fill_columns(
+        &mut self,
+        runs: impl IntoIterator<Item = (usize, usize, usize, usize, Voxel)>,
+    ) {
+        let mut last: Option<(Voxel, u16)> = None;
         let mut changed = false;
-        for y in y0..end {
-            let idx = voxel_index(x, y, z);
-            if ix.get(idx) != pi {
-                ix.set(idx, pi);
-                changed = true;
+        for (x, z, y0, y1, voxel) in runs {
+            let end = y1.min(SECTION_EDGE);
+            if x >= SECTION_EDGE || z >= SECTION_EDGE || y0 >= end {
+                continue;
             }
+            if self.indices.is_none() && self.palette[0] == voxel {
+                continue;
+            }
+            // `intern_voxel` may compact the palette and renumber it, so only the index it just
+            // returned is kept.
+            let pi = match last {
+                Some((v, p)) if v == voxel => p,
+                _ => {
+                    let p = self.intern_voxel(voxel);
+                    last = Some((voxel, p));
+                    p
+                }
+            };
+            let init_log2 = PackedIndices::log2_bits_for_palette(self.palette.len());
+            let ix = self
+                .indices
+                .get_or_insert_with(|| PackedIndices::zeros(init_log2));
+            changed |= ix.fill_strided(voxel_index(x, y0, z), end - y0, voxel_index(0, 1, 0), pi);
         }
         if changed {
             self.revision += 1;
@@ -1438,6 +1493,34 @@ mod tests {
             let b = downsample_2x2x2_onto_reference(parent, existing.as_ref(), &refs, &opacity);
             assert!(a.same_voxels(&b), "case {case}");
         }
+    }
+
+    #[test]
+    fn fill_columns_matches_fill_column() {
+        let pos = OctreeSectionPos::new(0, 0, 0, 0);
+        let mut one = OctreeSection::new(pos);
+        let mut many = OctreeSection::new(pos);
+        let mut runs = Vec::new();
+        let mut seed = 7u32;
+        for _ in 0..3000 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let r = (seed >> 8) as usize;
+            let (x, z) = (r % 32, (r / 32) % 32);
+            let y0 = (r / 1024) % 32;
+            let y1 = y0 + (r / 32768) % 12;
+            // Few voxels, repeated: the cache's case, and enough of them to grow the palette.
+            let voxel = Voxel::new(1 + (r % 5) as u32, (r % 3) as u16, (r % 16) as u8, 0);
+            runs.push((x, z, y0, y1, voxel));
+        }
+        for &(x, z, y0, y1, v) in &runs {
+            one.fill_column(x, z, y0, y1, v);
+        }
+        many.fill_columns(runs.iter().copied());
+        assert_eq!(one.to_dense(), many.to_dense());
+        let before = many.revision;
+        // The last run again changes nothing (the whole list would: the runs overlap).
+        many.fill_columns(runs.last().copied());
+        assert_eq!(many.revision, before, "nothing changed, no new revision");
     }
 
     #[test]

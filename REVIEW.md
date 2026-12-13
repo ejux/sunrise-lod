@@ -145,7 +145,26 @@ again. Cold compile: 0.59 s. Same output: screenshots at two fixed cameras again
 clouds and water shimmer (mean 9-12 of 765). Worst frame in a run with /tp fills: 530 ms (the cold run with the
 old kernel had a 28.9 s one).
 
+### 39. Octree mode: the ingest actor was the fill's bottleneck after a /tp (column-grid writes)
+`src/octree_ingest.rs` (`ingest_column_grid`, `apply_fills`, `ColumnFill`), `src/octree.rs` (`fill_columns`,
+`PackedIndices::fill_strided`). Frame log of a /tp fill on unseen ground (`DS_LOD_SOURCE=octree`): from 2 to 8 s
+the actor never waited (`actor_wait_us` 0) while the mesher was about half busy; most of its time was
+`ingest_column_grid` (480-680 ms a second), then chunk ingest and propagation. A scratch benchmark (since removed)
+put a 64 x 64 detail-2 grid at 3.5 ms, of which 2 ms was writing the column runs one voxel at a time through
+`PackedIndices::get`/`set` (shift, mask and a widening check per voxel), and the rest four map lookups per run
+(`write`). A grid's runs are now gathered and written to each section once (`apply_fills`: grouped in arrival
+order, columns marked known after, as each was after its own writes), a section takes them in bulk
+(`fill_columns`, the palette searched once per change of voxel) and a column run is one strided packed write.
+Benchmark: 3.46 -> 1.59 ms a coarse grid, 1.31 -> 0.81 ms a detail-0 grid. In game, grid ingest per coarse cell
+1.82 -> 0.99 us; after the /tp the actor was saturated only from 2 to 5 s and the queue was empty by 6 s; worst
+frame 198 ms (2.8 s before), 1% low 9.9 fps (6.6), on a 30 fps capped unfocused window with the shader pack on.
+Octree memory unchanged (266 MB). Test: `fill_columns_matches_fill_column`.
+
 ### Open (sixth pass)
+- Octree mode, next: propagation (`propagate_with_opacities`) is now the actor's largest share during a fill
+  (260-435 ms a second from 2 to 10 s after a /tp). Measure it the same way (scratch benchmark of a propagation
+  after a batch of grids, then the frame log's `actor_propagate_us`) before changing it; the per-level
+  `parallel_map` thread spawns (item 15) are one known cost.
 - The full tree reach still takes ~30 s on unseen ground: about 20 ms of CPU an area (16 chunks' biomes for 4
   chunks of trees). Bigger areas (needing a larger GPU tile) would roughly halve it.
 - No frustum culling for the tree boxes: all are drawn each frame (36 vertices each, most collapsed).
