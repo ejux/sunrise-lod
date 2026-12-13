@@ -8,7 +8,7 @@
 //! exportable generator, a failed dispatch or readback, a slow answer) answers `None` and the
 //! thread samples on the CPU.
 
-use crate::far_ring::{RawTile, SUB_SIDE, TileKey};
+use crate::far_ring::{RawTile, SUB_SIDE};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -73,7 +73,6 @@ struct Grid {
 
 /// One tile's work: where its sub-samples are and how they are filtered.
 struct Request {
-    key: TileKey,
     grid: Grid,
     urgent: bool,
     reply: Sender<Option<RawTile>>,
@@ -240,7 +239,6 @@ pub fn has_program(dimension: &str) -> bool {
 pub fn sample(
     generator: &mod_api::DetachedChunkGenerator,
     dimension: &str,
-    key: TileKey,
     origin: [i32; 2],
     step: i32,
     band: bool,
@@ -252,7 +250,6 @@ pub fn sample(
     }
     let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
     let req = Request {
-        key,
         grid: Grid {
             origin,
             step,

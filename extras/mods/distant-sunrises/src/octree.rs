@@ -1424,7 +1424,6 @@ mod tests {
     const LOG: u32 = 2;
     const LEAVES: u32 = 3;
     const WATER: u32 = 4;
-    const SAND: u32 = 5;
 
     fn opacity(id: u32) -> u8 {
         match id {

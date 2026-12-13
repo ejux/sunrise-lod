@@ -11,13 +11,13 @@ use crate::bakery::{
 use crate::gen_worker::GenOutcome;
 use crate::gpu_arena::{BuiltSection, MODEL_WORDS};
 use crate::lod::SectionPos;
-use crate::mesh::{SectionQuads, mesh_octree_section};
+use crate::mesh::mesh_octree_section;
 use crate::network::octree_sync::{ClientEvent, MappingEntry, OctreeSectionDto, ServerSource};
 use crate::octree::Voxel;
 use crate::octree::{Face, NeighborBorders, OctreeSection, OctreeSectionPos};
-use crate::octree_ingest::{
-    CoverageSnapshot, OctreeIngestStore, ingest_chunk_snapshot, ingest_saved_chunk,
-};
+#[cfg(test)]
+use crate::octree_ingest::ingest_chunk_snapshot;
+use crate::octree_ingest::{CoverageSnapshot, OctreeIngestStore, ingest_saved_chunk};
 use crate::render_bridge::{SectionKey, submit_built_section};
 #[cfg(test)]
 use crate::storage::OctreeLoaded;

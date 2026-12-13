@@ -1401,7 +1401,6 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
         if let Some(raw) = crate::far_gen_gpu::sample(
             generator,
             &source.dimension,
-            key,
             [x0 as i32, z0 as i32],
             sub_step as i32,
             band,

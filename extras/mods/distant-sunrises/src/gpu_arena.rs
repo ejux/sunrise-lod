@@ -347,10 +347,12 @@ impl BlockAllocator {
         }
     }
 
+    #[cfg(test)]
     fn free_blocks(&self) -> u64 {
         self.by_start.values().map(|&l| u64::from(l)).sum()
     }
 
+    #[cfg(test)]
     fn largest_free(&self) -> u32 {
         self.by_len.iter().next_back().map_or(0, |&(l, _)| l)
     }
@@ -603,7 +605,6 @@ fn words(w: &[u32]) -> &[u8] {
 #[derive(Clone, Copy, Debug)]
 struct Slot {
     pos: OctreeSectionPos,
-    complete: bool,
     first_block: u32,
     blocks: u32,
     quads: u32,
@@ -668,7 +669,6 @@ impl ArenaCore {
         let pos = section.octree_pos();
         self.slots[slot as usize] = Some(Slot {
             pos,
-            complete: section.complete,
             first_block: first,
             blocks,
             quads: section.quads.len() as u32,

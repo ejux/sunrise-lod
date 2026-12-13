@@ -258,7 +258,7 @@ pub fn mesh_octree_section(
     // face at (a, b) is visible and not yet merged into a quad. Only cells whose bit is set are
     // read, so `mask` is never cleared.
     let mut mask = vec![(0u32, 0u16, 0u8, false); N * N];
-    let mut rows = [0u32; N];
+    let mut rows: [u32; N];
     const { assert!(N == 32) };
 
     for face in Face::ALL {

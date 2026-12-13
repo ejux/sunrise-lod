@@ -749,7 +749,6 @@ fn d2_tile(job: &GenJob) -> Option<(Arc<crate::far_ring::RawTile>, [i32; 2])> {
         *tile = crate::far_gen_gpu::sample(
             &job.generator,
             &job.dimension,
-            (0, origin[0], origin[1]),
             origin,
             d2.cell_size(),
             false,
@@ -998,7 +997,6 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                         && let Some(raw) = crate::far_gen_gpu::sample(
                             &job.generator,
                             &job.dimension,
-                            (0, corner[0], corner[1]),
                             corner,
                             step,
                             false,

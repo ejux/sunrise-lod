@@ -1162,6 +1162,7 @@ fn drop_stale_jobs(
     );
 }
 
+#[cfg(test)]
 fn ensure_desired_cache(
     st: &mut DhState,
     cache_key: (String, u128),
