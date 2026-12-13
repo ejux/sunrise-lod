@@ -2801,14 +2801,33 @@ fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
         });
         let remote_batch = if cfg.enabled && st.has_camera {
             if let Some(provider) = st.remote_providers.get(&active_dim).cloned() {
-                let desired = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
-                    st.camera_pos[0],
-                    st.camera_pos[2],
+                // The whole plan (100-200 µs) only when the camera's chunk, the config or the
+                // render distance changed: this runs every tick under `rt.inner`.
+                type PlanKey = ([i64; 2], DhConfig, u32);
+                static PLAN: std::sync::Mutex<Option<(PlanKey, Vec<lod::SectionPos>)>> =
+                    std::sync::Mutex::new(None);
+                let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
+                let key: PlanKey = (
+                    [
+                        st.camera_pos[0].floor() as i64 >> 4,
+                        st.camera_pos[2].floor() as i64 >> 4,
+                    ],
                     cfg,
-                    st.vanilla_render_distance_chunks.max(0) as u32,
+                    vanilla_rd,
                 );
+                let mut plan = PLAN.lock().unwrap();
+                if plan.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let desired = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
+                        st.camera_pos[0],
+                        st.camera_pos[2],
+                        cfg,
+                        vanilla_rd,
+                    );
+                    *plan = Some((key, desired));
+                }
+                let desired = plan.as_ref().map_or(&[][..], |(_, d)| d.as_slice());
                 let mut to_request = Vec::with_capacity(4);
-                for pos in desired {
+                for &pos in desired {
                     let populated = st
                         .dimensions
                         .get(&active_dim)
