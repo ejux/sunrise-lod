@@ -1,0 +1,169 @@
+// Far ring geometry, shared by `ds_far_ring.vsh` (no shader pack) and the pack prelude of
+// `far_ring_gpu.rs` (the pack's dh_terrain program). Needs the macros FAR_SAMPLES,
+// FAR_SLOTS, FAR_ORIGIN, FAR_HOLE, FAR_BLEND and FAR_CAM (FarSamples, FarLevel, FarFrame) defined first:
+// prefixed so the pack's own globals never clash.
+//
+// Cells, not a smooth surface: each window sample (u, v) is a flat box top of one spacing across,
+// plus a wall to its +u and +v neighbour. Vertex id = cell * 12 + part * 4 + corner, with cell =
+// v * 511 + u, part 0 top / 1 wall towards +u / 2 wall towards +v; slot = (origin_slot + (u, v)) % 511.
+// Sample words: x = height (16 bits, (h + 128) * 8) | tag << 16 (low bytes of i, j);
+// y = rgb | flags << 24 (1 valid, 2 water, 4 real LOD, 8 canopy). A water cell's height is its sea
+// floor's: FAR_SEABED true draws that floor (the surface is a separate translucent pass,
+// ds_far_water); false (shader packs) draws flat water at sea level instead.
+
+const int FAR_SIDE = 511;
+
+struct FarVertex {
+    vec3 world;    // camera-relative
+    vec3 normal;
+    vec3 albedo;
+    float face;    // per-face shade: top 1, +-z 0.8, +-x 0.6
+    bool keep;     // false: missing sample, no wall here, or inside the finer level's hole
+    bool water;
+    bool canopy;
+    vec2 tex;      // block-space face coordinates (one texture tile per block)
+    float height;  // the cell's top (its sea floor for water), blocks
+    float block_y; // this vertex's block height (before the sink, offset and curvature)
+    uint kind;     // surface kind (sample bits 28..31; far_ring_gpu::TEXTURE)
+};
+
+uvec2 far_fetch(ivec2 uv) {
+    ivec2 slot = (FAR_SLOTS.xy + uv) % FAR_SIDE;
+    return FAR_SAMPLES[slot.y * FAR_SIDE + slot.x];
+}
+
+bool far_usable(uvec2 s, ivec2 uv) {
+    uint tag = s.x >> 16;
+    uint want = (uint(FAR_SLOTS.z + uv.x) & 255u) | ((uint(FAR_SLOTS.w + uv.y) & 255u) << 8);
+    return ((s.y >> 24) & 1u) != 0u && tag == want;
+}
+
+float far_height(uvec2 s) {
+    // Whole blocks, as Minecraft terrain steps.
+    return floor(float(s.x & 0xFFFFu) / 8.0 - 128.0 + 0.5);
+}
+
+const float FAR_SEA_TOP = 63.0;
+
+// The top drawn for sample s: flat sea level for water without the seabed pass.
+float far_top(uvec2 s) {
+    return (!FAR_SEABED && ((s.y >> 24) & 2u) != 0u) ? FAR_SEA_TOP : far_height(s);
+}
+
+// Whether the finer level has written the tile holding finer sample m (world, mod 1024).
+// (FAR_FINE, FAR_TILES: FarLevel's fine and finer_tiles.)
+bool far_finer_tile(ivec2 m) {
+    int bit = (m.x >> 5) + 32 * (m.y >> 5);
+    return ((FAR_TILES[bit >> 7][(bit >> 5) & 3] >> uint(bit & 31)) & 1u) != 0u;
+}
+
+// Whether the finer level covers cell uv: its sample 2i and both half-covered neighbours are written.
+bool far_finer_covers(ivec2 uv) {
+    if (FAR_FINE.z == 0) return true;
+    ivec2 m = ((FAR_FINE.xy + uv) & 511) * 2;
+    ivec2 lo = (m + 1023) & 1023, hi = (m + 1) & 1023;
+    return far_finer_tile(lo) && far_finer_tile(ivec2(hi.x, lo.y))
+        && far_finer_tile(ivec2(lo.x, hi.y)) && far_finer_tile(hi);
+}
+
+// Inside the LOD's reach the ring sinks a cell and a half, so the real LOD always wins there
+// (a cell's one height sits above real valleys); it still shows where the LOD has not filled.
+float far_sink(ivec2 uv) {
+    vec2 centre = FAR_ORIGIN.xy + vec2(uv) * FAR_ORIGIN.z;
+    // GPU-resident path (FAR_FINE.w): the ring is the LOD, nothing to sink under.
+    if (FAR_FINE.w != 0) return 0.0;
+    return length(centre) < FAR_CAM.z ? 1.5 * FAR_ORIGIN.z : 0.0;
+}
+
+FarVertex far_ring_vertex(int vi) {
+    int cell = vi / 12;
+    int part = (vi % 12) / 4;
+    int corner = vi % 4;
+    ivec2 uv = ivec2(cell % FAR_SIDE, cell / FAR_SIDE);
+    ivec2 other = part == 1 ? uv + ivec2(1, 0) : (part == 2 ? uv + ivec2(0, 1) : uv);
+    uvec2 s = far_fetch(uv);
+    bool ok = far_usable(s, uv);
+    float h = ok ? far_top(s) - far_sink(uv) : 0.0;
+    float spacing = FAR_ORIGIN.z;
+    uint flags = s.y >> 24;
+
+    float h2 = h;
+    bool both = ok;
+    if (part != 0) {
+        bool inside = all(lessThan(other, ivec2(FAR_SIDE)));
+        uvec2 t = inside ? far_fetch(other) : s;
+        both = ok && inside && far_usable(t, other);
+        h2 = both ? far_top(t) - far_sink(other) : h;
+        // Every step gets its wall: without one, sky shows through the gap at grazing angles.
+        if (abs(h2 - h) < 0.01) both = false;
+    }
+
+    // Corner position in cell units from the sample centre.
+    vec2 c;
+    float y;
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    // The wall belongs to the higher cell's colour; the lower one shows through it.
+    uvec2 colour_from = s;
+    vec2 tex;
+    if (part == 0) {
+        c = vec2(float(corner & 1), float(corner >> 1)) - 0.5;
+        y = h;
+        tex = (c + 0.5) * spacing;
+    } else {
+        float lo = min(h, h2), hi = max(h, h2);
+        float along = float(corner & 1) - 0.5;
+        y = (corner >> 1) == 1 ? hi : lo;
+        if (part == 1) {
+            c = vec2(0.5, along);
+            n = vec3(h > h2 ? 1.0 : -1.0, 0.0, 0.0);
+        } else {
+            c = vec2(along, 0.5);
+            n = vec3(0.0, 0.0, h > h2 ? 1.0 : -1.0);
+        }
+        if (h2 > h && both) colour_from = far_fetch(other);
+        tex = vec2((along + 0.5) * spacing, y);
+    }
+    // A hair outward so neighbouring boxes overlap instead of leaving pinholes.
+    c *= 1.0 + 0.004;
+
+    vec2 xz = FAR_ORIGIN.xy + (vec2(uv) + c) * spacing;
+    float drop = FAR_CAM.w * dot(xz, xz);
+    vec2 w = vec2(uv);
+    // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
+    vec2 centre = FAR_ORIGIN.xy + w * spacing;
+    // Vanilla also skips sections farther above or below than its reach (camera high up):
+    // the ring stays there.
+    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
+        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
+    // FAR_BLEND.z < 0: vanilla's chunks are still loading; stand in, 4 blocks under them.
+    float stand_in = 0.0;
+    if (over_vanilla && FAR_BLEND.z < 0.0) {
+        over_vanilla = false;
+        stand_in = 4.0;
+    }
+    bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
+        && far_finer_covers(uv);
+
+    FarVertex v;
+    // About a block under the real LOD, so the LOD wins wherever both draw.
+    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop - stand_in, xz.y);
+    v.normal = n;
+    v.albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
+        float((colour_from.y >> 16) & 0xFFu)) / 255.0;
+    v.face = part == 0 ? 1.0 : (part == 1 ? 0.6 : 0.8);
+    v.water = (flags & 2u) != 0u && part == 0;
+    // Over the loaded square (any part of the cell) the real chunks' water and sea floor draw: a
+    // ring water top at sea level would hide that floor and double the water. It sinks below any
+    // sea floor instead, keeping its baked colour: the floor covers it, and it still fills a chunk
+    // whose floor is not drawn yet (or past the square, where the LOD's water stops).
+    // (Flat water only: a sea floor already sits under the real one.)
+    if (!FAR_SEABED && v.water && FAR_BLEND.z > 0.0
+        && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z) v.world.y -= 128.0;
+    v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
+    v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
+    v.tex = tex;
+    v.height = h;
+    v.block_y = y;
+    v.kind = (colour_from.y >> 28) & 15u;
+    return v;
+}

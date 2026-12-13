@@ -1,0 +1,15 @@
+ids = [
+    "handle:StorageBufferRef::copy_from",
+]
+why = """
+Add `StorageBufferRef::copy_from(host, src, src_offset, dst_offset, size)`, anchored on
+`com.mojang.renderpearl` `CommandEncoder.copyToBuffer` and backed by wgpu
+`CommandEncoder::copy_buffer_to_buffer`, so client mods can grow retained GPU storage buffers in
+place without CPU readback or re-uploading resident geometry (#7186). Range, alignment, `copy_src`,
+and same-buffer errors return `Err(BufferError)`; applied in call order with `write_range` before
+the next frame, and releasing `src` afterwards keeps its underlying buffer alive until the copy
+completes.
+"""
+migrate = """
+No migration required; additive handle method on `StorageBufferRef`.
+"""

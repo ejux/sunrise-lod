@@ -1,0 +1,31 @@
+[package]
+name = "distantsunrises"
+version = "3.3.9"
+edition.workspace = true
+license = "LGPL-3.0-or-later"
+rust-version.workspace = true
+description = "Distant Sunrises level-of-detail terrain built-in mod for Sunrise"
+
+[lib]
+name = "distantsunrises"
+path = "src/lib.rs"
+
+[dependencies]
+log = "0.4"
+mod-api = { package = "sunrise-mod-api", path = "../../../crates/sunrise-mod-api" }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+ruzstd = "0.9"
+xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"] }
+crc32fast = "1.5"
+bytemuck = { version = "1.25", features = ["derive"] }
+# BlueMap far terrain (`src/bluemap.rs`): its web map's tiles over HTTP, PNG-decoded, and its
+# settings files. Same versions as the engine's (workspace `Cargo.lock`).
+png = "0.18"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[dev-dependencies]
+mod-api = { package = "sunrise-mod-api", path = "../../../crates/sunrise-mod-api", features = ["testing"] }
+
+[lints]
+workspace = true

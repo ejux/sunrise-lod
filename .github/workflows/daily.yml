@@ -1,0 +1,462 @@
+name: daily
+run-name: daily ${{ inputs.commit || github.sha }}${{ inputs.break_glass && ' (break-glass legs)' || '' }}${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || !contains(fromJSON('["refs/heads/main", "refs/heads/release/26.3"]'), github.ref)) && ' (dry run)' || '' }}
+# The daily tier (CI tiers, owner 2026-11-13; docs/release-flow.md "Daily run"): every in-game test, once a day on
+# main's head and by root's dispatch. Its legs include the ignored-tests data shards, fn-replace-check, the game's
+# Windows runtime-lease tests, cargo-sunrise-mod's platform archives, the machine sample and the prebuilt SDK. The SDK's
+# Linux and Windows client jobs run the native linkage probe before packing, and the Java exporters' determinism check.
+# The summary then moves the tag `daily-green` to the commit when every leg passed, or files one issue per failing
+# test (tools/ci/daily_summary.py), and on all green the nightly is published from that commit (release.yml).
+# Only a run on main with dry_run false writes anything: tags, issues, the nightly. A real run on release/26.3 files and
+# closes only its own issues, titled `Daily (release/26.3): …` (docs/release-flow.md "Release branches").
+#   gh workflow run daily.yml --ref main -f dry_run=false             # the real run, as the schedule starts it
+#   gh workflow run daily.yml --ref <branch> -f dry_run=true          # writes nothing; prints what it would do
+#   gh workflow run daily.yml --ref release/26.3 -f dry_run=false -f break_glass=true
+#       # only the legs a break-glass patch release of the head needs (docs/release-flow.md "Break-glass patch releases")
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit to test (default the dispatched ref's head)
+        type: string
+        default: ''
+      dry_run:
+        description: Print the tag move, issues and nightly the run would make; write nothing
+        type: boolean
+        default: true
+      scheduled:
+        description: Set by the schedule only; stop when this commit already has a completed real daily run
+        type: boolean
+        default: false
+      break_glass:
+        description: >-
+          Run only the legs a break-glass patch release of this commit needs, chosen from its changes since the
+          newest published stable release (nightly.py break-glass-legs, which refuses a change no leg covers). A real
+          run only on release/26.3. It is no full daily: no `green` job, so no full-daily check ever takes it
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  # One daily run runs and at most one waits; a newer waiting dispatch replaces an older waiting one (GitHub keeps one
+  # pending run per group), and a running one is never cancelled. The scheduled event only dispatches (below), so it
+  # never waits in this group.
+  # On release/26.3, one group per commit: a release's follow-up full daily is never replaced by another commit's.
+  group: daily${{ github.event_name == 'schedule' && format('-schedule-{0}', github.run_id) || '' }}${{ github.ref == 'refs/heads/release/26.3' && format('-release-{0}', inputs.commit || github.sha) || '' }}
+  cancel-in-progress: false
+env:
+  # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).
+  SUNRISE_TELEMETRY_URL: "off"
+jobs:
+  # Dyna runners accept dispatches, not scheduled events (as dyna-checks' nightly-dispatch).
+  schedule-dispatch:
+    if: github.repository == 'sunrise-org/sunrise' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run daily.yml --repo "$GITHUB_REPOSITORY" --ref main -f dry_run=false -f scheduled=true
+
+  # The commit, resolved to its full SHA, and for a scheduled run whether that commit already has a completed real
+  # daily run (then this one stops). A hand dispatch never stops here: it is how a failed run is retried.
+  resolve:
+    if: github.event_name == 'workflow_dispatch'
+    # Every leg waits for this job: on Dyna's small runner while the repository's switch is on, as dyna-checks'
+    # `changes`, so the run never queues behind GitHub's runners first (31 minutes on 2026-11-16).
+    runs-on: ${{ vars.DYNA_CI_SELF_HOSTED == 'true' && 'dyna-small' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      skip: ${{ steps.commit.outputs.skip }}
+      dry_run: ${{ steps.commit.outputs.dry_run }}
+      parity_required: ${{ steps.commit.outputs.parity_required }}
+      # main or release/26.3 on a writing run (exact, from authorize), else empty: what the promotion jobs check.
+      branch: ${{ steps.commit.outputs.branch }}
+      # A break-glass run's legs (a JSON list, and their names in one line), else empty: every leg runs.
+      legs: ${{ steps.commit.outputs.legs }}
+      self_hosted: ${{ steps.route.outputs.self_hosted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The pool's routing for a leg that starts late (fn-replace-check waits for the SDK's Linux legs), decided now:
+      # the lease snapshot is judged only within an hour of the attempt's creation or start (tools/ci/dyna_ci_route.sh),
+      # and a route of its own an hour or more later sent fn-replace-check to GitHub's runners (daily 44065326913,
+      # 44145360054).
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VARS_ENABLED: ${{ vars.DYNA_CI_SELF_HOSTED }}
+          VARS_LEASE: ${{ vars.DYNA_CI_POOL_UNTIL }}
+          SAME_REPO: true
+          EVENT: ${{ github.event_name }}
+        run: bash tools/ci/dyna_ci_route.sh >> "$GITHUB_OUTPUT"
+      # Only main and release/26.3 write, decided exactly (release_train.py authorize): any other run is a dry run.
+      - id: auth
+        env:
+          DRY_INPUT: ${{ inputs.dry_run }}
+        run: python3 tools/release_train.py authorize --publish-kind daily --dry-run "$DRY_INPUT"
+      - id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+          DRY_RUN: ${{ steps.auth.outputs.dry_run }}
+          SCHEDULED: ${{ inputs.scheduled }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+        run: |
+          # A branch, tag or short SHA becomes the full SHA here; every later job and the run's summary job name use it.
+          sha=$(git rev-parse --verify --quiet "$COMMIT^{commit}") || { echo "::error::$COMMIT is not a commit of this repository"; exit 1; }
+          # A writing run tags, files issues and signs and publishes the SDK and the Nightly: only its branch's commits.
+          branch=
+          if [ "$DRY_RUN" = false ]; then
+            branch=${GITHUB_REF#refs/heads/}
+            git fetch -q --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+            git merge-base --is-ancestor "$sha" "refs/remotes/origin/$branch" \
+              || { echo "::error::$sha is not on $branch: a writing daily run takes only its branch's commits"; exit 1; }
+            # The live branch can advance, but this run's workflow and jobs come from the dispatch SHA.
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA" \
+              || { echo "::error::$sha is not in the dispatched workflow's history ($GITHUB_SHA)"; exit 1; }
+          fi
+          skip=false
+          if [ "$SCHEDULED" = true ] && [ "$DRY_RUN" = false ]; then
+            # A completed real daily run of this commit: its summary job is named `summary <full sha>`.
+            done=$(python3 tools/ci/daily_summary.py --seen "$sha")
+            if [ -n "$done" ]; then
+              skip=true
+              echo "### $sha already has a completed daily run: $done" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          # Every writing run, whichever commit it takes, runs parity: a writing run can move daily-green and be a
+          # Nightly's or a stable release's evidence, so none may skip it. Only a dry run has no parity leg.
+          parity_required=false
+          if [ "$DRY_RUN" = false ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_REF" = refs/heads/release/26.3 ]; }; then
+            parity_required=true
+          fi
+          printf 'commit=%s\nskip=%s\ndry_run=%s\nparity_required=%s\nbranch=%s\n' \
+            "$sha" "$skip" "$DRY_RUN" "$parity_required" "$branch" >> "$GITHUB_OUTPUT"
+          # A break-glass run: only the legs its changes select (`legs`), as evidence for a release of
+          # release/26.3 only (release_train.legs_passed).
+          if [ "$BREAK_GLASS" = true ]; then
+            if [ "$DRY_RUN" = false ] && [ "$GITHUB_REF" != refs/heads/release/26.3 ]; then
+              echo "::error::a real break-glass daily runs only on release/26.3"; exit 1
+            fi
+            python3 tools/ci/nightly.py break-glass-legs "$sha"
+          fi
+
+  shards:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'shards'))
+    permissions:
+      contents: read
+      actions: read  # its routing reads this attempt's creation or start time (tools/ci/dyna_ci_route.sh)
+    uses: ./.github/workflows/ignored-tests.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # Against this run's own SDK (the sdk job's legs, or sdk-<sha> when that is already released), signed with a
+  # throwaway key that only the debug-assertions launcher it builds trusts. It reads only the Linux legs, so it waits
+  # for the sdk job (the Linux legs) alone, not for sdk-windows-macos: macOS finished 53 minutes after Linux in daily
+  # 44065326913. It runs when that job failed too, and a missing Linux leg fails it by name.
+  fn-replace-check:
+    needs: [resolve, sdk]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip == 'false' &&
+      (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'fn-replace-check'))
+    permissions:
+      contents: read
+      actions: read  # its routing reads this attempt's creation or start time (tools/ci/dyna_ci_route.sh)
+    uses: ./.github/workflows/fn-replace-check.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      self_hosted: ${{ needs.resolve.outputs.self_hosted }}
+  # The modding book's start pages run as a reader would, with the mod tool alone on a runner with no launcher: the
+  # install page against the published release, then the mod pages with the tool built from this commit against this
+  # run's own SDK (as fn-replace-check; never the previous Nightly's, whose red could block the Nightly that clears it).
+  # An ordinary leg. Like fn-replace-check it waits for the Linux legs alone and runs when that job failed too.
+  book-quickstart:
+    needs: [resolve, sdk]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip == 'false' &&
+      (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'book-quickstart'))
+    permissions:
+      contents: read
+      actions: read  # its routing reads this attempt's creation or start time (tools/ci/dyna_ci_route.sh)
+    uses: ./.github/workflows/book-quickstart.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      self_hosted: ${{ needs.resolve.outputs.self_hosted }}
+      own_sdk: true
+  # The game's Windows tests that start child processes: the runtime leases and the `windows` daily rows.
+  windows-runtime-leases:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'windows-runtime-leases'))
+    uses: ./.github/workflows/windows-runtime-leases.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # cargo-sunrise-mod's binstall archives for every platform, publishing nothing: pull requests build only Linux x86_64.
+  cargo-sunrise-mod:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'cargo-sunrise-mod'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cargo-sunrise-mod-build.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # sunrise-org/sunrise-machine-sample at its pin, compiled against this commit's mod API: a red means the sample must
+  # follow an API change (its issue says so), never that the change was wrong.
+  machine-sample:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'machine-sample'))
+    permissions:
+      contents: read
+      actions: read  # its routing reads this attempt's creation or start time (tools/ci/dyna_ci_route.sh)
+    uses: ./.github/workflows/machine-sample.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # Our Java exporters compiled against the pinned jars, and their determinism check (exporters.yml), which every
+  # release build runs before its platform legs: an exporter that writes in an unstable order is found on main's head
+  # here, not by the next release (the Dev release of 2026-11-25 failed on one).
+  exporters:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'exporters'))
+    uses: ./.github/workflows/exporters.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # The prebuilt SDK of this commit, built and smoked on every OS; its archives stay this run's artifacts until
+  # sdk-publish releases them after a green summary (a red daily publishes no SDK, as it publishes no nightly).
+  # Two calls, the Linux legs and the others, so fn-replace-check needs only the first; both are named `sdk`, so the
+  # summary reads their jobs (`sdk / build windows`) as the one sdk leg.
+  sdk:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'sdk'))
+    uses: ./.github/workflows/prebuilt-game-build.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      legs: linux
+  sdk-windows-macos:
+    name: sdk
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'sdk'))
+    uses: ./.github/workflows/prebuilt-game-build.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      legs: windows-macos
+      c_source_test: true
+
+  # Every automatic vanilla parity harness on this writing run's commit of main. Never on a rollup or a pull
+  # request (owner, 2026-11-17). After the test shards, so its large runner is never one of three
+  # beside them while gates wait. The summary requires this leg for the nightly and files its failures.
+  parity:
+    needs: [resolve, shards]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip == 'false' &&
+      needs.resolve.outputs.parity_required == 'true' && (needs.resolve.outputs.legs == '' || contains(fromJSON(needs.resolve.outputs.legs), 'parity'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/parity.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+  # Exploratory and corpus fuzz are report-only. Run after parity even if parity found gaps; no release job needs this.
+  fuzz:
+    needs: [resolve, parity]
+    if: >-
+      !cancelled() && github.repository == 'sunrise-org/sunrise' && needs.resolve.outputs.branch == 'main' &&
+      needs.resolve.result == 'success' && needs.resolve.outputs.skip == 'false' &&
+      needs.resolve.outputs.dry_run == 'false' && needs.resolve.outputs.commit == github.sha
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/parity-fuzz.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      dry_run: ${{ needs.resolve.outputs.dry_run }}
+  # Reads every leg's result and verdict file (never a log) and moves `daily-green` or files the issues.
+  summary:
+    # The resolved commit names the job: what a scheduled run's lookup (daily_summary.py --seen) matches.
+    # A break-glass run's is named apart: it is no completed daily run of the commit (daily_summary.py --seen).
+    name: summary ${{ needs.resolve.outputs.commit }}${{ needs.resolve.outputs.legs != '' && ' (break-glass legs)' || '' }}${{ needs.resolve.outputs.dry_run == 'true' && ' (dry run)' || '' }}
+    needs: [resolve, shards, fn-replace-check, book-quickstart, windows-runtime-leases, cargo-sunrise-mod,
+            machine-sample, exporters, sdk, sdk-windows-macos, parity]
+    # Not on a cancelled run: its legs did not fail, they were stopped, and a stopped leg says nothing about the commit.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # the daily-green tag
+      issues: write
+      actions: read
+      pull-requests: read  # which pull request closed a test's last issue, and whether this commit holds its fix
+    outputs:
+      green: ${{ steps.summary.outputs.green }}
+      sdk_green: ${{ steps.summary.outputs.sdk_green }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No verdict file (a leg that never ran or died first) means that leg did not complete, never green.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: daily-report-*
+          path: ${{ runner.temp }}/reports
+      - id: summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          DRY_RUN: ${{ needs.resolve.outputs.dry_run }}
+          RESULTS: ${{ toJSON(needs) }}
+          REPORTS: ${{ runner.temp }}/reports
+        run: python3 tools/ci/daily_summary.py
+
+  # The SDK of this commit, from the sdk leg's assets in this run (no rebuild), signed and published as
+  # sdk-<sha> (sdk-publish.yml) before the nightly that needs it. A dry run moved no tag and publishes nothing: it
+  # stops at the summary, which says what it would do. The sdk leg skips its build when sdk-<sha> already exists:
+  # then there is nothing to publish.
+  # Gated on its own legs (summary sdk_green), not every leg, until a runner with prepared data exists (owner, 2026-11-16).
+  sdk-publish:
+    needs: [resolve, summary, sdk, sdk-windows-macos]
+    if: "!cancelled() && needs.resolve.result == 'success' && needs.summary.result == 'success' && needs.sdk.result == 'success' && needs.sdk-windows-macos.result == 'success' && needs.summary.outputs.sdk_green == 'true' && needs.resolve.outputs.dry_run == 'false' && needs.sdk.outputs.needed == 'true'"
+    permissions:
+      contents: write  # the sdk-<sha> release
+    uses: ./.github/workflows/sdk-publish.yml
+    with:
+      commit: ${{ needs.resolve.outputs.commit }}
+      publish: true
+    secrets: inherit
+
+  # A failed publish files (or comments on) one issue, `Daily: sdk-publish did not complete`; the next success
+  # closes it. The summary ran before the publish, so it cannot see it.
+  sdk-publish-report:
+    needs: [resolve, summary, sdk-publish]
+    if: ${{ !cancelled() && needs.summary.outputs.sdk_green == 'true' && needs.resolve.outputs.dry_run == 'false' && contains(fromJSON('["success", "failure", "cancelled"]'), needs.sdk-publish.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      actions: read
+      pull-requests: read  # as the summary: whether this commit holds the fix that closed the leg's last issue
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the commit's whole history, for that check
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          DRY_RUN: ${{ needs.resolve.outputs.dry_run }}
+          RESULT: ${{ needs.sdk-publish.result }}
+          # A break-glass run files and closes no issue.
+          PARTIAL: ${{ needs.resolve.outputs.legs != '' }}
+        run: python3 tools/ci/daily_summary.py --after sdk-publish "$RESULT"
+
+  # The run's own evidence of a passed daily (release_train.daily_passed): a writing run, every leg green, the SDK out.
+  green:
+    name: green ${{ needs.resolve.outputs.commit }}
+    needs: [resolve, summary, parity, sdk, sdk-publish]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.dry_run == 'false' &&
+      needs.resolve.outputs.legs == '' &&
+      needs.summary.result == 'success' && needs.summary.outputs.green == 'true' && needs.parity.result == 'success' &&
+      (needs.sdk-publish.result == 'success' ||
+      (needs.sdk-publish.result == 'skipped' && needs.sdk.result == 'success' && needs.sdk.outputs.needed == 'false'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: echo "### $COMMIT passed every leg of this real daily run, and its SDK is published" >> "$GITHUB_STEP_SUMMARY"
+
+  # A break-glass run's evidence (release_train.legs_passed): a writing run on release/26.3, every leg it ran green,
+  # the SDK out. Its name lists those legs; it is never a `green` job, which only a full daily run has.
+  legs:
+    # One job per leg it passed, `legs <sha> <leg>`, what release_train.legs_passed reads: a job name over 100
+    # characters is cut by the Jobs API.
+    name: legs ${{ needs.resolve.outputs.commit }} ${{ matrix.leg }}
+    needs: [resolve, summary, sdk, sdk-publish]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.dry_run == 'false' &&
+      needs.resolve.outputs.legs != '' && needs.resolve.outputs.branch == 'release/26.3' &&
+      needs.summary.result == 'success' && needs.summary.outputs.green == 'true' &&
+      (needs.sdk-publish.result == 'success' ||
+      (needs.sdk-publish.result == 'skipped' && needs.sdk.result == 'success' && needs.sdk.outputs.needed == 'false'))
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.resolve.outputs.legs || '["none"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+          LEG: ${{ matrix.leg }}
+        run: echo "### $COMMIT passed the break-glass leg $LEG of this real daily run, and its SDK is published" >> "$GITHUB_STEP_SUMMARY"
+
+  # nightly/26.3 fast-forwarded to the green commit with the sunrise-sunny App's token, which its ruleset lets update it.
+  nightly-branch:
+    needs: [resolve, green]
+    # Explicit status check: legs upstream of green are skipped on an ordinary green run (sdk-publish when sdk-<sha>
+    # exists, parity when not required), and GitHub's implicit success() would skip this job for that.
+    if: >-
+      !cancelled() && needs.green.result == 'success' && needs.resolve.outputs.branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - id: branch
+        run: |
+          refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" refs/heads/nightly/26.3) \
+            || { echo "::error::could not look nightly/26.3 up"; exit 1; }
+          # The returned name, exactly: a pattern also matches a longer ref ending in it.
+          if awk '$2 == "refs/heads/nightly/26.3" { found = 1 } END { exit !found }' <<< "$refs"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "### nightly/26.3 does not exist: the Nightly follows daily-green" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/create-github-app-token@v2
+        if: steps.branch.outputs.exists == 'true'
+        id: app
+        with:
+          app-id: ${{ vars.SUNNY_APP_ID }}
+          private-key: ${{ secrets.SUNNY_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - if: steps.branch.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          # force=false: GitHub refuses anything but a fast-forward, so the branch only ever moves along main.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/nightly/26.3" -f sha="$COMMIT" -F force=false > /dev/null
+          echo "### nightly/26.3 fast-forwarded to ${COMMIT:0:9}" >> "$GITHUB_STEP_SUMMARY"
+
+  # The nightly: the daily-green commit, published through the release train (release.yml, kind nightly), after its
+  # SDK and the nightly branch.
+  nightly:
+    needs: [resolve, green, nightly-branch]
+    if: >-
+      !cancelled() && needs.green.result == 'success' && needs.resolve.outputs.branch == 'main' &&
+      needs.nightly-branch.result == 'success'
+    # GitHub checks what every called job asks for at startup, skipped ones too (tests/test_ci_call_permissions.py).
+    permissions:
+      # release.yml writes nothing: the Nightly is written by `nightly build`, which this only starts.
+      contents: read
+      issues: read
+      actions: write  # release.yml starts `nightly build`
+    uses: ./.github/workflows/release.yml
+    with:
+      kind: nightly
+      commit: ${{ needs.resolve.outputs.commit }}
+      dry_run: false
+      daily: true
+      # This run is the evidence: its green job passed, though the run itself ends after this call.
+      daily_run: ${{ github.run_id }}/${{ github.run_attempt }}

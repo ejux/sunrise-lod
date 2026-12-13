@@ -1,0 +1,1 @@
+sunrise-client-gameplay game::client_side::native_custom_geometry::tests::depthless_pipeline_is_refused_in_world_pass_at_submit lib daily child-process

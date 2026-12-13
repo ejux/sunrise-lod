@@ -1,0 +1,13 @@
+ids = [
+    "handle:DetachedChunkGenerator::gpu_surface_program",
+    "type:SurfaceProgram",
+]
+why = """
+Add `DetachedChunkGenerator::gpu_surface_program() -> Option<SurfaceProgram>`: the overworld
+router's 2D surface level, climate fields and biome search flattened into plain words, so a mod's
+compute shader can evaluate `sample_surface_grid` on the GPU (Distant Sunrises' far ring). `None`
+where the generator cannot be flattened; the mod then keeps sampling on the CPU.
+"""
+migrate = """
+Additive; nothing to migrate.
+"""

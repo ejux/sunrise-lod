@@ -1,0 +1,3 @@
+# Code taken into Sunrise after commit de8b4e2526 from other projects: one entry per import, with path, source repository, commit and licence (Sunrise Additional Terms 1.0, section 1b).
+third_party/winit	https://github.com/rust-windowing/winit	v0.30.13	Apache-2.0
+extras/mods/distant-sunrises	https://github.com/arismoko/distant-sunrises	135f86db10e18c5e613c535a90af406e1bf2f169	LGPL-3.0-or-later

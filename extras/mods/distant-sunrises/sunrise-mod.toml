@@ -1,0 +1,23 @@
+id = "distantsunrises"
+name = "Distant Sunrises"
+version = "3.3.9"
+description = "Generates and renders simplified level-of-detail terrain beyond the normal view distance."
+authors = [
+    "James Seibel",
+    "Leonardo Amato",
+    "Cola",
+    "coolGi",
+    "Ran",
+    "Leetom",
+    "pshsh",
+    "Karnatour",
+    "arismoko",
+]
+license = "LGPL-3.0-or-later"
+homepage = "https://github.com/sunrise-org/sunrise"
+issues = "https://github.com/sunrise-org/sunrise/issues"
+api = "0.2"
+side = "both"
+builtin = true
+default_enabled = false
+capabilities = ["registries"]

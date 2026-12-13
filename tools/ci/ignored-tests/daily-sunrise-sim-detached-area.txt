@@ -1,0 +1,3 @@
+sunrise-sim vanillagen::detached_area_tests::detached_area_against_a_wider_streamer_window lib daily resources
+sunrise-sim vanillagen::detached_area_tests::detached_area_generates_each_window_chunk_once lib daily resources
+sunrise-sim vanillagen::detached_area_tests::detached_area_matches_the_streamer_steps_across_chunk_borders lib daily resources

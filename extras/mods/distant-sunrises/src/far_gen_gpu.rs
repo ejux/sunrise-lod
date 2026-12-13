@@ -1,0 +1,1045 @@
+//! GPU generation of far-ring tiles (`DS_FAR_GEN=cpu|gpu|auto`, default auto).
+//!
+//! The sampling threads of `far_ring` ask here for a tile before sampling it on the CPU. A
+//! request waits in a queue; each frame the render thread (inside a compute pass) dispatches up
+//! to [`tiles_per_frame`] of them with `ds_far_gen.csh`, reads the result back a frame or more
+//! later, and answers the thread with a [`RawTile`] exactly like the CPU sampler's, so colouring,
+//! the disk cache and the upload path are unchanged. Anything that goes wrong (no compute, no
+//! exportable generator, a failed dispatch or readback, a slow answer) answers `None` and the
+//! thread samples on the CPU.
+
+use crate::far_ring::{RawTile, SUB_SIDE, TileKey};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const SHADER: &str = "distantsunrises:ds_far_gen";
+const GROUP: u32 = 64;
+const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
+/// Bytes of one tile's output: a f32 height and a biome entry per sub-sample.
+const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
+/// Tiles the output buffer can hold between a dispatch and its readback.
+const SLOTS: usize = 48;
+const GEN_PARAMS_BYTES: u32 = 128;
+/// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
+const MAX_SET_NODES: u32 = 256;
+/// Far-ring cells one pace unit buys (a pace unit was one 64 x 64 readback tile; a ring cell
+/// costs about a quarter of one with the lattice-corner fast path).
+const RING_UNIT_CELLS: usize = 1024;
+/// Words per biome in the colour table ([`lut_words`]).
+const LUT_WORDS: usize = 8;
+/// How long a sampling thread waits for the GPU before taking the tile itself.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Cpu,
+    Gpu,
+    Auto,
+}
+
+pub fn mode() -> Mode {
+    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("DS_FAR_GEN").as_deref() {
+        Ok("cpu") => Mode::Cpu,
+        Ok("gpu") => Mode::Gpu,
+        _ => Mode::Auto,
+    })
+}
+
+/// Tiles dispatched per frame at most (`DS_FAR_GEN_TILES`, default 24); the frame-time
+/// controller ([`Pace`]) keeps the actual number lower whenever frames get longer.
+pub fn tiles_per_frame() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("DS_FAR_GEN_TILES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(24)
+            .clamp(1, SLOTS)
+    })
+}
+
+/// Where a dispatch's samples are: the first one's block position, their spacing, the row
+/// length, and whether noise is band-limited at that spacing.
+struct Grid {
+    origin: [i32; 2],
+    step: i32,
+    side: i32,
+    band: bool,
+}
+
+/// One tile's work: where its sub-samples are and how they are filtered.
+struct Request {
+    key: TileKey,
+    grid: Grid,
+    urgent: bool,
+    reply: Sender<Option<RawTile>>,
+    program: u64,
+}
+
+pub struct Program {
+    id: u64,
+    dimension: String,
+    program: Arc<mod_api::SurfaceProgram>,
+}
+
+struct Shared {
+    queue: VecDeque<Request>,
+    /// The program of the viewed dimension, once a sampling thread built it.
+    program: Option<Arc<Program>>,
+    next_id: u64,
+}
+
+static SHARED: Mutex<Shared> = Mutex::new(Shared {
+    queue: VecDeque::new(),
+    program: None,
+    next_id: 1,
+});
+/// Set once the render thread has the pipeline and buffers for the current program.
+static READY: AtomicBool = AtomicBool::new(false);
+/// Set when the GPU path failed for good (this run): everything samples on the CPU.
+static FAILED: AtomicBool = AtomicBool::new(false);
+static DISPATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `DS_FAR_GEN_VERIFY=1`: every GPU tile is also sampled on the CPU and compared (parity report
+/// in `ds status`, per level: samples, height misses over one block, biome misses).
+pub fn verify_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("DS_FAR_GEN_VERIFY").is_some())
+}
+
+const LEVELS: usize = 16;
+static CMP: [[std::sync::atomic::AtomicU64; 3]; LEVELS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; LEVELS];
+
+/// Adds one tile's GPU-vs-CPU differences to the parity counters.
+pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
+    let l = usize::from(level).min(LEVELS - 1);
+    let (mut n, mut bad_h, mut bad_b) = (0u64, 0u64, 0u64);
+    for i in 0..gpu.heights.len() {
+        let (a, b) = (gpu.heights[i], cpu.heights[i]);
+        if a.is_nan() != b.is_nan() {
+            bad_h += 1;
+            continue;
+        }
+        if a.is_nan() {
+            continue;
+        }
+        n += 1;
+        if (a - b).abs() > 1.0 {
+            bad_h += 1;
+        }
+        let name = |t: &RawTile| t.palette.get(usize::from(t.biomes[i])).cloned();
+        if name(gpu) != name(cpu) {
+            bad_b += 1;
+        }
+    }
+    CMP[l][0].fetch_add(n, Ordering::Relaxed);
+    CMP[l][1].fetch_add(bad_h, Ordering::Relaxed);
+    CMP[l][2].fetch_add(bad_b, Ordering::Relaxed);
+}
+
+fn parity_report() -> String {
+    if !verify_enabled() {
+        return String::new();
+    }
+    let mut out = String::from(" parity=");
+    for (l, c) in CMP.iter().enumerate() {
+        let n = c[0].load(Ordering::Relaxed);
+        if n > 0 {
+            out.push_str(&format!(
+                "{l}:{n}/{}/{},",
+                c[1].load(Ordering::Relaxed),
+                c[2].load(Ordering::Relaxed)
+            ));
+        }
+    }
+    out
+}
+
+/// Near LOD (urgent) requests answered by the GPU.
+static LOD_ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `ds status` fragment.
+pub fn status() -> String {
+    format!(
+        "far_gen={:?}{} gpu_tiles={}/{} lod_gpu={}{}",
+        mode(),
+        if FAILED.load(Ordering::Relaxed) {
+            "(failed)"
+        } else if READY.load(Ordering::Relaxed) {
+            "(on)"
+        } else {
+            "(off)"
+        },
+        ANSWERED.load(Ordering::Relaxed),
+        DISPATCHED.load(Ordering::Relaxed),
+        LOD_ANSWERED.load(Ordering::Relaxed),
+        parity_report(),
+    )
+}
+
+/// GPU sampling is on and answering.
+pub fn ready() -> bool {
+    mode() != Mode::Cpu && READY.load(Ordering::Relaxed) && !FAILED.load(Ordering::Relaxed)
+}
+
+/// The viewed dimension's GPU program, built here on first use (about a second, holding the
+/// lock so other callers wait for it). `None` when GPU sampling is off or failed.
+pub fn ensure_program(
+    generator: &mod_api::DetachedChunkGenerator,
+    dimension: &str,
+) -> Option<Arc<Program>> {
+    if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut sh = SHARED.lock().unwrap();
+    if let Some(p) = sh.program.clone().filter(|p| p.dimension == dimension) {
+        return Some(p);
+    }
+    let Some(built) = generator.gpu_surface_program() else {
+        FAILED.store(true, Ordering::Relaxed);
+        return None;
+    };
+    // The shader keeps a set's node values in `float v[MAX_SET_NODES]`.
+    let sizes = [built.surface_set, built.climate_set].map(|[a, b]| b.saturating_sub(a));
+    if sizes.iter().any(|&n| n > MAX_SET_NODES) {
+        eprintln!("distantsunrises: far gen program too large for the GPU ({sizes:?} > {MAX_SET_NODES})");
+        FAILED.store(true, Ordering::Relaxed);
+        return None;
+    }
+    let id = sh.next_id;
+    sh.next_id += 1;
+    let p = Arc::new(Program {
+        id,
+        dimension: dimension.to_owned(),
+        program: Arc::new(built),
+    });
+    sh.program = Some(Arc::clone(&p));
+    READY.store(false, Ordering::Relaxed);
+    Some(p)
+}
+
+/// Whether the program of `dimension` is built.
+pub fn has_program(dimension: &str) -> bool {
+    SHARED
+        .lock()
+        .unwrap()
+        .program
+        .as_ref()
+        .is_some_and(|p| p.dimension == dimension)
+}
+
+/// Called by a sampling thread: the tile's raw samples from the GPU, or `None` to sample on the
+/// CPU. `origin`/`step` are the first sub-sample's block position and the sub-sample spacing.
+/// `urgent` requests (near LOD levels) go ahead of the queued far-ring tiles.
+pub fn sample(
+    generator: &mod_api::DetachedChunkGenerator,
+    dimension: &str,
+    key: TileKey,
+    origin: [i32; 2],
+    step: i32,
+    band: bool,
+    urgent: bool,
+) -> Option<RawTile> {
+    let program = ensure_program(generator, dimension)?;
+    if !READY.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
+    let req = Request {
+        key,
+        grid: Grid {
+            origin,
+            step,
+            side: SUB_SIDE,
+            band,
+        },
+        urgent,
+        reply: tx,
+        program: program.id,
+    };
+    let mut sh = SHARED.lock().unwrap();
+    if urgent {
+        // Behind the other urgent ones: they were asked for in nearest-first order.
+        let at = sh.queue.iter().take_while(|r| r.urgent).count();
+        sh.queue.insert(at, req);
+    } else {
+        sh.queue.push_back(req);
+    }
+    drop(sh);
+    let raw = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
+    if urgent && raw.is_some() {
+        LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
+    }
+    raw
+}
+
+/// Words per climate tree node: the box (7 x min, max: the six parameters and the offset),
+/// then the first child's node index and the child count (0: a leaf, whose first word is its
+/// entry index).
+const TREE_WORDS: usize = 16;
+
+/// The parameter points as a search tree (vanilla `Climate.RTree`, up to 6 children a node),
+/// children of a node contiguous, root first. `ds_far_gen.csh` `biome_search` walks it with
+/// branch and bound and picks exactly what the linear scan picks (lowest fitness, then the
+/// lowest entry on a tie).
+fn climate_tree(entries: &[[i32; 14]]) -> Vec<i32> {
+    enum T {
+        Leaf(usize),
+        Node(Vec<T>),
+    }
+    let dim = |e: &[i32; 14], d: usize| -> (i32, i32) {
+        if d < 6 {
+            (e[2 * d], e[2 * d + 1])
+        } else {
+            (e[12], e[12])
+        }
+    };
+    fn build(ids: &mut [usize], centre: &dyn Fn(usize, usize) -> i64) -> T {
+        if ids.len() == 1 {
+            return T::Leaf(ids[0]);
+        }
+        if ids.len() <= 6 {
+            return T::Node(ids.iter().map(|&i| T::Leaf(i)).collect());
+        }
+        let spread = |d: usize| {
+            let (lo, hi) = ids.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &i| {
+                (lo.min(centre(i, d)), hi.max(centre(i, d)))
+            });
+            hi - lo
+        };
+        let d = (0..7).max_by_key(|&d| spread(d)).unwrap_or(0);
+        ids.sort_by_key(|&i| centre(i, d));
+        let chunk = ids.len().div_ceil(6);
+        T::Node(ids.chunks_mut(chunk).map(|c| build(c, centre)).collect())
+    }
+    fn bounds(t: &T, dim: &dyn Fn(usize, usize) -> (i32, i32)) -> [(i32, i32); 7] {
+        match t {
+            T::Leaf(i) => std::array::from_fn(|d| dim(*i, d)),
+            T::Node(kids) => kids
+                .iter()
+                .map(|k| bounds(k, dim))
+                .fold([(i32::MAX, i32::MIN); 7], |acc, b| {
+                    std::array::from_fn(|d| (acc[d].0.min(b[d].0), acc[d].1.max(b[d].1)))
+                }),
+        }
+    }
+    if entries.is_empty() {
+        return vec![0; TREE_WORDS];
+    }
+    let centre = |i: usize, d: usize| {
+        let (lo, hi) = dim(&entries[i], d);
+        i64::from(lo) + i64::from(hi)
+    };
+    let dim_of = |i: usize, d: usize| dim(&entries[i], d);
+    let mut ids: Vec<usize> = (0..entries.len()).collect();
+    let root = build(&mut ids, &centre);
+    // Breadth first, so each node's children sit together.
+    let mut out: Vec<[i32; TREE_WORDS]> = Vec::new();
+    let mut queue: std::collections::VecDeque<&T> = std::collections::VecDeque::from([&root]);
+    let mut next = 1i32;
+    while let Some(t) = queue.pop_front() {
+        let mut node = [0i32; TREE_WORDS];
+        for (d, (lo, hi)) in bounds(t, &dim_of).into_iter().enumerate() {
+            node[2 * d] = lo;
+            node[2 * d + 1] = hi;
+        }
+        match t {
+            T::Leaf(i) => node[14] = *i as i32,
+            T::Node(kids) => {
+                node[14] = next;
+                node[15] = kids.len() as i32;
+                next += kids.len() as i32;
+                queue.extend(kids.iter());
+            }
+        }
+        out.push(node);
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// The far-ring colour table, [`LUT_WORDS`] per biome of `biomes` (`ds_far_gen.csh`
+/// `ring_cell`): the surface block's colour at heights 40, 60, 100, 200 and 240 (the
+/// thresholds of `far_ring::surface_block`), the water colour, and the canopy's leaves colour
+/// with its ground coverage (0-255) in the top byte (0: no canopy), and the canopy's shape
+/// (`canopy::CanopyKind`: spacing, radius, leaf layer lo, hi; a byte each).
+fn lut_words(biomes: &[String]) -> Vec<u32> {
+    let rgb = |c: [u8; 3]| u32::from(c[0]) | u32::from(c[1]) << 8 | u32::from(c[2]) << 16;
+    let mut out = Vec::with_capacity(biomes.len().max(1) * LUT_WORDS);
+    for biome in biomes {
+        for h in [40.0, 60.0, 100.0, 200.0, 240.0] {
+            let block = crate::far_ring::surface_block(biome, h);
+            // Top byte: the surface kind the far ring textures it with.
+            out.push(
+                rgb(crate::colors::block_color(block, biome, 0))
+                    | crate::far_ring_gpu::surface_kind(block) << 24,
+            );
+        }
+        out.push(rgb(crate::colors::water_surface_color(biome, 0)));
+        out.push(crate::far_ring::canopy_lut(biome));
+        out.push(crate::canopy::canopy_for_biome(biome).map_or(0, |k| {
+            let b = |v: i32| v.clamp(0, 255) as u32;
+            b(k.spacing) | b(k.radius) << 8 | b(k.height.0) << 16 | b(k.height.1) << 24
+        }));
+    }
+    out.resize(out.len().max(LUT_WORDS), 0);
+    out
+}
+
+/// The raw tile from one tile's output words (height bits, biome entry per sub-sample).
+pub fn raw_from_words(words: &[u32], biomes: &[String]) -> RawTile {
+    let mut raw = RawTile::empty();
+    for idx in 0..SAMPLES.min(words.len() / 2) {
+        let h = f32::from_bits(words[idx * 2]);
+        let b = words[idx * 2 + 1] as usize;
+        if h.is_finite()
+            && let Some(name) = biomes.get(b)
+        {
+            raw.put(idx, h, name);
+        }
+    }
+    raw
+}
+
+/// Frame pacing for the generation work: the render thread's frame time (between two calls of
+/// [`setup`]) is compared with the quietest recent frame; the tile count per frame grows by one
+/// while frames stay within 25% (+1 ms) of it and halves as soon as one does not, so the kernel
+/// never stalls the frame loop for long (GPU time is not measurable from here).
+struct Pace {
+    last: Option<std::time::Instant>,
+    recent: VecDeque<f32>,
+    tiles: usize,
+}
+
+impl Pace {
+    /// Tiles per frame the pacer never drops below. It was 8 while every near LOD level was a GPU
+    /// tile (one a frame left the view empty for seconds after a /tp); now d0/d1 come from cached
+    /// d2 tiles, and 8 kept frames at ~40 ms (GPU time the pacer cannot see) during any fill.
+    const FLOOR: usize = 2;
+
+    const fn new() -> Self {
+        Self {
+            last: None,
+            recent: VecDeque::new(),
+            tiles: Self::FLOOR,
+        }
+    }
+    fn next(&mut self, queued: bool) -> usize {
+        let now = std::time::Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0.0, |t| (now - t).as_secs_f32() * 1000.0);
+        if dt > 0.0 && dt < 500.0 {
+            self.recent.push_back(dt);
+            if self.recent.len() > 240 {
+                self.recent.pop_front();
+            }
+        }
+        let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+        if dt > 0.0 && queued {
+            if dt > quiet * 1.25 + 1.0 {
+                self.tiles = (self.tiles / 2).max(Self::FLOOR);
+            } else {
+                self.tiles = (self.tiles + 1).min(tiles_per_frame());
+            }
+        }
+        self.tiles.min(tiles_per_frame())
+    }
+}
+
+static PACE: Mutex<Pace> = Mutex::new(Pace::new());
+
+/// Far-ring cells per frame paced by the frame's measured GPU time (`ClientFrameStats::
+/// gpu_time_ns`, a few frames late), aiming it at the quietest recent reading x 1.25 + 2 ms (at
+/// least 8 ms): each new reading scales the budget by the square root of (target - quiet) /
+/// (reading - quiet), within 0.5-1.25. Grow-by-a-quarter, halve-on-overshoot saw-toothed between
+/// 1k and 5k cells (GPU 5-12 ms), averaging half of what the target holds steadily.
+struct GpuPace {
+    cells: usize,
+    recent: VecDeque<f32>,
+    last: Option<u64>,
+}
+
+impl GpuPace {
+    const MIN: usize = 1024;
+    const MAX: usize = 1 << 18;
+
+    const fn new() -> Self {
+        Self {
+            // Low start: readings lag ~5 frames, so a high start piled up 25k-cell frames (60+ ms GPU).
+            cells: 2 * 1024,
+            recent: VecDeque::new(),
+            last: None,
+        }
+    }
+
+    /// The budget for this frame, `None` without GPU readings. Backs off on a slow frame as
+    /// well: under a shader pack the GPU timer misses this work (it read 3.7 ms while 262k-cell
+    /// frames took 300+ ms).
+    fn next(&mut self, gpu_ns: Option<u64>, frame_ns: Option<u64>, pending: bool) -> Option<usize> {
+        let ns = gpu_ns?;
+        if self.last != Some(ns) {
+            self.last = Some(ns);
+            let ms = ns as f32 / 1e6;
+            self.recent.push_back(ms);
+            if self.recent.len() > 240 {
+                self.recent.pop_front();
+            }
+            let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+            if pending {
+                let slow_frame = frame_ns.is_some_and(|f| f > 20_000_000);
+                let target = (quiet * 1.25 + 2.0).max(8.0) - quiet;
+                // The ring's share of the reading; a reading at the quiet floor grows fully.
+                let share = (ms - quiet).max(0.1);
+                let scale = if slow_frame { 0.5 } else { (target / share).sqrt().clamp(0.5, 1.25) };
+                self.cells = ((self.cells as f32 * scale) as usize).clamp(Self::MIN, Self::MAX);
+            }
+        }
+        Some(self.cells)
+    }
+}
+
+static GPU_PACE: Mutex<GpuPace> = Mutex::new(GpuPace::new());
+
+struct Gpu {
+    program_id: u64,
+    prog: mod_api::StorageBufferRef,
+    entries: mod_api::StorageBufferRef,
+    out: mod_api::StorageBufferRef,
+    /// Per biome of the program: [`lut_words`].
+    lut: mod_api::StorageBufferRef,
+    /// `entries`' length: the entries then their [`climate_tree`] (built once, not per frame).
+    entries_bytes: u64,
+    free: Vec<usize>,
+    in_flight: Vec<(mod_api::ReadbackTicket, usize, Request)>,
+    program: Arc<Program>,
+}
+
+static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+
+fn id(text: &str) -> mod_api::Identifier {
+    mod_api::Identifier::parse(text).expect("static identifier")
+}
+
+pub fn pipelines() -> Vec<mod_api::ComputePipeline> {
+    use mod_api::{BindEntry, BindGroupLayout, BindingKind, ComputePipeline};
+    let storage = |name: &str, read_only: bool| {
+        BindEntry::new(
+            name,
+            BindingKind::StorageBuffer {
+                read_only,
+                min_size: 4,
+            },
+        )
+    };
+    vec![
+        ComputePipeline::builder(id(SHADER), id(SHADER))
+            .bind_group_layout(
+                BindGroupLayout::builder()
+                    .uniform_buffer("GenParams", GEN_PARAMS_BYTES)
+                    .entry(storage("Prog", true))
+                    .entry(storage("Entries", true))
+                    .entry(storage("Out", false))
+                    .entry(storage("Lut", true))
+                    .build()
+                    .expect("static far gen layout"),
+            )
+            .build(),
+    ]
+}
+
+fn words_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// The surface nodes a request needs: with every sample on the interpolation lattice (the far
+/// ring's always are) the surface root is an `INTERP` whose lattice corner 0 alone counts, so
+/// only that corner's nodes (a prefix of the set) run: a quarter of the work.
+fn surface_range(r: &Grid, p: &mod_api::SurfaceProgram) -> ([u32; 2], u32) {
+    let at = p.words.first().map_or(usize::MAX / 2, |&n| n as usize) + p.surface_root as usize * 8;
+    let interp = at + 7 < p.words.len() && p.words[at] & 255 == 12;
+    if interp {
+        let (cx, cz) = (p.words[at + 5] as i32, p.words[at + 6] as i32);
+        let aligned = cx > 0
+            && cz > 0
+            && r.origin[0].rem_euclid(cx) == 0
+            && r.origin[1].rem_euclid(cz) == 0
+            && r.step.rem_euclid(cx) == 0
+            && r.step.rem_euclid(cz) == 0;
+        let corner = p.words[at + 1];
+        if aligned && p.surface_set[0] == 0 && corner < p.surface_set[1] {
+            return ([0, corner + 1], corner);
+        }
+    }
+    (p.surface_set, p.surface_root)
+}
+
+/// `ring`: `[1, i0, j0, 0]` writes far-ring samples straight into a level ring (`ring_job`),
+/// `[0; 4]` writes raw height and biome words for a readback.
+fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4]) -> Vec<u8> {
+    let (set, root) = surface_range(r, p);
+    let limit = if r.band { 0.5 / r.step as f32 } else { 0.0 };
+    let mut out = Vec::with_capacity(GEN_PARAMS_BYTES as usize);
+    let mut i = |v: &[i32]| {
+        v.iter()
+            .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+    };
+    i(&[r.origin[0], r.origin[1], r.step, r.side]);
+    out.extend_from_slice(&limit.to_le_bytes());
+    out.extend_from_slice(&[0u8; 12]);
+    let u = |out: &mut Vec<u8>, v: &[u32]| {
+        v.iter()
+            .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+    };
+    u(&mut out, &[set[0], set[1], root, 0]);
+    u(
+        &mut out,
+        &[
+            p.climate_set[0],
+            p.climate_set[1],
+            p.entries.len() as u32,
+            // The climate tree's root (`climate_tree`), right after the entries.
+            (p.entries.len() * 14) as u32,
+        ],
+    );
+    u(&mut out, &p.climate_roots[..4]);
+    u(
+        &mut out,
+        &[
+            p.climate_roots[4],
+            p.climate_roots[5],
+            p.clamp_y[0] as u32,
+            p.clamp_y[1] as u32,
+        ],
+    );
+    let seed = p.zoom_seed as u64;
+    u(&mut out, &[(seed >> 32) as u32, seed as u32, 0, count]);
+    u(&mut out, &ring.map(|v| v as u32));
+    out
+}
+
+/// The frame's GPU work: poll finished tiles, then dispatch queued ones. Call from the render
+/// thread before anything that may return early; `graph` takes the compute pass.
+pub fn setup(
+    host: &dyn mod_api::ClientHost,
+    graph: &mut dyn mod_api::FrameGraphContext,
+    stage: mod_api::RenderLevelStage,
+) {
+    if mode() == Mode::Cpu || FAILED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut guard = GPU.lock().unwrap();
+    // Answer finished tiles.
+    if let Some(gpu) = guard.as_mut() {
+        let mut i = 0;
+        while i < gpu.in_flight.len() {
+            match gpu.in_flight[i].0.poll_readback(host) {
+                Ok(None) => i += 1,
+                Ok(Some(bytes)) => {
+                    let (_, slot, req) = gpu.in_flight.swap_remove(i);
+                    let words: Vec<u32> = bytes
+                        .chunks_exact(4)
+                        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect();
+                    let raw = raw_from_words(&words, &gpu.program.program.biomes);
+                    ANSWERED.fetch_add(1, Ordering::Relaxed);
+                    let _ = req.reply.send(Some(raw));
+                    gpu.free.push(slot);
+                }
+                Err(_) => {
+                    let (_, slot, req) = gpu.in_flight.swap_remove(i);
+                    let _ = req.reply.send(None);
+                    gpu.free.push(slot);
+                    FAILED.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let program = SHARED.lock().unwrap().program.clone();
+    let Some(program) = program else { return };
+    // (Re)build the buffers for a new program.
+    if guard.as_ref().is_none_or(|g| g.program_id != program.id) {
+        if let Some(old) = guard.take() {
+            for (_, _, req) in old.in_flight {
+                let _ = req.reply.send(None);
+            }
+            for b in [old.prog, old.entries, old.out, old.lut] {
+                let _ = b.release(host);
+            }
+        }
+        let p = &program.program;
+        let mut entries: Vec<u32> = p.entries.iter().flatten().map(|&v| v as u32).collect();
+        entries.extend(climate_tree(&p.entries).iter().map(|&v| v as u32));
+        let make = |bytes: &[u8], copy: bool| {
+            let mut d = mod_api::StorageBufferDescriptor::new(
+                (bytes.len() as u64).max(4).next_multiple_of(4),
+            );
+            if copy {
+                d = d.copy_src();
+            }
+            let b = host.create_storage_buffer(&d).ok()?;
+            if !bytes.is_empty() {
+                b.write_range(host, 0, bytes).ok()?;
+            }
+            Some(b)
+        };
+        let built = (|| {
+            let prog = make(&words_bytes(&p.words), false)?;
+            let ent = make(&words_bytes(&entries), false)?;
+            let out = make(&vec![0u8; (TILE_BYTES as usize) * SLOTS], true)?;
+            let lut = make(&words_bytes(&lut_words(&p.biomes)), false)?;
+            Some((prog, ent, out, lut))
+        })();
+        let Some((prog, ent, out, lut)) = built else {
+            FAILED.store(true, Ordering::Relaxed);
+            return;
+        };
+        let entries_bytes = entries.len() as u64 * 4;
+        *guard = Some(Gpu {
+            entries_bytes,
+            program_id: program.id,
+            prog,
+            entries: ent,
+            out,
+            lut,
+            free: (0..SLOTS).collect(),
+            in_flight: Vec::new(),
+            program: Arc::clone(&program),
+        });
+        READY.store(true, Ordering::Relaxed);
+        return;
+    }
+    let Some(gpu) = guard.as_mut() else { return };
+    // Take this frame's tiles, then far-ring jobs with what the pace leaves.
+    let mut batch: Vec<(usize, Request)> = Vec::new();
+    let resident = crate::far_ring::gpu_resident();
+    let allowed;
+    // Before SHARED: never hold it while taking far_ring's lock.
+    let ring_pending = resident && crate::far_ring::gpu_work_pending();
+    {
+        let mut sh = SHARED.lock().unwrap();
+        let pending = !sh.queue.is_empty() || ring_pending;
+        allowed = PACE.lock().unwrap().next(pending);
+        while batch.len() < allowed && !gpu.free.is_empty() {
+            let Some(req) = sh.queue.pop_front() else {
+                break;
+            };
+            if req.program != gpu.program_id {
+                let _ = req.reply.send(None);
+                continue;
+            }
+            let slot = gpu.free.pop().unwrap();
+            batch.push((slot, req));
+        }
+    }
+    let jobs = if resident {
+        let stats = host.client_session().client_frame_stats();
+        let gpu_ns = stats.as_ref().and_then(|f| f.gpu_time_ns);
+        let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
+        let budget = GPU_PACE
+            .lock()
+            .unwrap()
+            .next(gpu_ns, frame_ns, ring_pending)
+            .unwrap_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS);
+        crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
+        crate::frame_log::gauge(crate::frame_log::Gauge::GpuUs, gpu_ns.unwrap_or(0) / 1000);
+        crate::far_ring::take_gpu_jobs(budget)
+    } else {
+        Vec::new()
+    };
+    if batch.is_empty() && jobs.is_empty() {
+        return;
+    }
+    let rings: Vec<Option<mod_api::StorageBufferRef>> = jobs
+        .iter()
+        .map(|j| crate::far_ring_gpu::ring_buffer(host, j.level))
+        .collect();
+    let assets = host.render_assets();
+    let Ok(pipeline) = assets.compute_pipeline(&id(SHADER)) else {
+        FAILED.store(true, Ordering::Relaxed);
+        for (_, req) in batch {
+            let _ = req.reply.send(None);
+        }
+        crate::far_ring::forget_gpu_jobs(&jobs);
+        return;
+    };
+    let desc = mod_api::ComputePassDescriptor::new("distantsunrises:far_gen").before_stage(stage);
+    let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
+    let p = Arc::clone(&gpu.program.program);
+    let lut_len = (p.biomes.len().max(1) * LUT_WORDS * 4) as u64;
+    let entries_bytes = gpu.entries_bytes;
+    let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
+    let added = graph.add_compute_pass(desc, &mut |ctx| {
+        for (n, (slot, req)) in batch.iter().enumerate() {
+            let offset = *slot as u64 * TILE_BYTES;
+            let params = gen_params(&req.grid, &p, SAMPLES as u32, [0; 4]);
+            let bindings = mod_api::DrawBindings::new()
+                .inline_uniform("GenParams", &params)
+                .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
+                .storage_buffer("Entries", entries.slice(0, entries_bytes))
+                .storage_buffer("Out", out.slice(offset, TILE_BYTES))
+                .storage_buffer("Lut", lut.slice(0, lut_len));
+            if ctx
+                .dispatch(
+                    pipeline,
+                    &bindings,
+                    [(SAMPLES as u32).div_ceil(GROUP), 1, 1],
+                )
+                .is_err()
+            {
+                continue;
+            }
+            tickets[n] = out.request_readback(host, offset, TILE_BYTES).ok();
+        }
+        for (job, ring) in jobs.iter().zip(&rings) {
+            let Some(ring) = ring else { continue };
+            let s = crate::far_ring::spacing(job.level);
+            let grid = Grid {
+                origin: [(job.i0 * s) as i32, (job.j0 * s) as i32],
+                step: s as i32,
+                side: job.w as i32,
+                band: crate::far_ring::band_limited(job.level),
+            };
+            let cells = job.w * job.h;
+            // shortcut: DS_RING_NO_BIOME=1 skips the biome, =2 runs its noises but not the search (cost measurement only).
+            static NO_BIOME: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
+                std::env::var("DS_RING_NO_BIOME")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0)
+            });
+            let params = gen_params(
+                &grid,
+                &p,
+                cells,
+                [1, job.i0 as i32, job.j0 as i32, *NO_BIOME],
+            );
+            let bindings = mod_api::DrawBindings::new()
+                .inline_uniform("GenParams", &params)
+                .storage_buffer("Prog", prog.slice(0, p.words.len() as u64 * 4))
+                .storage_buffer("Entries", entries.slice(0, entries_bytes))
+                .storage_buffer("Out", ring.slice(0, crate::far_ring::LEVEL_BYTES))
+                .storage_buffer("Lut", lut.slice(0, lut_len));
+            if ctx
+                .dispatch(pipeline, &bindings, [cells.div_ceil(GROUP), 1, 1])
+                .is_ok()
+            {
+                crate::frame_log::count(crate::frame_log::Ctr::RingJobs, 1);
+                crate::frame_log::count(crate::frame_log::Ctr::RingCells, u64::from(cells));
+            }
+        }
+    });
+    if added.is_err() {
+        crate::far_ring::forget_gpu_jobs(&jobs);
+    }
+    let ok = added.is_ok();
+    for ((slot, req), ticket) in batch.into_iter().zip(tickets) {
+        match (ok, ticket) {
+            (true, Some(t)) => {
+                DISPATCHED.fetch_add(1, Ordering::Relaxed);
+                gpu.in_flight.push((t, slot, req));
+            }
+            _ => {
+                let _ = req.reply.send(None);
+                gpu.free.push(slot);
+                if !ok {
+                    FAILED.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ds_far_gen.csh` `biome_search` over `climate_tree`, line for line.
+    fn tree_search(tree: &[i32], t: [i32; 6]) -> i32 {
+        let fit = |at: usize| {
+            (0..7).fold(0u32, |fit, i| {
+                let ti = if i < 6 { t[i] } else { 0 };
+                let (lo, hi) = (tree[at + 2 * i], tree[at + 2 * i + 1]);
+                let d = (ti - hi).max(lo - ti).max(0).min(65535) as u32;
+                fit.saturating_add(d * d)
+            })
+        };
+        let (mut best, mut best_e) = (u32::MAX, 0);
+        let mut stack = vec![(0usize, 0u32)];
+        while let Some((a, f)) = stack.pop() {
+            if f > best {
+                continue;
+            }
+            if tree[a + 15] == 0 {
+                let e = tree[a + 14];
+                if f < best || e < best_e {
+                    (best, best_e) = (f, e);
+                }
+                continue;
+            }
+            let first = tree[a + 14] as usize * 16;
+            let mut kids: Vec<(usize, u32)> = (0..tree[a + 15] as usize)
+                .map(|c| (first + c * 16, fit(first + c * 16)))
+                .filter(|&(_, fc)| fc <= best)
+                .collect();
+            kids.sort_by(|x, y| y.1.cmp(&x.1));
+            assert!(stack.len() + kids.len() <= 40, "GPU stack too small");
+            stack.extend(kids);
+        }
+        best_e
+    }
+
+    #[test]
+    fn ring_pace_backs_off_on_slow_frames_the_gpu_timer_misses() {
+        let mut pace = GpuPace::new();
+        let mut cells = 0;
+        for i in 0..40u64 {
+            // A steady GPU reading, as under a shader pack, while frames stretch with the budget.
+            let frame = 7_000_000 + pace.cells as u64 * 1_000;
+            cells = pace.next(Some(3_700_000 + i), Some(frame), true).unwrap();
+        }
+        assert!(cells < 20_000, "{cells}");
+    }
+
+    #[test]
+    fn climate_tree_search_matches_the_linear_scan() {
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = |m: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % (2 * m as u32 + 1)) as i32 - m
+        };
+        let entries: Vec<[i32; 14]> = (0..700)
+            .map(|_| {
+                let mut e = [0i32; 14];
+                for d in 0..6 {
+                    let (a, b) = (rnd(12000), rnd(12000));
+                    // Some points share a box, so ties happen.
+                    let (a, b) = (a / 4000 * 4000, b / 4000 * 4000);
+                    (e[2 * d], e[2 * d + 1]) = (a.min(b), a.max(b));
+                }
+                e[12] = if rnd(3) > 1 { 3750 } else { 0 };
+                e
+            })
+            .collect();
+        let tree = climate_tree(&entries);
+        for _ in 0..3000 {
+            let t: [i32; 6] = std::array::from_fn(|_| rnd(15000));
+            let linear = (0..entries.len())
+                .min_by_key(|&i| {
+                    let e = &entries[i];
+                    let fit = (0..6).fold((e[12] * e[12]) as u32, |f, d| {
+                        let dd =
+                            (t[d] - e[2 * d + 1]).max(e[2 * d] - t[d]).max(0).min(65535) as u32;
+                        f.saturating_add(dd * dd)
+                    });
+                    (fit, i)
+                })
+                .unwrap();
+            assert_eq!(tree_search(&tree, t) as usize, linear, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn gpu_pace_backs_off_on_slow_gpu_frames_only() {
+        let mut p = GpuPace::new();
+        assert_eq!(p.next(None, None, true), None);
+        let start = p.next(Some(5_000_000), None, true).unwrap();
+        // The same reading again changes nothing; a quiet new one grows the budget.
+        assert_eq!(p.next(Some(5_000_000), None, true), Some(start));
+        let grown = p.next(Some(5_100_000), None, true).unwrap();
+        assert!(grown > start);
+        // 12 ms against a 5 ms quiet frame, target 8.25: share 7 ms of 3.25, scale ~0.68.
+        let cut = p.next(Some(12_000_000), None, true).unwrap();
+        assert!(cut < grown * 3 / 4 && cut > grown / 2, "{grown} -> {cut}");
+        // On target (quiet 5 ms -> 8.25 ms) the budget holds.
+        let held = p.next(Some(8_250_000), None, true).unwrap();
+        assert!(held.abs_diff(cut) <= cut / 50, "{cut} -> {held}");
+        for n in 0..100 {
+            p.next(Some(40_000_000 + n), None, true);
+        }
+        assert_eq!(p.next(Some(41_000_000), None, true), Some(GpuPace::MIN));
+    }
+
+    #[test]
+    fn output_words_become_a_raw_tile() {
+        let biomes = vec!["minecraft:plains".to_owned(), "minecraft:desert".to_owned()];
+        let mut words = vec![0u32; SAMPLES * 2];
+        for i in 0..SAMPLES {
+            words[i * 2] = f32::NAN.to_bits();
+            words[i * 2 + 1] = 0xFFFF;
+        }
+        words[0] = 70.5f32.to_bits();
+        words[1] = 1;
+        words[2] = 64.0f32.to_bits();
+        words[3] = 0;
+        let raw = raw_from_words(&words, &biomes);
+        assert_eq!(raw.heights[0], 70.5);
+        assert_eq!(raw.palette[raw.biomes[0] as usize], "minecraft:desert");
+        assert_eq!(raw.palette[raw.biomes[1] as usize], "minecraft:plains");
+        assert!(raw.heights[2].is_nan() && raw.biomes[2] == u8::MAX);
+    }
+
+    #[test]
+    fn params_are_the_declared_size() {
+        let program = mod_api::SurfaceProgram {
+            words: vec![],
+            surface_set: [0, 1],
+            surface_root: 0,
+            climate_set: [1, 2],
+            climate_roots: [1; 6],
+            clamp_y: [-64, 319],
+            zoom_seed: -5,
+            entries: vec![],
+            biomes: vec![],
+        };
+        let req = Grid {
+            origin: [-8, 8],
+            step: 16,
+            side: SUB_SIDE,
+            band: true,
+        };
+        assert_eq!(
+            gen_params(&req, &program, 4096, [0; 4]).len(),
+            GEN_PARAMS_BYTES as usize
+        );
+    }
+
+    #[test]
+    fn aligned_requests_run_only_the_first_lattice_corner() {
+        // Header (nodes at word 8), three nodes, then the INTERP root (node 3).
+        let mut words = vec![8u32, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..3 {
+            words.extend([0u32; 8]);
+        }
+        words.extend([12, 1, 2, 3, 4, 16, 16, 0]);
+        words[0] = 8;
+        let program = mod_api::SurfaceProgram {
+            words,
+            surface_set: [0, 4],
+            surface_root: 3,
+            climate_set: [4, 5],
+            climate_roots: [4; 6],
+            clamp_y: [-64, 319],
+            zoom_seed: 0,
+            entries: vec![],
+            biomes: vec![],
+        };
+        let make = |origin: [i32; 2], step: i32| Grid {
+            origin,
+            step,
+            side: SUB_SIDE,
+            band: false,
+        };
+        assert_eq!(surface_range(&make([-32, 48], 16), &program), ([0, 2], 1));
+        assert_eq!(surface_range(&make([-30, 48], 16), &program), ([0, 4], 3));
+        assert_eq!(surface_range(&make([0, 0], 8), &program), ([0, 4], 3));
+    }
+}

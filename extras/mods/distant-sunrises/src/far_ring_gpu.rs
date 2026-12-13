@@ -1,0 +1,697 @@
+//! GPU side of the far ring (`far_ring.rs`): one storage-buffer ring per level, one shared index
+//! mesh over a level's 510 x 510 cells, and one draw per active level (`ds_far_ring.vsh/fsh`).
+//!
+//! The index buffer lists the ring cells first and the centre cells `[CENTER_LO, CENTER_HI)`
+//! (always inside the finer level's hole) last, so a level whose finer level draws stops before
+//! the centre and only the few cells along the hole's edge are cut in the fragment shader.
+
+use crate::far_ring::{self, LEVEL_BYTES, LEVELS, SIDE};
+use crate::stage3_camera::CameraMatrices;
+use std::sync::Mutex;
+
+pub const SHADER: &str = "distantsunrises:core/ds_far_ring";
+pub const PIPELINE: &str = "distantsunrises:far_ring";
+/// The water surface over the sea floor (translucent, no shader pack).
+pub const WATER_SHADER: &str = "distantsunrises:core/ds_far_water";
+pub const WATER_PIPELINE: &str = "distantsunrises:far_water";
+
+const FRAME_BYTES: u32 = 128;
+const LEVEL_UNIFORM_BYTES: u32 = 208;
+/// Window cells always inside the finer level's hole (see `far_ring` tests).
+const CENTER_LO: usize = 129;
+const CENTER_HI: usize = 381;
+/// After a /tp the ring stands in over vanilla's square until vanilla holds its whole chunk disc,
+/// then this much longer while the last chunks mesh (and at least this long after the jump).
+const VANILLA_MESH_SECS: f32 = 1.5;
+/// Stand-in never past this after a jump (a server that never fills the disc).
+const VANILLA_LOAD_MAX_SECS: f32 = 30.0;
+/// (seconds since the jump at the last frame, when vanilla's disc was first whole since it).
+static VANILLA_FULL_AT: Mutex<(f32, Option<std::time::Instant>)> = Mutex::new((f32::MAX, None));
+
+/// Whether the ring stands in over vanilla's square this frame (see [`VANILLA_MESH_SECS`]).
+fn standing_in(since_jump: f32, vanilla_full: bool) -> bool {
+    let mut g = VANILLA_FULL_AT.lock().unwrap();
+    if since_jump < g.0 {
+        g.1 = None; // a new jump
+    }
+    g.0 = since_jump;
+    if !vanilla_full {
+        g.1 = None;
+    } else if g.1.is_none() {
+        g.1 = Some(std::time::Instant::now());
+    }
+    let full_for = g.1.map_or(0.0, |t| t.elapsed().as_secs_f32());
+    since_jump < VANILLA_LOAD_MAX_SECS && (since_jump < VANILLA_MESH_SECS || full_for < VANILLA_MESH_SECS)
+}
+/// Ring rows uploaded per frame (4 KiB each).
+const ROWS_PER_FRAME: usize = 384;
+/// Height fog: density per block at sea level and its falloff with height.
+const FOG_DENSITY: f32 = 1.0 / 12_000.0;
+const FOG_FALLOFF: f32 = 1.0 / 400.0;
+/// Planet radius in blocks when curvature is on.
+const PLANET_RADIUS: f64 = 2_000_000.0;
+/// Where the ring starts and is fully in, as fractions of the LOD's reach. The ring is drawn
+/// everywhere (start below zero): it sits one block under the real LOD, which wins where it
+/// exists, and it shows through wherever the LOD has not filled yet (after a teleport).
+pub const BLEND_START: f32 = -1.0;
+pub const BLEND_END: f32 = 0.0;
+
+fn id(text: &str) -> mod_api::Identifier {
+    mod_api::Identifier::parse(text).expect("static identifier")
+}
+
+/// The far ring's block faces: per surface kind (sample bits 28..31, `ds_far_gen` LUT top
+/// byte) a 16 px top tile stored as detail (luminance over the tile's mean, x128) and a side tile
+/// in its own colours, with the side's mean colour at row 32.
+pub const TEXTURE: &str = "distantsunrises:far_surfaces";
+const TEX_W: u32 = 256;
+const TEX_H: u32 = 48;
+/// `(top sprite, side sprite)` by kind; [`surface_kind`] maps surface block names here.
+const SURFACES: [(&str, &str); 9] = [
+    ("grass_block_top", "dirt"),
+    ("snow", "snow"),
+    ("red_sand", "red_sand"),
+    ("sand", "sand"),
+    ("stone", "stone"),
+    ("gravel", "gravel"),
+    ("mycelium_top", "dirt"),
+    ("mud", "mud"),
+    ("oak_leaves", "oak_leaves"),
+];
+/// The leaves kind (canopy cells).
+pub const KIND_LEAVES: u32 = 8;
+static TEXTURE_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The kind of a `far_ring::surface_block` name (grass for anything unlisted).
+pub fn surface_kind(block: &str) -> u32 {
+    let name = block.strip_prefix("minecraft:").unwrap_or(block);
+    match name {
+        "snow_block" | "snow" => 1,
+        "red_sand" => 2,
+        "sand" => 3,
+        "stone" => 4,
+        "gravel" => 5,
+        "mycelium" => 6,
+        "mud" => 7,
+        _ => 0,
+    }
+}
+
+/// The first 16x16 frame of a block sprite, nearest-sampled.
+fn sprite16(host: &dyn mod_api::ClientHost, name: &str) -> Option<Vec<[u8; 4]>> {
+    let sprite = host.texture_sprites(&[name]).pop().flatten()?;
+    let px = host.render_assets().atlas_sprite_pixels(sprite).ok()?;
+    let side = px.width.min(px.height) as usize;
+    if side == 0 || px.rgba.len() < (px.width as usize) * side * 4 {
+        return None;
+    }
+    Some(
+        (0..256)
+            .map(|i| {
+                let (x, y) = ((i % 16) * side / 16, (i / 16) * side / 16);
+                let o = (y * px.width as usize + x) * 4;
+                [px.rgba[o], px.rgba[o + 1], px.rgba[o + 2], px.rgba[o + 3]]
+            })
+            .collect(),
+    )
+}
+
+/// The surface texture from the loaded block sprites, built once (`client_tick_pre`); until it
+/// exists the ring draws untextured. Missing sprites leave their tile neutral.
+pub fn ensure_texture(host: &mut dyn mod_api::ClientHost) {
+    use std::sync::atomic::Ordering;
+    if TEXTURE_READY.load(Ordering::Relaxed) {
+        return;
+    }
+    let (w, h) = (TEX_W as usize, TEX_H as usize);
+    let mut px = vec![128u8; w * h * 4];
+    let mut put = |x: usize, y: usize, c: [u8; 4]| px[(y * w + x) * 4..][..4].copy_from_slice(&c);
+    let lum = |c: [u8; 4]| 0.299 * f32::from(c[0]) + 0.587 * f32::from(c[1]) + 0.114 * f32::from(c[2]);
+    let mut any = false;
+    for (k, (top, side)) in SURFACES.iter().enumerate() {
+        if let Some(t) = sprite16(&*host, &format!("minecraft:block/{top}")) {
+            any = true;
+            let mean = (t.iter().map(|&c| lum(c)).sum::<f32>() / 256.0).max(1.0);
+            for (i, &c) in t.iter().enumerate() {
+                let d = (lum(c) / mean * 128.0).clamp(0.0, 255.0) as u8;
+                put(k * 16 + i % 16, i / 16, [d, d, d, 255]);
+            }
+        }
+        if let Some(t) = sprite16(&*host, &format!("minecraft:block/{side}")) {
+            let mut sum = [0u32; 3];
+            for (i, &c) in t.iter().enumerate() {
+                (0..3).for_each(|n| sum[n] += u32::from(c[n]));
+                put(k * 16 + i % 16, 16 + i / 16, [c[0], c[1], c[2], 255]);
+            }
+            let m = sum.map(|v| (v / 256) as u8);
+            put(k * 16, 32, [m[0], m[1], m[2], 255]);
+        }
+    }
+    if !any {
+        return; // sprites not loaded yet: try again next tick
+    }
+    if host
+        .create_dynamic_texture(&id(TEXTURE), TEX_W, TEX_H, 1, &px)
+        .is_ok()
+    {
+        TEXTURE_READY.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn layout() -> mod_api::BindGroupLayout {
+    use mod_api::{Sampler, SamplerAddress, SamplerFilter};
+    mod_api::BindGroupLayout::builder()
+        .uniform_buffer("FarFrame", FRAME_BYTES)
+        .uniform_buffer("FarLevel", LEVEL_UNIFORM_BYTES)
+        .entry(mod_api::BindEntry::new(
+            "FarSamples",
+            mod_api::BindingKind::StorageBuffer {
+                read_only: true,
+                min_size: 8,
+            },
+        ))
+        .sampler(
+            "Lightmap",
+            Sampler::new(SamplerFilter::Linear, SamplerAddress::ClampToEdge),
+        )
+        .sampler(
+            "FarTex",
+            Sampler::new(SamplerFilter::Nearest, SamplerAddress::ClampToEdge),
+        )
+        .build()
+        .expect("static far ring layout")
+}
+
+pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
+    use mod_api::{PipelineBlend, PrimitiveTopology, RenderPipeline, WorldDepth};
+    event.register(
+        RenderPipeline::new(
+            id(PIPELINE),
+            id(SHADER),
+            PipelineBlend::Opaque,
+            WorldDepth::Tested,
+        )
+        .depth_write(true)
+        .topology(PrimitiveTopology::Triangles)
+        .cull(false)
+        .bind_group_layout(layout())
+        // Under a shader pack the ring drives the pack's dh_terrain program like the LOD does
+        // (its gbuffers, lighting, DH depth plane and far plane), from the same geometry.
+        .pack_binding(
+            crate::shader_pack::DhPackSlot::Terrain.pack_binding_with_prelude(pack_prelude(false)),
+        ),
+    );
+    event.register(
+        RenderPipeline::new(
+            id(WATER_PIPELINE),
+            id(WATER_SHADER),
+            PipelineBlend::Translucent,
+            WorldDepth::Tested,
+        )
+        .depth_write(false)
+        .topology(PrimitiveTopology::Triangles)
+        .cull(false)
+        .bind_group_layout(layout())
+        // Under a shader pack the surface drives the pack's dh_water, as the LOD's water does:
+        // its dh_terrain lit the water as blue ground (opaque, no reflections).
+        .pack_binding(
+            crate::shader_pack::DhPackSlot::Water.pack_binding_with_prelude(pack_prelude(true)),
+        ),
+    );
+}
+
+/// Vertex prelude for the pack's dh_terrain program: `layout()`'s set-1 bindings (FarFrame 0,
+/// FarLevel 1, FarSamples 2) and `far_ring_geom.glsl`, filling the compatibility inputs the
+/// way `shader_pack.rs`'s LOD prelude does. Dropped cells collapse to a zero-area vertex.
+fn pack_prelude(water: bool) -> String {
+    format!(
+        r#"const bool DS_TRANSLUCENT = {water};
+const bool DS_SHADOW = false;
+layout(set = 1, binding = 0, std140) uniform FarFrame {{
+    mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc;
+}} ds_far_frame;
+layout(set = 1, binding = 1, std140) uniform FarLevel {{
+    ivec4 slots; vec4 origin; vec4 hole; vec4 blend; ivec4 fine; uvec4 finer_tiles[8];
+}} ds_far_level;
+layout(set = 1, binding = 2, std430) readonly buffer FarSamples {{ uvec2 samples[]; }} ds_far_samples;
+
+uniform mat4 dhProjection;
+uniform mat4 dhProjectionInverse;
+
+int dhMaterialId;
+
+{geom}
+
+void sunrise_pack_vertex_init() {{
+    FarVertex v = far_ring_vertex(int(gl_VertexIndex));
+    // The terrain pass draws the sea floor, the water pass (cell tops at y = 63) only water.
+    bool keep = v.keep && (!DS_TRANSLUCENT || v.water);
+    gl_Vertex = vec4(keep ? v.world : vec3(0.0), 1.0);
+    gl_Normal = v.normal;
+    // Water cells carry the water's colour: the surface draws it at vanilla's alpha (as the
+    // LOD's water quads); the floor under it has no colour of its own here, so a darker one.
+    vec3 rgb = v.albedo * (v.water ? (DS_TRANSLUCENT ? 1.0 : 0.5) : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0));
+    gl_Color = vec4(rgb, DS_TRANSLUCENT ? 180.0 / 255.0 : 1.0);
+    gl_MultiTexCoord0 = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_TextureMatrix[1] = mat4(1.0);
+    gl_MultiTexCoord1 = vec4(0.5 / 16.0, 15.5 / 16.0, 0.0, 1.0);
+    gl_MultiTexCoord2 = gl_MultiTexCoord1;
+    // DH material ids (`EDhApiBlockMaterial`): 1 leaves, 12 water, 13 grass.
+    dhMaterialId = v.water ? 12 : (v.canopy ? 1 : 13);
+    gl_ProjectionMatrix = dhProjection;
+    gl_ProjectionMatrixInverse = dhProjectionInverse;
+    gl_ModelViewProjectionMatrix = dhProjection * gl_ModelViewMatrix;
+}}
+"#,
+        // Preludes are parsed alone (no `#define`, no binding defines): spell the names out.
+        geom = [
+            ("FAR_SAMPLES", "ds_far_samples.samples"),
+            ("FAR_SLOTS", "ds_far_level.slots"),
+            ("FAR_ORIGIN", "ds_far_level.origin"),
+            ("FAR_HOLE", "ds_far_level.hole"),
+            ("FAR_BLEND", "ds_far_level.blend"),
+            ("FAR_FINE", "ds_far_level.fine"),
+            ("FAR_TILES", "ds_far_level.finer_tiles"),
+            ("FAR_CAM", "ds_far_frame.cam"),
+            // The terrain pass draws the floor, the water pass the surface at y = 63.
+            ("FAR_SEABED", if water { "false" } else { "true" }),
+        ]
+        .iter()
+        .fold(
+            include_str!("../assets/distantsunrises/shaders/include/far_ring_geom.glsl").to_owned(),
+            |g, (name, value)| g.replace(name, value),
+        )
+    )
+}
+
+/// The shared index buffer: ring cells, then centre cells. Returns `(bytes, ring indices)`.
+/// Each cell is three quads (top, wall towards +u, wall towards +v) over the vertex ids
+/// `cell * 12 + part * 4 + corner` that `ds_far_ring.vsh` expands.
+pub fn index_bytes() -> (Vec<u8>, u32) {
+    index_bytes_parts(3)
+}
+
+/// [`index_bytes`] with each cell's first `parts` quads (1: tops only, the water pass).
+fn index_bytes_parts(parts: u32) -> (Vec<u8>, u32) {
+    let center = |c: usize| (CENTER_LO..CENTER_HI).contains(&c);
+    let mut ring = Vec::with_capacity(SIDE * SIDE * 18);
+    let mut inner = Vec::new();
+    for v in 0..SIDE {
+        for u in 0..SIDE {
+            let base = ((v * SIDE + u) * 12) as u32;
+            let out = if center(u) && center(v) {
+                &mut inner
+            } else {
+                &mut ring
+            };
+            for part in 0..parts {
+                let a = base + part * 4;
+                out.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+            }
+        }
+    }
+    let ring_count = ring.len() as u32;
+    ring.extend_from_slice(&inner);
+    (bytemuck::cast_slice(&ring).to_vec(), ring_count)
+}
+
+struct Gpu {
+    rings: [Option<mod_api::StorageBufferRef>; LEVELS],
+    mesh: Option<mod_api::MeshRef>,
+    /// Cell tops only, for the water pass (counts: a third of `mesh`'s).
+    tops: Option<mod_api::MeshRef>,
+    ring_indices: u32,
+    all_indices: u32,
+}
+
+static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+
+/// What a frame needs from the renderer's state.
+pub struct FrameInputs {
+    pub fog_color: [f32; 4],
+    pub fog_enabled: bool,
+    pub shading: bool,
+    pub lod_reach: f32,
+    /// Vanilla's loaded half-width in blocks: no ring over it.
+    pub vanilla_reach: f32,
+    /// Vanilla holds every chunk of its render distance's disc.
+    pub vanilla_full: bool,
+    pub curvature: bool,
+    /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
+    /// is wrong beyond it (0 = no limit).
+    pub max_distance: f32,
+    /// Where the water surface pass draws (`None`: no pass).
+    pub water_stage: Option<mod_api::RenderLevelStage>,
+}
+
+/// The viewed level's day time, set each client tick, for the sun's direction.
+static DAY_TIME: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(6000);
+
+pub fn set_day_time(ticks: i64) {
+    DAY_TIME.store(ticks, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Height-fog parameters `(density, falloff)` the far ring and the LOD quads share.
+pub fn fog_params(fog_enabled: bool) -> (f32, f32) {
+    if fog_enabled {
+        (FOG_DENSITY, FOG_FALLOFF)
+    } else {
+        (0.0, FOG_FALLOFF)
+    }
+}
+
+/// Level `level`'s ring, created (zeroed: every slot invalid) on first use. The GPU-resident
+/// path's ring jobs write into it.
+pub fn ring_buffer(
+    host: &dyn mod_api::ClientHost,
+    level: usize,
+) -> Option<mod_api::StorageBufferRef> {
+    let mut guard = GPU.lock().unwrap();
+    let gpu = guard.get_or_insert_with(|| Gpu {
+        rings: [None; LEVELS],
+        mesh: None,
+        tops: None,
+        ring_indices: 0,
+        all_indices: 0,
+    });
+    if gpu.rings[level].is_none() {
+        gpu.rings[level] = host
+            .create_storage_buffer(&mod_api::StorageBufferDescriptor::new(LEVEL_BYTES))
+            .ok();
+    }
+    gpu.rings[level]
+}
+
+/// Uploads dirty ring rows and prepares one draw per active level.
+pub fn prepare(
+    host: &dyn mod_api::ClientHost,
+    camera: &CameraMatrices,
+    inputs: &FrameInputs,
+    stage: mod_api::RenderLevelStage,
+    context: &mut dyn mod_api::PrepareRenderBuffersContext,
+    prepared: &mut Vec<(mod_api::RenderLevelStage, mod_api::PreparedWorldDraw)>,
+) {
+    use mod_api::{DrawBindings, MeshDraw, TextureSource};
+    let (uploads, draws) = far_ring::take_uploads(ROWS_PER_FRAME);
+    if !draws.iter().any(|d| d.active) && uploads.is_empty() {
+        return;
+    }
+    let mut guard = GPU.lock().unwrap();
+    let gpu = guard.get_or_insert_with(|| Gpu {
+        rings: [None; LEVELS],
+        mesh: None,
+        tops: None,
+        ring_indices: 0,
+        all_indices: 0,
+    });
+    for up in &uploads {
+        let ring = match gpu.rings[up.level] {
+            Some(r) => r,
+            None => {
+                let Ok(r) =
+                    host.create_storage_buffer(&mod_api::StorageBufferDescriptor::new(LEVEL_BYTES))
+                else {
+                    continue;
+                };
+                gpu.rings[up.level] = Some(r);
+                r
+            }
+        };
+        let offset = (up.row * SIDE * far_ring::SAMPLE_BYTES) as u64;
+        if ring.write_range(host, offset, &up.bytes).is_err() {
+            gpu.rings[up.level] = None;
+        }
+    }
+    let mesh = match gpu.mesh {
+        Some(m) => m,
+        None => {
+            let (indices, ring_count) = index_bytes();
+            let dummy = [0u8; 24];
+            let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
+            let desc = mod_api::MeshDescriptor::new(&vertex).with_indices(
+                mod_api::MeshIndexInit::from_bytes(mod_api::IndexFormat::Uint32, &indices),
+            );
+            let Ok(m) = host.create_mesh(&desc) else {
+                return;
+            };
+            gpu.mesh = Some(m);
+            gpu.ring_indices = ring_count;
+            gpu.all_indices = (indices.len() / 4) as u32;
+            m
+        }
+    };
+    let Ok(pipeline) = host.render_assets().render_pipeline(&id(PIPELINE)) else {
+        return;
+    };
+    let water = inputs.water_stage.and_then(|stage| {
+        let p = host.render_assets().render_pipeline(&id(WATER_PIPELINE)).ok()?;
+        let tops = match gpu.tops {
+            Some(m) => m,
+            None => {
+                let (indices, _) = index_bytes_parts(1);
+                let dummy = [0u8; 24];
+                let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
+                let desc = mod_api::MeshDescriptor::new(&vertex).with_indices(
+                    mod_api::MeshIndexInit::from_bytes(mod_api::IndexFormat::Uint32, &indices),
+                );
+                let m = host.create_mesh(&desc).ok()?;
+                gpu.tops = Some(m);
+                m
+            }
+        };
+        Some((stage, p, tops))
+    });
+    let (density, falloff) = fog_params(inputs.fog_enabled);
+    let curvature = if inputs.curvature {
+        (0.5 / PLANET_RADIUS) as f32
+    } else {
+        0.0
+    };
+    let mut frame = Vec::with_capacity(FRAME_BYTES as usize);
+    let mut f32s = |v: &[f32]| {
+        v.iter()
+            .for_each(|x| frame.extend_from_slice(&x.to_le_bytes()))
+    };
+    f32s(&camera.view_projection());
+    f32s(&[
+        camera.position[1] as f32,
+        camera.near,
+        inputs.lod_reach,
+        curvature,
+    ]);
+    f32s(&[
+        inputs.fog_color[0],
+        inputs.fog_color[1],
+        inputs.fog_color[2],
+        density,
+    ]);
+    let sun = sun_direction(DAY_TIME.load(std::sync::atomic::Ordering::Relaxed));
+    f32s(&[sun[0], sun[1], sun[2], falloff]);
+    let far = draws
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.active)
+        .map(|(k, _)| 255.0 * far_ring::spacing(k) as f32)
+        .fold(0.0f32, f32::max);
+    f32s(&[
+        f32::from(u8::from(inputs.shading)),
+        0.6,
+        far,
+        inputs.max_distance,
+    ]);
+    let side = SIDE as i64;
+    let tex_id = id(TEXTURE);
+    let ready = TEXTURE_READY.load(std::sync::atomic::Ordering::Relaxed);
+    // Until the surface texture exists, bind any texture and draw untextured (FarLevel blend.w).
+    let (far_tex, textured) = if ready {
+        (TextureSource::DynamicTexture(&tex_id), 1.0f32)
+    } else {
+        (TextureSource::Lightmap, 0.0)
+    };
+    let vanilla_reach = if far_ring::gpu_resident() && standing_in(far_ring::since_jump(), inputs.vanilla_full) {
+        -inputs.vanilla_reach
+    } else {
+        inputs.vanilla_reach
+    };
+    for (k, draw) in draws.iter().enumerate() {
+        let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {
+            continue;
+        };
+        let s = far_ring::spacing(k);
+        let rel = [
+            (draw.origin[0] * s) as f64 - camera.position[0],
+            (draw.origin[1] * s) as f64 - camera.position[2],
+        ];
+        let level_bytes = |hole: Option<[i64; 4]>| {
+        let mut level = Vec::with_capacity(LEVEL_UNIFORM_BYTES as usize);
+        for v in [
+            draw.origin[0].rem_euclid(side) as i32,
+            draw.origin[1].rem_euclid(side) as i32,
+            (draw.origin[0] & 0xFF) as i32,
+            (draw.origin[1] & 0xFF) as i32,
+        ] {
+            level.extend_from_slice(&v.to_le_bytes());
+        }
+        let has_hole = hole.is_some();
+        let hole = hole.map_or([1.0, 1.0, 0.0, 0.0], |h| {
+            [
+                (h[0] - draw.origin[0]) as f32,
+                (h[1] - draw.origin[1]) as f32,
+                (h[2] - draw.origin[0]) as f32,
+                (h[3] - draw.origin[1]) as f32,
+            ]
+        });
+        // The finest drawn level reaches in to the LOD; coarser ones only fill their ring.
+        for v in [rel[0] as f32, rel[1] as f32, s as f32, k as f32]
+            .into_iter()
+            .chain(hole)
+            // Negative: for a while after a /tp the ring stands in over vanilla's square,
+            // sunk under it, until vanilla's chunks are in.
+            .chain([BLEND_START, BLEND_END, vanilla_reach, textured])
+        {
+            level.extend_from_slice(&v.to_le_bytes());
+        }
+        // Finer tiles are counted from world sample 2 * (origin mod 512) (bit index mod 32).
+        for v in [
+            draw.origin[0].rem_euclid(512) as i32,
+            draw.origin[1].rem_euclid(512) as i32,
+            i32::from(has_hole && far_ring::gpu_resident()),
+            i32::from(far_ring::gpu_resident()),
+        ] {
+            level.extend_from_slice(&v.to_le_bytes());
+        }
+        for w in draw.finer_tiles {
+            level.extend_from_slice(&w.to_le_bytes());
+        }
+        level
+        };
+        let level = level_bytes(draw.hole);
+        let count = if draw.hole.is_some() && !draw.all_cells {
+            gpu.ring_indices
+        } else {
+            gpu.all_indices
+        };
+        let bindings = DrawBindings::new()
+            .inline_uniform("FarFrame", &frame)
+            .inline_uniform("FarLevel", &level)
+            .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
+            .texture("Lightmap", TextureSource::Lightmap)
+            .texture("FarTex", far_tex);
+        match context.draw_mesh(
+            stage,
+            pipeline,
+            mesh,
+            MeshDraw::indexed(0..count, 0),
+            &bindings,
+        ) {
+            Ok(batch) => prepared.push((stage, batch)),
+            Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                gpu.mesh = None;
+                return;
+            }
+            Err(_) => {}
+        }
+        if let Some((water_stage, water_pipeline, tops)) = water {
+            // Its own hole (`LevelDraw::water_hole`): then the centre cells go through it too.
+            let (water_level, water_count) = if draw.water_hole == draw.hole {
+                (level.clone(), count)
+            } else {
+                (level_bytes(draw.water_hole), gpu.all_indices)
+            };
+            let water_bindings = DrawBindings::new()
+                .inline_uniform("FarFrame", &frame)
+                .inline_uniform("FarLevel", &water_level)
+                .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
+                .texture("Lightmap", TextureSource::Lightmap)
+                .texture("FarTex", far_tex);
+            match context.draw_mesh(
+                water_stage,
+                water_pipeline,
+                tops,
+                MeshDraw::indexed(0..water_count / 3, 0),
+                &water_bindings,
+            ) {
+                Ok(batch) => prepared.push((water_stage, batch)),
+                Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                    gpu.tops = None;
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+/// The direction to the sun for a day time in ticks (vanilla `DimensionType.timeOfDay`, the sun
+/// rising in the east, +X).
+pub fn sun_direction(day_time: i64) -> [f32; 3] {
+    let d = ((day_time as f64 / 24_000.0) - 0.25).rem_euclid(1.0);
+    let e = 0.5 - (d * std::f64::consts::PI).cos() / 2.0;
+    let angle = (d * 2.0 + e) / 3.0 * std::f64::consts::TAU;
+    [(-angle.sin()) as f32, angle.cos() as f32, 0.0]
+}
+
+/// Releases the GPU rings and mesh (world close); the next frame rebuilds them.
+pub fn release(host: &dyn mod_api::ClientHost) {
+    if let Some(gpu) = GPU.lock().unwrap().take() {
+        for r in gpu.rings.into_iter().flatten() {
+            let _ = r.release(host);
+        }
+        if let Some(m) = gpu.mesh {
+            let _ = m.release(host);
+        }
+        if let Some(m) = gpu.tops {
+            let _ = m.release(host);
+        }
+    }
+}
+
+/// Forgets the handles without releasing them (Sunrise already retired the mesh).
+pub fn forget_mesh() {
+    if let Some(gpu) = GPU.lock().unwrap().as_mut() {
+        gpu.mesh = None;
+        gpu.tops = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stands_in_until_vanilla_is_whole_then_meshes() {
+        use super::standing_in;
+        assert!(standing_in(0.5, true), "always right after the jump");
+        assert!(standing_in(10.0, false), "vanilla still loading");
+        assert!(standing_in(10.1, true), "whole, but not yet meshed");
+        assert!(!standing_in(31.0, false), "capped");
+        assert!(standing_in(0.2, false), "a new jump");
+    }
+
+    use super::*;
+
+    #[test]
+    fn index_buffer_puts_the_centre_last() {
+        let (bytes, ring) = index_bytes();
+        let all = (bytes.len() / 4) as u32;
+        let cells = SIDE * SIDE;
+        assert_eq!(all as usize, cells * 18);
+        let center = (CENTER_HI - CENTER_LO) * (CENTER_HI - CENTER_LO);
+        assert_eq!(ring as usize, (cells - center) * 18);
+        let idx: &[u32] = bytemuck::cast_slice(&bytes);
+        assert!(idx.iter().all(|&i| (i as usize) < SIDE * SIDE * 12));
+        // Every centre index lies inside the always-hidden square.
+        for &i in &idx[ring as usize..] {
+            let cell = i as usize / 12;
+            let (u, v) = (cell % SIDE, cell / SIDE);
+            assert!((CENTER_LO..CENTER_HI).contains(&u) && (CENTER_LO..CENTER_HI).contains(&v));
+        }
+    }
+
+    #[test]
+    fn sun_is_overhead_at_noon_and_west_at_dusk() {
+        let noon = sun_direction(6000);
+        assert!(noon[1] > 0.99);
+        // Vanilla's sun sets just before 12,800 ticks.
+        let dusk = sun_direction(12_700);
+        assert!(dusk[0] < -0.9 && dusk[1].abs() < 0.1, "{dusk:?}");
+    }
+}

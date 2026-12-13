@@ -1,0 +1,3 @@
+sunrise-client-gameplay game::client_side::native_custom_geometry::tests::opaque_mod_depth_visible_to_later_slot_world_depth_and_composite lib daily child-process
+sunrise-client-gameplay game::client_side::native_custom_geometry::tests::world_depth_refreshes_after_opaque_features_write_on_plain_and_pack_routes lib daily child-process
+sunrise-client-gameplay game::client_side::native_custom_geometry::tests::post_effect_reads_exported_pack_depth_under_terrain_pack lib daily child-process

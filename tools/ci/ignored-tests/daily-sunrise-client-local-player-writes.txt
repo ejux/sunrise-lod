@@ -1,0 +1,3 @@
+# A client mod's writes to the player it moves itself (ClientHost::set_local_player_velocity and set_local_player_on_ground).
+sunrise-client cut_layout::game::client_side::native_local_player_writes::tests::a_velocity_written_before_the_tick_is_what_the_tick_moves_by lib daily resources
+sunrise-client cut_layout::game::client_side::native_local_player_writes::tests::with_no_player_of_its_own_both_writes_answer_false lib daily resources
