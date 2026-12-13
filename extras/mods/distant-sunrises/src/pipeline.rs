@@ -593,6 +593,8 @@ impl MeshWorker {
             let _ = std::thread::Builder::new()
                 .name(format!("ds-mesher-{idx}"))
                 .spawn(move || {
+                    // Bursts after a /tp would otherwise slow the game's own threads.
+                    crate::gen_worker::lower_current_thread_priority();
                     loop {
                         let job = {
                             let (lock, cv) = &*q_bg;
@@ -1205,7 +1207,10 @@ impl IngestActor {
         let dead = Arc::clone(&self.dead);
         let handle = std::thread::Builder::new()
             .name("ds-ingest".into())
-            .spawn(move || ingest_actor_loop(q, dead))
+            .spawn(move || {
+                crate::gen_worker::lower_current_thread_priority();
+                ingest_actor_loop(q, dead)
+            })
             .expect("spawn ds-ingest actor");
         *guard = Some(handle);
         true

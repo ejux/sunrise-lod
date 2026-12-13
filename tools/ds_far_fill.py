@@ -39,6 +39,7 @@ def main() -> int:
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE for the game process")
     p.add_argument("--fly-z", type=int, default=0, help="with --quick: 3 s after the tp fly this far along +z; shots count from landing")
     p.add_argument("--fly-secs", type=float, default=8)
+    p.add_argument("--pre-tp", type=float, default=0, help="with --quick: seconds to wait before the tp (a profile capture starts late)")
     a = p.parse_args()
     out = ROOT / "run/ds-shots" / a.label
     if out.exists():
@@ -79,6 +80,7 @@ def main() -> int:
         if a.quick:
             g.call("command", "gamemode spectator")  # no falling after the tp
             g.call("look", "0", a.pitch)
+            time.sleep(a.pre_tp)
             if not a.no_tp:
                 g.call("command", f"tp @s {a.tp_x} {a.y} 0")
             if a.fly_z:

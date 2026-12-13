@@ -373,9 +373,17 @@ pub enum Ctr {
     /// GPU-resident ring jobs dispatched and their cells (`far_ring::take_gpu_jobs`).
     RingJobs,
     RingCells,
+    /// Render-thread time in DS's hooks (µs): prepare_render_buffers, frame_graph_setup,
+    /// render_level_stage, client_tick_pre.
+    HookPrepUs,
+    HookGraphUs,
+    HookStageUs,
+    HookTickUs,
+    /// The part of HookGraphUs in far_gen_gpu::setup.
+    HookFarGenUs,
 }
 
-const CTR_NAMES: [&str; 60] = [
+const CTR_NAMES: [&str; 65] = [
     "gen_enq_d0",
     "gen_enq_coarse",
     "gen_done_d0",
@@ -436,6 +444,11 @@ const CTR_NAMES: [&str; 60] = [
     "gen_area_window",
     "ring_jobs",
     "ring_cells",
+    "hook_prep_us",
+    "hook_graph_us",
+    "hook_stage_us",
+    "hook_tick_us",
+    "hook_fargen_us",
 ];
 static CTRS: [AtomicU64; CTR_NAMES.len()] = [const { AtomicU64::new(0) }; CTR_NAMES.len()];
 
@@ -501,6 +514,11 @@ const GAUGE_NAMES: [&str; 21] = [
     "g_ring_missing",
 ];
 static GAUGES: [AtomicU64; GAUGE_NAMES.len()] = [const { AtomicU64::new(0) }; GAUGE_NAMES.len()];
+
+/// Adds the time since `t0` to `c` in µs.
+pub fn count_since(c: Ctr, t0: std::time::Instant) {
+    count(c, t0.elapsed().as_micros() as u64);
+}
 
 pub fn count(c: Ctr, n: u64) {
     if n > 0 && enabled() {

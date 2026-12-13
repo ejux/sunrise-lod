@@ -1283,7 +1283,9 @@ pub fn setup_compute(
     SSAO_WRITTEN.store(false, Ordering::Release);
     COMPUTE_DISPATCHES.store(0, Ordering::Relaxed);
     // Far-ring tile generation runs whatever the LOD arena is doing.
+    let t0 = std::time::Instant::now();
     crate::far_gen_gpu::setup(host, graph, OPAQUE_STAGE);
+    crate::frame_log::count_since(crate::frame_log::Ctr::HookFarGenUs, t0);
     let Some(frame) = FRAME.lock().unwrap().clone() else {
         return;
     };

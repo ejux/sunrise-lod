@@ -90,6 +90,25 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   16.7 fps after tp); ring full in <10 s. Dropped accuracy: cave mouths, overhangs, horizontal
   cell interpolation, the top slide above y ~240 (peaks there may stand slightly high). Shots:
   run/shots/2026-12-12/flyto-before-cr16, flyto-after-cr21 (`ds_shots --view name:y:pitch:dz`).
+- Frame cost (user: better frames before the next test). Findings, all `ds_far_fill --quick`:
+  - Screenshots in the run (`--shots 1,3`) are 70-150 ms frames by themselves and the run's end
+    adds one: with them, worst frame and 1% low mostly measure the screenshots. Use `--shots ""`.
+  - DS hook timings are now per frame in the frame log (`hook_prep_us`, `hook_graph_us`,
+    `hook_fargen_us`, `hook_stage_us`, `hook_tick_us`).
+  - far_gen_gpu built the whole climate tree every frame to get its length: 3.5 ms of render
+    thread per frame while the ring filled. Cached: 0.5 ms.
+  - Meshers and the ingest actor ran at normal priority (generation workers already ran below
+    normal): their bursts after a /tp slowed the game's threads. Below normal now.
+  - Shader packs: the GPU timer misses the ring's compute (read 3.7 ms while frames took 300+
+    ms), so the ring's pace climbed to 262k cells a frame: 3.7 fps 1% low for 3 s after a tp
+    under Fluxxy. The pace now backs off on a frame over 20 ms too. Fluxxy: worst 400 -> 56-84
+    ms, 1% low 3.7 -> 21 fps, ring full in 5.5 s. Pack flat water x0.5 (x0.75 read too light).
+  - No shots, no pack: DS on worst 83-96 ms, 1% low 34-41 fps, median 7.2-7.3 ms; DS off worst
+    31-39 ms, 1% low 49-51 fps, median 7.1 ms. The remaining spikes are the engine's
+    `poll_remote` (25-40 ms self time, no finer spans, also with DS off) plus DS's background
+    work around 2.5-3.5 s after the tp. No CPU samples on Windows, so `poll_remote` is not
+    split further. `ds_far_fill --pre-tp S` delays the tp so a `SUNRISE_PROFILE` capture
+    covers it.
 - Underwater visible on the far ring (user: wants the sea floor seen, no extra culling). Water
   samples keep the floor's height and kind and carry the water's own colour; the opaque pass
   draws the floor (kind texture colour, dimmed one sky level per block below 63, haze as at the

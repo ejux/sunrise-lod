@@ -478,8 +478,10 @@ impl GpuPace {
         }
     }
 
-    /// The budget for this frame, `None` without GPU readings.
-    fn next(&mut self, gpu_ns: Option<u64>, pending: bool) -> Option<usize> {
+    /// The budget for this frame, `None` without GPU readings. Backs off on a slow frame as
+    /// well: under a shader pack the GPU timer misses this work (it read 3.7 ms while 262k-cell
+    /// frames took 300+ ms).
+    fn next(&mut self, gpu_ns: Option<u64>, frame_ns: Option<u64>, pending: bool) -> Option<usize> {
         let ns = gpu_ns?;
         if self.last != Some(ns) {
             self.last = Some(ns);
@@ -490,7 +492,8 @@ impl GpuPace {
             }
             let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
             if pending {
-                self.cells = if ms > (quiet * 1.25 + 2.0).max(8.0) {
+                let slow_frame = frame_ns.is_some_and(|f| f > 20_000_000);
+                self.cells = if slow_frame || ms > (quiet * 1.25 + 2.0).max(8.0) {
                     (self.cells / 2).max(Self::MIN)
                 } else {
                     (self.cells + self.cells / 4).min(Self::MAX)
@@ -510,6 +513,8 @@ struct Gpu {
     out: mod_api::StorageBufferRef,
     /// Per biome of the program: [`lut_words`].
     lut: mod_api::StorageBufferRef,
+    /// `entries`' length: the entries then their [`climate_tree`] (built once, not per frame).
+    entries_bytes: u64,
     free: Vec<usize>,
     in_flight: Vec<(mod_api::ReadbackTicket, usize, Request)>,
     program: Arc<Program>,
@@ -694,7 +699,9 @@ pub fn setup(
             FAILED.store(true, Ordering::Relaxed);
             return;
         };
+        let entries_bytes = entries.len() as u64 * 4;
         *guard = Some(Gpu {
+            entries_bytes,
             program_id: program.id,
             prog,
             entries: ent,
@@ -731,14 +738,13 @@ pub fn setup(
         }
     }
     let jobs = if resident {
-        let gpu_ns = host
-            .client_session()
-            .client_frame_stats()
-            .and_then(|f| f.gpu_time_ns);
+        let stats = host.client_session().client_frame_stats();
+        let gpu_ns = stats.as_ref().and_then(|f| f.gpu_time_ns);
+        let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
         let budget = GPU_PACE
             .lock()
             .unwrap()
-            .next(gpu_ns, ring_pending)
+            .next(gpu_ns, frame_ns, ring_pending)
             .unwrap_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS);
         crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
         crate::frame_log::gauge(crate::frame_log::Gauge::GpuUs, gpu_ns.unwrap_or(0) / 1000);
@@ -766,7 +772,7 @@ pub fn setup(
     let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
     let p = Arc::clone(&gpu.program.program);
     let lut_len = (p.biomes.len().max(1) * LUT_WORDS * 4) as u64;
-    let entries_bytes = ((p.entries.len() * 14 + climate_tree(&p.entries).len()) * 4) as u64;
+    let entries_bytes = gpu.entries_bytes;
     let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
     let added = graph.add_compute_pass(desc, &mut |ctx| {
         for (n, (slot, req)) in batch.iter().enumerate() {
@@ -889,6 +895,18 @@ mod tests {
     }
 
     #[test]
+    fn ring_pace_backs_off_on_slow_frames_the_gpu_timer_misses() {
+        let mut pace = GpuPace::new();
+        let mut cells = 0;
+        for i in 0..40u64 {
+            // A steady GPU reading, as under a shader pack, while frames stretch with the budget.
+            let frame = 7_000_000 + pace.cells as u64 * 1_000;
+            cells = pace.next(Some(3_700_000 + i), Some(frame), true).unwrap();
+        }
+        assert!(cells < 20_000, "{cells}");
+    }
+
+    #[test]
     fn climate_tree_search_matches_the_linear_scan() {
         let mut seed = 0x1234_5678u32;
         let mut rnd = |m: i32| {
@@ -931,18 +949,18 @@ mod tests {
     #[test]
     fn gpu_pace_backs_off_on_slow_gpu_frames_only() {
         let mut p = GpuPace::new();
-        assert_eq!(p.next(None, true), None);
-        let start = p.next(Some(5_000_000), true).unwrap();
+        assert_eq!(p.next(None, None, true), None);
+        let start = p.next(Some(5_000_000), None, true).unwrap();
         // The same reading again changes nothing; a quiet new one grows the budget.
-        assert_eq!(p.next(Some(5_000_000), true), Some(start));
-        let grown = p.next(Some(5_100_000), true).unwrap();
+        assert_eq!(p.next(Some(5_000_000), None, true), Some(start));
+        let grown = p.next(Some(5_100_000), None, true).unwrap();
         assert!(grown > start);
         // 12 ms against a 5 ms quiet frame: over 8.25 ms, halve.
-        assert_eq!(p.next(Some(12_000_000), true), Some(grown / 2));
+        assert_eq!(p.next(Some(12_000_000), None, true), Some(grown / 2));
         for n in 0..100 {
-            p.next(Some(40_000_000 + n), true);
+            p.next(Some(40_000_000 + n), None, true);
         }
-        assert_eq!(p.next(Some(41_000_000), true), Some(GpuPace::MIN));
+        assert_eq!(p.next(Some(41_000_000), None, true), Some(GpuPace::MIN));
     }
 
     #[test]

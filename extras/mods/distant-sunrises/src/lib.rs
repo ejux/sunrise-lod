@@ -123,6 +123,7 @@ impl Hooks for DistantHorizonsMod {
         if !host.on(MOD_ID) {
             return;
         }
+        let t0 = std::time::Instant::now();
         let camera = stage3_camera::CameraMatrices::from_camera(event.view.camera);
         frame_log::mark_frame(camera.position);
         render_bridge::begin_frame(camera.position);
@@ -132,6 +133,7 @@ impl Hooks for DistantHorizonsMod {
             event.view.improved_transparency,
             event.context,
         );
+        frame_log::count_since(frame_log::Ctr::HookPrepUs, t0);
     }
 
     fn frame_graph_setup(
@@ -142,8 +144,10 @@ impl Hooks for DistantHorizonsMod {
         if !host.on(MOD_ID) {
             return;
         }
+        let t0 = std::time::Instant::now();
         let camera = stage3_camera::CameraMatrices::from_camera(event.view.camera);
         render_bridge::setup_compute(host, &camera, event.view.improved_transparency, event.graph);
+        frame_log::count_since(frame_log::Ctr::HookGraphUs, t0);
     }
 
     fn render_level_stage(
@@ -152,7 +156,9 @@ impl Hooks for DistantHorizonsMod {
         event: &mut mod_api::RenderLevelStageEvent<'_>,
     ) {
         if host.on(MOD_ID) {
+            let t0 = std::time::Instant::now();
             render_bridge::draw_stage(event.stage, event.context);
+            frame_log::count_since(frame_log::Ctr::HookStageUs, t0);
         }
     }
 
@@ -318,174 +324,9 @@ impl Hooks for DistantHorizonsMod {
     }
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
-        if host.on(MOD_ID) {
-            let dim = runtime().inner.lock().unwrap().active_dimension.clone();
-            let active_dim = host.level(&dim).is_some().then_some(dim.as_str());
-            pipeline::client_tick(host, active_dim);
-        }
-        let rt = runtime();
-        // Auto detail distances: the window's height and the FOV option (not sprint or potion
-        // zoom). No render scale is exposed to mods, so the window height is the render height.
-        let screen_changed = host
-            .window_size()
-            .is_some_and(|[_, height]| config::observe_screen(height, host.graphics_options().fov));
-        let cfg = DhConfig::read_from_host(host);
-        if screen_changed && let Some(k) = cfg.raw_auto_k() {
-            let vanilla_rd = host.graphics_options().render_distance.max(2) as u32;
-            log::info!(
-                "distantsunrises: auto detail k = {k:.0} blocks, rings {:?}, full detail to {} chunks",
-                cfg.split_distances_blocks(vanilla_rd).map(|d| d.round()),
-                cfg.surface_only_beyond(vanilla_rd as i32),
-            );
-        }
-        rt.enabled_flag.store(cfg.enabled, Ordering::Relaxed);
-
-        if host.playing() {
-            let kb = self.keybinds.lock().unwrap();
-            kb.poll(host);
-        }
-
-        // Don't publish a camera from menu ticks when play is obstructed.
-        let cam = host.playing().then(|| host.camera()).flatten();
-        let gfx_opts = host.graphics_options();
-        let active_dim_now = rt.inner.lock().unwrap().active_dimension.clone();
-        let (rain_level, thunder_level) = host
-            .level(&active_dim_now)
-            .and_then(|lvl| lvl.weather(host))
-            .unwrap_or((0.0, 0.0));
-        if let Some(t) = host
-            .level(&active_dim_now)
-            .and_then(|lvl| lvl.day_time(host))
-        {
-            far_ring_gpu::set_day_time(t);
-        }
-
-        let (remote_batch, kept_args) = {
-            let mut st = rt.inner.lock().unwrap();
-            st.config = DhConfig::read_from_host(host);
-            st.vanilla_render_distance_chunks = gfx_opts.render_distance.max(2);
-            frame_log::VANILLA_RD.store(
-                st.vanilla_render_distance_chunks,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            st.rain_level = rain_level.clamp(0.0, 1.0);
-            st.thunder_level = thunder_level.clamp(0.0, 1.0);
-            if let Some(camera) = cam {
-                st.camera = Some(stage3_camera::CameraMatrices::from_camera(&camera));
-                st.camera_pos = camera.position;
-                st.has_camera = true;
-                st.vanilla_far_blocks = (st.vanilla_render_distance_chunks as f32) * 16.0;
-                far_ring::update_view(far_ring::View {
-                    dimension: active_dim_now.clone(),
-                    camera: camera.position,
-                    levels: if !cfg.enabled {
-                        0
-                    } else if far_ring::gpu_resident() {
-                        // The ring is the whole LOD: out to the LOD's reach at least.
-                        let lod = cfg.render_distance_blocks() as u32;
-                        far_ring::level_count(cfg.far_terrain_blocks.max(lod))
-                    } else {
-                        far_ring::level_count(cfg.far_terrain_blocks)
-                    },
-                    vanilla_blocks: f64::from(st.vanilla_far_blocks),
-                    look: {
-                        // Minecraft yaw: 0 looks to +z, 90 to -x. Margin of 20 degrees past
-                        // the horizontal half-FOV (wide screens see ~1.8x the vertical FOV).
-                        let yaw = f64::from(camera.yaw).to_radians();
-                        let half = (f64::from(camera.fov_degrees) * 0.9 + 20.0).min(179.0);
-                        [-yaw.sin(), yaw.cos(), half.to_radians().cos()]
-                    },
-                });
-            }
-
-            let active_dim = st.active_dimension.clone();
-            let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
-            let kept_args = (cfg.enabled && st.has_camera).then(|| {
-                let max_dist = cfg.render_distance_blocks() as f64;
-                // Per-detail active radii matching the quadtree split rings so each detail level
-                // evicts once it leaves its own active ring (matching old LOD's plan-membership
-                // eviction in `a6b0aee30304:crates/sunrise-client-render/src/lod.rs:2147-2165`).
-                let active_radii = [
-                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(1, vanilla_rd))
-                        .min(max_dist),
-                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(2, vanilla_rd))
-                        .min(max_dist),
-                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(3, vanilla_rd))
-                        .min(max_dist),
-                    f64::from(cfg.detail_split_distance_blocks_with_vanilla(4, vanilla_rd))
-                        .min(max_dist),
-                    max_dist,
-                ];
-                (
-                    active_dim.clone(),
-                    st.camera_pos,
-                    active_radii,
-                    cfg.render_distance_chunks,
-                )
-            });
-            let remote_batch = if cfg.enabled && st.has_camera {
-                if let Some(provider) = st.remote_providers.get(&active_dim).cloned() {
-                    let desired = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
-                        st.camera_pos[0],
-                        st.camera_pos[2],
-                        cfg,
-                        st.vanilla_render_distance_chunks.max(0) as u32,
-                    );
-                    let mut to_request = Vec::with_capacity(4);
-                    for pos in desired {
-                        let populated = st
-                            .dimensions
-                            .get(&active_dim)
-                            .and_then(|d| d.sections.get(&pos))
-                            .map(|s| s.populated > 0)
-                            .unwrap_or(false);
-                        if populated {
-                            continue;
-                        }
-                        if st
-                            .remote_requested
-                            .entry(active_dim.clone())
-                            .or_default()
-                            .insert(pos)
-                        {
-                            to_request.push(pos);
-                            if to_request.len() >= 4 {
-                                break;
-                            }
-                        }
-                    }
-                    Some((provider, active_dim, to_request))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            (remote_batch, kept_args)
-        };
-
-        if let Some((dim, pos, max_dist, rd_chunks)) = kept_args {
-            pipeline::maintain_kept_and_bring_back(&dim, pos, max_dist, rd_chunks);
-        }
-
-        // A server's BlueMap, where the player named it (or let DS find it).
-        let (bm_dim, bm_cam, bm_rd) = {
-            let st = rt.inner.lock().unwrap();
-            (
-                st.active_dimension.clone(),
-                st.has_camera.then_some(st.camera_pos),
-                st.vanilla_render_distance_chunks.max(0) as u32,
-            )
-        };
-        bluemap_feed::tick(host, &bm_dim, bm_cam, cfg, bm_rd);
-
-        if let Some((provider, dim, positions)) = remote_batch {
-            for pos in positions {
-                provider.request_section(&dim, LodSectionPos::from(pos), 0);
-            }
-        } else {
-            poll_remote_octree(host);
-        }
+        let t0 = std::time::Instant::now();
+        client_tick_body(self, host);
+        frame_log::count_since(frame_log::Ctr::HookTickUs, t0);
     }
 
     fn render_fog(&self, host: &dyn ClientHost, event: &mut RenderFogEvent<'_>) {
@@ -2849,4 +2690,176 @@ fn evict_legacy_out_of_range(host: &dyn ServerHost, dim: &str) {
             near(f64::from(px), f64::from(ox)).max(near(f64::from(pz), f64::from(oz))) <= radius
         })
     });
+}
+
+/// `Hooks::client_tick_pre`'s work (timed by the hook).
+fn client_tick_body(this: &DistantHorizonsMod, host: &mut dyn ClientHost) {
+    if host.on(MOD_ID) {
+        let dim = runtime().inner.lock().unwrap().active_dimension.clone();
+        let active_dim = host.level(&dim).is_some().then_some(dim.as_str());
+        pipeline::client_tick(host, active_dim);
+    }
+    let rt = runtime();
+    // Auto detail distances: the window's height and the FOV option (not sprint or potion
+    // zoom). No render scale is exposed to mods, so the window height is the render height.
+    let screen_changed = host
+        .window_size()
+        .is_some_and(|[_, height]| config::observe_screen(height, host.graphics_options().fov));
+    let cfg = DhConfig::read_from_host(host);
+    if screen_changed && let Some(k) = cfg.raw_auto_k() {
+        let vanilla_rd = host.graphics_options().render_distance.max(2) as u32;
+        log::info!(
+            "distantsunrises: auto detail k = {k:.0} blocks, rings {:?}, full detail to {} chunks",
+            cfg.split_distances_blocks(vanilla_rd).map(|d| d.round()),
+            cfg.surface_only_beyond(vanilla_rd as i32),
+        );
+    }
+    rt.enabled_flag.store(cfg.enabled, Ordering::Relaxed);
+
+    if host.playing() {
+        let kb = this.keybinds.lock().unwrap();
+        kb.poll(host);
+    }
+
+    // Don't publish a camera from menu ticks when play is obstructed.
+    let cam = host.playing().then(|| host.camera()).flatten();
+    let gfx_opts = host.graphics_options();
+    let active_dim_now = rt.inner.lock().unwrap().active_dimension.clone();
+    let (rain_level, thunder_level) = host
+        .level(&active_dim_now)
+        .and_then(|lvl| lvl.weather(host))
+        .unwrap_or((0.0, 0.0));
+    if let Some(t) = host
+        .level(&active_dim_now)
+        .and_then(|lvl| lvl.day_time(host))
+    {
+        far_ring_gpu::set_day_time(t);
+    }
+
+    let (remote_batch, kept_args) = {
+        let mut st = rt.inner.lock().unwrap();
+        st.config = DhConfig::read_from_host(host);
+        st.vanilla_render_distance_chunks = gfx_opts.render_distance.max(2);
+        frame_log::VANILLA_RD.store(
+            st.vanilla_render_distance_chunks,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        st.rain_level = rain_level.clamp(0.0, 1.0);
+        st.thunder_level = thunder_level.clamp(0.0, 1.0);
+        if let Some(camera) = cam {
+            st.camera = Some(stage3_camera::CameraMatrices::from_camera(&camera));
+            st.camera_pos = camera.position;
+            st.has_camera = true;
+            st.vanilla_far_blocks = (st.vanilla_render_distance_chunks as f32) * 16.0;
+            far_ring::update_view(far_ring::View {
+                dimension: active_dim_now.clone(),
+                camera: camera.position,
+                levels: if !cfg.enabled {
+                    0
+                } else if far_ring::gpu_resident() {
+                    // The ring is the whole LOD: out to the LOD's reach at least.
+                    let lod = cfg.render_distance_blocks() as u32;
+                    far_ring::level_count(cfg.far_terrain_blocks.max(lod))
+                } else {
+                    far_ring::level_count(cfg.far_terrain_blocks)
+                },
+                vanilla_blocks: f64::from(st.vanilla_far_blocks),
+                look: {
+                    // Minecraft yaw: 0 looks to +z, 90 to -x. Margin of 20 degrees past
+                    // the horizontal half-FOV (wide screens see ~1.8x the vertical FOV).
+                    let yaw = f64::from(camera.yaw).to_radians();
+                    let half = (f64::from(camera.fov_degrees) * 0.9 + 20.0).min(179.0);
+                    [-yaw.sin(), yaw.cos(), half.to_radians().cos()]
+                },
+            });
+        }
+
+        let active_dim = st.active_dimension.clone();
+        let vanilla_rd = st.vanilla_render_distance_chunks.max(0) as u32;
+        let kept_args = (cfg.enabled && st.has_camera).then(|| {
+            let max_dist = cfg.render_distance_blocks() as f64;
+            // Per-detail active radii matching the quadtree split rings so each detail level
+            // evicts once it leaves its own active ring (matching old LOD's plan-membership
+            // eviction in `a6b0aee30304:crates/sunrise-client-render/src/lod.rs:2147-2165`).
+            let active_radii = [
+                f64::from(cfg.detail_split_distance_blocks_with_vanilla(1, vanilla_rd))
+                    .min(max_dist),
+                f64::from(cfg.detail_split_distance_blocks_with_vanilla(2, vanilla_rd))
+                    .min(max_dist),
+                f64::from(cfg.detail_split_distance_blocks_with_vanilla(3, vanilla_rd))
+                    .min(max_dist),
+                f64::from(cfg.detail_split_distance_blocks_with_vanilla(4, vanilla_rd))
+                    .min(max_dist),
+                max_dist,
+            ];
+            (
+                active_dim.clone(),
+                st.camera_pos,
+                active_radii,
+                cfg.render_distance_chunks,
+            )
+        });
+        let remote_batch = if cfg.enabled && st.has_camera {
+            if let Some(provider) = st.remote_providers.get(&active_dim).cloned() {
+                let desired = DimensionLodStore::desired_sections_coarse_to_fine_with_vanilla(
+                    st.camera_pos[0],
+                    st.camera_pos[2],
+                    cfg,
+                    st.vanilla_render_distance_chunks.max(0) as u32,
+                );
+                let mut to_request = Vec::with_capacity(4);
+                for pos in desired {
+                    let populated = st
+                        .dimensions
+                        .get(&active_dim)
+                        .and_then(|d| d.sections.get(&pos))
+                        .map(|s| s.populated > 0)
+                        .unwrap_or(false);
+                    if populated {
+                        continue;
+                    }
+                    if st
+                        .remote_requested
+                        .entry(active_dim.clone())
+                        .or_default()
+                        .insert(pos)
+                    {
+                        to_request.push(pos);
+                        if to_request.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+                Some((provider, active_dim, to_request))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        (remote_batch, kept_args)
+    };
+
+    if let Some((dim, pos, max_dist, rd_chunks)) = kept_args {
+        pipeline::maintain_kept_and_bring_back(&dim, pos, max_dist, rd_chunks);
+    }
+
+    // A server's BlueMap, where the player named it (or let DS find it).
+    let (bm_dim, bm_cam, bm_rd) = {
+        let st = rt.inner.lock().unwrap();
+        (
+            st.active_dimension.clone(),
+            st.has_camera.then_some(st.camera_pos),
+            st.vanilla_render_distance_chunks.max(0) as u32,
+        )
+    };
+    bluemap_feed::tick(host, &bm_dim, bm_cam, cfg, bm_rd);
+
+    if let Some((provider, dim, positions)) = remote_batch {
+        for pos in positions {
+            provider.request_section(&dim, LodSectionPos::from(pos), 0);
+        }
+    } else {
+        poll_remote_octree(host);
+    }
 }

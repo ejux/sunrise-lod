@@ -223,7 +223,7 @@ void sunrise_pack_vertex_init() {{
     gl_Normal = v.normal;
     // Flat water stands in for water over its floor: the water colour, darkened as a typical
     // sea floor shows through it.
-    gl_Color = vec4(v.albedo * (v.water ? 0.75 : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0)), 1.0);
+    gl_Color = vec4(v.albedo * (v.water ? 0.5 : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0)), 1.0);
     gl_MultiTexCoord0 = vec4(0.0, 0.0, 0.0, 1.0);
     gl_TextureMatrix[1] = mat4(1.0);
     gl_MultiTexCoord1 = vec4(0.5 / 16.0, 15.5 / 16.0, 0.0, 1.0);
