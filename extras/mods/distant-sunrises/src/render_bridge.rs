@@ -1463,6 +1463,7 @@ pub fn prepare_draws(
                 } else {
                     0.0
                 },
+                water_stage: (!host.shader_pack_active()).then_some(TRANSLUCENT_STAGE),
             },
             // Under a shader pack the opaque world draws at a different stage (as the LOD's).
             opaque_stage(host.shader_pack_active()),

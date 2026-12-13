@@ -32,6 +32,7 @@ layout(location = 6) flat out float water;
 layout(location = 7) out vec3 sky_light;
 layout(location = 8) out vec2 tex;
 layout(location = 9) flat out uint kind;
+layout(location = 10) out float block_y;
 
 #define FAR_SAMPLES samples
 #define FAR_SLOTS slots
@@ -41,6 +42,7 @@ layout(location = 9) flat out uint kind;
 #define FAR_CAM cam
 #define FAR_FINE fine
 #define FAR_TILES finer_tiles
+#define FAR_SEABED true
 #include <distantsunrises:far_ring_geom.glsl>
 
 void main() {
@@ -58,5 +60,6 @@ void main() {
     water = v.water ? 1.0 : 0.0;
     tex = v.tex;
     kind = v.kind;
+    block_y = v.block_y;
     sky_light = textureLod(Lightmap, vec2(0.5, 15.5) / 16.0, 0.0).rgb;
 }

@@ -561,7 +561,9 @@ bool canopy_covered(uint shape, float cover, int bx, int bz, int step) {
 }
 
 // The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
-// (1 valid, 2 water, 8 canopy). Water is flat at y = 63, shaded by depth towards its floor.
+// (1 valid, 2 water, 8 canopy). Water cells keep their sea floor's height and kind (drawn under a
+// translucent surface at y = 63) and carry the water's own colour (texture times biome tint, as
+// the LOD's water quads), which the surface pass draws at vanilla's alpha.
 // (block x, z; spacing step). Levels up to 128 blocks roll the canopy per cell: covered cells are
 // leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage.
 uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
@@ -570,14 +572,9 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
     vec3 col;
     float height = h;
     if (h < SEA_TOP) {
-        vec3 water = lut_rgb(lut[b + 5u]);
-        vec3 floor_c = lut_rgb(lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)]);
-        // What vanilla shows: the water texture (alpha 180/255) over a floor whose sky light
-        // falls one level per block of depth (vanilla's brightness curve), as the LOD quads draw.
-        float sky = clamp(1.0 - (SEA_TOP - h) / 15.0, 0.0, 1.0);
-        col = mix(floor_c * (sky / (4.0 - 3.0 * sky)), water, 180.0 / 255.0);
-        height = SEA_TOP;
-        flags |= 2u;
+        col = lut_rgb(lut[b + 5u]);
+        uint floor_w = lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)];
+        flags |= 2u | (((floor_w >> 24) & 15u) << 4);
     } else {
         uint ground = lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))];
         col = lut_rgb(ground);

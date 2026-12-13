@@ -356,13 +356,9 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 /// Colours one sample of level `level` at world block `(x, z)`.
 pub fn color_sample(level: usize, x: i64, z: i64, height: f32, biome: &str) -> Sample {
     if height < SEA_TOP {
-        // Flat water as vanilla shows it (ds_far_gen.csh's twin): the water texture (alpha
-        // 180/255) over a floor that loses one sky light level per block of depth.
-        let sky = (1.0 - (SEA_TOP - height) / 15.0).clamp(0.0, 1.0);
-        let water = water_surface_color(biome, 0);
-        let floor = block_color(surface_block(biome, height), biome, 0);
-        let lit = mix_rgb([0; 3], floor, sky / (4.0 - 3.0 * sky));
-        return Sample::new(SEA_TOP, mix_rgb(lit, water, 180.0 / 255.0), FLAG_WATER);
+        // The sea floor's height and the water's own colour (ds_far_gen.csh's twin): the far
+        // ring draws the floor under a translucent surface of this colour at SEA_TOP.
+        return Sample::new(height, water_surface_color(biome, 0), FLAG_WATER);
     }
     let ground = block_color(surface_block(biome, height), biome, 0);
     let Some(kind) = canopy_for_biome(biome) else {
@@ -439,12 +435,8 @@ pub fn color_tile(level: usize, i0: i64, j0: i64, raw: &RawTile) -> Vec<Sample> 
                 Some((sample, count, sum)) => {
                     let f = sample.rgbf >> 24;
                     let rgb = std::array::from_fn(|c| ((sample.rgbf >> (8 * c)) & 0xFF) as u8);
-                    let height = if f & FLAG_WATER != 0 {
-                        SEA_TOP
-                    } else {
-                        sum / *count as f32
-                    };
-                    Sample::new(height, rgb, f)
+                    // Water too: its height is the sea floor's, under the surface pass.
+                    Sample::new(sum / *count as f32, rgb, f)
                 }
             }
         })
@@ -1669,14 +1661,14 @@ mod tests {
     }
 
     #[test]
-    fn water_is_flat_at_sea_level_and_forests_rise_on_fine_levels() {
+    fn water_keeps_its_floor_and_forests_rise_on_fine_levels() {
         let w = color_sample(0, 0, 0, 40.0, "minecraft:ocean");
-        assert_eq!(w.height, SEA_TOP);
+        assert_eq!(w.height, 40.0);
         assert_ne!(w.rgbf >> 24 & FLAG_WATER, 0);
-        let deep = color_sample(0, 0, 0, 20.0, "minecraft:deep_ocean");
-        let shallow = color_sample(0, 0, 0, 60.0, "minecraft:ocean");
-        let lum = |s: Sample| (s.rgbf & 0xFF) + (s.rgbf >> 8 & 0xFF) + (s.rgbf >> 16 & 0xFF);
-        assert!(lum(deep) < lum(shallow));
+        // The water's own colour (the surface pass draws it over the floor): depth shows by the
+        // floor's height, not by the colour.
+        let rgb = water_surface_color("minecraft:ocean", 0);
+        assert_eq!(w.rgbf & 0xFF_FFFF, u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0]));
         // On the finest level, covered forest samples are leaves 5-8 blocks up.
         let raised: Vec<_> = (0..64)
             .map(|i| color_sample(0, i * 32, 0, 70.0, "minecraft:dark_forest"))

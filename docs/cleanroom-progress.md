@@ -90,6 +90,17 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   16.7 fps after tp); ring full in <10 s. Dropped accuracy: cave mouths, overhangs, horizontal
   cell interpolation, the top slide above y ~240 (peaks there may stand slightly high). Shots:
   run/shots/2026-12-12/flyto-before-cr16, flyto-after-cr21 (`ds_shots --view name:y:pitch:dz`).
+- Underwater visible on the far ring (user: wants the sea floor seen, no extra culling). Water
+  samples keep the floor's height and kind and carry the water's own colour; the opaque pass
+  draws the floor (kind texture colour, dimmed one sky level per block below 63, haze as at the
+  surface), a translucent pass (`ds_far_water`, cell tops only: a third of the ring's vertices,
+  TRANSLUCENT_STAGE, no shader pack) draws the surface at alpha 180/255, cut exactly where the
+  LOD's own water starts. Shader packs keep flat water (water colour x 0.75). DS culls nothing
+  below water (meshing hides only faces against full occluders; water never occludes). Frames:
+  worst 89 ms, 1% low 24.9 fps after tp (cr21: 219 / 16.7), median +0.6 ms. Translucent blending
+  here is not linear (50% red over black reads 0.635), so colours were matched by drawing the
+  same water colour and alpha as the LOD quads, not by maths; from 400 up looking down the far
+  water is still ~7% bluer than the LOD's (octree water light or floor dim differs; open).
 - Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared

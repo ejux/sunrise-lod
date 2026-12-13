@@ -7,7 +7,9 @@
 // plus a wall to its +u and +v neighbour. Vertex id = cell * 12 + part * 4 + corner, with cell =
 // v * 511 + u, part 0 top / 1 wall towards +u / 2 wall towards +v; slot = (origin_slot + (u, v)) % 511.
 // Sample words: x = height (16 bits, (h + 128) * 8) | tag << 16 (low bytes of i, j);
-// y = rgb | flags << 24 (1 valid, 2 water, 4 real LOD, 8 canopy).
+// y = rgb | flags << 24 (1 valid, 2 water, 4 real LOD, 8 canopy). A water cell's height is its sea
+// floor's: FAR_SEABED true draws that floor (the surface is a separate translucent pass,
+// ds_far_water); false (shader packs) draws flat water at sea level instead.
 
 const int FAR_SIDE = 511;
 
@@ -20,6 +22,8 @@ struct FarVertex {
     bool water;
     bool canopy;
     vec2 tex;      // block-space face coordinates (one texture tile per block)
+    float height;  // the cell's top (its sea floor for water), blocks
+    float block_y; // this vertex's block height (before the sink, offset and curvature)
     uint kind;     // surface kind (sample bits 28..31; far_ring_gpu::TEXTURE)
 };
 
@@ -37,6 +41,13 @@ bool far_usable(uvec2 s, ivec2 uv) {
 float far_height(uvec2 s) {
     // Whole blocks, as Minecraft terrain steps.
     return floor(float(s.x & 0xFFFFu) / 8.0 - 128.0 + 0.5);
+}
+
+const float FAR_SEA_TOP = 63.0;
+
+// The top drawn for sample s: flat sea level for water without the seabed pass.
+float far_top(uvec2 s) {
+    return (!FAR_SEABED && ((s.y >> 24) & 2u) != 0u) ? FAR_SEA_TOP : far_height(s);
 }
 
 // Whether the finer level has written the tile holding finer sample m (world, mod 1024).
@@ -72,7 +83,7 @@ FarVertex far_ring_vertex(int vi) {
     ivec2 other = part == 1 ? uv + ivec2(1, 0) : (part == 2 ? uv + ivec2(0, 1) : uv);
     uvec2 s = far_fetch(uv);
     bool ok = far_usable(s, uv);
-    float h = ok ? far_height(s) - far_sink(uv) : 0.0;
+    float h = ok ? far_top(s) - far_sink(uv) : 0.0;
     float spacing = FAR_ORIGIN.z;
     uint flags = s.y >> 24;
 
@@ -82,7 +93,7 @@ FarVertex far_ring_vertex(int vi) {
         bool inside = all(lessThan(other, ivec2(FAR_SIDE)));
         uvec2 t = inside ? far_fetch(other) : s;
         both = ok && inside && far_usable(t, other);
-        h2 = both ? far_height(t) - far_sink(other) : h;
+        h2 = both ? far_top(t) - far_sink(other) : h;
         // Every step gets its wall: without one, sky shows through the gap at grazing angles.
         if (abs(h2 - h) < 0.01) both = false;
     }
@@ -145,11 +156,14 @@ FarVertex far_ring_vertex(int vi) {
     // ring water top at sea level would hide that floor and double the water. It sinks below any
     // sea floor instead, keeping its baked colour: the floor covers it, and it still fills a chunk
     // whose floor is not drawn yet (or past the square, where the LOD's water stops).
-    if (v.water && FAR_BLEND.z > 0.0
+    // (Flat water only: a sea floor already sits under the real one.)
+    if (!FAR_SEABED && v.water && FAR_BLEND.z > 0.0
         && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z) v.world.y -= 128.0;
     v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
     v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
     v.tex = tex;
+    v.height = h;
+    v.block_y = y;
     v.kind = (colour_from.y >> 28) & 15u;
     return v;
 }

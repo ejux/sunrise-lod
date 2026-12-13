@@ -11,6 +11,9 @@ use std::sync::Mutex;
 
 pub const SHADER: &str = "distantsunrises:core/ds_far_ring";
 pub const PIPELINE: &str = "distantsunrises:far_ring";
+/// The water surface over the sea floor (translucent, no shader pack).
+pub const WATER_SHADER: &str = "distantsunrises:core/ds_far_water";
+pub const WATER_PIPELINE: &str = "distantsunrises:far_water";
 
 const FRAME_BYTES: u32 = 128;
 const LEVEL_UNIFORM_BYTES: u32 = 208;
@@ -178,6 +181,18 @@ pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
             crate::shader_pack::DhPackSlot::Terrain.pack_binding_with_prelude(pack_prelude()),
         ),
     );
+    event.register(
+        RenderPipeline::new(
+            id(WATER_PIPELINE),
+            id(WATER_SHADER),
+            PipelineBlend::Translucent,
+            WorldDepth::Tested,
+        )
+        .depth_write(false)
+        .topology(PrimitiveTopology::Triangles)
+        .cull(false)
+        .bind_group_layout(layout()),
+    );
 }
 
 /// Vertex prelude for the pack's dh_terrain program: `layout()`'s set-1 bindings (FarFrame 0,
@@ -206,7 +221,9 @@ void sunrise_pack_vertex_init() {{
     FarVertex v = far_ring_vertex(int(gl_VertexIndex));
     gl_Vertex = vec4(v.keep ? v.world : vec3(0.0), 1.0);
     gl_Normal = v.normal;
-    gl_Color = vec4(v.albedo * (ds_far_frame.misc.x != 0.0 && !v.water ? v.face : 1.0), 1.0);
+    // Flat water stands in for water over its floor: the water colour, darkened as a typical
+    // sea floor shows through it.
+    gl_Color = vec4(v.albedo * (v.water ? 0.75 : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0)), 1.0);
     gl_MultiTexCoord0 = vec4(0.0, 0.0, 0.0, 1.0);
     gl_TextureMatrix[1] = mat4(1.0);
     gl_MultiTexCoord1 = vec4(0.5 / 16.0, 15.5 / 16.0, 0.0, 1.0);
@@ -228,6 +245,8 @@ void sunrise_pack_vertex_init() {{
             ("FAR_FINE", "ds_far_level.fine"),
             ("FAR_TILES", "ds_far_level.finer_tiles"),
             ("FAR_CAM", "ds_far_frame.cam"),
+            // Packs get flat water (one colour per vertex: no seabed under a surface).
+            ("FAR_SEABED", "false"),
         ]
         .iter()
         .fold(
@@ -241,6 +260,11 @@ void sunrise_pack_vertex_init() {{
 /// Each cell is three quads (top, wall towards +u, wall towards +v) over the vertex ids
 /// `cell * 12 + part * 4 + corner` that `ds_far_ring.vsh` expands.
 pub fn index_bytes() -> (Vec<u8>, u32) {
+    index_bytes_parts(3)
+}
+
+/// [`index_bytes`] with each cell's first `parts` quads (1: tops only, the water pass).
+fn index_bytes_parts(parts: u32) -> (Vec<u8>, u32) {
     let center = |c: usize| (CENTER_LO..CENTER_HI).contains(&c);
     let mut ring = Vec::with_capacity(SIDE * SIDE * 18);
     let mut inner = Vec::new();
@@ -252,7 +276,7 @@ pub fn index_bytes() -> (Vec<u8>, u32) {
             } else {
                 &mut ring
             };
-            for part in 0..3u32 {
+            for part in 0..parts {
                 let a = base + part * 4;
                 out.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
             }
@@ -266,6 +290,8 @@ pub fn index_bytes() -> (Vec<u8>, u32) {
 struct Gpu {
     rings: [Option<mod_api::StorageBufferRef>; LEVELS],
     mesh: Option<mod_api::MeshRef>,
+    /// Cell tops only, for the water pass (counts: a third of `mesh`'s).
+    tops: Option<mod_api::MeshRef>,
     ring_indices: u32,
     all_indices: u32,
 }
@@ -284,6 +310,8 @@ pub struct FrameInputs {
     /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
     /// is wrong beyond it (0 = no limit).
     pub max_distance: f32,
+    /// Where the water surface pass draws (`None`: no pass, flat water; shader packs).
+    pub water_stage: Option<mod_api::RenderLevelStage>,
 }
 
 /// The viewed level's day time, set each client tick, for the sun's direction.
@@ -312,6 +340,7 @@ pub fn ring_buffer(
     let gpu = guard.get_or_insert_with(|| Gpu {
         rings: [None; LEVELS],
         mesh: None,
+        tops: None,
         ring_indices: 0,
         all_indices: 0,
     });
@@ -341,6 +370,7 @@ pub fn prepare(
     let gpu = guard.get_or_insert_with(|| Gpu {
         rings: [None; LEVELS],
         mesh: None,
+        tops: None,
         ring_indices: 0,
         all_indices: 0,
     });
@@ -383,6 +413,24 @@ pub fn prepare(
     let Ok(pipeline) = host.render_assets().render_pipeline(&id(PIPELINE)) else {
         return;
     };
+    let water = inputs.water_stage.and_then(|stage| {
+        let p = host.render_assets().render_pipeline(&id(WATER_PIPELINE)).ok()?;
+        let tops = match gpu.tops {
+            Some(m) => m,
+            None => {
+                let (indices, _) = index_bytes_parts(1);
+                let dummy = [0u8; 24];
+                let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
+                let desc = mod_api::MeshDescriptor::new(&vertex).with_indices(
+                    mod_api::MeshIndexInit::from_bytes(mod_api::IndexFormat::Uint32, &indices),
+                );
+                let m = host.create_mesh(&desc).ok()?;
+                gpu.tops = Some(m);
+                m
+            }
+        };
+        Some((stage, p, tops))
+    });
     let (density, falloff) = fog_params(inputs.fog_enabled);
     let curvature = if inputs.curvature {
         (0.5 / PLANET_RADIUS) as f32
@@ -508,6 +556,22 @@ pub fn prepare(
             }
             Err(_) => {}
         }
+        if let Some((water_stage, water_pipeline, tops)) = water {
+            match context.draw_mesh(
+                water_stage,
+                water_pipeline,
+                tops,
+                MeshDraw::indexed(0..count / 3, 0),
+                &bindings,
+            ) {
+                Ok(batch) => prepared.push((water_stage, batch)),
+                Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                    gpu.tops = None;
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
     }
 }
 
@@ -529,6 +593,9 @@ pub fn release(host: &dyn mod_api::ClientHost) {
         if let Some(m) = gpu.mesh {
             let _ = m.release(host);
         }
+        if let Some(m) = gpu.tops {
+            let _ = m.release(host);
+        }
     }
 }
 
@@ -536,6 +603,7 @@ pub fn release(host: &dyn mod_api::ClientHost) {
 pub fn forget_mesh() {
     if let Some(gpu) = GPU.lock().unwrap().as_mut() {
         gpu.mesh = None;
+        gpu.tops = None;
     }
 }
 
