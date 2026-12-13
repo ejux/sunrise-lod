@@ -27,6 +27,7 @@ use crate::octree::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
+use std::sync::Arc;
 
 /// Edge length of a vanilla chunk section in blocks.
 const VANILLA_SECTION: usize = 16;
@@ -229,12 +230,14 @@ pub struct OctreeIngestStore {
     /// Sampled 16³ slabs per detail-0 section, in octant order (`child_index`).
     covered_subchunks: HashMap<OctreeSectionPos, u8>,
     y_bounds: Option<(i32, i32)>,
-    complete_sections: crate::octree::PosMap<CompleteKind>,
+    complete_sections: Logged<crate::octree::PosMap<CompleteKind>, OctreeSectionPos>,
     /// Coarse jobs track x-fastest resolved columns, independently of 3D slab coverage.
-    partial_column_stacks: HashMap<(u8, i32, i32), Box<[u64; 16]>>,
+    partial_column_stacks: Logged<HashMap<(u8, i32, i32), Box<[u64; 16]>>, (u8, i32, i32)>,
     /// Session-only scheduling state, never persisted to disk. Cleared by
     /// `invalidate_coarse_target` and by dimension clear/unload.
-    terminal_coarse_targets: HashSet<SectionPos>,
+    terminal_coarse_targets: Logged<HashSet<SectionPos>, SectionPos>,
+    /// The published coverage snapshot, the one before it and what changed between them.
+    coverage_cache: CoverageCache,
     /// Section Ys holding G4 voxels per block column, so a re-sample can clear its old column.
     /// Inclusive `[min_sy, max_sy]` section-Y span last written by distant detail-0 sampling per
     /// world `(bx, bz)` column, stored inline without per-column heap allocation.
@@ -254,9 +257,79 @@ pub(crate) fn coarse_cell_covered(coverage: &[[u64; 16]; 4], x: usize, z: usize)
     coverage[stack][bit / 64] & (1 << (bit % 64)) != 0
 }
 
+/// Most keys a [`Logged`] map remembers between two snapshots; past it the next snapshot is
+/// rebuilt from scratch, which then costs no more than replaying the log.
+const COVERAGE_LOG_CAP: usize = 1 << 16;
+
+/// A coverage map of [`OctreeIngestStore`] that remembers the keys written since the last
+/// [`OctreeIngestStore::coverage_snapshot`], so a snapshot is patched rather than copied whole.
+/// Reads go through `Deref`; every write goes through [`Logged::write`].
+pub(crate) struct Logged<M, K> {
+    map: M,
+    log: Vec<K>,
+    overflow: bool,
+}
+
+impl<M: Default, K> Default for Logged<M, K> {
+    fn default() -> Self {
+        Self {
+            map: M::default(),
+            log: Vec::new(),
+            overflow: false,
+        }
+    }
+}
+
+impl<M, K> std::ops::Deref for Logged<M, K> {
+    type Target = M;
+    fn deref(&self) -> &M {
+        &self.map
+    }
+}
+
+impl<M, K> Logged<M, K> {
+    /// The map, to change the entry at `key` (and nothing else).
+    fn write(&mut self, key: K) -> &mut M {
+        if !self.overflow {
+            if self.log.len() >= COVERAGE_LOG_CAP {
+                self.overflow = true;
+                self.log = Vec::new();
+            } else {
+                self.log.push(key);
+            }
+        }
+        &mut self.map
+    }
+
+    /// The keys written since the last call, or `None` when too many were.
+    fn take_log(&mut self) -> Option<Vec<K>> {
+        let log = std::mem::take(&mut self.log);
+        (!std::mem::take(&mut self.overflow)).then_some(log)
+    }
+}
+
+/// Keys of the three coverage maps written between two snapshots (`None`: too many).
+#[derive(Default)]
+struct CoverageKeys {
+    complete: Option<Vec<OctreeSectionPos>>,
+    stacks: Option<Vec<(u8, i32, i32)>>,
+    terminal: Option<Vec<SectionPos>>,
+}
+
+/// The published snapshot and the spare (published before it), which the next refresh patches
+/// with `prev` and the keys written since. Readers hold a snapshot only for one target pick, so
+/// the spare is normally free to change in place.
+#[derive(Default)]
+struct CoverageCache {
+    published: Option<Arc<CoverageSnapshot>>,
+    spare: Option<Arc<CoverageSnapshot>>,
+    /// Keys written between the spare and the published snapshot.
+    prev: CoverageKeys,
+}
+
 /// Compact snapshot of [`OctreeIngestStore`] coverage metadata, published by the background ingest
 /// actor so `pick_distant_target` on the server tick never blocks on octree writes or propagation.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct CoverageSnapshot {
     y_bounds: Option<(i32, i32)>,
     complete_sections: HashSet<OctreeSectionPos>,
@@ -374,7 +447,7 @@ impl OctreeIngestStore {
 
     fn promote_column_stack(&mut self, stack @ (detail, x, z): (u8, i32, i32)) {
         let mut promote = |pos| {
-            self.complete_sections.insert(pos, CompleteKind::Direct);
+            self.complete_sections.write(pos).insert(pos, CompleteKind::Direct);
             self.dirty.insert(pos);
         };
         if let Some((lo, hi)) = self.y_bounds {
@@ -388,7 +461,7 @@ impl OctreeIngestStore {
             for y in lo.div_euclid(span)..=(hi - 1).div_euclid(span) {
                 promote(OctreeSectionPos::new(detail, x, y, z));
             }
-            self.partial_column_stacks.remove(&stack);
+            self.partial_column_stacks.write(stack).remove(&stack);
         } else {
             for &pos in self.sections.keys() {
                 if (pos.detail, pos.x, pos.z) == stack {
@@ -477,7 +550,7 @@ impl OctreeIngestStore {
         if self.bluemap.remove(&pos) {
             self.sections.remove(&pos);
         }
-        let lost_proof = !preserve_complete && self.complete_sections.remove(&pos).is_some();
+        let lost_proof = !preserve_complete && self.complete_sections.write(pos).remove(&pos).is_some();
         let section = self
             .sections
             .entry(pos)
@@ -505,7 +578,7 @@ impl OctreeIngestStore {
             return false;
         }
         if complete {
-            self.complete_sections.insert(pos, CompleteKind::Direct);
+            self.complete_sections.write(pos).insert(pos, CompleteKind::Direct);
         }
         self.forget_loaded_in(pos);
         self.bluemap.remove(&pos);
@@ -533,9 +606,10 @@ impl OctreeIngestStore {
     pub fn replace_section(&mut self, section: OctreeSection) {
         let pos = section.pos;
         self.bluemap.remove(&pos);
-        self.complete_sections.remove(&pos);
+        self.complete_sections.write(pos).remove(&pos);
         self.covered_subchunks.remove(&pos);
         self.partial_column_stacks
+            .write((pos.detail, pos.x, pos.z))
             .remove(&(pos.detail, pos.x, pos.z));
         self.forget_loaded_in(pos);
         self.sections.insert(pos, section);
@@ -608,11 +682,12 @@ impl OctreeIngestStore {
         let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
         for pos in candidates {
-            let complete = self.complete_sections.remove(&pos).is_some();
+            let complete = self.complete_sections.write(pos).remove(&pos).is_some();
             self.covered_subchunks.remove(&pos);
             // Column bits are shared by every row of the stack: once a row is gone they no longer
             // prove its columns, and a later promotion would mark the evicted row as air.
             self.partial_column_stacks
+                .write((pos.detail, pos.x, pos.z))
                 .remove(&(pos.detail, pos.x, pos.z));
             if pos.detail == 0 {
                 evicted_d0.push(pos);
@@ -663,11 +738,11 @@ impl OctreeIngestStore {
     }
 
     pub(crate) fn mark_coarse_target_unavailable(&mut self, pos: SectionPos) {
-        self.terminal_coarse_targets.insert(pos);
+        self.terminal_coarse_targets.write(pos).insert(pos);
     }
 
     pub(crate) fn invalidate_coarse_target(&mut self, pos: SectionPos) -> bool {
-        self.terminal_coarse_targets.remove(&pos)
+        self.terminal_coarse_targets.write(pos).remove(&pos)
     }
 
     /// Column coverage of the four horizontal octree stacks under one scheduler leaf,
@@ -713,9 +788,69 @@ impl OctreeIngestStore {
             .collect()
     }
 
-    /// Compact, cloneable snapshot of coverage metadata for non-blocking target selection on the
-    /// server tick while the ingest actor owns the 32³ section store.
-    pub(crate) fn coverage_snapshot(&self) -> CoverageSnapshot {
+    /// Compact, shared snapshot of coverage metadata for non-blocking target selection on the
+    /// server tick while the ingest actor owns the 32³ section store. Patches the spare snapshot
+    /// with the keys written since it was current when nobody holds it any more, and copies the
+    /// maps whole otherwise.
+    pub(crate) fn coverage_snapshot(&mut self) -> Arc<CoverageSnapshot> {
+        let cur = CoverageKeys {
+            complete: self.complete_sections.take_log(),
+            stacks: self.partial_column_stacks.take_log(),
+            terminal: self.terminal_coarse_targets.take_log(),
+        };
+        let cache = &mut self.coverage_cache;
+        let mut next = cache.spare.take();
+        let patched = match (next.as_mut().and_then(Arc::get_mut), &cache.prev, &cur) {
+            (
+                Some(snap),
+                CoverageKeys {
+                    complete: Some(c0),
+                    stacks: Some(s0),
+                    terminal: Some(t0),
+                },
+                CoverageKeys {
+                    complete: Some(c1),
+                    stacks: Some(s1),
+                    terminal: Some(t1),
+                },
+            ) => {
+                snap.y_bounds = self.y_bounds;
+                for k in c0.iter().chain(c1) {
+                    if self.complete_sections.contains_key(k) {
+                        snap.complete_sections.insert(*k);
+                    } else {
+                        snap.complete_sections.remove(k);
+                    }
+                }
+                for k in s0.iter().chain(s1) {
+                    match self.partial_column_stacks.get(k) {
+                        Some(words) => snap.partial_column_stacks.insert(*k, **words),
+                        None => snap.partial_column_stacks.remove(k),
+                    };
+                }
+                for k in t0.iter().chain(t1) {
+                    if self.terminal_coarse_targets.contains(k) {
+                        snap.terminal_coarse_targets.insert(*k);
+                    } else {
+                        snap.terminal_coarse_targets.remove(k);
+                    }
+                }
+                true
+            }
+            _ => false,
+        };
+        let next = match next {
+            Some(snap) if patched => snap,
+            _ => Arc::new(self.full_coverage_snapshot()),
+        };
+        let cache = &mut self.coverage_cache;
+        cache.spare = cache.published.replace(Arc::clone(&next));
+        cache.prev = cur;
+        next
+    }
+
+    /// The coverage maps copied whole ([`Self::coverage_snapshot`]'s fallback).
+    fn full_coverage_snapshot(&self) -> CoverageSnapshot {
         CoverageSnapshot {
             y_bounds: self.y_bounds,
             complete_sections: self.complete_sections.keys().copied().collect(),
@@ -724,7 +859,7 @@ impl OctreeIngestStore {
                 .iter()
                 .map(|(&k, v)| (k, **v))
                 .collect(),
-            terminal_coarse_targets: self.terminal_coarse_targets.clone(),
+            terminal_coarse_targets: (*self.terminal_coarse_targets).clone(),
         }
     }
     /// G4: ingest a palette-indexed [`mod_api::ColumnGrid`] directly into `pos.detail` octree
@@ -1062,7 +1197,7 @@ impl OctreeIngestStore {
     /// Record one fully known column of a column stack; promote the stack when all are known.
     fn mark_column_known(&mut self, level: u8, sx: i32, sz: i32, lx: usize, lz: usize) {
         let stack = (level, sx, sz);
-        let words = self.partial_column_stacks.entry(stack).or_default();
+        let words = self.partial_column_stacks.write(stack).entry(stack).or_default();
         let bit = lx + lz * SECTION_EDGE;
         words[bit / 64] |= 1 << (bit % 64);
         if words.iter().all(|&word| word == u64::MAX) {
@@ -1139,13 +1274,14 @@ impl OctreeIngestStore {
                 if plan.overwrites_sampled_columns {
                     // A partial child can replace sampled columns with unknown voxels.
                     self.partial_column_stacks
+                        .write((parent.detail, parent.x, parent.z))
                         .remove(&(parent.detail, parent.x, parent.z));
                 }
                 // Retained direct octants do not acquire a new mip proof.
                 if plan.mip_proof {
-                    self.complete_sections.insert(parent, CompleteKind::Mip);
+                    self.complete_sections.write(parent).insert(parent, CompleteKind::Mip);
                 } else if !plan.preserve {
-                    self.complete_sections.remove(&parent);
+                    self.complete_sections.write(parent).remove(&parent);
                 }
                 if plan.content_changed
                     || self.complete_sections.get(&parent).copied() != was_complete
@@ -1413,7 +1549,7 @@ fn ingest_chunk_inner<S: ChunkVoxelSource>(
         });
         if let Some(open_out) = skip_to {
             // Same voxels as last time: only the write's proof bookkeeping is left.
-            if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
+            if !preserve_complete && store.complete_sections.write(pos).remove(&pos).is_some() {
                 store.dirty.insert(pos);
             }
             open = open_from_bits(open_out);
@@ -1441,9 +1577,9 @@ fn ingest_chunk_inner<S: ChunkVoxelSource>(
         }
         if newly_complete {
             store.covered_subchunks.remove(&pos);
-            store.complete_sections.insert(pos, CompleteKind::Direct);
+            store.complete_sections.write(pos).insert(pos, CompleteKind::Direct);
             store.dirty.insert(pos);
-        } else if !preserve_complete && store.complete_sections.remove(&pos).is_some() {
+        } else if !preserve_complete && store.complete_sections.write(pos).remove(&pos).is_some() {
             // Sampled air may take the no-write path but still replaces part of the proof.
             store.dirty.insert(pos);
         }
@@ -1612,6 +1748,70 @@ pub fn ingest_saved_chunk<S: ChunkVoxelSource>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_patched_coverage_snapshot_matches_a_full_copy() {
+        use super::*;
+        let mut seed = 0x0dd5_eed5_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let mut store = OctreeIngestStore::default();
+        store.set_y_bounds((-64, 320));
+        let mut held = Vec::new();
+        for round in 0..40 {
+            let writes = if round == 20 { COVERAGE_LOG_CAP + 10 } else { next(300) as usize };
+            for _ in 0..writes {
+                let (x, z) = (next(20) as i32, next(20) as i32);
+                let d = next(3) as u8;
+                match next(6) {
+                    0 | 1 => {
+                        let k = OctreeSectionPos::new(d, x, next(4) as i32, z);
+                        store.complete_sections.write(k).insert(k, CompleteKind::Direct);
+                    }
+                    2 => {
+                        let k = OctreeSectionPos::new(d, x, next(4) as i32, z);
+                        store.complete_sections.write(k).remove(&k);
+                    }
+                    3 => {
+                        let k = (d, x, z);
+                        store.partial_column_stacks.write(k).entry(k).or_default()[next(16) as usize] |=
+                            1 << next(64);
+                    }
+                    4 => {
+                        let k = (d, x, z);
+                        store.partial_column_stacks.write(k).remove(&k);
+                    }
+                    _ => {
+                        let k = SectionPos::new(d, x, z);
+                        if next(2) == 0 {
+                            store.terminal_coarse_targets.write(k).insert(k);
+                        } else {
+                            store.terminal_coarse_targets.write(k).remove(&k);
+                        }
+                    }
+                }
+            }
+            let snap = store.coverage_snapshot();
+            assert_eq!(*snap, store.full_coverage_snapshot(), "round {round}");
+            // A reader still holding a snapshot forces the copy path for the round after next.
+            if round % 7 == 3 {
+                held.push(snap);
+            }
+        }
+        // With no reader holding it, the snapshot before last is patched in place, not copied.
+        let a = Arc::as_ptr(&store.coverage_snapshot());
+        let _ = store.coverage_snapshot();
+        let k = SectionPos::new(0, 99, 99);
+        store.terminal_coarse_targets.write(k).insert(k);
+        let c = store.coverage_snapshot();
+        assert_eq!(Arc::as_ptr(&c), a);
+        assert!(c.terminal_coarse_targets.contains(&k));
+        drop(held);
+    }
+
     use super::*;
     use std::cell::Cell;
 

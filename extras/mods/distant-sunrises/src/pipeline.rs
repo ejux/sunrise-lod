@@ -1330,19 +1330,19 @@ pub fn shutdown_and_join() {
 /// `CoverageSnapshot` only when `refresh_coverage` is `true` (throttled per batch, always flushed
 /// before a barrier) so bursts do not copy the coverage table on every batch.
 fn publish_dim_status_delta(
-    p: &Pipeline,
+    p: &mut Pipeline,
     dim: &str,
     added: &[OctreeSectionPos],
     removed: &[OctreeSectionPos],
     refresh_coverage: bool,
 ) {
-    let Some(store) = p.stores.get(dim) else {
+    let Some(store) = p.stores.get_mut(dim) else {
         STATUS.lock().unwrap_or_else(|e| e.into_inner()).remove(dim);
         return;
     };
-    let kept = p.kept.get(dim).map_or(0, crate::kept::KeptSections::len);
     let y_bounds = store.y_bounds();
-    let coverage = refresh_coverage.then(|| Arc::new(store.coverage_snapshot()));
+    let coverage = refresh_coverage.then(|| store.coverage_snapshot());
+    let kept = p.kept.get(dim).map_or(0, crate::kept::KeptSections::len);
 
     let mut map = STATUS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = map.entry(dim.to_owned()).or_default();
@@ -1701,14 +1701,14 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .unwrap_or_else(|e| e.into_inner())
                             .opacities_snapshot();
                         let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                        publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                        publish_dim_status_delta(&mut p, &dim, &touched, &[], false);
                         coverage_dirty.insert(dim);
                     }
                 }
                 ControlCmd::InvalidateCoarse(dim, pos) => {
                     if let Some(store) = p.stores.get_mut(&dim) {
                         store.invalidate_coarse_target(pos);
-                        publish_dim_status_delta(&p, &dim, &[], &[], true);
+                        publish_dim_status_delta(&mut p, &dim, &[], &[], true);
                     }
                 }
                 ControlCmd::RequeueDim(dim) => {
@@ -1739,7 +1739,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                         }
                     }
                     for (dim, added) in added_by_dim {
-                        publish_dim_status_delta(&p, &dim, &added, &[], false);
+                        publish_dim_status_delta(&mut p, &dim, &added, &[], false);
                         coverage_dirty.insert(dim);
                     }
                 }
@@ -1755,7 +1755,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .or_default()
                             .replace_section(section);
                         p.queue(&dim, [pos]);
-                        publish_dim_status_delta(&p, &dim, &[pos], &[], false);
+                        publish_dim_status_delta(&mut p, &dim, &[pos], &[], false);
                         coverage_dirty.insert(dim);
                     }
                 }
@@ -1772,7 +1772,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                             .put_bluemap_section(section)
                     {
                         p.queue(&dim, [pos]);
-                        publish_dim_status_delta(&p, &dim, &[pos], &[], false);
+                        publish_dim_status_delta(&mut p, &dim, &[pos], &[], false);
                         coverage_dirty.insert(dim);
                     }
                 }
@@ -1974,7 +1974,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                     empty_section(pos, false),
                 );
             }
-            publish_dim_status_delta(&p, &dim, &added_back, &retire_gpu, false);
+            publish_dim_status_delta(&mut p, &dim, &added_back, &retire_gpu, false);
             if !added_back.is_empty() || !retire_gpu.is_empty() {
                 coverage_dirty.insert(dim);
             }
@@ -2048,7 +2048,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             );
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                publish_dim_status_delta(&mut p, &dim, &touched, &[], false);
                 coverage_dirty.insert(dim);
             }
             crate::frame_log::count(
@@ -2099,7 +2099,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
             );
             for dim in touched_dims {
                 let touched = propagate_with_opacities(&mut p, &dim, &opacities);
-                publish_dim_status_delta(&p, &dim, &touched, &[], false);
+                publish_dim_status_delta(&mut p, &dim, &touched, &[], false);
                 coverage_dirty.insert(dim);
             }
             crate::frame_log::count(
@@ -2141,7 +2141,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
                 || last_coverage_publish.elapsed() >= COVERAGE_PUBLISH_INTERVAL);
         if flush_coverage {
             for dim in coverage_dirty.drain() {
-                publish_dim_status_delta(&p, &dim, &[], &[], true);
+                publish_dim_status_delta(&mut p, &dim, &[], &[], true);
             }
             last_coverage_publish = Instant::now();
         }
