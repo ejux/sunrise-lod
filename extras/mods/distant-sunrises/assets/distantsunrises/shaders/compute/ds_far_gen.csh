@@ -581,16 +581,20 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step) {
         uint kind = ground >> 24;
         uint leaves = lut[b + 6u];
         float cover = float(leaves >> 24) / 255.0;
+        // The leaves' colour is their opaque texels' average: a crown in vanilla, with its gaps,
+        // inner faces and AO, reads much darker. Crowns vary a little, as trees do (4-block patches).
+        float crown = 0.6 + 0.16 * float(canopy_hash(x >> 2, z >> 2, 0xC40Bu) & 255u) / 255.0;
+        vec3 leaf = lut_rgb(leaves) * crown;
         if (cover > 0.0 && step <= 128) {
             uint shape = lut[b + 7u];
             if (canopy_covered(shape, cover, x, z, step)) {
-                col = lut_rgb(leaves);
+                col = leaf;
                 height = h + clamp(float(int(h) + int(shape >> 24)) - h, 5.0, 8.0);
                 flags |= 8u;
                 kind = 8u; // far_ring_gpu::KIND_LEAVES
             }
         } else if (cover > 0.0) {
-            col = mix(col, lut_rgb(leaves), cover);
+            col = mix(col, leaf, cover);
             flags |= 8u;
         }
         // Bits 4..7 of the flags byte: the surface kind (far_ring_gpu::TEXTURE tiles).
