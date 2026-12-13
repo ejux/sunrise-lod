@@ -2354,15 +2354,23 @@ impl Pipeline {
     }
 
     fn clear_all(&mut self) {
-        self.stores.clear();
+        // A whole session's stores and kept sections can take a long while to free, and the
+        // render thread waits on this (`clear_all`'s barrier on logout): free them elsewhere.
+        let retired = (
+            std::mem::take(&mut self.stores),
+            std::mem::take(&mut self.kept),
+            std::mem::take(&mut self.face_sigs),
+            std::mem::take(&mut self.section_epoch),
+            std::mem::take(&mut self.meshed),
+            std::mem::take(&mut self.unsaved),
+        );
+        // If no thread can start, the failed spawn drops the closure and frees them here.
+        let _ = std::thread::Builder::new()
+            .name("ds-retire".into())
+            .spawn(move || drop(retired));
         self.dirty.clear();
-        self.face_sigs.clear();
-        self.section_epoch.clear();
-        self.meshed.clear();
-        self.unsaved.clear();
         #[cfg(test)]
         self.requested.clear();
-        self.kept.clear();
         #[cfg(test)]
         {
             self.uploaded_biomes = None;
