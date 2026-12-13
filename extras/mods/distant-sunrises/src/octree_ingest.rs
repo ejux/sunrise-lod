@@ -287,10 +287,11 @@ impl<M, K> std::ops::Deref for Logged<M, K> {
     }
 }
 
-impl<M, K> Logged<M, K> {
-    /// The map, to change the entry at `key` (and nothing else).
+impl<M, K: PartialEq> Logged<M, K> {
+    /// The map, to change the entry at `key` (and nothing else). A key written again straight
+    /// after itself is logged once (a chunk's 256 columns all mark one stack).
     fn write(&mut self, key: K) -> &mut M {
-        if !self.overflow {
+        if !self.overflow && self.log.last() != Some(&key) {
             if self.log.len() >= COVERAGE_LOG_CAP {
                 self.overflow = true;
                 self.log = Vec::new();
@@ -475,6 +476,22 @@ impl OctreeIngestStore {
         self.y_bounds
     }
 
+    /// Removes `pos`'s proof. Logged only when there was one: most writes land on sections
+    /// without a proof, and logging each would overflow the coverage log during a fill.
+    fn take_proof(&mut self, pos: OctreeSectionPos) -> Option<CompleteKind> {
+        if !self.complete_sections.contains_key(&pos) {
+            return None;
+        }
+        self.complete_sections.write(pos).remove(&pos)
+    }
+
+    /// Removes a column stack's partial coverage, logged only when it had some.
+    fn forget_column_stack(&mut self, stack: (u8, i32, i32)) {
+        if self.partial_column_stacks.contains_key(&stack) {
+            self.partial_column_stacks.write(stack).remove(&stack);
+        }
+    }
+
     /// Whether this section's own bytes are complete, independent of descendant residency.
     pub fn is_section_complete(&self, pos: OctreeSectionPos) -> bool {
         self.complete_sections.contains_key(&pos)
@@ -550,7 +567,7 @@ impl OctreeIngestStore {
         if self.bluemap.remove(&pos) {
             self.sections.remove(&pos);
         }
-        let lost_proof = !preserve_complete && self.complete_sections.write(pos).remove(&pos).is_some();
+        let lost_proof = !preserve_complete && self.take_proof(pos).is_some();
         let section = self
             .sections
             .entry(pos)
@@ -606,11 +623,9 @@ impl OctreeIngestStore {
     pub fn replace_section(&mut self, section: OctreeSection) {
         let pos = section.pos;
         self.bluemap.remove(&pos);
-        self.complete_sections.write(pos).remove(&pos);
+        self.take_proof(pos);
         self.covered_subchunks.remove(&pos);
-        self.partial_column_stacks
-            .write((pos.detail, pos.x, pos.z))
-            .remove(&(pos.detail, pos.x, pos.z));
+        self.forget_column_stack((pos.detail, pos.x, pos.z));
         self.forget_loaded_in(pos);
         self.sections.insert(pos, section);
     }
@@ -682,13 +697,11 @@ impl OctreeIngestStore {
         let mut evicted_d0: Vec<OctreeSectionPos> = Vec::new();
         let mut out = Vec::with_capacity(candidates.len());
         for pos in candidates {
-            let complete = self.complete_sections.write(pos).remove(&pos).is_some();
+            let complete = self.take_proof(pos).is_some();
             self.covered_subchunks.remove(&pos);
             // Column bits are shared by every row of the stack: once a row is gone they no longer
             // prove its columns, and a later promotion would mark the evicted row as air.
-            self.partial_column_stacks
-                .write((pos.detail, pos.x, pos.z))
-                .remove(&(pos.detail, pos.x, pos.z));
+            self.forget_column_stack((pos.detail, pos.x, pos.z));
             if pos.detail == 0 {
                 evicted_d0.push(pos);
             }
@@ -1197,10 +1210,18 @@ impl OctreeIngestStore {
     /// Record one fully known column of a column stack; promote the stack when all are known.
     fn mark_column_known(&mut self, level: u8, sx: i32, sz: i32, lx: usize, lz: usize) {
         let stack = (level, sx, sz);
-        let words = self.partial_column_stacks.write(stack).entry(stack).or_default();
         let bit = lx + lz * SECTION_EDGE;
-        words[bit / 64] |= 1 << (bit % 64);
-        if words.iter().all(|&word| word == u64::MAX) {
+        let known = |words: &[u64; 16]| words[bit / 64] & (1 << (bit % 64)) != 0;
+        // A column already known changes nothing, so it is not logged.
+        if !self.partial_column_stacks.get(&stack).is_some_and(|w| known(w)) {
+            let words = self.partial_column_stacks.write(stack).entry(stack).or_default();
+            words[bit / 64] |= 1 << (bit % 64);
+        }
+        if self
+            .partial_column_stacks
+            .get(&stack)
+            .is_some_and(|words| words.iter().all(|&word| word == u64::MAX))
+        {
             self.promote_column_stack(stack);
         }
     }
@@ -1273,15 +1294,13 @@ impl OctreeIngestStore {
                 }
                 if plan.overwrites_sampled_columns {
                     // A partial child can replace sampled columns with unknown voxels.
-                    self.partial_column_stacks
-                        .write((parent.detail, parent.x, parent.z))
-                        .remove(&(parent.detail, parent.x, parent.z));
+                    self.forget_column_stack((parent.detail, parent.x, parent.z));
                 }
                 // Retained direct octants do not acquire a new mip proof.
                 if plan.mip_proof {
                     self.complete_sections.write(parent).insert(parent, CompleteKind::Mip);
                 } else if !plan.preserve {
-                    self.complete_sections.write(parent).remove(&parent);
+                    self.take_proof(parent);
                 }
                 if plan.content_changed
                     || self.complete_sections.get(&parent).copied() != was_complete
@@ -1549,7 +1568,7 @@ fn ingest_chunk_inner<S: ChunkVoxelSource>(
         });
         if let Some(open_out) = skip_to {
             // Same voxels as last time: only the write's proof bookkeeping is left.
-            if !preserve_complete && store.complete_sections.write(pos).remove(&pos).is_some() {
+            if !preserve_complete && store.take_proof(pos).is_some() {
                 store.dirty.insert(pos);
             }
             open = open_from_bits(open_out);
@@ -1579,7 +1598,7 @@ fn ingest_chunk_inner<S: ChunkVoxelSource>(
             store.covered_subchunks.remove(&pos);
             store.complete_sections.write(pos).insert(pos, CompleteKind::Direct);
             store.dirty.insert(pos);
-        } else if !preserve_complete && store.complete_sections.write(pos).remove(&pos).is_some() {
+        } else if !preserve_complete && store.take_proof(pos).is_some() {
             // Sampled air may take the no-write path but still replaces part of the proof.
             store.dirty.insert(pos);
         }
@@ -2342,6 +2361,22 @@ mod tests {
         ingest(&mut store, [0, 0], &empty, IngestSource::Loaded);
         assert!(store.voxel_at(1, 50, 1).is_air());
         assert_eq!(empty.block_calls.get(), 0);
+    }
+
+    #[test]
+    fn a_chunk_ingest_logs_only_the_coverage_it_changes() {
+        let mut store = OctreeIngestStore::new();
+        let mut c = MockChunk::new();
+        c.put(3, 5, 4, STONE);
+        assert!(ingest(&mut store, [0, 0], &c, IngestSource::Loaded));
+        // No section had a proof to lose, and the chunk's 256 columns mark one stack.
+        assert!(store.complete_sections.log.is_empty());
+        assert_eq!(store.partial_column_stacks.log, vec![(0, 0, 0)]);
+        store.coverage_snapshot();
+        // Its columns are known already: a re-ingest changes no coverage and logs nothing.
+        assert!(ingest(&mut store, [0, 0], &c, IngestSource::Loaded));
+        assert!(store.complete_sections.log.is_empty());
+        assert!(store.partial_column_stacks.log.is_empty());
     }
 
     #[test]
