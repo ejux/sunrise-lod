@@ -1,0 +1,2 @@
+# The far sampler's surface rules (export_rules) against the generator's top blocks.
+sunrise-world worldgen::generator::tests::gpu_surface_rules_match_the_top_blocks lib daily resources

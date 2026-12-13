@@ -1,0 +1,13 @@
+ids = [
+    "type:SurfaceProgram",
+    "type:SurfaceRules",
+]
+why = """
+`SurfaceProgram` gains `rules: Option<SurfaceRules>`: the noise settings' surface rules flattened
+for the top block of a column (`sunrise_core::density::export_rules`), with the noises their
+conditions read exported into the same tables, so a mod's compute shader can give far terrain the
+block the generator would place (Distant Sunrises' far ring) instead of guessing from the biome.
+"""
+migrate = """
+Additive for readers. Code that builds a `SurfaceProgram` itself sets `rules: None`.
+"""

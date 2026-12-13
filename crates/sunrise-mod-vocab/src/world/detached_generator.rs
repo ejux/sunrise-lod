@@ -268,6 +268,8 @@ impl ColumnGrid {
 }
 
 pub use sunrise_core::density::export::SurfaceProgram;
+/// The surface rules a [`SurfaceProgram`] may carry (`SurfaceProgram::rules`).
+pub use sunrise_core::density::export_rules::SurfaceRules;
 
 /// A `side * side` grid of far-terrain surface estimates `step` blocks apart from `origin`, in
 /// row-major (`dz * side + dx`) order, from [`DetachedChunkGenerator::sample_surface_grid`].

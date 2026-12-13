@@ -1359,6 +1359,57 @@ impl<R: RandomSource> Pipeline<R>
 where
     R::Positional: Clone + Send + Sync,
 {
+    /// The surface rules for the GPU far sampler ([`gpu_rules`]), or `None` when they do not
+    /// flatten. `surface_root` is the far surface's node in `e`'s first set.
+    fn gpu_rules(
+        &self,
+        e: &mut sunrise_core::density::export::Exporter,
+        surface_root: u32,
+        biomes: &[String],
+    ) -> Option<sunrise_core::density::export_rules::SurfaceRules>
+    where
+        R: 'static,
+    {
+        use sunrise_core::density::export::{NODE_WORDS, op};
+        // The far surface's search bound (`far_surface_sampler`: preliminary + 48) in the first
+        // lattice corner: the first FINDTOP under the root, its second argument.
+        let node = |n: u32| (n as usize) * NODE_WORDS;
+        let mut at = node(surface_root);
+        if e.nodes.get(at).map(|w| w & 255) == Some(op::INTERP) {
+            at = node(e.nodes[at + 1]);
+        }
+        if e.nodes.get(at).map(|w| w & 255) != Some(op::FINDTOP) {
+            eprintln!("gpu surface rules: far surface is not a search");
+            return None;
+        }
+        let preliminary_root = e.nodes[at + 2];
+        let temperatures = biomes
+            .iter()
+            .map(|name| {
+                self.data.biome_id(name).map_or([0.8, 0.0], |id| {
+                    let t = &self.data.temperatures[id.0 as usize];
+                    let frozen = matches!(
+                        t.modifier,
+                        super::biome_temperature::TemperatureModifier::Frozen
+                    );
+                    [t.base_temperature, if frozen { 1.0 } else { 0.0 }]
+                })
+            })
+            .collect();
+        let sources = gpu_rules::RuleSources {
+            rule: &self.rule,
+            noises: &self.noises,
+            registry: self.data.registry(),
+            generation: self.generation(),
+            biomes,
+            bands: self.surface.bands().states(),
+            default_block: self.settings.default_block,
+            temperatures,
+            preliminary_root,
+            preliminary_offset: -48.0,
+        };
+        gpu_rules::export_rules(&sources, e)
+    }
     /// WorldGenRegion's level random, positioned at the center chunk.
     fn region_random_at(&self, center: ChunkPos) -> R {
         self.root
@@ -2718,8 +2769,10 @@ where
             row[13] = index as i32;
             entries.push(row);
         }
+        let rules = self.gpu_rules(&mut e, surface_root, &biomes);
         let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
         Some(SurfaceProgram {
+            rules,
             words: e.finish(),
             surface_set,
             surface_root,
@@ -3073,6 +3126,7 @@ where
 }
 
 mod flat;
+mod gpu_rules;
 mod mod_terrain;
 mod queries;
 use flat::FlatLayers;
@@ -4186,6 +4240,96 @@ mod tests {
             }
         }
         eprintln!("worst climate diffs {worst:?} bad {bad:?}");
+    }
+
+    /// The exported surface rules, evaluated as the GPU kernel does (CPU reference), give the
+    /// real generator's top block (`surface_sample`) column by column. Inputs the GPU knows
+    /// exactly (height, noise biome, water) are taken from the real column here; the rest is
+    /// computed the way the GPU computes it (noise set, stand-ins for the positional random and
+    /// the temperature noise), so misses measure the export and those stand-ins.
+    #[test]
+    #[ignore = "daily"]
+    fn gpu_surface_rules_match_the_top_blocks() {
+        use sunrise_core::density::export_eval::Tables;
+        use sunrise_core::density::export_rules::{RuleColumn, column_random, surface_depth};
+        let data = prepared_data();
+        let generator =
+            OverworldGenerator::without_structures(data.clone(), 1234).expect("generator");
+        let mut worker = generator.worker();
+        let program = worker.gpu_surface_program().expect("exportable");
+        let rules = program.rules.clone().expect("rules export");
+        let tables = Tables {
+            words: &program.words,
+        };
+        let registry = data.registry();
+        let name_of = |state: BlockStateId| {
+            registry
+                .state(state)
+                .map_or_else(String::new, |s| s.name.clone())
+        };
+        let corner =
+            program.words[program.words[0] as usize + program.surface_root as usize * 8 + 1];
+        let mut misses: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut total, mut bad) = (0usize, 0usize);
+        for k in 0..2_000i32 {
+            // Spread over many biomes; whole multiples of 16 keep the lattice fast path's corner.
+            let (x, z) = (
+                (k * 7_919 % 400_000 - 200_000) / 16 * 16,
+                (k * 104_729 % 400_000 - 200_000) / 16 * 16,
+            );
+            let Some(sample) = worker.surface_sample(x, z) else {
+                continue;
+            };
+            let biome_name = worker_biome_name(&generator, sample.biome);
+            let Some(biome) = program.biomes.iter().position(|b| *b == biome_name) else {
+                continue;
+            };
+            let y = sample.height - 1;
+            let mut v = vec![0.0f32; (rules.noise_set[1] - rules.noise_set[0]) as usize];
+            tables.run(rules.noise_set, [x, y, z], 0.0, &mut v, None);
+            let noises: Vec<f32> = rules
+                .noise_roots
+                .iter()
+                .map(|&r| v[(r - rules.noise_set[0]) as usize])
+                .collect();
+            let mut sv = vec![0.0f32; (corner + 1) as usize];
+            tables.run([0, corner + 1], [x, 0, z], 0.0, &mut sv, None);
+            let preliminary = sv[rules.preliminary_root as usize] + rules.preliminary_offset;
+            let mut h = |dx: i32, dz: i32| {
+                worker
+                    .surface_sample(x + dx, z + dz)
+                    .map_or(sample.height, |s| s.height)
+            };
+            let gradient = [h(1, 0) - h(-1, 0), h(0, 1) - h(0, -1)];
+            let column = RuleColumn {
+                y,
+                biome: biome as u32,
+                water_height: sample.water.map_or(i32::MIN, |(height, _)| height),
+                stone_below: 64,
+                depth: surface_depth(noises[0], x, z),
+                noises: &noises,
+                preliminary,
+                gradient,
+                cold: rules.cold_enough_to_snow(biome as u32, y),
+                gradient_random: column_random(x, z, 0x6AD1),
+            };
+            let got = rules.blocks[rules.top_block(&column) as usize].clone();
+            let want = name_of(sample.state);
+            total += 1;
+            if got != want {
+                bad += 1;
+                *misses
+                    .entry(format!("{biome_name}: {got:?} for {want}"))
+                    .or_default() += 1;
+            }
+        }
+        let mut worst: Vec<_> = misses.into_iter().collect();
+        worst.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (what, n) in worst.iter().take(25) {
+            eprintln!("{n:4} {what}");
+        }
+        eprintln!("top blocks: {bad} of {total} differ");
+        assert!(bad * 100 <= total * 2, "more than 2% of top blocks differ");
     }
 
     fn worker_biome_name(generator: &OverworldGenerator, id: BiomeId) -> String {

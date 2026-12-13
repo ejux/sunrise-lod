@@ -348,4 +348,6 @@ pub struct SurfaceProgram {
     /// Biome parameter points: 6 x (min, max), offset, then the index into `biomes`.
     pub entries: Vec<[i32; 14]>,
     pub biomes: Vec<String>,
+    /// The surface rules for the top block, when they flatten (`None`: colour by biome).
+    pub rules: Option<super::export_rules::SurfaceRules>,
 }
