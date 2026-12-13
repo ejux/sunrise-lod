@@ -717,6 +717,11 @@ struct Pipeline {
     /// Latest eviction camera and per-detail eviction distances per dimension: a queued mesh
     /// entry beyond them has left the desired set and is dropped at pop.
     evict_limit: HashMap<String, ([f64; 3], [f64; 5])>,
+    /// Sections dropped at pop for lying beyond `evict_limit`, until the next eviction request
+    /// finds them back in range (queued again) or gone. The limit can be a request behind the
+    /// camera (right after a `/tp`, sections of the new area meet the old camera's limit), and
+    /// an unsaved section outlives it; dropped for good, either stayed unmeshed until written.
+    parked: HashMap<String, HashSet<OctreeSectionPos>>,
     /// Monotonic epoch per `(dim, pos)` so stale off-thread mesh results are dropped before upload.
     next_epoch: u64,
     section_epoch: HashMap<(String, OctreeSectionPos), u64>,
@@ -1869,6 +1874,7 @@ fn ingest_actor_loop(queue: Arc<(Mutex<IngestQueue>, Condvar)>, dead: Arc<Atomic
         {
             let evict_dists = evict_radii_from_active(req.active_radii);
             p.evict_limit.insert(dim.clone(), (req.cam, evict_dists));
+            p.unpark(&dim, req.cam, evict_dists);
             let mut retire_gpu = Vec::new();
             let mut added_back = Vec::new();
             let evicted = if let Some(store) = p.stores.get_mut(&dim) {
@@ -2348,6 +2354,7 @@ impl Pipeline {
         self.dirty.remove(dim);
         self.face_sigs.remove(dim);
         self.evict_limit.remove(dim);
+        self.parked.remove(dim);
         self.meshed.remove(dim);
         // Keep next_epoch so a job already popped by the worker cannot match on return.
         self.section_epoch.retain(|(d, _), _| d != dim);
@@ -2369,6 +2376,7 @@ impl Pipeline {
             .name("ds-retire".into())
             .spawn(move || drop(retired));
         self.dirty.clear();
+        self.parked.clear();
         #[cfg(test)]
         self.requested.clear();
         #[cfg(test)]
@@ -2564,6 +2572,29 @@ impl Pipeline {
         }
     }
 
+    /// Queues the parked sections of `dim` that are back within `dists` of `cam` again, and
+    /// forgets those that left the store. The rest stay parked: eviction takes them (and
+    /// bring-back queues them on return), or a later request finds them in range.
+    fn unpark(&mut self, dim: &str, cam: [f64; 3], dists: [f64; 5]) {
+        let Some(parked) = self.parked.get_mut(dim) else {
+            return;
+        };
+        let store = self.stores.get(dim);
+        let queue = self.dirty.entry(dim.to_owned()).or_default();
+        parked.retain(|&pos| {
+            let held = store.is_some_and(|s| s.section(pos).is_some() || s.is_section_complete(pos));
+            if !held {
+                return false;
+            }
+            let r = dists[pos.detail.min(4) as usize];
+            if crate::kept::horizontal_min_dist_sq(pos, cam[0], cam[2]) <= r * r {
+                queue.push(pos);
+                return false;
+            }
+            true
+        });
+    }
+
     #[cfg(test)]
     fn dispatch_meshes(&mut self, dim: &str, pending: usize) -> DispatchedMeshes {
         self.dispatch_meshes_for_camera(dim, pending, [0.0, 64.0, 0.0])
@@ -2587,6 +2618,7 @@ impl Pipeline {
         // from the GPU (nothing to mesh or retire), or that lies beyond its detail's eviction
         // distance (eviction retires it anyway).
         let limit = self.evict_limit.get(dim).copied();
+        let mut parked = Vec::new();
         // Empty submissions (proven air, retirements) cost no mesher slot, so they are capped
         // separately: a promoted column stack or a full re-queue can hold tens of thousands.
         while dispatched.jobs.len() < free
@@ -2602,10 +2634,14 @@ impl Pipeline {
                 if !stored && !proven_air {
                     return meshed.get(dim).is_some_and(|m| m.contains(&pos));
                 }
-                limit.is_none_or(|(cam, dists)| {
+                let in_range = limit.is_none_or(|(cam, dists)| {
                     let r = dists[pos.detail.min(4) as usize];
                     crate::kept::horizontal_min_dist_sq(pos, cam[0], cam[2]) <= r * r
-                })
+                });
+                if !in_range {
+                    parked.push(pos);
+                }
+                in_range
             };
             let Some(pos) = self
                 .dirty
@@ -2649,6 +2685,9 @@ impl Pipeline {
                 borders,
                 metas: Arc::clone(&metas),
             });
+        }
+        if !parked.is_empty() {
+            self.parked.entry(dim.to_owned()).or_default().extend(parked);
         }
         crate::frame_log::count(crate::frame_log::Ctr::MeshCancelled, dropped as u64);
         crate::frame_log::count(crate::frame_log::Ctr::MeshDispatchCalls, 1);
@@ -5176,6 +5215,33 @@ mod tests {
         assert!(p.stores[loaded].section(pos).is_some());
         assert!(!p.stores[loaded].is_section_complete(pos));
         assert_eq!(p.dirty[loaded].positions(), HashSet::from([pos]));
+    }
+
+    #[test]
+    fn a_section_dropped_beyond_a_stale_eviction_limit_is_meshed_once_back_in_range() {
+        let dim = "minecraft:overworld";
+        // Near (0, 0), where the camera went; the last eviction request still has it far away.
+        let pos = OctreeSectionPos::new(0, 0, 2, 0);
+        let gone = OctreeSectionPos::new(0, 5, 2, 0);
+        let mut p = Pipeline::default();
+        let store = p.stores.entry(dim.to_owned()).or_default();
+        for at in [pos, gone] {
+            store.adopt_section(OctreeSection::filled(at, Voxel::new(1, 0, 15, 0)), true);
+        }
+        p.evict_limit
+            .insert(dim.to_owned(), ([1.0e6, 64.0, 1.0e6], [500.0; 5]));
+        p.queue(dim, [pos, gone]);
+        let first = p.dispatch_meshes(dim, 0);
+        assert!(first.jobs.is_empty() && first.empty_submissions.is_empty());
+        assert_eq!(p.parked[dim], HashSet::from([pos, gone]));
+        // The next eviction request has the camera at the new area; one parked section left.
+        p.stores.get_mut(dim).unwrap().sections_mut_for_test().remove(&gone);
+        p.unpark(dim, [0.0, 64.0, 0.0], [500.0; 5]);
+        assert!(p.parked[dim].is_empty());
+        p.evict_limit
+            .insert(dim.to_owned(), ([0.0, 64.0, 0.0], [500.0; 5]));
+        let jobs: Vec<_> = p.dispatch_meshes(dim, 0).jobs.iter().map(|j| j.pos).collect();
+        assert_eq!(jobs, vec![pos]);
     }
 
     #[test]
