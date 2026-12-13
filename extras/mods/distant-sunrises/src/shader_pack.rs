@@ -232,7 +232,7 @@ pub fn aux_depth_target() -> PackDepthTarget {
 /// samplers are the pack's own), then `lod_quad_geom.glsl`, shared with `core/lod_quad*.vsh`.
 pub const PACK_VERTEX_PRELUDE_BODY: &str = concat!(
     r#"layout(set = 1, binding = 0, std140) uniform QuadParams {
-    mat4 view_proj; ivec4 cam_base; vec4 cam_sub; vec4 fog_clip; vec4 fog_color; vec4 misc;
+    mat4 view_proj; ivec4 cam_base; vec4 cam_sub; vec4 fog_clip; vec4 fog_color; vec4 misc; vec4 far;
 } ds_q;
 layout(set = 1, binding = 1, std430) readonly buffer Quads { uvec2 quads[]; } ds_quads;
 layout(set = 1, binding = 2, std430) readonly buffer Owners { uint owners[]; } ds_owners;
@@ -260,7 +260,8 @@ void sunrise_pack_vertex_init() {
     // Under the sea (y < 63, the core shader's shortcut too) the floor is drawn as the far ring
     // draws it under a pack: water-coloured at full sky. Packs' DH water shows the floor almost
     // unchanged, so the real floor at its own sky light read as a dark square with no water.
-    bool sea_floor = !DS_TRANSLUCENT && !DS_SHADOW && v.rel.y + ds_q.misc.z < 63.0;
+    // Under open sky (full sky light) a face below y = 63 is dry land (a valley), not sea floor.
+    bool sea_floor = !DS_TRANSLUCENT && !DS_SHADOW && v.rel.y + ds_q.misc.z < 63.0 && v.sky_light < 15u;
     if (sea_floor) c.rgb = DS_SEA_FLOOR;
     if (ds_q.misc.x != 0.0 && (flags & 4u) != 0u) c.rgb *= lod_face_shade(v.face);
     c.a = DS_TRANSLUCENT ? max(c.a, 1.0 / 255.0) : 1.0;

@@ -447,6 +447,15 @@ pub struct FrameInputs {
     pub water_stage: Option<mod_api::RenderLevelStage>,
 }
 
+/// Where this frame's far-ring fog starts (`FarLevel.blend.z`, f32 bits), for the LOD quads'
+/// fog: both haze alike from the same edge, whether or not the ring is GPU-resident.
+static FOG_NEAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The far ring's fog start this frame (negative or 0: from the camera).
+pub fn fog_near() -> f32 {
+    f32::from_bits(FOG_NEAR.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The viewed level's day time, set each client tick, for the sun's direction.
 static DAY_TIME: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(6000);
 
@@ -613,6 +622,7 @@ pub fn prepare(
     } else {
         inputs.vanilla_reach
     };
+    FOG_NEAR.store(vanilla_reach.to_bits(), std::sync::atomic::Ordering::Relaxed);
     if gpu.spans.is_empty() {
         gpu.spans = block_cells().1;
     }

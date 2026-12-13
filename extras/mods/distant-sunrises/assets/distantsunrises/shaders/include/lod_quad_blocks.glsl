@@ -6,6 +6,7 @@ layout(std140) uniform QuadParams {
     vec4 fog_clip;   // far ring off: fog start, fog end, clip, spherical; on: density, falloff, clip, -reach
     vec4 fog_color;
     vec4 misc;       // x: face shading on, y: vanilla mask (chunks), z: camera y (blocks), w: GPU far ring water past (blocks)
+    vec4 far;        // x: far-ring fog start (blocks; <= 0: from the camera)
 } ds_q;
 layout(std430) readonly buffer Quads { uvec2 quads[]; } ds_quads;
 layout(std430) readonly buffer Owners { uint owners[]; } ds_owners;

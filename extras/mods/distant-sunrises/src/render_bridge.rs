@@ -92,11 +92,13 @@ pub fn quad_layout() -> mod_api::BindGroupLayout {
 }
 
 /// Bytes of the `QuadParams` block (`shaders/include/lod_quad_blocks.glsl`).
-pub const QUAD_PARAMS_BYTES: u32 = 144;
+pub const QUAD_PARAMS_BYTES: u32 = 160;
 
 /// The `QuadParams` block: camera-relative view-projection, the camera split, near plane,
 /// `fog_and_clip` (as `prepare_draws` computes it), fog colour, then shading, the vanilla mask
-/// (chunks) and the camera's y.
+/// (chunks), the camera's y and where the GPU far ring's water starts, then where the far-ring
+/// fog starts (the far ring's own, [`crate::far_ring_gpu::fog_near`]).
+#[allow(clippy::too_many_arguments)]
 pub fn quad_params_bytes(
     view_proj: &[f32; 16],
     camera: [f64; 3],
@@ -106,6 +108,7 @@ pub fn quad_params_bytes(
     shading: bool,
     mask_chunks: f32,
     ring_water_from: f32,
+    far_fog_near: f32,
 ) -> Vec<u8> {
     let (base, sub) = camera_split(camera);
     Std140(Vec::with_capacity(QUAD_PARAMS_BYTES as usize))
@@ -115,6 +118,7 @@ pub fn quad_params_bytes(
         .f32s(&fog_and_clip)
         .f32s(&fog_color)
         .f32s(&[f32::from(shading), mask_chunks, camera[1] as f32, ring_water_from])
+        .f32s(&[far_fog_near, 0.0, 0.0, 0.0])
         .0
 }
 
@@ -1740,6 +1744,7 @@ pub fn prepare_draws(
         } else {
             0.0
         },
+        crate::far_ring_gpu::fog_near(),
     );
     let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);
     let bindings = DrawBindings::new()
@@ -2370,6 +2375,7 @@ mod tests {
             [0.5; 4],
             true,
             3.0,
+            0.0,
             0.0,
         );
         assert_eq!(bytes.len(), QUAD_PARAMS_BYTES as usize);

@@ -88,9 +88,10 @@ void main() {
 #ifndef DS_TRANSLUCENT_PASS
     // Under the sea, sky light falls by one level per block of water, as in vanilla: a deep floor
     // goes dark under the translucent surface (no bright patches where its material changes).
-    // shortcut: depth from sea level 63 (overworld); dry land below 63 darkens too.
+    // shortcut: depth from sea level 63 (overworld). Faces under open sky (full sky light) are dry
+    // land below 63 (valleys, badlands floors), not sea floor: no darkening there.
     float depth = 63.0 - (rel_pos.y + ds_q.misc.z);
-    if (depth > 0.0) {
+    if (depth > 0.0 && sky < 15u) {
         float sky_left = clamp(15.0 - depth, 0.0, 15.0);
         vec3 dim = textureLod(Lightmap, vec2(0.5, sky_left + 0.5) / 16.0, 0.0).rgb;
         rgb = min(rgb, col.rgb * shade * dim);
@@ -99,7 +100,7 @@ void main() {
 
     if (far_ring) {
         rgb = apply_far_fog(rgb, rel_pos, ds_q.misc.z, ds_q.fog_clip.x, ds_q.fog_clip.y,
-            ds_q.fog_color.rgb, vec3(0.0, 1.0, 0.0), 0.0, ds_q.misc.w);
+            ds_q.fog_color.rgb, vec3(0.0, 1.0, 0.0), 0.0, ds_q.far.x);
     } else {
         float fd = ds_q.fog_clip.w != 0.0 ? d : max(length(rel_pos.xz), abs(rel_pos.y));
         float f = clamp((fd - ds_q.fog_clip.x) / max(ds_q.fog_clip.y - ds_q.fog_clip.x, 1.0), 0.0, 1.0);
