@@ -178,7 +178,7 @@ pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
         // Under a shader pack the ring drives the pack's dh_terrain program like the LOD does
         // (its gbuffers, lighting, DH depth plane and far plane), from the same geometry.
         .pack_binding(
-            crate::shader_pack::DhPackSlot::Terrain.pack_binding_with_prelude(pack_prelude()),
+            crate::shader_pack::DhPackSlot::Terrain.pack_binding_with_prelude(pack_prelude(false)),
         ),
     );
     event.register(
@@ -191,16 +191,21 @@ pub fn register(event: &mut mod_api::RegisterRenderPipelinesEvent<'_>) {
         .depth_write(false)
         .topology(PrimitiveTopology::Triangles)
         .cull(false)
-        .bind_group_layout(layout()),
+        .bind_group_layout(layout())
+        // Under a shader pack the surface drives the pack's dh_water, as the LOD's water does:
+        // its dh_terrain lit the water as blue ground (opaque, no reflections).
+        .pack_binding(
+            crate::shader_pack::DhPackSlot::Water.pack_binding_with_prelude(pack_prelude(true)),
+        ),
     );
 }
 
 /// Vertex prelude for the pack's dh_terrain program: `layout()`'s set-1 bindings (FarFrame 0,
 /// FarLevel 1, FarSamples 2) and `far_ring_geom.glsl`, filling the compatibility inputs the
 /// way `shader_pack.rs`'s LOD prelude does. Dropped cells collapse to a zero-area vertex.
-fn pack_prelude() -> String {
+fn pack_prelude(water: bool) -> String {
     format!(
-        r#"const bool DS_TRANSLUCENT = false;
+        r#"const bool DS_TRANSLUCENT = {water};
 const bool DS_SHADOW = false;
 layout(set = 1, binding = 0, std140) uniform FarFrame {{
     mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc;
@@ -219,11 +224,14 @@ int dhMaterialId;
 
 void sunrise_pack_vertex_init() {{
     FarVertex v = far_ring_vertex(int(gl_VertexIndex));
-    gl_Vertex = vec4(v.keep ? v.world : vec3(0.0), 1.0);
+    // The terrain pass draws the sea floor, the water pass (cell tops at y = 63) only water.
+    bool keep = v.keep && (!DS_TRANSLUCENT || v.water);
+    gl_Vertex = vec4(keep ? v.world : vec3(0.0), 1.0);
     gl_Normal = v.normal;
-    // Flat water stands in for water over its floor: the water colour, darkened as a typical
-    // sea floor shows through it.
-    gl_Color = vec4(v.albedo * (v.water ? 0.5 : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0)), 1.0);
+    // Water cells carry the water's colour: the surface draws it at vanilla's alpha (as the
+    // LOD's water quads); the floor under it has no colour of its own here, so a darker one.
+    vec3 rgb = v.albedo * (v.water ? (DS_TRANSLUCENT ? 1.0 : 0.5) : (ds_far_frame.misc.x != 0.0 ? v.face : 1.0));
+    gl_Color = vec4(rgb, DS_TRANSLUCENT ? 180.0 / 255.0 : 1.0);
     gl_MultiTexCoord0 = vec4(0.0, 0.0, 0.0, 1.0);
     gl_TextureMatrix[1] = mat4(1.0);
     gl_MultiTexCoord1 = vec4(0.5 / 16.0, 15.5 / 16.0, 0.0, 1.0);
@@ -245,8 +253,8 @@ void sunrise_pack_vertex_init() {{
             ("FAR_FINE", "ds_far_level.fine"),
             ("FAR_TILES", "ds_far_level.finer_tiles"),
             ("FAR_CAM", "ds_far_frame.cam"),
-            // Packs get flat water (one colour per vertex: no seabed under a surface).
-            ("FAR_SEABED", "false"),
+            // The terrain pass draws the floor, the water pass the surface at y = 63.
+            ("FAR_SEABED", if water { "false" } else { "true" }),
         ]
         .iter()
         .fold(
@@ -310,7 +318,7 @@ pub struct FrameInputs {
     /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
     /// is wrong beyond it (0 = no limit).
     pub max_distance: f32,
-    /// Where the water surface pass draws (`None`: no pass, flat water; shader packs).
+    /// Where the water surface pass draws (`None`: no pass).
     pub water_stage: Option<mod_api::RenderLevelStage>,
 }
 
