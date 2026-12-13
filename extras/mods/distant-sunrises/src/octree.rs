@@ -355,6 +355,25 @@ impl PackedIndices {
         ((word >> shift) & mask) as u16
     }
 
+    /// `out.len()` entries from `start` on (`get(start..)`), a word at a time.
+    fn decode_run(&self, start: usize, out: &mut [u16]) {
+        let bits = 1usize << self.log2_bits;
+        let per_word = 64 / bits;
+        let mask = (1u64 << bits) - 1;
+        let (mut word_at, mut slot) = (start / per_word, start % per_word);
+        let mut i = 0;
+        while i < out.len() {
+            let word = self.words[word_at];
+            while slot < per_word && i < out.len() {
+                out[i] = ((word >> (slot * bits)) & mask) as u16;
+                slot += 1;
+                i += 1;
+            }
+            word_at += 1;
+            slot = 0;
+        }
+    }
+
     /// Every entry in index order (`get(0..SECTION_VOLUME)`), a word at a time.
     fn decode_all(&self) -> Vec<u16> {
         let bits = 1u32 << self.log2_bits;
@@ -902,15 +921,38 @@ impl NeighborBorders {
         } else {
             SECTION_EDGE - 1
         };
-        let mut out = vec![Voxel::AIR; SECTION_EDGE * SECTION_EDGE];
-        for a in 0..SECTION_EDGE {
-            for b in 0..SECTION_EDGE {
-                let (x, y, z) = match face.world_axis() {
-                    0 => (fixed, a, b),
-                    1 => (b, fixed, a),
-                    _ => (b, a, fixed),
-                };
-                out[Self::slab_index(face, x, y, z)] = neighbor.get(x, y, z);
+        const N: usize = SECTION_EDGE;
+        let Some(ix) = neighbor.indices.as_ref() else {
+            return vec![neighbor.palette[0]; N * N].into_boxed_slice();
+        };
+        let palette = &neighbor.palette;
+        let mut out = vec![Voxel::AIR; N * N];
+        // `slab_index` order: a Y layer is one contiguous run of the index array, a Z layer one
+        // run of 32 per y; an X layer is strided.
+        match face.world_axis() {
+            0 => {
+                for y in 0..N {
+                    for z in 0..N {
+                        let i = ix.get(voxel_index(fixed, y, z));
+                        out[(y << 5) | z] = palette[usize::from(i)];
+                    }
+                }
+            }
+            1 => {
+                let mut run = [0u16; N * N];
+                ix.decode_run(voxel_index(0, fixed, 0), &mut run);
+                for (v, &i) in out.iter_mut().zip(&run) {
+                    *v = palette[usize::from(i)];
+                }
+            }
+            _ => {
+                let mut run = [0u16; N];
+                for y in 0..N {
+                    ix.decode_run(voxel_index(0, y, fixed), &mut run);
+                    for (v, &i) in out[y << 5..(y + 1) << 5].iter_mut().zip(&run) {
+                        *v = palette[usize::from(i)];
+                    }
+                }
             }
         }
         out.into_boxed_slice()
@@ -1284,6 +1326,47 @@ mod tests {
             let all = ix.decode_all();
             assert_eq!(all.len(), SECTION_VOLUME);
             assert!((0..SECTION_VOLUME).all(|i| all[i] == ix.get(i)), "{log2_bits}");
+        }
+    }
+
+    #[test]
+    fn extract_slab_matches_per_voxel_reads() {
+        use super::*;
+        let mut seed = 0x2545_f491_u64;
+        let mut next = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        // Palettes of every width, and a uniform section.
+        for kinds in [1u64, 2, 3, 9, 40, 300] {
+            let pos = OctreeSectionPos::new(0, 0, 0, 0);
+            let mut s = OctreeSection::filled(pos, Voxel::new(1, 0, 15, 0));
+            if kinds > 1 {
+                for _ in 0..4000 {
+                    let v = Voxel::new(next(kinds) as u32 + 1, 0, 15, 0);
+                    s.set(next(32) as usize, next(32) as usize, next(32) as usize, v);
+                }
+            }
+            for face in Face::ALL {
+                let slab = NeighborBorders::extract_slab(&s, face);
+                let fixed = if face.is_positive() { 0 } else { SECTION_EDGE - 1 };
+                for a in 0..SECTION_EDGE {
+                    for b in 0..SECTION_EDGE {
+                        let (x, y, z) = match face.world_axis() {
+                            0 => (fixed, a, b),
+                            1 => (b, fixed, a),
+                            _ => (b, a, fixed),
+                        };
+                        assert_eq!(
+                            slab[NeighborBorders::slab_index(face, x, y, z)],
+                            s.get(x, y, z),
+                            "{kinds} kinds, {face:?} at {x} {y} {z}"
+                        );
+                    }
+                }
+            }
         }
     }
 

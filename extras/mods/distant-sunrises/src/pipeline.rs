@@ -1446,10 +1446,23 @@ fn face_signatures(section: &crate::octree::OctreeSection) -> [u64; 6] {
     let mut out = [0u64; 6];
     for face in Face::ALL {
         let slab = crate::octree::NeighborBorders::extract_slab(section, face.opposite());
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for v in slab.iter() {
-            h = (h.rotate_left(5) ^ v.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95);
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        // Four interleaved chains, so the multiplies overlap (signatures are only compared
+        // with each other within a session).
+        let mut lanes: [u64; 4] = [
+            0xcbf2_9ce4_8422_2325,
+            0x9e37_79b9_7f4a_7c15,
+            0xc2b2_ae3d_27d4_eb4f,
+            0x1656_67b1_9e37_79f9,
+        ];
+        for quad in slab.chunks_exact(4) {
+            for (lane, v) in lanes.iter_mut().zip(quad) {
+                *lane = (lane.rotate_left(5) ^ v.to_bits()).wrapping_mul(K);
+            }
         }
+        let h = lanes
+            .iter()
+            .fold(0u64, |h, &lane| (h.rotate_left(5) ^ lane).wrapping_mul(K));
         out[face as usize] = if h == ABSENT_FACE { h - 1 } else { h };
     }
     out
