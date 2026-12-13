@@ -208,7 +208,7 @@ pub struct RawTile {
 
 impl RawTile {
     const MAGIC: &'static [u8; 4] = b"DSFR";
-    const VERSION: u8 = 2;
+    const VERSION: u8 = 3; // 3: heights from the sloped_cheese surface (2 had the preliminary one)
     const CELLS: usize = (SUB_SIDE * SUB_SIDE) as usize;
 
     pub fn empty() -> Self {
