@@ -1057,6 +1057,15 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
     (out, draws)
 }
 
+/// A level's GPU ring was lost (a failed write released it): upload all its rows again into the
+/// new one.
+pub fn mark_level_dirty(level: usize) {
+    let mut st = shared().state.lock().unwrap();
+    if let Some(l) = st.levels.get_mut(level) {
+        l.mark_all();
+    }
+}
+
 /// The GPU bytes of ring row `row` for a window starting at world sample `origin`.
 fn row_bytes(level: &Level, origin: [i64; 2], row: usize) -> Vec<u8> {
     let side = SIDE as i64;

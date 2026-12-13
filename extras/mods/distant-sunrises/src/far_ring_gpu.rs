@@ -514,7 +514,11 @@ pub fn prepare(
         tops: None,
         spans: Vec::new(),
     });
+    let mut lost = [false; LEVELS];
     for up in &uploads {
+        if lost[up.level] {
+            continue;
+        }
         let ring = match gpu.rings[up.level] {
             Some(r) => r,
             None => {
@@ -529,9 +533,14 @@ pub fn prepare(
         };
         let offset = (up.row * SIDE * far_ring::SAMPLE_BYTES) as u64;
         if ring.write_range(host, offset, &up.bytes).is_err() {
+            // The new buffer starts empty: every row of the level goes again, not just the rest.
             let _ = ring.release(host);
             gpu.rings[up.level] = None;
+            lost[up.level] = true;
         }
+    }
+    for level in (0..LEVELS).filter(|&k| lost[k]) {
+        far_ring::mark_level_dirty(level);
     }
     let mesh = match gpu.mesh {
         Some(m) => m,
