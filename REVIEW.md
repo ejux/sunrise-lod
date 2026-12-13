@@ -133,6 +133,18 @@ about 30 s (was 90). A focused window at a higher frame rate dispatches more til
 - Tests: `a_saved_area_reads_back_with_its_paints`, `areas_inside_vanilla_are_left_to_vanilla`,
   `ring_pace_grows_when_every_frame_is_slow_anyway`.
 
+### 33. The far-gen kernel took 36 s to compile on a cold shader cache (fifth pass; fixed in the sixth)
+`ds_far_gen.csh` (`main`). Measured with a compile-time log the engine now writes for any mod pipeline that takes
+20 ms or more (`gfx/mod_compute.rs` `compile`, `gfx/mod_pipelines.rs` `compile`), on a cold driver cache (the kernel
+changed by one array length): 35.8 s, during startup, behind the loading screen; the item's 3 s frames had grown with
+item 35's four sub-samples. Every call of `run`, the node-program interpreter, is a whole inlined copy for the
+driver to compile, and the kernel had ten (the surface, four cell sub-samples, the climate, the surface rules twice
+with two steepness neighbours each). `main` now steps through its evaluations in a loop with the one call of
+`run`; a rule that needs steepness marks it, the two neighbours run as further steps, and the rules are asked
+again. Cold compile: 0.59 s. Same output: screenshots at two fixed cameras against the old kernel differ only by
+clouds and water shimmer (mean 9-12 of 765). Worst frame in a run with /tp fills: 530 ms (the cold run with the
+old kernel had a 28.9 s one).
+
 ### Open (sixth pass)
 - The full tree reach still takes ~30 s on unseen ground: about 20 ms of CPU an area (16 chunks' biomes for 4
   chunks of trees). Bigger areas (needing a larger GPU tile) would roughly halve it.
@@ -334,12 +346,6 @@ See item 11: the lost level's rows are all marked dirty, and nothing else of the
 - **Check in game:** The actor's `ActorPublishUs` counter in the frame log during a `/tp` fill in a world with a lot of stored LOD should fall from growing with the store size to roughly flat. The fill after `/tp` (screenshots ~1 s and ~3 s) should be at least as far along as before.
 
 ## Open, ranked
-
-### 33. The far-gen compute shader compiles on the render thread: a 3–3.4 s frame on first launch after it changes (fifth pass)
-Seen once, two frames in the first 8 s after the freeze change (9980d1a4) with no DS lock held. The next launch,
-with the driver's cache warm, had a 70 ms worst frame. Players hit it once per shader update. Building the pipeline
-off the frame (or before the world shows) would hide it. `rule_block` and `frost_at` grow the kernel, which made it
-noticeable.
 
 ### 15. Minor
 - `lod_reset.csh` clears `2*misc.x` translucent commands even when compaction is on. The cost is tiny.

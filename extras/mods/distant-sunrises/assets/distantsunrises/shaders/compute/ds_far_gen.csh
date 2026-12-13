@@ -388,10 +388,8 @@ void run(uint s0, uint s1, ivec3 pos, float limit) {
     }
 }
 
-float surface_level(int x, int z, float limit) {
-    run(surface.x, surface.y, ivec3(x, 0, z), limit);
-    return v[surface.z - surface.x];
-}
+// The surface height the surface node set leaves in `v` after `run(surface.x, surface.y, ..)`.
+float surface_from_v() { return v[surface.z - surface.x]; }
 
 // ---- biome zoom (BiomeZoom::quart_at_block) ----
 const uvec2 LCG_A = uvec2(0x4C957F2Du, 0x5851F42Du);
@@ -498,9 +496,8 @@ int biome_search(int t[6]) {
     return best_e;
 }
 
-uint biome_at(ivec3 block, float limit) {
-    ivec3 q = quart_at_block(block);
-    run(climate.x, climate.y, q << 2, limit);
+// The biome from the climate node set `run` left in `v` (at `quart_at_block(block) << 2`).
+uint biome_from_climate() {
     uint roots[6] = uint[6](roots_a.x, roots_a.y, roots_a.z, roots_a.w, roots_b.x, roots_b.y);
     int t[6];
     for (int i = 0; i < 6; i++) {
@@ -608,15 +605,13 @@ bool cold_enough(uint biome, int y) {
 }
 
 // Vanilla's per-block gradient (h(x+1) - h(x-1), h(z+1) - h(z-1)) from the lattice neighbours
-// (one surface evaluation each, run only when a rule asks).
+// (one surface evaluation each, run only when a rule asks). Unknown yet: `rule_block` is asked
+// again once `main` has run the two neighbours (`P_STEEP_X`, `P_STEEP_Z`).
+bool steep_needed = false;
 bool column_steep(inout RuleColumn c) {
     if (c.steep < 0) {
-        int cx = max(int(rules_d.y), 1), cz = max(int(rules_d.z), 1);
-        float hx = surface_level(c.x + cx, c.z, c.limit);
-        float hz = surface_level(c.x, c.z + cz, c.limit);
-        float gx = (hx - c.level) * 2.0 / float(cx);
-        float gz = (hz - c.level) * 2.0 / float(cz);
-        c.steep = (gx <= -4.0 || gz >= 4.0) ? 1 : 0;
+        steep_needed = true;
+        return false;
     }
     return c.steep == 1;
 }
@@ -706,15 +701,13 @@ uint rule_block(inout RuleColumn c) {
     return rules_c.z;
 }
 
-// The rule block's colour word (rgb | surface kind << 24) for the column at height `h`: water
-// height is the sea's for a floor under it. Runs the rule noise set (overwrites `v`).
-uint rule_color(float h, uint biome, int x, int z, float limit, float preliminary) {
-    int y = int(floor(h));
-    run(rules_a.y, rules_a.z, ivec3(x, y, z), limit);
+// The rule column at height `h` from the rule noise set `run` left in `v` (at
+// (x, floor(h), z)): water height is the sea's for a floor under it.
+RuleColumn rule_column(float h, uint biome, int x, int z, float limit, float preliminary) {
     uint n = min(rules_a.w, 32u);
     for (uint k = 0u; k < n; k++) rule_noise[k] = v[prog[rules_d.x + k] - rules_a.y];
     RuleColumn c;
-    c.x = x; c.y = y; c.z = z;
+    c.x = x; c.y = int(floor(h)); c.z = z;
     c.biome = biome;
     c.water_height = h < SEA_TOP ? int(rules_c.w) : INT_MIN;
     c.depth = int(float(rule_noise[0]) * 2.75 + 3.0 + column_random(x, z, 0x5EEDu) * 0.25);
@@ -722,9 +715,7 @@ uint rule_color(float h, uint biome, int x, int z, float limit, float preliminar
     c.level = h;
     c.limit = limit;
     c.steep = -1;
-    uint block = rule_block(c);
-    last_rule_block = block;
-    return lut[rules_b.z + block * rules_c.y + biome];
+    return c;
 }
 
 // The 8-byte ring sample of world sample (i, j): height | tag << 16, rgb | flags << 24
@@ -739,25 +730,6 @@ uint frost_at(float h, uint biome) {
     if (rules_a.x == 0u || rules_d.w == 0u) return 0u;
     if (h < SEA_TOP) return cold_enough(biome, int(rules_c.w) - 1) ? 2u : 0u;
     return cold_enough(biome, int(floor(h)) + 1) ? 1u : 0u;
-}
-
-// A ring cell `step` blocks wide stands for all the ground it covers, not the one point at its
-// centre: water or land by the majority of four sub-samples (ties keep the centre's), at the mean
-// height of that majority. Point samples put a narrow river in or out of a coarse cell by chance,
-// so it jumped sideways, broke up or vanished from one level to the next; the majority follows
-// the finer level's cells.
-float cell_level(int x, int z, int step, float limit, float centre) {
-    int lo = -((step + 2) >> 2), hi = step >> 2;
-    float wet = 0.0, dry = 0.0, nwet = 0.0, ndry = 0.0;
-    for (int n = 0; n < 4; n++) {
-        float h = surface_level(x + ((n & 1) == 0 ? lo : hi), z + ((n & 2) == 0 ? lo : hi), limit);
-        if (isnan(h) || isinf(h)) continue;
-        if (h < SEA_TOP) { wet += h; nwet += 1.0; } else { dry += h; ndry += 1.0; }
-    }
-    bool water = nwet == ndry ? centre < SEA_TOP : nwet > ndry;
-    if (water && nwet > 0.0) return wet / nwet;
-    if (!water && ndry > 0.0) return dry / ndry;
-    return centre;
 }
 
 uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint rule_w, uint frost) {
@@ -805,6 +777,14 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint 
     return uvec2(hq | (tag << 16), pack_rgb(col) | (flags << 24));
 }
 
+// One sample's evaluations, each the program over one node set at one position. All of them go
+// through the one call of `run` below: every call site is a whole inlined copy of the
+// interpreter for the driver to compile, and with ten of them (the surface, four cell
+// sub-samples, the climate, the rules twice with two steepness neighbours each) a cold
+// shader cache took 36 s to build the pipeline at startup.
+const int P_SURFACE = 0;  // then P_SURFACE + 1..4: the cell's sub-samples
+const int P_CLIMATE = 5, P_RULES = 6, P_STEEP_X = 7, P_STEEP_Z = 8, P_DONE = 9;
+
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= zoom.w) return;
@@ -813,23 +793,97 @@ void main() {
     int x = grid.x + int(index % uint(side)) * grid.z;
     int z = grid.y + int(index / uint(side)) * grid.z;
     float limit = band.x;
-    float level = surface_level(x, z, limit);
-    // The preliminary surface (a node of the same lattice corner) before `v` is reused.
-    float preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
-    if (ring.x == 1 && grid.z >= 2 && !isnan(level) && !isinf(level)) {
-        level = cell_level(x, z, grid.z, limit, level);
-    }
+    // A ring cell `step` blocks wide stands for all the ground it covers, not the one point at
+    // its centre: water or land by the majority of four sub-samples (ties keep the centre's), at
+    // the mean height of that majority. Point samples put a narrow river in or out of a coarse
+    // cell by chance, so it jumped sideways, broke up or vanished from one level to the next.
+    int lo = -((grid.z + 2) >> 2), hi = grid.z >> 2;
+    float wet = 0.0, dry = 0.0, nwet = 0.0, ndry = 0.0;
+    float level = 0.0, preliminary = 0.0, hx = 0.0;
     uint biome = 0xFFFFu;
-    if (!isnan(level) && !isinf(level)) {
-        int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
-        biome = ring.w == 1 ? 0u : biome_at(ivec3(x, y, z), limit);
+    uint rule_w = 0u;
+    bool ruled = false;
+    RuleColumn c;
+    c.steep = -1;
+    int phase = P_SURFACE;
+    for (int guard = 0; guard < 16 && phase != P_DONE; guard++) {
+        uint s0 = surface.x, s1 = surface.y;
+        ivec3 pos = ivec3(x, 0, z);
+        if (phase > P_SURFACE && phase < P_CLIMATE) {
+            int n = phase - 1;
+            pos = ivec3(x + ((n & 1) == 0 ? lo : hi), 0, z + ((n & 2) == 0 ? lo : hi));
+        } else if (phase == P_CLIMATE) {
+            int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
+            s0 = climate.x; s1 = climate.y;
+            pos = quart_at_block(ivec3(x, y, z)) << 2;
+        } else if (phase == P_RULES) {
+            s0 = rules_a.y; s1 = rules_a.z;
+            pos = ivec3(x, int(floor(level)), z);
+        } else if (phase == P_STEEP_X) {
+            pos = ivec3(x + max(int(rules_d.y), 1), 0, z);
+        } else if (phase == P_STEEP_Z) {
+            pos = ivec3(x, 0, z + max(int(rules_d.z), 1));
+        }
+        run(s0, s1, pos, limit);
+        int next = P_DONE;
+        bool try_rules = false;
+        if (phase == P_SURFACE) {
+            level = surface_from_v();
+            // The preliminary surface (a node of the same lattice corner) before `v` is reused.
+            preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
+            bool finite = !isnan(level) && !isinf(level);
+            next = !finite ? P_DONE : (ring.x == 1 && grid.z >= 2 ? P_SURFACE + 1 : P_CLIMATE);
+        } else if (phase < P_CLIMATE) {
+            float h = surface_from_v();
+            if (!isnan(h) && !isinf(h)) {
+                if (h < SEA_TOP) { wet += h; nwet += 1.0; } else { dry += h; ndry += 1.0; }
+            }
+            next = phase + 1;
+            if (next == P_CLIMATE) {
+                bool water = nwet == ndry ? level < SEA_TOP : nwet > ndry;
+                if (water && nwet > 0.0) level = wet / nwet;
+                else if (!water && ndry > 0.0) level = dry / ndry;
+            }
+        } else if (phase == P_CLIMATE) {
+            biome = biome_from_climate();
+            next = rules_a.x != 0u && biome != 0xFFFFu ? P_RULES : P_DONE;
+        } else if (phase == P_RULES) {
+            c = rule_column(level, biome, x, z, limit, preliminary);
+            try_rules = true;
+        } else if (phase == P_STEEP_X) {
+            hx = surface_from_v();
+            next = P_STEEP_Z;
+        } else {
+            float hz = surface_from_v();
+            int cx = max(int(rules_d.y), 1), cz = max(int(rules_d.z), 1);
+            float gx = (hx - c.level) * 2.0 / float(cx);
+            float gz = (hz - c.level) * 2.0 / float(cz);
+            c.steep = (gx <= -4.0 || gz >= 4.0) ? 1 : 0;
+            try_rules = true;
+        }
+        if (next == P_CLIMATE && ring.w == 1) {
+            biome = 0u; // debug: no biome lookup
+            next = rules_a.x != 0u ? P_RULES : P_DONE;
+        }
+        if (try_rules) {
+            steep_needed = false;
+            uint block = rule_block(c);
+            if (steep_needed && c.steep < 0) {
+                next = P_STEEP_X;
+            } else {
+                last_rule_block = block;
+                rule_w = lut[rules_b.z + block * rules_c.y + biome];
+                ruled = true;
+            }
+        }
+        phase = next;
     }
+    bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
     if (ring.x == 1) {
         int si = ring.y + int(index % uint(side));
         int sj = ring.z + int(index / uint(side));
         uint slot = uint(rem_euclid(sj, RING_SIDE) * RING_SIDE + rem_euclid(si, RING_SIDE));
-        bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
-        uint rule_w = ok && rules_a.x != 0u ? rule_color(level, biome, x, z, limit, preliminary) : 0u;
+        if (!ok || !ruled) rule_w = 0u;
         if (ring.w == 3 && rule_w != 0u) rule_w = 0xFF00FFu | (rule_w & 0xFF000000u); // debug: rule cells
         uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z, rule_w, frost_at(level, biome)) : uvec2(0u);
         if (ring.w == 4 && ok) {
@@ -845,8 +899,7 @@ void main() {
     }
     // The readback's biome word carries the rule block + 1 in its high half (0: none).
     uint block_w = 0u;
-    if (rules_a.x != 0u && biome != 0xFFFFu && !isnan(level) && !isinf(level)) {
-        uint col = rule_color(level, biome, x, z, limit, preliminary);
+    if (ruled && ok) {
         uint frost = frost_at(level, biome);
         // 0xFFFF: snow on top, 0xFFFE: ice over the water (`far_gen_gpu::raw_from_words`).
         block_w = (frost == 1u ? 0xFFFFu : (frost == 2u ? 0xFFFEu : last_rule_block + 1u)) << 16;
