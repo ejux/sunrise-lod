@@ -89,6 +89,7 @@ pub fn set_gpu_resident(on: bool) {
     }
     let mut st = shared().state.lock().unwrap();
     st.epoch += 1;
+    st.generation += 1;
     st.in_flight.clear();
     st.lod_changes.clear();
     for level in &mut st.levels {
@@ -605,6 +606,13 @@ struct State {
     lod_changes: Vec<[i64; 4]>,
     /// GPU-resident path: when the windows last jumped (a /tp), see [`since_jump`].
     jumped: Option<std::time::Instant>,
+    /// Bumped whenever a level's tiles, window, activity or holes change: the per-frame
+    /// derived state below is only recomputed when it moved.
+    generation: u64,
+    /// [`take_uploads`]' per-level `(ready, finer tile bits, gpu complete)` at a generation.
+    draw_cache: Option<(u64, Vec<(bool, [u32; 32], bool)>)>,
+    /// Whether any tile was missing ([`missing_tiles`] non-empty) at a generation.
+    missing_cache: Option<(u64, bool)>,
 }
 
 struct Shared {
@@ -842,6 +850,7 @@ pub fn update_view(view: View) {
     let altitude = (view.camera[1] - f64::from(SEA_TOP)).max(0.0);
     let cam = [view.camera[0], view.camera[2]];
     let mut woke = changed_dim;
+    let mut moved = false;
     let mut jumped = false;
     for k in 0..LEVELS {
         let active = k < view.levels && (altitude < level_off_altitude(k) || k + 1 == view.levels);
@@ -863,6 +872,7 @@ pub fn update_view(view: View) {
         let center = [window_center(k, cam[0]), window_center(k, cam[1])];
         let level = &mut st.levels[k];
         woke |= level.active != active || level.hole != hole;
+        moved |= level.finer_hole != finer_hole;
         level.active = active;
         level.hole = hole;
         level.finer_hole = finer_hole;
@@ -912,6 +922,9 @@ pub fn update_view(view: View) {
     }
     if jumped {
         st.jumped = Some(std::time::Instant::now());
+    }
+    if woke || moved {
+        st.generation += 1;
     }
     st.view = Some(view);
     if woke {
@@ -983,29 +996,31 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
         .view
         .as_ref()
         .map_or([0.0; 2], |v| [v.camera[0], v.camera[2]]);
-    // A finer level cuts a hole in the next coarser one only once it holds every tile it needs:
-    // the fill runs coarse first, and a hole over missing tiles would show sky.
-    let ready: Vec<bool> = st
-        .levels
-        .iter()
-        .enumerate()
-        .map(|(k, l)| level_complete(l, k))
-        .collect();
     let gpu = gpu_resident();
-    let drawn = if gpu { drawn_tiles(&st) } else { Vec::new() };
+    let generation = st.generation;
+    if st.draw_cache.as_ref().is_none_or(|(g, _)| *g != generation) {
+        // A finer level cuts a hole in the next coarser one only once it holds every tile it
+        // needs: the fill runs coarse first, and a hole over missing tiles would show sky. (The
+        // GPU-resident path cuts by written tiles instead and needs no `ready`.)
+        let drawn = if gpu { drawn_tiles(&st) } else { Vec::new() };
+        let derived = st
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                if gpu {
+                    (false, tile_bits(&drawn[k]), gpu_complete(l, k))
+                } else {
+                    (level_complete(l, k), [0; 32], false)
+                }
+            })
+            .collect();
+        st.draw_cache = Some((generation, derived));
+    }
+    let derived = st.draw_cache.as_ref().map(|(_, d)| d.clone()).unwrap_or_default();
+    let ready: Vec<bool> = derived.iter().map(|d| d.0).collect();
+    let finer: Vec<([u32; 32], bool)> = derived.iter().map(|d| (d.1, d.2)).collect();
     let active: Vec<bool> = st.levels.iter().map(|l| l.active).collect();
-    let finer: Vec<([u32; 32], bool)> = st
-        .levels
-        .iter()
-        .enumerate()
-        .map(|(k, l)| {
-            if gpu {
-                (tile_bits(&drawn[k]), gpu_complete(l, k))
-            } else {
-                ([0; 32], false)
-            }
-        })
-        .collect();
     for (k, level) in st.levels.iter_mut().enumerate() {
         let Some(c) = level.center else {
             continue;
@@ -1158,8 +1173,22 @@ pub fn since_jump() -> f32 {
 
 /// Whether any active level misses a tile (GPU-resident path).
 pub fn gpu_work_pending() -> bool {
-    let st = shared().state.lock().unwrap();
-    st.source.is_some() && !missing_tiles(&st).is_empty()
+    let mut st = shared().state.lock().unwrap();
+    st.source.is_some() && any_missing(&mut st)
+}
+
+/// Whether [`missing_tiles`] is non-empty, cached per generation (it only changes with tiles,
+/// windows and holes, not with where the camera looks).
+fn any_missing(st: &mut State) -> bool {
+    let generation = st.generation;
+    if let Some((g, any)) = st.missing_cache
+        && g == generation
+    {
+        return any;
+    }
+    let any = !missing_tiles(st).is_empty();
+    st.missing_cache = Some((generation, any));
+    any
 }
 
 /// Up to about `max_cells` cells of GPU ring jobs, nearest first, each tile clipped to its
@@ -1179,12 +1208,17 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
             jobs.push(job);
         }
     }
-    let missing = missing_tiles(&st);
+    let missing = if cells < max_cells && any_missing(&mut st) {
+        missing_tiles(&st)
+    } else {
+        Vec::new()
+    };
     crate::frame_log::gauge(crate::frame_log::Gauge::RingMissing, missing.len() as u64);
     for (_, k, tile) in missing {
         if cells >= max_cells {
             break;
         }
+        st.generation += 1;
         let level = &mut st.levels[k];
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
@@ -1259,6 +1293,7 @@ pub fn forget_gpu_jobs(jobs: &[GpuJob]) {
 }
 
 fn forget_jobs_in(st: &mut State, jobs: &[GpuJob]) {
+    st.generation += 1;
     let t = i64::from(TILE);
     for j in jobs {
         let tiles = &mut st.levels[j.level].tiles;
@@ -1525,6 +1560,8 @@ fn worker_loop(sh: &Shared) {
         if st.epoch != epoch {
             continue;
         }
+        // The tile may land below; derived per-frame state is recomputed either way.
+        st.generation += 1;
         let lvl = &mut st.levels[level];
         if from_disk {
             lvl.from_disk += 1;
