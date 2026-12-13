@@ -1081,15 +1081,18 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 busy_start.elapsed().as_micros() as u64,
             );
         }
-        // The data is ready now: the throttle sleep below is part of its chunk-to-screen latency.
         let ready_at = std::time::Instant::now();
         // A GPU-sampled job's busy time was spent waiting for the readback: nothing to give back.
-        if ratio < 1.0 && gpu.is_none() {
-            thread::sleep(busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
-        }
+        // The idle time is taken after the result is handed over, so it slows the next job, not
+        // this one's way to the screen.
+        let idle = (ratio < 1.0 && gpu.is_none())
+            .then(|| busy_start.elapsed().mul_f64(1.0 / ratio - 1.0));
 
         if outcome == GenOutcome::Cancelled {
             clear_in_flight_if_matching(&shared, &job.dimension, job.pos, job.job_id);
+            if let Some(idle) = idle {
+                thread::sleep(idle);
+            }
             continue;
         }
 
@@ -1133,6 +1136,9 @@ fn worker_loop(shared: Arc<Shared>, idx: usize) {
                 tree: job.tree,
                 gpu,
             });
+        if let Some(idle) = idle {
+            thread::sleep(idle);
+        }
     }
 }
 
