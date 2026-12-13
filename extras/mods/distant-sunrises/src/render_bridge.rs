@@ -2241,19 +2241,23 @@ pub(crate) fn arena_usage() -> (usize, u64) {
 
 /// Snapshot stats for the F3 debug screen.
 pub fn stats() -> DhStats {
+    /// The last `(active sections, generated columns)` read, for F3 frames that find the
+    /// server holding `rt.inner` (the render thread never waits on it).
+    static LAST: Mutex<(usize, u64)> = Mutex::new((0, 0));
     let rt = runtime();
-    let st = rt.inner.lock().unwrap();
-    let active_dim = &st.active_dimension;
-    let active_sections = st
-        .dimensions
-        .get(active_dim)
-        .map(|d| d.sections.len())
-        .unwrap_or(0);
-    let generated_columns = st
-        .dimensions
-        .get(active_dim)
-        .map(|d| d.generated_columns)
-        .unwrap_or(0);
+    let (active_sections, generated_columns) = match rt.inner.try_lock() {
+        Some(st) => {
+            let dim = st.dimensions.get(&st.active_dimension);
+            let counts = (
+                dim.map_or(0, |d| d.sections.len()),
+                dim.map_or(0, |d| d.generated_columns),
+            );
+            drop(st);
+            *LAST.lock().unwrap() = counts;
+            counts
+        }
+        None => *LAST.lock().unwrap(),
+    };
     DhStats {
         active_sections,
         rendered_sections: rt.rendered_sections.load(Ordering::Relaxed),
