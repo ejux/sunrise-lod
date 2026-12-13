@@ -5,11 +5,11 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 
 ## How the fixes were checked
 
-- `cargo check -p distantsunrises --tests`: no errors. The five dead-code warnings below were already there.
-- `cargo test -p distantsunrises --lib`: 284 passed before, 285 after (one new test). 2 ignored.
-- The edited shaders were run through the engine's own translator (`sunrise_glsl::translate`, naga GLSL frontend, WGPU default limits) with the bindings the mod declares. Both programs translated. The scratch test was deleted afterwards.
-- **No in-game checks were possible.** The snapshot has no prepared Minecraft resources (`--resources`), and the rules didn't allow fetching them from elsewhere on the machine. So nothing here was checked with screenshots or the frame log, and every "how to check" below still needs doing.
-- Scratch release-build timings (since removed): `plan_desired_sections` + `with_previews` takes 107 µs at rd 128, 152 µs at rd 512 and 224 µs at rd 2048. Far-ring per-frame bookkeeping (item 7) takes 165 µs with 9 active levels.
+- `cargo check -p distantsunrises --tests`: no errors. The five dead-code warnings in item 15 were already there.
+- `cargo test -p distantsunrises --lib`: 284 passed at the start of the first pass, 292 after the second (new tests are named under each fix). 2 ignored.
+- Edited shaders were run through the engine's translator (`sunrise_mod_pipeline::translate`, which calls `sunrise_glsl::translate`, with backend checks on) using the bindings the mod declares, in a scratch test that was deleted afterwards. First pass: the far ring and water programs. Second pass: `lod_quad` and `lod_quad_translucent` after item 12. A deliberately broken member name made the check fail, so it does catch errors. The shader-pack prelude change (item 12) only goes through pack linking, which needs a pack, so it was checked by reading only.
+- **No in-game checks were possible.** The snapshot has no prepared Minecraft resources (`--resources`), and the rules didn't allow fetching them from elsewhere on the machine. Every "check in game" below still needs doing. Judge by worst frame and 1% lows in the frame log, not average fps. Take screenshots about 1 s and 3 s after a `/tp`.
+- Scratch release-build timings (first pass, since removed): `plan_desired_sections` + `with_previews` takes 107 µs at rd 128, 152 µs at rd 512 and 224 µs at rd 2048. Far-ring per-frame bookkeeping (item 7, before its fix) takes 165 µs with 9 active levels.
 
 ## Fixed (committed)
 
@@ -48,7 +48,7 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 
 - **Problem:** When `write_range` failed, the code dropped the handle (`rings[level] = None`) without releasing the buffer. The next upload then allocated another 511² × sample-size buffer.
 - **Fix:** Release it first.
-- **Note:** The level's earlier rows are still lost after that, and the new buffer only gets later rows. A failed write should also mark the whole level dirty. That is not done.
+- **Note:** Fixed in the second pass (see item 11): a failed write now marks the whole level dirty.
 
 ### 6. Far ring vertex load: every cell of every level went through the vertex shader
 `src/far_ring_gpu.rs` (`block_cells`, `visible_ranges`, `prepare`)
@@ -89,56 +89,65 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Fix:** `QuadParams` gained `far.x`, the far ring's own fog start for this frame (160 bytes now; the pack prelude declares it too). The depth tint, and the pack prelude's sea-floor colour, now apply only to faces without full sky light. Water columns store `15 − depth` sky light, and vanilla chunks carry real light, so sea floors still darken, while open-air land keeps sky 15.
 - **Check in game:** Find a valley floor below y=63 (badlands, or a deep river valley) at LOD distance. It should be lit like the land around it, with and without a shader pack. Ocean floors should still darken with depth. With the far ring on, fly from the octree path to the GPU-resident path (or toggle the setting) and screenshot: the fog at the LOD/ring seam should not jump.
 
-## Open, ranked
+### 16. A failed far-ring GPU dispatch left holes that never filled (found in the second pass)
+`src/far_ring.rs` (`forget_gpu_jobs`, `forget_jobs_in`), `src/far_gen_gpu.rs` (`unbuffered`)
 
-### 16. A failed far-ring GPU dispatch leaves holes that never fill (new)
-`src/far_ring.rs:1247` (`forget_gpu_jobs`), `src/far_gen_gpu.rs:759` (`rings` lookup)
-
-- **Problem:** `take_gpu_jobs` marks tiles as written when it hands out jobs. When the compute pass is not added or the pipeline is missing, `forget_gpu_jobs` only removes the one tile key at each job's `(i0, j0)` corner. The strips a moved window gained are not tied to their own tiles, so their cells are never redone, and an unrelated tile is redone instead. Jobs whose level ring buffer couldn't be created are dropped silently but stay marked written.
-- **What the player sees:** Ring cells that keep the old window's samples. Their tags don't match, so they draw as holes (sky showing through) until the window jumps.
-- **Fix:** Forget every tile a job's rectangle overlaps, and forget jobs whose ring buffer is missing.
+- **Problem:** `take_gpu_jobs` marks tiles as written when it hands out jobs. When the compute pass was not added or the pipeline was missing, `forget_gpu_jobs` only removed the one tile at each job's `(i0, j0)` corner. A strip the moved window gained spans many tiles, so its cells were never redone, and an unrelated tile was redone instead. Jobs whose ring buffer couldn't be created were skipped silently but stayed marked written. The player saw ring cells keeping the old window's samples, which fail the tag check and draw as holes until the window jumps.
+- **Fix:** Forget every tile a job's rectangle overlaps, and forget jobs that have no ring buffer.
+- **Test:** `a_forgotten_strip_marks_every_tile_it_crosses_missing`.
+- **Check in game:** Hard to trigger on purpose (it needs a failed dispatch). After the `DS_FAR_GEN` fallback or a device reset, fly 1000 blocks: the ring should have no permanent holes.
 
 ### 7. Far-ring bookkeeping every frame on the render thread
-`src/far_ring.rs:977` (`take_uploads`), `:776` (`drawn_tiles`), `:1098` (`missing_tiles`), `:1151` (`gpu_work_pending`)
+`src/far_ring.rs` (`State::generation`, `draw_cache`, `missing_cache`, `any_missing`, `take_uploads`, `take_gpu_jobs`)
 
-- **Problem:** Every frame, the code rebuilds `HashSet`s of needed and drawn tiles for all 18 levels. It does this several times: `ready` (unused on the GPU-resident path), `drawn_tiles`, `gpu_complete`, and `missing_tiles` with a sort via `gpu_work_pending`.
-- **Cost:** 165 µs measured with 9 levels in a release build, plus about 70 allocations.
-- **Fix:** Skip `ready` when the ring is GPU-resident. Cache the rest behind a generation counter that changes when a centre moves or a tile lands.
-
-- **Also (new):** `missing_tiles` (allocate, then sort every missing tile of every level) runs twice per frame on the GPU-resident path: once in `gpu_work_pending` and again in `take_gpu_jobs`.
+- **Problem:** Every frame rebuilt hash sets of needed and drawn tiles for all levels (`ready`, unused on the GPU-resident path, plus `drawn_tiles` and `gpu_complete`). `missing_tiles` (allocate, then sort every missing tile of every level) ran twice per frame, in `gpu_work_pending` and again in `take_gpu_jobs`. That was 165 µs with 9 levels, plus about 70 allocations.
+- **Fix:** A generation counter is bumped whenever tiles land or are forgotten, a window moves, a level's activity or holes change, or the levels reset. The per-level `(ready, finer tile bits, gpu complete)` triple and whether anything is missing are cached per generation. `ready` is no longer computed on the GPU-resident path. `take_gpu_jobs` only builds and sorts the missing list when something is missing and budget is left. On a still frame with a full ring, the cost is now a few comparisons.
+- **Check in game:** Stand still with the ring complete, then fly. The frame log's render-thread time for the far ring (`prepare` and the ring gauges) should drop on still frames. `RingMissing` should read 0 once the ring is full. Screenshots after `/tp` should match before, with no holes where a finer level hands over.
 
 ### 11. Far-ring uploads: up to 384 separate `write_range` calls per frame
-`src/far_ring_gpu.rs:407`
+`src/far_ring_gpu.rs` (`merge_rows`, `prepare`)
 
-- **Problem:** Each row is a separate 4 KiB write.
-- **Fix:** Merge contiguous rows of the same level into one write.
+- **Fix:** Runs of consecutive rows of one level go out as one write. Two more fixes ride along: a level whose buffer couldn't be created no longer loses the rows it took that frame, and a failed write marks the whole level dirty (`far_ring::mark_level_dirty`, item 5's note).
+- **Test:** `consecutive_rows_of_a_level_merge_into_one_write`.
+- **Check in game:** On the octree path (not GPU-resident), `/tp` and watch the worst frame while the ring uploads. There should be fewer, larger writes, and the ring should fill as before.
 
-### 17. Coverage snapshot copied from scratch up to 20 times a second (new)
-`src/pipeline.rs:1331` (`publish_dim_status_delta` with `refresh_coverage`), `src/octree_ingest.rs:718` (`coverage_snapshot`)
+### 5 (note). A failed ring write now re-uploads the whole level
+See item 11: the lost level's rows are all marked dirty, and nothing else of the level is written that frame.
 
-- **Problem:** While ingest runs, the actor copies every complete section key and partial column stack into fresh hash maps every 50 ms. That is O(stored sections) of copying per publish, and it delays ingest. It is not on the render thread.
-- **Fix:** Publish deltas, or keep the snapshot behind an `Arc` that is updated in place when nobody holds it (as `present_sections` already does).
+### 14. Blocking lock on the F3 path
+`src/render_bridge.rs` (`stats`)
 
-### 18. Legacy remote provider: the desired-section plan is rebuilt every tick under the runtime lock (new)
-`src/lib.rs` (`client_tick_body`, `remote_batch`)
+- **Fix:** `stats()` uses `try_lock` and shows the last counts when the server holds `rt.inner`.
+- **Left as is:** `begin_render_frame` still blocks once, on the very first frame (no `LAST_PARAMS` yet). A fallback there would draw that frame with a default config, which is worse than one wait at world start.
+- **Check in game:** With F3 open during heavy ingest (fly fast on a busy server), the frame log's lock-wait samples on the render thread should no longer show `stats`.
 
-- **Problem:** With a legacy remote LOD provider, every client tick runs `desired_sections_coarse_to_fine_with_vanilla` (the full quadtree plan, 100–220 µs measured earlier) while holding `rt.inner` on the render thread. It then takes only the first 4 unrequested sections.
-- **Fix:** Cache the plan per camera chunk (and config), and build it outside the lock.
+### 13. Transition hitch on remote level unload and logout
+`src/pipeline.rs` (`Pipeline::clear_all`)
 
-### 13. Transition hitches on remote level unload and logout
-- **Problem:** `pipeline::clear_all` (a barrier) and `shutdown_and_join` run on the render thread.
-- **Fix:** Retire the workers asynchronously and join them from a background thread.
+- **Problem:** On a remote level unload or logout, the render thread waits on `pipeline::clear_all` (a barrier) and then `shutdown_and_join`. Inside the barrier the actor freed every store and kept section of the session, which can be hundreds of MB.
+- **Fix:** The actor moves those maps to a short-lived `ds-retire` thread and frees them there, so the barrier ends once the actor's current slice is done. The joins stay synchronous: the actor and its queue are shared, so a still-running old actor would race the next session's.
+- **Check in game:** After a long session on a server, disconnect (and change dimension on the server). The frame log's worst frame around the transition should drop.
 
-### 14. Blocking locks left on render paths
-`src/render_bridge.rs:2090` (`stats`, F3 screen), `:1992` (`begin_render_frame`, first frame only, when `LAST_PARAMS` is None)
+### 18. Legacy remote provider: request plan rebuilt every tick under the runtime lock
+`src/lib.rs` (`client_tick_body`, `PLAN`)
 
-- **Fix:** Use `try_lock` and fall back to the last value.
+- **Fix:** The plan is cached per camera chunk, config and render distance. Within a chunk, the populated and requested checks still run every tick on the cached list.
+- **Check in game:** On a server with a legacy LOD provider, tick frames' render-thread time should drop by about 0.1–0.2 ms while standing still.
+
+## Open, ranked
+
+### 17. Coverage snapshot copied from scratch up to 20 times a second
+`src/pipeline.rs` (`publish_dim_status_delta` with `refresh_coverage`), `src/octree_ingest.rs` (`coverage_snapshot`)
+
+- **Problem:** While ingest runs, the actor copies every complete section key and partial column stack into fresh hash maps every 50 ms. That is O(stored sections) per publish, and it slows ingest (and so fill speed). It is not on the render thread.
+- **Next step:** Have `DimensionLodStore` keep the snapshot as an `Arc<CoverageSnapshot>` and update it in place (`Arc::make_mut`) where `complete_sections`, `partial_column_stacks` and `terminal_coarse_targets` change. `publish_dim_status_delta` then only clones the `Arc`. Check: the actor's `ActorPublishUs` counter in the frame log during a `/tp` fill.
 
 ### 15. Minor
 - `lod_reset.csh` clears `2*misc.x` translucent commands even when compaction is on. The cost is tiny.
 - The opaque LOD shader uses `discard` for dither and cutout, so it gets no early-Z. That is inherent to the dither fade.
-- `lod_ssao_apply` UVs are off by half a pixel on viewports with odd sizes.
 - Shader-pack prelude: per-vertex `!keep` collapses wall quads whose corners disagree into slivers.
+- The far-ring worker calls `needed_tiles(...).contains(..)` per finished tile (`far_ring.rs` `worker_loop`), which allocates the whole needed list for one membership test. That is on a worker, so it is cheap to leave.
+- The far ring now issues up to about 16 draws per level and pass (one per visible block row, item 6). If the engine's per-draw cost ever shows up, merge rows whose gap is small.
 - Dead code reported by the compiler:
   - `far_gen_gpu.rs:76`: field `key` is never read
   - `gpu_arena.rs:606`: `Slot.complete` is never read
@@ -147,6 +156,7 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
   - `pipeline.rs:14`: unused import `SectionQuads`
 
 ## Checked and found correct
+- `lod_ssao_apply` UVs: `gl_FragCoord / (2 × SSAO size)` maps full-resolution pixel `p` to SSAO texel `p / 2` exactly, odd viewports included. The first pass listed this as a bug; it isn't one.
 - `lod_select` facing and visibility logic (face ids 0..5 = -Y,+Y,-Z,+Z,-X,+X)
 - The items buffer size (3 × sections)
 - Sort-key bit layout
@@ -159,4 +169,5 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - `ds_far_gen.csh` keeps `float v[256]` per invocation (1 KiB of private memory, so it spills). That is inherent to the node-program interpreter and is paced by the GPU budget, so it is not listed as a bug.
 
 ## Not reviewed
+Next step for a third pass: these files, then item 17.
 - `api.rs`, `bakery.rs`, `bluemap.rs`, `canopy.rs`, `colors.rs`, `commands.rs`, `config.rs`, `dh_v2.rs`, `kept.rs`, `mesh.rs` (beyond the light fallback), `mesh_queue.rs`, `octree.rs` (beyond `mip_voxels`), most of `octree_ingest.rs`, `resource_colors.rs`, `storage.rs`, `fill_trace.rs`, `gen_worker.rs`, most of `lod.rs`. None of these runs on the render thread per frame, except through the paths reviewed above.
