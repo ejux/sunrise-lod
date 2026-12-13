@@ -493,6 +493,23 @@ pub fn ring_buffer(
     gpu.rings[level]
 }
 
+/// Runs of consecutive rows of one level as single writes: `(level, first row, bytes)`.
+fn merge_rows(uploads: Vec<far_ring::RowUpload>) -> Vec<(usize, usize, Vec<u8>)> {
+    let mut out: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let row_bytes = SIDE * far_ring::SAMPLE_BYTES;
+    for up in uploads {
+        match out.last_mut() {
+            Some((level, first, bytes))
+                if *level == up.level && *first + bytes.len() / row_bytes == up.row =>
+            {
+                bytes.extend_from_slice(&up.bytes);
+            }
+            _ => out.push((up.level, up.row, up.bytes)),
+        }
+    }
+    out
+}
+
 /// Uploads dirty ring rows and prepares one draw per active level.
 pub fn prepare(
     host: &dyn mod_api::ClientHost,
@@ -515,28 +532,30 @@ pub fn prepare(
         spans: Vec::new(),
     });
     let mut lost = [false; LEVELS];
-    for up in &uploads {
-        if lost[up.level] {
+    for (level, row, bytes) in merge_rows(uploads) {
+        if lost[level] {
             continue;
         }
-        let ring = match gpu.rings[up.level] {
+        let ring = match gpu.rings[level] {
             Some(r) => r,
             None => {
                 let Ok(r) =
                     host.create_storage_buffer(&mod_api::StorageBufferDescriptor::new(LEVEL_BYTES))
                 else {
+                    // These rows were taken: send the whole level again next frame.
+                    lost[level] = true;
                     continue;
                 };
-                gpu.rings[up.level] = Some(r);
+                gpu.rings[level] = Some(r);
                 r
             }
         };
-        let offset = (up.row * SIDE * far_ring::SAMPLE_BYTES) as u64;
-        if ring.write_range(host, offset, &up.bytes).is_err() {
+        let offset = (row * SIDE * far_ring::SAMPLE_BYTES) as u64;
+        if ring.write_range(host, offset, &bytes).is_err() {
             // The new buffer starts empty: every row of the level goes again, not just the rest.
             let _ = ring.release(host);
-            gpu.rings[up.level] = None;
-            lost[up.level] = true;
+            gpu.rings[level] = None;
+            lost[level] = true;
         }
     }
     for level in (0..LEVELS).filter(|&k| lost[k]) {
@@ -866,6 +885,22 @@ mod tests {
         visible_ranges(&spans, &planes_looking_plus_x(), &view, true, &mut ring);
         let ring_drawn: u32 = ring.iter().map(|r| r.end - r.start).sum();
         assert!(ring_drawn < drawn);
+    }
+
+    #[test]
+    fn consecutive_rows_of_a_level_merge_into_one_write() {
+        let row = |level, row| far_ring::RowUpload {
+            level,
+            row,
+            bytes: vec![row as u8; SIDE * far_ring::SAMPLE_BYTES],
+        };
+        let merged = merge_rows(vec![row(0, 3), row(0, 4), row(0, 5), row(0, 9), row(2, 10), row(2, 11)]);
+        let shape: Vec<_> = merged
+            .iter()
+            .map(|(l, r, b)| (*l, *r, b.len() / (SIDE * far_ring::SAMPLE_BYTES)))
+            .collect();
+        assert_eq!(shape, [(0, 3, 3), (0, 9, 1), (2, 10, 2)]);
+        assert_eq!(merged[0].2[SIDE * far_ring::SAMPLE_BYTES], 4, "rows stay in order");
     }
 
     #[test]
