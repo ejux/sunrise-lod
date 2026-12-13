@@ -975,6 +975,27 @@ impl VanillaTerrain {
                 .collect(),
         ))
     }
+    /// Vanilla's trees over the `size` chunks from `origin` on stand-in ground
+    /// ([`GeneratorWorker::tree_blocks_area`]). Returns `Ok(None)` for custom mod-terrain
+    /// dimensions that do not use the noise pipeline.
+    #[allow(clippy::type_complexity)]
+    pub fn detached_trees(
+        &self,
+        worker: &mut GeneratorWorker,
+        origin: [i32; 2],
+        size: [usize; 2],
+        ground: &[Option<(f32, Option<BlockStateId>)>],
+    ) -> std::result::Result<
+        Option<Vec<([i32; 3], BlockStateId)>>,
+        sunrise_world::worldgen::generator::GeneratorError,
+    > {
+        if self.mod_terrain {
+            return Ok(None);
+        }
+        worker
+            .tree_blocks_area(origin, size, Some(ground))
+            .map(Some)
+    }
     /// Generate one detached chunk purely in memory up to `stage` using a caller-owned worker,
     /// without touching `World`, `Streaming`, or `SaveDir`. Returns `(chunk, has_light)`.
     pub fn detached_chunk(

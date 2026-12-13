@@ -1,0 +1,11 @@
+ids = ["handle:DetachedChunkGenerator::stand_in_trees"]
+why = """
+Add `DetachedChunkGenerator::stand_in_trees(origin, size, levels, tops)`: vanilla's trees for an
+area of chunks, grown by the biome tree features with vanilla's seeds, placement and shapes on
+stand-in ground at the given surface (the far-terrain estimate the GPU already holds), without
+generating the chunks. Distant Sunrises draws the real trees in its far terrain with it instead of
+guessing canopy from the biome; generating the chunks to `Features` costs far more.
+"""
+migrate = """
+Additive; nothing to migrate.
+"""

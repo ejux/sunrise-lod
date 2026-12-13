@@ -401,6 +401,17 @@ pub trait DetachedGeneratorBackend: Send + Sync + 'static {
     fn gpu_surface_program(&self) -> Option<SurfaceProgram> {
         None
     }
+
+    fn stand_in_trees(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        levels: &[f32],
+        tops: &[Option<BlockState>],
+    ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
+        let _ = (origin, size, levels, tops);
+        Err(GenerationError::Unavailable)
+    }
 }
 
 /// Thread-safe, read-only handle to a server level's world generator.
@@ -529,6 +540,33 @@ impl DetachedChunkGenerator {
     /// a density function the exporter lacks). Not vanilla: for far-terrain previews.
     pub fn gpu_surface_program(&self) -> Option<SurfaceProgram> {
         self.backend.gpu_surface_program()
+    }
+
+    /// The trees vanilla grows on the `size[0] x size[1]` chunks from chunk `origin`, on
+    /// stand-in ground instead of generated terrain: each column of the area and the chunk ring
+    /// around it (`(size + 2) * 16` columns a side, z outer, x inner, from block
+    /// `(origin - 1) * 16`) is a surface at `levels` (rounded; `NaN`: no ground) topped with
+    /// its block of `tops` (`None`: grass), with water up to sea level over it. Only the biome
+    /// features that grow trees or huge mushrooms decorate it, with vanilla's seeds, placement
+    /// and shapes; returns every block they left above that ground (logs, leaves, vines...),
+    /// the area's own trees and their parts that reach into the ring. A tree stands where the
+    /// live world grows it as far as `levels` match the real surface (give
+    /// [`Self::sample_surface_grid`]'s, or the same from [`Self::gpu_surface_program`] on the
+    /// GPU); far cheaper than [`Self::generate_area`] at `Features` (no noise fill, aquifers,
+    /// carvers or other features). Not vanilla: for far-terrain previews.
+    ///
+    /// - Each side of `size` must be `1..=`[`Self::MAX_AREA_SIDE`], and `levels` and `tops`
+    ///   one entry a window column, or `Err(GenerationError::InvalidPos)`.
+    /// - Returns `Err(GenerationError::Unavailable)` once the level closes or for generators
+    ///   without a noise router.
+    pub fn stand_in_trees(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        levels: &[f32],
+        tops: &[Option<BlockState>],
+    ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
+        self.backend.stand_in_trees(origin, size, levels, tops)
     }
 }
 

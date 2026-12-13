@@ -1,0 +1,2 @@
+# Stand-in trees (tree_blocks_area) against the trees of generated chunks.
+sunrise-world worldgen::generator::tests::stand_in_trees_stand_where_the_real_ones_do lib daily resources

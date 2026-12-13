@@ -417,6 +417,7 @@ impl Decoration {
             Err(e) => return Err(resource(e.to_string())),
         };
         let structures_only = worker.structures_only;
+        let trees_only = worker.trees_only;
         let references = region[4].structure_starts.clone();
         let mut block_entities = Vec::new();
         for chunk in region.iter_mut() {
@@ -473,6 +474,9 @@ impl Decoration {
             seed,
             STEPS.len(),
             |world, random, decoration_seed, step| {
+                if trees_only {
+                    return Ok(());
+                }
                 let Some(structures) = structures else {
                     return Ok(());
                 };
@@ -510,6 +514,9 @@ impl Decoration {
                 if structures_only {
                     return Ok(false);
                 }
+                if trees_only && !grows_trees(&self.names[id.0 as usize]) {
+                    return Ok(false);
+                }
                 let Ok(feature) = &self.features[id.0 as usize] else {
                     stats.unsupported += 1;
                     stats.skipped.insert(self.names[id.0 as usize].clone());
@@ -532,7 +539,7 @@ impl Decoration {
             },
         );
         // `FillLayerFeature.place` for the chunk: air at the layer's Y becomes the layer.
-        if result.is_ok() && !structures_only {
+        if result.is_ok() && !structures_only && !trees_only {
             for &(y, state) in &self.top_layers {
                 for dz in 0..16 {
                     for dx in 0..16 {
@@ -2347,4 +2354,18 @@ mod tests {
             );
         }
     }
+}
+
+/// The biome placed features that grow trees or huge mushrooms (`GeneratorWorker::tree_blocks_area`).
+fn grows_trees(name: &str) -> bool {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    name.starts_with("trees_")
+        || matches!(
+            name,
+            "bamboo_vegetation"
+                | "birch_tall"
+                | "dark_forest_vegetation"
+                | "pale_garden_vegetation"
+                | "mushroom_island_vegetation"
+        )
 }

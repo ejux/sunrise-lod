@@ -2155,6 +2155,8 @@ pub(super) struct WorkerState {
     heights: HashMap<(i32, i32, u8), i32>,
     /// Decorate with structure pieces only (for structure parity checks).
     pub(super) structures_only: bool,
+    /// Decorate with the tree features only ([`GeneratorWorker::tree_blocks_area`]).
+    pub(super) trees_only: bool,
     pub(super) structure_mobs: Option<Arc<dyn StructureMobs>>,
     /// The generator's published biome keys, for mod features.
     pub(super) mod_biome_keys: super::mod_features::ModBiomeKeys,
@@ -3417,6 +3419,7 @@ impl OverworldGenerator {
                 structure_biomes: HashMap::new(),
                 timings: StageTimings::default(),
                 structures_only: false,
+                trees_only: false,
                 structure_mobs: None,
                 mod_biome_keys: self.mod_biome_keys.clone(),
                 heights: HashMap::new(),
@@ -3615,6 +3618,179 @@ impl GeneratorWorker {
     ) -> Result<DecorateStats, GeneratorError> {
         self.pipeline
             .decorate(&mut self.state, region, dependencies)
+    }
+    /// Vanilla's trees over the `size[0] x size[1]` chunks from chunk `origin`, on stand-in
+    /// ground at the far-terrain surface estimate ([`Self::surface_level_grid`], the GPU far
+    /// sampler's own heights) instead of generated terrain: each chunk's biomes, then dirt under
+    /// grass at `round(level) - 1` with water up to sea level over it, then only the tree
+    /// features (`trees_*` and the few other vegetation features that grow trees or huge
+    /// mushrooms) decorate it, with vanilla's seeds, placement and tree shapes. Returns every
+    /// block those features left above the stand-in ground (logs, leaves, vines...), the
+    /// area's chunks and the parts of their trees reaching into the ring around it. A tree is
+    /// where vanilla grows it as far as the estimate matches the real ground; costs a small
+    /// part of a decorated chunk (no noise fill, aquifers, carvers or other features).
+    ///
+    /// `ground`, when given, is that estimate and the surface block of each column of the window
+    /// (the area and one chunk around it, `(size + 2) * 16` columns a side, z outer): the GPU
+    /// already holds them, and they are most of the cost here. `None` columns get no ground; a
+    /// `None` block, grass.
+    pub fn tree_blocks_area(
+        &mut self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        ground: Option<&[Option<(f32, Option<BlockStateId>)>]>,
+    ) -> Result<Vec<([i32; 3], BlockStateId)>, GeneratorError> {
+        const PAD: i32 = 1;
+        let [sx, sz] = size.map(|s| i32::try_from(s).unwrap_or(i32::MAX));
+        if sx <= 0 || sz <= 0 || sx > 64 || sz > 64 {
+            return Err(GeneratorError::Stage(
+                "trees",
+                "area size out of range".to_owned(),
+            ));
+        }
+        let (w, h) = (sx + 2 * PAD, sz + 2 * PAD);
+        let base = [origin[0] - PAD, origin[1] - PAD];
+        let side = (w * 16) as usize;
+        let columns: Vec<Option<(f32, Option<BlockStateId>)>> = match ground {
+            Some(g) if g.len() == side * side => g.to_vec(),
+            Some(_) => {
+                return Err(GeneratorError::Stage("trees", "ground size".to_owned()));
+            }
+            None => self
+                .surface_level_grid([base[0] * 16, base[1] * 16], 1, side, false)?
+                .into_iter()
+                .map(|s| s.map(|(level, _)| (level, None)))
+                .collect(),
+        };
+        // Top solid block of each window column (the far ring's cell top is round(level)).
+        let ground: Vec<i32> = columns
+            .iter()
+            .map(|s| match s {
+                Some((level, _)) if level.is_finite() => (level + 0.5).floor() as i32 - 1,
+                _ => i32::MIN,
+            })
+            .collect();
+        let at = |dx: i32, dz: i32| (dz * w + dx) as usize;
+        let mut grid: Vec<Option<ProtoChunk>> = Vec::with_capacity((w * h) as usize);
+        for dz in 0..h {
+            for dx in 0..w {
+                let pos = ChunkPos::new(base[0] + dx, base[1] + dz);
+                let mut proto = self.generate_proto_stage(pos, ProtoStage::Biomes)?;
+                let registry = proto.data().registry();
+                let state = |name: &str| {
+                    registry
+                        .default_state(name)
+                        .ok_or_else(|| GeneratorError::Stage("trees", format!("no {name}")))
+                };
+                let (dirt, grass, water) = (
+                    state("minecraft:dirt")?,
+                    state("minecraft:grass_block")?,
+                    state("minecraft:water")?,
+                );
+                let min_y = proto.terrain.min_y();
+                let max_y = min_y + proto.terrain.height() - 1;
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let g = ground[(dz * 16 + z) as usize * side + (dx * 16 + x) as usize];
+                        if g == i32::MIN || g - 3 < min_y || g + 1 > max_y {
+                            continue;
+                        }
+                        let (bx, bz) = (pos.x * 16 + x, pos.z * 16 + z);
+                        let fail = |e: super::terrain::TerrainError| {
+                            GeneratorError::Stage("trees", e.to_string())
+                        };
+                        proto
+                            .terrain
+                            .fill_solid_run(bx, g - 1, bz, 3, dirt)
+                            .map_err(fail)?;
+                        let sea = 62;
+                        if g < sea {
+                            proto
+                                .terrain
+                                .fill_solid_run(bx, g, bz, 1, dirt)
+                                .map_err(fail)?;
+                            proto
+                                .terrain
+                                .fill_solid_run(bx, sea, bz, sea - g, water)
+                                .map_err(fail)?;
+                        } else {
+                            let i = (dz * 16 + z) as usize * side + (dx * 16 + x) as usize;
+                            let top = columns[i].and_then(|c| c.1).unwrap_or(grass);
+                            proto
+                                .terrain
+                                .fill_solid_run(bx, g, bz, 1, top)
+                                .map_err(fail)?;
+                        }
+                    }
+                }
+                proto
+                    .terrain
+                    .set_generation_stage(PreLightChunkStage::Terrain);
+                proto
+                    .terrain
+                    .prime_heightmaps(PreLightChunkStage::Terrain.heightmaps())
+                    .map_err(|e| GeneratorError::Stage("trees", e.to_string()))?;
+                grid.push(Some(proto));
+            }
+        }
+        self.state.trees_only = true;
+        let mut result = Ok(());
+        'area: for dx in PAD..PAD + sx {
+            for dz in PAD..PAD + sz {
+                let keys: [usize; 9] =
+                    std::array::from_fn(|i| at(dx + i as i32 % 3 - 1, dz + i as i32 / 3 - 1));
+                let mut region: [ProtoChunk; 9] = std::array::from_fn(|i| {
+                    grid[keys[i]]
+                        .take()
+                        .expect("each chunk is in one region at a time")
+                });
+                let decorated = self.decorate(&mut region);
+                for (key, chunk) in keys.into_iter().zip(region) {
+                    grid[key] = Some(chunk);
+                }
+                if let Err(e) = decorated {
+                    result = Err(e);
+                    break 'area;
+                }
+            }
+        }
+        self.state.trees_only = false;
+        result?;
+        let mut out = Vec::new();
+        for dz in 0..h {
+            for dx in 0..w {
+                let proto = grid[at(dx, dz)].as_ref().expect("back in the window");
+                let pos = proto.position();
+                let air = proto.data().registry().default_state("minecraft:air");
+                let water = proto.data().registry().default_state("minecraft:water");
+                let top = proto.terrain.min_y() + proto.terrain.height() - 1;
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let g = ground[(dz * 16 + z) as usize * side + (dx * 16 + x) as usize];
+                        if g == i32::MIN {
+                            continue;
+                        }
+                        let (bx, bz) = (pos.x * 16 + x, pos.z * 16 + z);
+                        let mut empty = 0;
+                        for y in g + 1..=top.min(g + 96) {
+                            let b = proto.block(bx, y, bz);
+                            if Some(b) == air || Some(b) == water {
+                                // The tallest trees stop well short of 16 empty blocks in a
+                                // row inside their crown.
+                                empty += 1;
+                                if empty > 16 {
+                                    break;
+                                }
+                                continue;
+                            }
+                            empty = 0;
+                            out.push(([bx, y, bz], b));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
     /// Skip placed features when decorating and keep structure pieces only
     /// (for structure placement parity checks).
@@ -4247,6 +4423,106 @@ mod tests {
     /// exactly (height, noise biome, water) are taken from the real column here; the rest is
     /// computed the way the GPU computes it (noise set, stand-ins for the positional random and
     /// the temperature noise), so misses measure the export and those stand-ins.
+    /// `tree_blocks_area`'s trees stand where the generated chunks grow theirs: the columns
+    /// holding logs or leaves in a few forest areas, stand-in ground against real chunks.
+    #[test]
+    #[ignore = "daily"]
+    fn stand_in_trees_stand_where_the_real_ones_do() {
+        let data = prepared_data();
+        let generator =
+            OverworldGenerator::without_structures(data.clone(), 1234).expect("generator");
+        let mut worker = generator.worker();
+        let registry = data.registry();
+        let tree_block = |state: BlockStateId| {
+            registry.state(state).is_some_and(|s| {
+                s.name.ends_with("_leaves") || s.name.ends_with("_log") || s.name.ends_with("_stem")
+            })
+        };
+        let (mut both, mut either, mut real_cols) = (0usize, 0usize, 0usize);
+        let mut stand_in_time = std::time::Duration::ZERO;
+        let mut chunks = 0usize;
+        for origin in [
+            [10, 10],
+            [-200, 340],
+            [512, -96],
+            [-3000, 2500],
+            [77, 1800],
+            [-40000 / 16, 40000 / 16],
+        ] {
+            let at = std::time::Instant::now();
+            let blocks = worker
+                .tree_blocks_area(origin, [2, 2], None)
+                .expect("trees");
+            stand_in_time += at.elapsed();
+            chunks += 4;
+            let mut stand_in = std::collections::HashSet::new();
+            for (p, b) in blocks {
+                if tree_block(b) {
+                    stand_in.insert([p[0], p[2]]);
+                }
+            }
+            let mut real = std::collections::HashSet::new();
+            for dz in 0..2 {
+                for dx in 0..2 {
+                    let c = [origin[0] + dx, origin[1] + dz];
+                    let mut protos = Vec::new();
+                    for rz in -1..=1 {
+                        for rx in -1..=1 {
+                            protos.push(
+                                worker
+                                    .generate_proto(ChunkPos::new(c[0] + rx, c[1] + rz))
+                                    .expect("proto"),
+                            );
+                        }
+                    }
+                    let mut region: [ProtoChunk; 9] = protos.try_into().ok().unwrap();
+                    worker.decorate(&mut region).expect("decorate");
+                    for chunk in &region {
+                        let pos = chunk.position();
+                        for z in 0..16 {
+                            for x in 0..16 {
+                                let (bx, bz) = (pos.x * 16 + x, pos.z * 16 + z);
+                                let top = chunk.surface_height(bx, bz);
+                                if (top - 40..top).any(|y| tree_block(chunk.block(bx, y, bz))) {
+                                    real.insert([bx, bz]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Only the area's own columns: the real regions miss the trees of the ring's chunks.
+            let inside = |p: &[i32; 2]| {
+                (origin[0] * 16..(origin[0] + 2) * 16).contains(&p[0])
+                    && (origin[1] * 16..(origin[1] + 2) * 16).contains(&p[1])
+            };
+            let real: std::collections::HashSet<_> = real.into_iter().filter(inside).collect();
+            let stand_in: std::collections::HashSet<_> =
+                stand_in.into_iter().filter(inside).collect();
+            println!(
+                "area {origin:?}: real {} stand-in {} shared {}",
+                real.len(),
+                stand_in.len(),
+                real.intersection(&stand_in).count()
+            );
+            both += real.intersection(&stand_in).count();
+            either += real.union(&stand_in).count();
+            real_cols += real.len();
+        }
+        println!(
+            "stand-in trees: {:.1} ms a chunk; shared columns {both} of {either}",
+            stand_in_time.as_secs_f64() * 1000.0 / chunks as f64
+        );
+        assert!(
+            real_cols > 200,
+            "the areas hold trees ({real_cols} columns)"
+        );
+        // A feature's trees share one random: where the stand-in ground differs (another
+        // surface block, a few blocks higher or lower), a tree can fail or take a different
+        // shape, and the feature's later trees then move. Most stand where they should.
+        assert!(both * 2 >= either, "{both} of {either} columns shared");
+    }
+
     #[test]
     #[ignore = "daily"]
     fn gpu_surface_rules_match_the_top_blocks() {

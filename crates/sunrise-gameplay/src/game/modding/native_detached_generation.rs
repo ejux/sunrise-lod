@@ -400,6 +400,89 @@ impl DetachedGeneratorBackend for EngineDetachedGenerator {
         }
     }
 
+    fn stand_in_trees(
+        &self,
+        origin: [i32; 2],
+        size: [usize; 2],
+        levels: &[f32],
+        tops: &[Option<BlockState>],
+    ) -> Result<Vec<([i32; 3], BlockState)>, GenerationError> {
+        let terrain = self.active_terrain()?;
+        let side = size.map(|s| (s + 2) * 16);
+        if size
+            .iter()
+            .any(|&s| s == 0 || s > DetachedChunkGenerator::MAX_AREA_SIDE)
+            || levels.len() != side[0] * side[1]
+            || tops.len() != levels.len()
+            || side[0] != side[1]
+        {
+            return Err(GenerationError::InvalidPos);
+        }
+        let corners = [
+            origin[0].checked_sub(1),
+            origin[1].checked_sub(1),
+            origin[0].checked_add(size[0] as i32),
+            origin[1].checked_add(size[1] as i32),
+        ];
+        let [Some(x0), Some(z0), Some(x1), Some(z1)] = corners else {
+            return Err(GenerationError::InvalidPos);
+        };
+        if !chunk_pos_is_valid((x0, z0)) || !chunk_pos_is_valid((x1, z1)) {
+            return Err(GenerationError::InvalidPos);
+        }
+        let ground: Vec<Option<(f32, Option<_>)>> = levels
+            .iter()
+            .zip(tops)
+            .map(|(&level, top)| {
+                level
+                    .is_finite()
+                    .then(|| (level, top.and_then(|t| self.states.to_engine(t).ok())))
+            })
+            .collect();
+        let mut worker = self.state.checkout(&terrain);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            terrain.detached_trees(&mut worker, origin, size, &ground)
+        }));
+        match outcome {
+            Ok(Ok(Some(blocks))) => {
+                self.state.checkin(worker);
+                if !self.state.is_open() {
+                    return Err(GenerationError::Unavailable);
+                }
+                let mut out = Vec::with_capacity(blocks.len());
+                let mut seen = std::collections::HashMap::new();
+                for (pos, id) in blocks {
+                    let state = match seen.get(&id) {
+                        Some(&s) => s,
+                        None => {
+                            let s = self.states.to_api(id).map_err(|error| {
+                                GenerationError::Failed(format!(
+                                    "stand-in tree block conversion: {error:?}"
+                                ))
+                            })?;
+                            seen.insert(id, s);
+                            s
+                        }
+                    };
+                    out.push((pos, state));
+                }
+                Ok(out)
+            }
+            Ok(Ok(None)) => {
+                self.state.checkin(worker);
+                Err(GenerationError::Unavailable)
+            }
+            Ok(Err(e)) => {
+                self.state.checkin(worker);
+                Err(GenerationError::Failed(e.to_string()))
+            }
+            Err(payload) => {
+                drop(worker);
+                Err(GenerationError::Failed(panic_message(payload)))
+            }
+        }
+    }
+
     fn gpu_surface_program(&self) -> Option<mod_api::SurfaceProgram> {
         let terrain = self.active_terrain().ok()?;
         let mut worker = self.state.checkout(&terrain);
