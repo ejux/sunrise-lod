@@ -265,6 +265,12 @@ See item 11: the lost level's rows are all marked dirty, and nothing else of the
 
 ## Open, ranked
 
+### 33. The far-gen compute shader compiles on the render thread: a 3–3.4 s frame on first launch after it changes (fifth pass)
+Seen once, two frames in the first 8 s after the freeze change (9980d1a4) with no DS lock held. The next launch,
+with the driver's cache warm, had a 70 ms worst frame. Players hit it once per shader update. Building the pipeline
+off the frame (or before the world shows) would hide it. `rule_block` and `frost_at` grow the kernel, which made it
+noticeable.
+
 ### 15. Minor
 - `lod_reset.csh` clears `2*misc.x` translucent commands even when compaction is on. The cost is tiny.
 - The opaque LOD shader uses `discard` for dither and cutout, so it gets no early-Z. That is inherent to the dither fade.
