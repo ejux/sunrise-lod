@@ -232,17 +232,25 @@ fn grid_from_gpu_with(
             let top = h.floor() as i32;
             // The surface rules' top block when the GPU gave one, else the biome's usual one.
             let rule_top = g.raw.top(b as usize);
+            let water = (top < 62).then_some(63);
+            // Ice: the top water block frozen (`freeze_top_layer`); the floor keeps its guess.
+            let iced = water.is_some() && rule_top == "minecraft:ice";
             let name = rule_top
                 .strip_prefix("minecraft:")
+                .filter(|_| !iced)
                 .unwrap_or_else(|| surface_block(biome, h));
-            let block = match block_names.iter().position(|n| n == name) {
-                Some(i) => i as u32,
-                None => {
-                    blocks.push(state(name)?);
-                    block_names.push(name.to_owned());
-                    (blocks.len() - 1) as u32
-                }
+            let mut index_of = |name: &str| -> Option<u32> {
+                Some(match block_names.iter().position(|n| n == name) {
+                    Some(i) => i as u32,
+                    None => {
+                        blocks.push(state(name)?);
+                        block_names.push(name.to_owned());
+                        (blocks.len() - 1) as u32
+                    }
+                })
             };
+            let block = index_of(name)?;
+            let ice = if iced { index_of("ice")? } else { 0 };
             let low = low_at(dx, dz, top);
             if low < top {
                 spans.push(mod_api::ColumnSpan {
@@ -256,17 +264,23 @@ fn grid_from_gpu_with(
                 y1: top + 1,
                 block,
             });
-            let water = (top < 62).then_some(63);
             if let Some(w) = water {
                 spans.push(mod_api::ColumnSpan {
                     y0: top + 1,
-                    y1: w,
+                    y1: if iced { w - 1 } else { w },
                     block: 1,
+                });
+            }
+            if iced {
+                spans.push(mod_api::ColumnSpan {
+                    y0: 62,
+                    y1: 63,
+                    block: ice,
                 });
             }
             column_biomes.push(Some(u32::from(b)));
             column_surface_y.push(Some(top + 1));
-            column_water_y.push(water);
+            column_water_y.push(if iced { Some(62) } else { water });
         }
     }
     span_offsets.push(spans.len() as u32);

@@ -391,6 +391,10 @@ pub fn color_sample_top(
     biome: &str,
     top: &str,
 ) -> Sample {
+    if height < SEA_TOP && top == "minecraft:ice" {
+        // Frozen sea (`freeze_top_layer`): its ice is the top block, at sea level.
+        return Sample::new(SEA_TOP, block_color(top, biome, 0), 0);
+    }
     if height < SEA_TOP {
         // The sea floor's height and the water's own colour (ds_far_gen.csh's twin): the far
         // ring draws the floor under a translucent surface of this colour at SEA_TOP.

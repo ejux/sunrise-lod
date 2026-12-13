@@ -19,7 +19,8 @@ layout(std140) uniform GenParams {
     // condition offsets relative to it), noise set [rules_a.y, rules_a.z), rules_a.w noise roots
     // at rules_d.x in Prog. rules_b: preliminary node, its offset (f32 bits), block x biome colour
     // table and bands (Lut words). rules_c: temperatures (Lut words), biome count, default block,
-    // sea level. rules_d: noise roots, lattice cell x, z (for steepness), 0.
+    // sea level. rules_d: noise roots, lattice cell x, z (for steepness), snow and ice colour
+    // words (Lut, 0 = no freezing).
     uvec4 rules_a;
     uvec4 rules_b;
     uvec4 rules_c;
@@ -732,17 +733,32 @@ uint rule_color(float h, uint biome, int x, int z, float limit, float preliminar
 // the LOD's water quads), which the surface pass draws at vanilla's alpha.
 // (block x, z; spacing step). Levels up to 128 blocks roll the canopy per cell: covered cells are
 // leaves raised 5-8 blocks; coarser ones mix the leaves in by coverage.
-uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint rule_w) {
+// `freeze_top_layer` (vanilla's last decoration feature): snow on cold ground and leaves, ice
+// on cold water. 1 = snow, 2 = ice, 0 = neither.
+uint frost_at(float h, uint biome) {
+    if (rules_a.x == 0u || rules_d.w == 0u) return 0u;
+    if (h < SEA_TOP) return cold_enough(biome, int(rules_c.w) - 1) ? 2u : 0u;
+    return cold_enough(biome, int(floor(h)) + 1) ? 1u : 0u;
+}
+
+uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint rule_w, uint frost) {
     uint b = biome * 8u;
     uint flags = 1u;
     vec3 col;
     float height = h;
-    if (h < SEA_TOP) {
+    if (frost == 2u) {
+        // Ice: the sea's top block, drawn as land.
+        uint ice = lut[rules_d.w + 1u];
+        col = lut_rgb(ice);
+        height = SEA_TOP;
+        flags |= ((ice >> 24) & 15u) << 4;
+    } else if (h < SEA_TOP) {
         col = lut_rgb(lut[b + 5u]);
         uint floor_w = rule_w != 0u ? rule_w : lut[b + (h < SEA_TOP - 12.0 ? 0u : 1u)];
         flags |= 2u | (((floor_w >> 24) & 15u) << 4);
     } else {
         uint ground = rule_w != 0u ? rule_w : lut[b + (h > 230.0 ? 4u : (h > 190.0 ? 3u : 2u))];
+        if (frost == 1u) ground = lut[rules_d.w];
         col = lut_rgb(ground);
         uint kind = ground >> 24;
         uint leaves = lut[b + 6u];
@@ -751,6 +767,10 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint 
         // inner faces and AO, reads much darker. Crowns vary a little, as trees do (4-block patches).
         float crown = 0.6 + 0.16 * float(canopy_hash(x >> 2, z >> 2, 0xC40Bu) & 255u) / 255.0;
         vec3 leaf = lut_rgb(leaves) * crown;
+        // Snow on the crowns where the canopy is cold (taller crowns reach colder air).
+        if (rules_d.w != 0u && cold_enough(biome, int(floor(h)) + int((lut[b + 7u] >> 24) & 255u))) {
+            leaf = mix(leaf, lut_rgb(lut[rules_d.w]), 0.75);
+        }
         if (cover > 0.0 && step <= 128) {
             uint shape = lut[b + 7u];
             if (canopy_covered(shape, cover, x, z, step)) {
@@ -794,7 +814,7 @@ void main() {
         bool ok = biome != 0xFFFFu && !isnan(level) && !isinf(level);
         uint rule_w = ok && rules_a.x != 0u ? rule_color(level, biome, x, z, limit, preliminary) : 0u;
         if (ring.w == 3 && rule_w != 0u) rule_w = 0xFF00FFu | (rule_w & 0xFF000000u); // debug: rule cells
-        uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z, rule_w) : uvec2(0u);
+        uvec2 w = ok ? ring_cell(level, biome, si, sj, x, z, grid.z, rule_w, frost_at(level, biome)) : uvec2(0u);
         outv[slot * 2u] = w.x;
         outv[slot * 2u + 1u] = w.y;
         return;
@@ -803,7 +823,9 @@ void main() {
     uint block_w = 0u;
     if (rules_a.x != 0u && biome != 0xFFFFu && !isnan(level) && !isinf(level)) {
         uint col = rule_color(level, biome, x, z, limit, preliminary);
-        block_w = (last_rule_block + 1u) << 16;
+        uint frost = frost_at(level, biome);
+        // 0xFFFF: snow on top, 0xFFFE: ice over the water (`far_gen_gpu::raw_from_words`).
+        block_w = (frost == 1u ? 0xFFFFu : (frost == 2u ? 0xFFFEu : last_rule_block + 1u)) << 16;
     }
     outv[index * 2u] = floatBitsToUint(level);
     outv[index * 2u + 1u] = biome | block_w;

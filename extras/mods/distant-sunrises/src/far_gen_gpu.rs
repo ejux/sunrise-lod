@@ -399,6 +399,7 @@ struct RuleLayout {
     table: u32,
     bands: u32,
     temps: u32,
+    frost: u32,
     lut_words: u32,
 }
 
@@ -412,6 +413,7 @@ fn rule_layout(p: &mod_api::SurfaceProgram) -> Option<RuleLayout> {
     let table = (p.biomes.len().max(1) * LUT_WORDS) as u32;
     let bands = table + (r.blocks.len() * p.biomes.len()) as u32;
     let temps = bands + 192;
+    let frost = temps + 2 * p.biomes.len() as u32;
     Some(RuleLayout {
         code,
         roots,
@@ -419,7 +421,8 @@ fn rule_layout(p: &mod_api::SurfaceProgram) -> Option<RuleLayout> {
         table,
         bands,
         temps,
-        lut_words: temps + 2 * p.biomes.len() as u32,
+        frost,
+        lut_words: frost + 2,
     })
 }
 
@@ -449,6 +452,10 @@ fn all_lut_words(p: &mod_api::SurfaceProgram) -> Vec<u32> {
         for biome in 0..p.biomes.len() {
             let t = r.temperatures.get(biome).copied().unwrap_or([0.8, 0.0]);
             out.extend([t[0].to_bits(), t[1].to_bits()]);
+        }
+        // `freeze_top_layer`'s snow and ice (the biome does not tint either).
+        for block in ["minecraft:snow_block", "minecraft:ice"] {
+            out.push(rgb(crate::colors::block_color(block, "minecraft:plains", 0)) | 1 << 24);
         }
     }
     out
@@ -498,13 +505,19 @@ pub fn raw_from_words(words: &[u32], p: &mod_api::SurfaceProgram) -> RawTile {
         let h = f32::from_bits(words[idx * 2]);
         let word = words[idx * 2 + 1];
         let b = (word & 0xFFFF) as usize;
-        let top = (word >> 16)
-            .checked_sub(1)
-            .and_then(|t| blocks.get(t as usize));
+        // 0xFFFF and 0xFFFE: `freeze_top_layer`'s snow and ice (`ds_far_gen.csh`).
+        let top = match word >> 16 {
+            0xFFFF => "minecraft:snow_block",
+            0xFFFE => "minecraft:ice",
+            t => t
+                .checked_sub(1)
+                .and_then(|t| blocks.get(t as usize))
+                .map_or("", String::as_str),
+        };
         if h.is_finite()
             && let Some(name) = p.biomes.get(b)
         {
-            raw.put_top(idx, h, name, top.map_or("", String::as_str));
+            raw.put_top(idx, h, name, top);
         }
     }
     raw
@@ -767,7 +780,7 @@ fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4])
                     r.sea_level as u32,
                 ],
             );
-            u(&mut out, &[l.roots, cell(5), cell(6), 0]);
+            u(&mut out, &[l.roots, cell(5), cell(6), l.frost]);
         }
         _ => out.extend_from_slice(&[0u8; 64]),
     }
