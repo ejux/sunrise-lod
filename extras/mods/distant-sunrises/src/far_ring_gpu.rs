@@ -419,6 +419,7 @@ pub fn prepare(
         };
         let offset = (up.row * SIDE * far_ring::SAMPLE_BYTES) as u64;
         if ring.write_range(host, offset, &up.bytes).is_err() {
+            let _ = ring.release(host);
             gpu.rings[up.level] = None;
         }
     }
