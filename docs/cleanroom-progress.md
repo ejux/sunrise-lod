@@ -90,26 +90,20 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   16.7 fps after tp); ring full in <10 s. Dropped accuracy: cave mouths, overhangs, horizontal
   cell interpolation, the top slide above y ~240 (peaks there may stand slightly high). Shots:
   run/shots/2026-12-12/flyto-before-cr16, flyto-after-cr21 (`ds_shots --view name:y:pitch:dz`).
-- OPEN (user, after playing cr34 under Fluxxy, screenshots in run/ds-play-cr10/screenshots
-  21.39-21.48): "LOD quality significantly better while having better performance".
-  1. Water disappears below you past a height. Seen under Fluxxy at 500-2000 up: inside
-     vanilla's square the water below reads dark and flat, outside the ring's water is the
-     pack's. Without a pack at 500 up the square is single water already (cr34-high), so the
-     near water exists there. Ruled out: Fluxxy's DH overdraw discard (DH_translucent.fsh:305,
-     spherical `length(playerPos) < far-64`, not hit 400+ blocks below). Tried making the
-     ring's water skip vanilla's square only within vanilla's vertical reach (as the floor's
-     over_vanilla): doubled the water without a pack (cr35, reverted). Next: check what draws
-     the inside under a pack (LOD quads via dh_water? their dhMaterialId, model `dh_material`
-     -> MATERIAL_SHIFT in pipeline.rs) and whether it is the pack's straight-down water look
-     against the ring's grazing-angle reflections, or no water at all.
-  2. Trees white/light. Seen as pale grey-leaved trees with white trunks in the near LOD (no
-     pack, 21.48.37) and pale specks in the far forest under Fluxxy (21.42.29). Birch/spruce
-     leaves have constant tints (colors.rs tint_source_for_block, BakedTint::Constant, model
-     word 20) and pale oak leaves are grey in vanilla, so first find the biome/blocks there;
-     unverified.
-  3. LOD quality: hard to tell trees from ground. Far ring cells are one flat colour per
-     sample with a canopy raise; next: per-cell variation or real tree silhouettes.
-  4. Fill too slow: ring full in ~5.5-7.5 s after a tp (cr29); the user wants faster.
+- Review 2026-12-12 (`docs/review.md`, ranked list). The user's OPEN items, after playing cr34
+  under Fluxxy ("LOD quality significantly better while having better performance"):
+  1. Water vanishing below you (Fluxxy, high up): fixed 34dffdd. Fluxxy draws DH water with
+     albedo 0 / alpha 1/255 plus reflections, so from above you see the floor. The ring's pack
+     floor is water x0.5 at full sky, the LOD's was real sand at deep sky light (dark square).
+     LOD faces below y 63 now take the ring's floor colour under packs. Checked with debug
+     colours: the LOD water draws, and Fluxxy's depthtex0 check is not the cause.
+     Shots views-fluxxy / fluxxy-floor2.
+  2-3. Trees light / hard to tell from ground: fixed 2c2d7f5. Ring crowns x0.60-0.76 of the
+     leaves' texel average, varied per 4-block patch. Birch logs white and pale oak grey are
+     vanilla colours. Shots trees-fluxxy / trees-dark-fluxxy.
+  4. Fill: damped GPU pacer 37d153f (ring full 8.47 -> 6.88 s, worst 173 -> 39 ms, 1% low
+     31.3 -> 34.6). Stand-in until vanilla's disc is whole + 1.5 s instead of 6 s (6dee518).
+     The rest is GPU generation cost (~1 us/cell, 2.7M cells after a far tp): review item 5.
 - Frame cost (user: better frames before the next test). Findings, all `ds_far_fill --quick`:
   - Screenshots in the run (`--shots 1,3`) are 70-150 ms frames by themselves and the run's end
     adds one: with them, worst frame and 1% low mostly measure the screenshots. Use `--shots ""`.
@@ -161,6 +155,8 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   together"); the manifest is kept code, built-ins are staged by xtask.
 
 ## Next
+- `docs/review.md` open items, by rank: 5 (FINDTOP/v[256] GPU cost), 6-9 (per-frame CPU waste,
+  atlas rebuild), 10-12 (canopy kinds, water seam, light seams).
 - Water seam between octree LOD water (textured, lighter) and far-ring water (flat, darker): a
   straight square edge seen from high up; match the two colours.
 - Light "curtains" of LOD water side faces at the vanilla mask edge (seen from y=90).
