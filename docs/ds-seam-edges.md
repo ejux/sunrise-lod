@@ -17,7 +17,7 @@ Not fixed. Lead from the mesher (mesh.rs): detail-0 solid side faces into unload
 into unwritten air (light 0) are emitted, so a section whose neighbour has not been written shows its stone cut face.
 Neither view showed it after the spawn fill (fill done = neighbours written), so it is a transient while filling. A
 fix (skirt faces with the column's surface model, in both meshers) needs a fill-time shot view to verify.
-Decision needed from Daniel: whether the transient matters enough to risk holes (skipping those faces shows sky
+Decision needed from the user: whether the transient matters enough to risk holes (skipping those faces shows sky
 through the edge instead of stone).
 
 ## Tests

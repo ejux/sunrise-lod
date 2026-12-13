@@ -20,5 +20,5 @@ Measured (12x12 grid, one run, noisy): width 1 2.5 ms vs 3.1 ms; width 4 10.7 vs
 
 ## Open
 - Thin features higher than 128 blocks above the highest coarse-solid sample would be missed in narrow Exact tiles
-  (same caveat as Approximate); parity held on the 4 test cases. Decision for Daniel: keep, or revert for strict exactness.
+  (same caveat as Approximate); parity held on the 4 test cases. Decision for the user: keep, or revert for strict exactness.
 - No in-game bench of the skip counters was run (no game run in this pass).

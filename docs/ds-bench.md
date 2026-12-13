@@ -20,7 +20,7 @@ with each other only, never with the laptop's.
 - **720p**: the bench's default 1280x720 window, rendered at 1280x720 (no display scaling here).
   Kept for the CPU-side flight stutter; not used for GPU or Fluxy numbers.
 - **1080p**: 1920x1080 borderless fullscreen (`--fullscreen --width 1920 --height 1080`), what
-  Daniel plays at. Every row from here on, and every GPU and Fluxy measurement, is 1080p.
+  the user plays at. Every row from here on, and every GPU and Fluxy measurement, is 1080p.
 
 Resources: the installed dev build's prepared folder (`--resources`, passes this tree's
 `sunrise-prepare --check`).
@@ -234,7 +234,7 @@ What changes from the earlier comparison:
 - **DS's frame P99 is 2x the old LOD's** at 4K (12-14 vs 6-7 ms out). That's the bar for "no worse
   than now", and it's worth closing on its own.
 
-Targets from Daniel's plan, against this baseline:
+Targets from the user's plan, against this baseline:
 - **Fill:** at least 2x the old LOD in flight, i.e. above 70 new full-detail columns/s, and above
   460-560 per second at any detail.
 - **RAM:** below 11 KB per column.

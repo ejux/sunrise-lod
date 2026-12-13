@@ -709,7 +709,7 @@ Why the fill prediction missed, from the new counters (`dist`):
   what appears first. With Features up to render distance + 4 it stays on the slow path (16
   generated chunks per job, about 1.8 s), and the median stays at 5.6 s.
   - Surface everywhere past the vanilla edge cuts the median to 1.5 s.
-  - The distance-based version is kept as a setting, but its default needs Daniel's call.
+  - The distance-based version is kept as a setting, but its default needs the user's call.
     Surface from the render distance itself measures best.
 
 ## Mesh top-ups between ingest sub-batches (2026-12-10): no gain, reverted

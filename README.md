@@ -1,9 +1,19 @@
+# ds-cleanroom: an unofficial fork of Sunrise
+
+**Unofficial.** This is a fork of [Sunrise](https://github.com/sunrise-org/sunrise), based on
+Sunrise and not made or endorsed by the Sunrise project. It adds engine changes and the
+Distant Sunrises LOD mod (`extras/mods/distant-sunrises`): far terrain generated on the GPU
+from the world's real generator, out to the horizon. It is free and its full source is here,
+under the same terms as Sunrise (see `LICENSE`).
+
+You need your own copy of Minecraft's game files; none are included.
+
+The upstream README follows.
+
+---
+
 > [!IMPORTANT]
 > **Discord:** join Sunrise: [https://discord.gg/eswQcHfRKC](https://discord.gg/eswQcHfRKC).
-
-<p align="center">
-  <img src="docs/media/banner.webp" alt="Sunrise: the game you know, rebuilt in Rust" width="100%">
-</p>
 
 <p align="center">
   <a href="https://playsunrise.net"><b>Website</b></a> ·

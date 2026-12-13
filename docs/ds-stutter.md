@@ -180,7 +180,7 @@ P99): out-flight 291 spike frames over 14.7 ms, back-flight 365 over 8.8 ms.
 | 2 | Fill-cursor scan / plan rebuild under `rt.inner` | **Ruled out** as a spike cause: no hold over 2 ms at `lib.rs:1307`/`1388`. |
 | 3 | `propagate_up` under one hold | **Minor**: 2 spike holds at `lib.rs:832` in the back-flight, none over 5 ms in the out-flight. |
 | 4 | Lock barging | **Not needed**: spike-frame waits (5.3 ms mean) are below the holds (6.0 ms mean). |
-| 5 | `host.on` file read | **Not measured** (no column). Skipped for now, by Daniel's call. |
+| 5 | `host.on` file read | **Not measured** (no column). Skipped for now, by the user's call. |
 | 6 | CPU oversubscription | **Not supported**: spike frames are dominated by lock waits and uploads, not unexplained gaps. |
 | 7 | Arena growth | **Ruled out**: no growth event in any flight phase (the arena stops growing during the spawn fill). |
 | 8 | Upload / flush bursts | **Contributor**: spike frames carry ~9x the upload bytes (out) and the upload-bytes correlation with frame time is 0.29-0.46; it's CPU on the render thread, not a wait. |
