@@ -13,6 +13,62 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **No in-game checks were possible.** The snapshot has no prepared Minecraft resources (`--resources`), and the rules didn't allow fetching them from elsewhere on the machine. Every "check in game" below still needs doing. Judge by worst frame and 1% lows in the frame log, not average fps. Take screenshots about 1 s and 3 s after a `/tp`.
 - Scratch release-build timings (first pass, since removed): `plan_desired_sections` + `with_previews` takes 107 µs at rd 128, 152 µs at rd 512 and 224 µs at rd 2048. Far-ring per-frame bookkeeping (item 7, before its fix) takes 165 µs with 9 active levels.
 
+## Fifth pass: in-game checks and GPU generation
+
+Checked in game this time: a scratch home and world (`run/`, ignored), prepared resources read in place, the
+game driven over its control socket, A/B screenshots of DS (render distance 12) against vanilla (32) from the same
+camera at an inland spot (-40000, 40000), a coast (20000, 600), snowy plains (22720, 248) and a frozen coast
+(17248, -1832). Screenshots are under `run/shots/2026-12-13/`. Frame logs (`DS_FRAME_LOG`) for the stalls.
+
+### 27. Render-thread stalls of 100–420 ms: low-priority far-ring threads held `rt.inner`
+`src/gen_worker.rs` (`PriorityBoost`), `src/frame_log.rs` (`TimedMutex`). The far-ring samplers run at below-normal
+priority and were preempted while holding the runtime lock (`far_ring.rs` `overlay_from_store`), so the render
+thread waited on them. A lowered thread now runs at normal priority while it holds a DS lock. After /tp the worst
+frames went from 1424/430 ms to about 110–130 ms. The one 704 ms frame left came from vanilla at startup, with no
+DS lock held.
+
+### 28. Item 25's dark patch: LOD water cut one chunk further out than its floor
+`src/render_bridge.rs` (`vanilla_drawn_bits`), `shaders/include/lod_quad_frag.glsl`. The LOD was cut by distance, not
+by what vanilla draws. It is now cut only over chunks vanilla actually draws (an 81 x 81 bitmap per frame), and
+translucent water starts one chunk inside the floor's cut. Only two specks and a slightly darker doubled water rim
+remain at (20000, 600).
+
+### 29. Black areas after /tp, and holes before vanilla draws
+`src/far_ring_gpu.rs`, `shaders/include/far_ring_geom.glsl`. Sunk far-ring cells were shaded with their sunk y
+(as deep sea floor, so black). Over chunks vanilla does not draw yet, the ring now stands in instead of sinking.
+After a /tp there is a coarse ring everywhere within 1 s, mostly detail by 3 s, complete by 10 s.
+
+### 30. Far terrain coloured by a biome-name guess instead of the surface rules
+Engine: `sunrise_core::density::export_rules` (format and CPU evaluator), `sunrise-world`
+`worldgen/generator/gpu_rules.rs` (flattening), `SurfaceProgram::rules`. Mod: `ds_far_gen.csh` (`rule_block`),
+`far_gen_gpu.rs` (buffers), `RawTile` v4 (top block per entry), `pipeline.rs` (`grid_from_gpu_with`). The noise
+settings' surface rules are flattened for the top block and evaluated per column on the GPU. The daily test
+`gpu_surface_rules_match_the_top_blocks` checks the evaluator against the generator's top blocks: 17 of 2000
+differ. `Steep` uses lattice neighbours, and the positional randoms and the temperature noise are stand-ins.
+`DS_RING_NO_BIOME=3` tints cells coloured by the rules magenta.
+
+### 31. Stand-in canopy from a hand-written table (dense dark spruce where vanilla has sparse broadleaf)
+`src/vegetation.rs`, `src/canopy.rs`. Exact tree positions can't be computed on the GPU: vanilla's placement
+stream interleaves with each tree's own random draws and obstruction checks. Instead, the canopy is measured per
+biome: a low-priority thread scans the biomes around the camera and generates three decorated 3x3-chunk areas of
+each. It measures crown cover, leaves, leaf-layer height and trees per area, and keeps the result in
+`vegetation.txt` beside the far-ring cache. About 20 biomes are measured in the first two minutes. The GPU
+colour table is rewritten and the rings start over when new results arrive. `DS_VEGETATION_SURVEY=0` turns it off.
+
+### 32. Snowy biomes drawn green far away
+`ds_far_gen.csh` (`frost_at`), `far_gen_gpu.rs`, `pipeline.rs`, `far_ring.rs`. Vanilla's last feature,
+`freeze_top_layer`, puts snow on cold ground and ice on cold water. The far terrain does the same from the biome's
+temperature at the block, and snows over cold crowns. Checked against vanilla at snowy plains and a frozen coast.
+
+### Decided against (fifth pass)
+- Exact tree placement on the GPU: see 31.
+- Aquifer lakes above sea level: vanilla's aquifers fall back to sea level near the surface, and 1.18+ has no
+  surface water lakes, so they are rare. The A/B shots match lakes and coasts.
+- GPU meshing and downsampling, and merging the octree into the far ring: in GPU mode, meshing costs about 13% of
+  one background core (282 µs a section, ~470 a second) and the actor about 7%; generation costs nothing on the
+  CPU. The far ring already overlays real LOD data. A compute mesher would replace a lot of tested code for
+  little gain.
+
 ## Fixed (committed)
 
 ### 25. Holes next to the player after `/tp`: sections dropped from the mesh queue were never queued again (fourth pass)
