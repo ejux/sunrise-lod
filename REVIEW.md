@@ -6,13 +6,38 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 ## How the fixes were checked
 
 - `cargo check -p distantsunrises --tests` and `cargo check -p distantsunrises`: no errors, and since the third pass no warnings from the mod either (item 15's dead code is gone).
-- `cargo test -p distantsunrises --lib`: 284 passed at the start of the first pass, 292 after the second, 294 after the third (new tests are named under each fix). 2 ignored.
-- Third pass: no shader was edited, so nothing needed the translator.
+- `cargo test -p distantsunrises --lib`: 284 passed at the start of the first pass, 292 after the second, 294 after the third, 299 so far in the fourth (new tests are named under each fix). 2 ignored.
+- Third and fourth passes: no shader was edited, so nothing needed the translator.
+- Fourth-pass scratch timings (release; the scratch test was deleted afterwards): eviction and bring-back scans at 216k stored and 216k kept sections, before and after item 24 (below). The mesher's own timing test (`mesh::octree_mesh_tests::mesher_timing`, ignored, run by hand) gives the item 22 numbers.
 - Edited shaders were run through the engine's translator (`sunrise_mod_pipeline::translate`, which calls `sunrise_glsl::translate`, with backend checks on) using the bindings the mod declares, in a scratch test that was deleted afterwards. First pass: the far ring and water programs. Second pass: `lod_quad` and `lod_quad_translucent` after item 12. A deliberately broken member name made the check fail, so it does catch errors. The shader-pack prelude change (item 12) only goes through pack linking, which needs a pack, so it was checked by reading only.
 - **No in-game checks were possible.** The snapshot has no prepared Minecraft resources (`--resources`), and the rules didn't allow fetching them from elsewhere on the machine. Every "check in game" below still needs doing. Judge by worst frame and 1% lows in the frame log, not average fps. Take screenshots about 1 s and 3 s after a `/tp`.
 - Scratch release-build timings (first pass, since removed): `plan_desired_sections` + `with_previews` takes 107 µs at rd 128, 152 µs at rd 512 and 224 µs at rd 2048. Far-ring per-frame bookkeeping (item 7, before its fix) takes 165 µs with 9 active levels.
 
 ## Fixed (committed)
+
+### 22. Meshing limited how fast terrain filled in after `/tp` (fourth pass)
+`src/mesh.rs` (`mesh_octree_section`, `transpose32`), `src/octree.rs` (`PackedIndices::decode_all`)
+
+- **Problem:** The mesher read every cell of every slice of all six faces (6 × 32³ cells) to find the visible faces, though in terrain most cells have no model or sit against a full occluder inside the section. That took about 350 µs per section on the timing test. The pool has one mesher thread on machines with 8 cores or fewer (`meshing_threads`), so a fill of tens of thousands of sections after a `/tp` queued for many seconds behind it.
+- **Fix:** The first pass now builds bit rows of "has a model" and "full occluder" per voxel (each row also transposed, so a slice row of any face is one word). The slice scan visits only cells whose voxel has a model and whose neighbour inside the section isn't a full occluder. Every emission path already rejects the other cells, so the quads are the same. The rows come straight from the palette indices through a per-entry class table, and the indices are decoded a word at a time. About 99 µs per section, 3.5× faster.
+- **Tests:** `palette_mesher_matches_the_reference_quad_for_quad` (unchanged, still passes: same quads, order and AABB as the reference mesher, with and without loaded borders, at detail 0 and 1, and for uniform sections), new `transpose32_swaps_rows_and_bits` and `decode_all_matches_get_at_every_width`.
+- **Check in game:** `/tp` 20k blocks into new terrain with the frame log on. Screenshots ~1 s and ~3 s after: noticeably more LOD meshed at both, most visibly on machines with 8 cores or fewer. In the frame log, `MesherBusyUs` per meshed section should fall by about 3×, and the `MeshPending`/`MeshDirty` gauges should drain sooner. Worst frame and 1% lows should not get worse (the meshers run at lowered priority). `DS_MESH_ORACLE=1` compares both meshers on every section in game and logs any mismatch: there should be none.
+
+### 23. The coverage log overflowed during every fill, so item 17's patching never ran when it mattered (fourth pass)
+`src/octree_ingest.rs` (`Logged::write`, `take_proof`, `forget_column_stack`, `mark_column_known`)
+
+- **Problem:** Each voxel write logged its section's proof removal even when there was no proof, and each column logged its stack. One chunk logged about 300 keys, one detail-0 distant grid several thousand. The 65536-key log overflowed after a few hundred chunks, and the next coverage refresh fell back to a full copy of every coverage map. That is the cost item 17 removed, and it came back exactly during a `/tp` fill.
+- **Fix:** A removal is logged only when there was an entry, an already known column isn't logged, and a key written again straight after itself is logged once. The log still holds every key whose entry changed, so the patched snapshot is the same.
+- **Test:** `a_chunk_ingest_logs_only_the_coverage_it_changes`. `a_patched_coverage_snapshot_matches_a_full_copy` still passes.
+- **Check in game:** As for item 17: during a `/tp` fill in a world with a lot of stored LOD, the actor's `ActorPublishUs` should stay roughly flat instead of jumping to the full-copy cost every 50 ms. Screenshots ~1 s and ~3 s after `/tp` should be at least as far along as before.
+
+### 24. Eviction and bring-back scanned every stored and kept section 20 times a second (fourth pass)
+`src/octree_ingest.rs` (`take_evictable_out_of_range`, `EvictScan`), `src/kept.rs` (`take_coarsest_in_range`, `idle`)
+
+- **Problem:** Every client tick posts an evict request. For each one the ingest actor scanned every stored section for eviction candidates, and every kept section for bring-back. At 216k sections of each that took 2.3 ms + 2.0 ms per request even with the camera still. Right after a `/tp`, when nearly everything is out of range, it collected and partly sorted every stored section on each request to evict 64: 7.1 ms. That is up to about 18% of the actor's time, taken from ingest and mesh dispatch exactly while the new area fills.
+- **Fix:** The eviction scan keeps its sorted candidates (farthest first, same tie order) and hands them out over the following requests, checking each again against the current request. A new scan runs only once those are handed out and the result can differ: the camera moved further than the smallest distance between an in-range section and its radius, new sections came in, the radii changed, or the last scan passed over unsaved sections (retried once a second). The bring-back scan is skipped after a scan that found nothing while the camera is closer to that scan's position than the nearest kept entry is to its radius, until another section is kept or the radii change. Both are exact, since a section's horizontal distance changes at most as much as the camera moves. Averaged over 20 requests, including the one full scan: 0.14 ms still, 0.11 ms for bring-back, 1.0 ms right after `/tp`.
+- **Tests:** `eviction_hands_out_one_scan_farthest_first_and_rescans_when_it_can_differ`, `an_idle_scan_is_skipped_only_while_nothing_can_be_in_range`.
+- **Check in game:** After a long flight (so the store holds many sections), stand still: the actor's `ActorEvictUs` per second in the frame log should drop to near zero. Then `/tp` 20k blocks: `ActorEvictUs` should stay well below its old per-tick cost while `EvictD0`/`EvictCoarse` keep counting 64 per tick, and screenshots ~1 s and ~3 s after should be at least as far along as before. Fly back to the old area: the kept sections should still come back coarsest first (`BroughtBack` counts).
 
 ### 1. Far ring and ring water rasterized every dropped cell, then discarded it per pixel
 `assets/.../include/far_ring_geom.glsl:165`, `core/ds_far_ring.vsh`, `core/ds_far_water.vsh`
