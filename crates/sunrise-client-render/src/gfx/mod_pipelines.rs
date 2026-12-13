@@ -2321,6 +2321,24 @@ impl ModPipelines {
         sampler_layout: &SamplerLayout,
         shared_layout: Option<&Compiled>,
     ) -> Result<Compiled, String> {
+        let started = std::time::Instant::now();
+        let id = source.recipe.id.to_string();
+        let made = self.compile_now(device, source, target, sampler_layout, shared_layout);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 20.0 {
+            log::info!("Sunrise: mod render pipeline {id} took {ms:.0} ms to build");
+        }
+        made
+    }
+
+    fn compile_now(
+        &self,
+        device: &wgpu::Device,
+        source: Arc<PipelineSource>,
+        target: &VariantTarget,
+        sampler_layout: &SamplerLayout,
+        shared_layout: Option<&Compiled>,
+    ) -> Result<Compiled, String> {
         let built = &source.recipe;
         let (pipeline_layout, set1_layout, set1_entries, push_constant_slot) = if let Some(shared) =
             shared_layout

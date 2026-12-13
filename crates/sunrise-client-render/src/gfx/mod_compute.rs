@@ -216,6 +216,23 @@ fn compile(
     built: &Arc<BuiltCompute>,
     sampler_layout: &SamplerLayout,
 ) -> Result<CompiledCompute, (Refusal, String)> {
+    let started = std::time::Instant::now();
+    let made = compile_now(device, built, sampler_layout);
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    if ms >= 20.0 {
+        log::info!(
+            "Sunrise: mod compute pipeline {} took {ms:.0} ms to build",
+            built.id
+        );
+    }
+    made
+}
+
+fn compile_now(
+    device: &wgpu::Device,
+    built: &Arc<BuiltCompute>,
+    sampler_layout: &SamplerLayout,
+) -> Result<CompiledCompute, (Refusal, String)> {
     let compute = wgpu::ShaderStages::COMPUTE;
     let mut layout_entries = Vec::new();
     let mut bindings = Vec::new();
