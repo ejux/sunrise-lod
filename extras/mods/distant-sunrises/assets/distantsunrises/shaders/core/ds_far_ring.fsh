@@ -84,6 +84,6 @@ void main() {
     // thicken with depth and lighten the floor through it).
     vec3 fog_pos = vec3(rel_pos.x, max(rel_pos.y, rel_pos.y + (63.0 - block_y)), rel_pos.z);
     rgb = apply_far_fog(rgb, fog_pos, cam.x, fog.w, sun.w, fog.rgb,
-        l, misc.y * smoothstep(cam.z, cam.z * 1.5, d));
+        l, misc.y * smoothstep(cam.z, cam.z * 1.5, d), blend.z);
     out_color = vec4(max(rgb, vec3(0.0)), 1.0);
 }

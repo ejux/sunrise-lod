@@ -97,7 +97,7 @@ void main() {
 
     if (far_ring) {
         rgb = apply_far_fog(rgb, rel_pos, ds_q.misc.z, ds_q.fog_clip.x, ds_q.fog_clip.y,
-            ds_q.fog_color.rgb, vec3(0.0, 1.0, 0.0), 0.0);
+            ds_q.fog_color.rgb, vec3(0.0, 1.0, 0.0), 0.0, ds_q.misc.w);
     } else {
         float fd = ds_q.fog_clip.w != 0.0 ? d : max(length(rel_pos.xz), abs(rel_pos.y));
         float f = clamp((fd - ds_q.fog_clip.x) / max(ds_q.fog_clip.y - ds_q.fog_clip.x, 1.0), 0.0, 1.0);

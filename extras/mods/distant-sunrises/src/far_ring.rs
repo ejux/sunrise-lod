@@ -760,13 +760,35 @@ fn report_accuracy(g: &DetachedChunkGenerator) {
 
 /// GPU-resident path: the written tiles of a level as bits `(tx & 31) + 32 * (tz & 31)` (its
 /// window spans at most 17 tiles a side, so no two of its tiles share a bit).
-fn tile_bits(level: &Level) -> [u32; 32] {
+fn tile_bits(tiles: &std::collections::HashSet<(i32, i32)>) -> [u32; 32] {
     let mut bits = [0u32; 32];
-    for &(tx, tz) in level.tiles.keys() {
+    for &(tx, tz) in tiles {
         let bit = (tx & 31) as usize + 32 * (tz & 31) as usize;
         bits[bit / 32] |= 1 << (bit % 32);
     }
     bits
+}
+
+/// GPU-resident path: per level, the tiles drawn there by it or by finer levels: its written
+/// tiles, and those under its finer window whose four finer tiles are drawn. A level skips
+/// generating tiles its finer level covers, so its written tiles alone left the next coarser
+/// level drawing over them too (a second translucent water surface: the far water's square).
+fn drawn_tiles(st: &State) -> Vec<std::collections::HashSet<(i32, i32)>> {
+    let mut out: Vec<std::collections::HashSet<(i32, i32)>> = Vec::with_capacity(LEVELS);
+    for (k, level) in st.levels.iter().enumerate() {
+        let mut set: std::collections::HashSet<(i32, i32)> = level.tiles.keys().copied().collect();
+        if let (Some(c), Some(finer)) = (level.center, k.checked_sub(1).map(|j| &out[j])) {
+            for t in needed_tiles(k, c, None) {
+                if center_tile(level, t)
+                    && (0..4).all(|n| finer.contains(&(t.0 * 2 + (n & 1), t.1 * 2 + (n >> 1))))
+                {
+                    set.insert(t);
+                }
+            }
+        }
+        out.push(set);
+    }
+    out
 }
 
 /// GPU-resident path: `level` is active and every cell outside its finer level's window is
@@ -945,6 +967,10 @@ pub struct LevelDraw {
     pub finer_tiles: [u32; 32],
     /// Draw the centre cells too: the finer level misses tiles.
     pub all_cells: bool,
+    /// The water surface's hole: wherever the finer level draws at all. The ground keeps
+    /// drawing under a finer level that is about to switch off (no gaps while it does), but a
+    /// second translucent surface there doubles the water (the far water's bluer square).
+    pub water_hole: Option<[i64; 4]>,
 }
 
 /// Takes up to `max_rows` dirty ring rows (finest levels first) and the levels' draw state.
@@ -966,13 +992,15 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
         .map(|(k, l)| level_complete(l, k))
         .collect();
     let gpu = gpu_resident();
+    let drawn = if gpu { drawn_tiles(&st) } else { Vec::new() };
+    let active: Vec<bool> = st.levels.iter().map(|l| l.active).collect();
     let finer: Vec<([u32; 32], bool)> = st
         .levels
         .iter()
         .enumerate()
         .map(|(k, l)| {
             if gpu {
-                (tile_bits(l), gpu_complete(l, k))
+                (tile_bits(&drawn[k]), gpu_complete(l, k))
             } else {
                 ([0; 32], false)
             }
@@ -983,15 +1011,21 @@ pub fn take_uploads(max_rows: usize) -> (Vec<RowUpload>, [LevelDraw; LEVELS]) {
             continue;
         };
         let origin = [c[0] - i64::from(HALF), c[1] - i64::from(HALF)];
+        let hole = if gpu {
+            level.finer_hole
+        } else {
+            (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten()
+        };
         draws[k] = LevelDraw {
+            water_hole: if gpu && k > 0 && active[k - 1] {
+                hole_of(k, cam)
+            } else {
+                hole
+            },
             active: level.active,
             origin,
             // Cut out where the finer level draws.
-            hole: if gpu {
-                level.finer_hole
-            } else {
-                (k > 0 && ready[k - 1]).then(|| hole_of(k, cam)).flatten()
-            },
+            hole,
             finer_tiles: if gpu && k > 0 {
                 finer[k - 1].0
             } else {
@@ -1658,6 +1692,34 @@ mod tests {
         bad[4] = 99;
         assert_eq!(RawTile::from_bytes(&bad), None);
         assert_eq!(RawTile::from_bytes(&raw.to_bytes()[..100]), None);
+    }
+
+    #[test]
+    fn a_coarse_level_sees_tiles_two_levels_down_as_drawn() {
+        // Three nested levels, each holding only the tiles outside its finer window (as the GPU
+        // path generates them): level 2's centre is drawn by level 0 through level 1's centre.
+        let mut st = State {
+            levels: (0..3).map(|_| Level::default()).collect(),
+            ..State::default()
+        };
+        for k in 0..3 {
+            let c = [window_center(k, 0.0), window_center(k, 0.0)];
+            let level = &mut st.levels[k];
+            level.center = Some(c);
+            level.finer_hole = hole_of(k, [0.0; 2]);
+            for t in needed_tiles(k, c, level.finer_hole) {
+                level.tiles.insert(t, gpu_written());
+            }
+        }
+        let drawn = drawn_tiles(&st);
+        let unwritten: Vec<_> = needed_tiles(2, st.levels[2].center.unwrap(), None)
+            .into_iter()
+            .filter(|t| !st.levels[2].tiles.contains_key(t) && center_tile(&st.levels[2], *t))
+            .collect();
+        assert!(!unwritten.is_empty());
+        // Those sit over level 1's centre, which level 1 never wrote either.
+        assert!(unwritten.iter().any(|t| !st.levels[1].tiles.contains_key(&(t.0 * 2, t.1 * 2))));
+        assert!(unwritten.iter().all(|t| drawn[2].contains(t)), "{unwritten:?}");
     }
 
     #[test]

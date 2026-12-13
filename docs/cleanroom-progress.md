@@ -119,7 +119,22 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   worst 89 ms, 1% low 24.9 fps after tp (cr21: 219 / 16.7), median +0.6 ms. Translucent blending
   here is not linear (50% red over black reads 0.635), so colours were matched by drawing the
   same water colour and alpha as the LOD quads, not by maths; from 400 up looking down the far
-  water is still ~7% bluer than the LOD's (octree water light or floor dim differs; open).
+  water read ~20% bluer than the LOD's: fixed, see below.
+- Far water square (from high up the ring's water bluer than the LOD's inside vanilla's
+  square). Measured at the edge: ring (42,75,142), LOD (37,63,115). Opaque ring water alone
+  (41,78,153), ring floor alone (14,14,15): one layer at 180/255 gives the LOD's (33,59,112)
+  exactly, two layers the ring's (39,72,141) exactly. A per-level colour test showed levels 2
+  and 3 both drawing water. Cause: between 0.6x and 1x of a level's switch-off altitude the
+  next coarser level draws its whole window (no hole), so the ground has no gaps while the
+  finer level switches off; for the translucent surface that is a second layer. The water
+  pass now has its own hole (`LevelDraw::water_hole`: wherever the finer level is active).
+  Also: a level's tile mask counted only its written tiles, not those its finer level covers
+  (never generated), so the next coarser level drew over them too (`drawn_tiles`); and the
+  far fog now starts at vanilla's square edge (vanilla's terrain has none: from high up the
+  whole 400+ block ray was hazed). Edge now ring (33,58,111), LOD (33,59,112).
+- Shader packs: the ring drew water through the pack's dh_terrain, so Fluxxy lit it as blue
+  ground. The surface pass now binds dh_water (as the LOD's water quads), the terrain pass the
+  floor under it.
 - Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared

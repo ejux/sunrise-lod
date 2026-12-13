@@ -500,6 +500,7 @@ pub fn prepare(
             (draw.origin[0] * s) as f64 - camera.position[0],
             (draw.origin[1] * s) as f64 - camera.position[2],
         ];
+        let level_bytes = |hole: Option<[i64; 4]>| {
         let mut level = Vec::with_capacity(LEVEL_UNIFORM_BYTES as usize);
         for v in [
             draw.origin[0].rem_euclid(side) as i32,
@@ -509,7 +510,8 @@ pub fn prepare(
         ] {
             level.extend_from_slice(&v.to_le_bytes());
         }
-        let hole = draw.hole.map_or([1.0, 1.0, 0.0, 0.0], |h| {
+        let has_hole = hole.is_some();
+        let hole = hole.map_or([1.0, 1.0, 0.0, 0.0], |h| {
             [
                 (h[0] - draw.origin[0]) as f32,
                 (h[1] - draw.origin[1]) as f32,
@@ -531,7 +533,7 @@ pub fn prepare(
         for v in [
             draw.origin[0].rem_euclid(512) as i32,
             draw.origin[1].rem_euclid(512) as i32,
-            i32::from(draw.hole.is_some() && far_ring::gpu_resident()),
+            i32::from(has_hole && far_ring::gpu_resident()),
             i32::from(far_ring::gpu_resident()),
         ] {
             level.extend_from_slice(&v.to_le_bytes());
@@ -539,6 +541,9 @@ pub fn prepare(
         for w in draw.finer_tiles {
             level.extend_from_slice(&w.to_le_bytes());
         }
+        level
+        };
+        let level = level_bytes(draw.hole);
         let count = if draw.hole.is_some() && !draw.all_cells {
             gpu.ring_indices
         } else {
@@ -565,12 +570,24 @@ pub fn prepare(
             Err(_) => {}
         }
         if let Some((water_stage, water_pipeline, tops)) = water {
+            // Its own hole (`LevelDraw::water_hole`): then the centre cells go through it too.
+            let (water_level, water_count) = if draw.water_hole == draw.hole {
+                (level.clone(), count)
+            } else {
+                (level_bytes(draw.water_hole), gpu.all_indices)
+            };
+            let water_bindings = DrawBindings::new()
+                .inline_uniform("FarFrame", &frame)
+                .inline_uniform("FarLevel", &water_level)
+                .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
+                .texture("Lightmap", TextureSource::Lightmap)
+                .texture("FarTex", far_tex);
             match context.draw_mesh(
                 water_stage,
                 water_pipeline,
                 tops,
-                MeshDraw::indexed(0..count / 3, 0),
-                &bindings,
+                MeshDraw::indexed(0..water_count / 3, 0),
+                &water_bindings,
             ) {
                 Ok(batch) => prepared.push((water_stage, batch)),
                 Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {

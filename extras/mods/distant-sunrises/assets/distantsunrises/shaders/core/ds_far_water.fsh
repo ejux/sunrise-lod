@@ -41,6 +41,6 @@ void main() {
     vec3 rgb = albedo * sky_light;
     float d = length(rel_pos.xz);
     rgb = apply_far_fog(rgb, rel_pos, cam.x, fog.w, sun.w, fog.rgb,
-        normalize(sun.xyz), misc.y * smoothstep(cam.z, cam.z * 1.5, d));
+        normalize(sun.xyz), misc.y * smoothstep(cam.z, cam.z * 1.5, d), blend.z);
     out_color = vec4(max(rgb, vec3(0.0)), ALPHA);
 }
