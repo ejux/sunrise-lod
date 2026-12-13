@@ -269,8 +269,11 @@ impl Exporter {
                 oyl,
                 ozh,
                 ozl,
-                0,
-                0,
+                // Smeared layers: fudge scale, and the layer's Y scale over it (in f64, so a
+                // block Y whose input lands on a whole fudge step stays whole in f32).
+                (layer.smear as f32).to_bits(),
+                if layer.smear == 0.0 { 0.0 } else { ((y_scale * layer.frequency) / layer.smear) as f32 }
+                    .to_bits(),
                 0,
             ]);
         }

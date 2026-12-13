@@ -1,6 +1,6 @@
 #version 450
-// GPU far-terrain sampling: the overworld router's 2D preliminary surface level and the noise
-// biome at it, for a side x side grid `step` blocks apart. The tables come from
+// GPU far-terrain sampling: the generator's terrain surface (a refined FINDTOP over
+// `sloped_cheese`, see `far_surface_sampler` in the engine's generator.rs) and the noise biome at it, for a side x side grid `step` blocks apart. The tables come from
 // `sunrise_core::density::export` (a flattened density graph); `export_eval.rs` is the CPU
 // reference of this file and must be kept line for line in step with it.
 // 64-bit fixed point (16.48, modulo 2^16) is a uvec2 (x = low word, y = high word).
@@ -27,7 +27,7 @@ const uint NODE_WORDS = 8u;
 const uint LAYER_WORDS = 16u;
 const uint NONE = 0xFFFFFFFFu;
 
-float v[200];
+float v[256];
 
 uint sec(uint i) { return prog[i]; }
 float pf(uint at) { return uintBitsToFloat(prog[at]); }
@@ -59,7 +59,8 @@ const vec3 GRAD[16] = vec3[16](
     vec3(0, 1, 1), vec3(0, -1, 1), vec3(0, 1, -1), vec3(0, -1, -1),
     vec3(1, 1, 0), vec3(0, -1, 1), vec3(-1, 1, 0), vec3(0, -1, -1));
 
-float perlin(uint perm_at, ivec3 cell, vec3 p) {
+// p.y is the gradients' Y, fade_y the fade's (they differ for smeared layers).
+float perlin(uint perm_at, ivec3 cell, vec3 p, float fade_y) {
     uint base = sec(4) + perm_at * 256u;
     int a = perm(base, cell.x);
     int b = perm(base, cell.x + 1);
@@ -74,7 +75,7 @@ float perlin(uint perm_at, ivec3 cell, vec3 p) {
         c[i] = g.x * (p.x - float(i & 1)) + g.y * (p.y - float((i >> 1) & 1))
              + g.z * (p.z - float((i >> 2) & 1));
     }
-    float fx = smoothstep6(p.x), fy = smoothstep6(p.y), fz = smoothstep6(p.z);
+    float fx = smoothstep6(p.x), fy = smoothstep6(fade_y), fz = smoothstep6(p.z);
     float l0 = mix(mix(c[0], c[1], fx), mix(c[2], c[3], fx), fy);
     float l1 = mix(mix(c[4], c[5], fx), mix(c[6], c[7], fx), fy);
     return l0 + fz * (l1 - l0);
@@ -120,7 +121,15 @@ float noise_node(uint at, ivec3 pos, vec3 shifts, float limit) {
             c = axis_fixed(pos.z, sxz, oz, shifts.z * freq);
         }
         vec3 frac = vec3(float(a.y), float(b.y), float(c.y)) / 16777216.0;
-        total += weight * pf(la + 1u) * perlin(prog[la], ivec3(a.x, b.x, c.x), frac);
+        float fade_y = frac.y;
+        float smear = pf(la + 13u);
+        if (smear != 0.0 && !swap) {
+            // Smeared layer (legacy blended noise): vanilla's Y fudge, in fudge steps.
+            float steps = float(pos.y) * pf(la + 14u);
+            float limited = (steps >= 0.0 && steps * smear < fade_y) ? steps : fade_y / smear;
+            frac.y = fade_y - floor(limited + 1e-7) * smear;
+        }
+        total += weight * pf(la + 1u) * perlin(prog[la], ivec3(a.x, b.x, c.x), frac, fade_y);
     }
     return total * post;
 }
@@ -344,11 +353,21 @@ void run(uint s0, uint s1, ivec3 pos, float limit) {
             uint density = prog[at + 1u], start = prog[at + 5u];
             int lower = int(prog[at + 3u]), cell = int(prog[at + 4u]);
             int y = int(floor(v[prog[at + 2u] - s0] / float(cell))) * cell;
+            // Refined search (word 6): the zero crossing inside the found cell, linear in Y.
+            bool refine = prog[at + 6u] != 0u;
+            bool has_above = false;
+            float above = 0.0;
             r = float(lower);
             if (y > lower) {
-                for (int it = 0; it < 512 && y >= lower; it++) {
+                for (int it = 0; it < 512 && y >= lower && !(refine && y == lower); it++) {
                     run_dep(start, n, s0, ivec3(pos.x, y, pos.z), limit);
-                    if (v[density - s0] > 0.0) { r = float(y); break; }
+                    float d = v[density - s0];
+                    if (d > 0.0) {
+                        r = refine && has_above ? float(y) + float(cell) * d / (d - above) : float(y);
+                        break;
+                    }
+                    above = d;
+                    has_above = true;
                     y -= cell;
                 }
             }

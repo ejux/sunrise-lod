@@ -44,7 +44,8 @@ impl<'a> Tables<'a> {
         self.words[base + (i & 255) as usize] as i32
     }
 
-    fn perlin(&self, perm: usize, cell: [i32; 3], p: [f32; 3]) -> f32 {
+    /// `p[1]` is the gradients' Y, `fade_y` the fade's (they differ for smeared layers).
+    fn perlin(&self, perm: usize, cell: [i32; 3], p: [f32; 3], fade_y: f32) -> f32 {
         let base = self.section(4) + perm * 256;
         let a = self.perm(base, cell[0]);
         let b = self.perm(base, cell[0] + 1);
@@ -62,7 +63,7 @@ impl<'a> Tables<'a> {
                 + g[1] * (p[1] - ((i >> 1) & 1) as f32)
                 + g[2] * (p[2] - ((i >> 2) & 1) as f32);
         }
-        let (fx, fy, fz) = (SMOOTH(p[0]), SMOOTH(p[1]), SMOOTH(p[2]));
+        let (fx, fy, fz) = (SMOOTH(p[0]), SMOOTH(fade_y), SMOOTH(p[2]));
         let lerp2 = |o: usize| {
             lerp(
                 fy,
@@ -127,7 +128,17 @@ impl<'a> Tables<'a> {
                 let c = Self::axis(pos[2], sxz, oz, shifts[2] * freq);
                 (cx, fx, cy, fy, cz, fz) = (a.0, a.1, b.0, b.1, c.0, c.1);
             }
-            let value = self.perlin(self.words[at] as usize, [cx, cy, cz], [fx, fy, fz]);
+            // Smeared layer: vanilla's Y fudge (`compute_fudge_y`) on the gradients' Y.
+            let smear = self.f(at + 13);
+            let gy = if smear != 0.0 && !swap {
+                // In fudge steps: the layer's input Y, or the fraction when that is smaller.
+                let steps = pos[1] as f32 * self.f(at + 14);
+                let limited = if steps >= 0.0 && steps * smear < fy { steps } else { fy / smear };
+                fy - ((limited + 1e-7).floor() * smear)
+            } else {
+                fy
+            };
+            let value = self.perlin(self.words[at] as usize, [cx, cy, cz], [fx, gy, fz], fy);
             total += weight * self.f(at + 1) * value;
         }
         total * post
@@ -348,13 +359,20 @@ impl<'a> Tables<'a> {
                     let (lower, cell) = (node[3] as i32, node[4] as i32);
                     let mut y = ((get(node[2]) / cell as f32) as f64).floor() as i32 * cell;
                     let mut found = lower as f32;
+                    let refine = node[6] != 0;
+                    let mut above: Option<f32> = None;
                     if y > lower {
-                        while y >= lower {
+                        while y >= lower && !(refine && y == lower) {
                             self.run_in([start, n], base, [pos[0], y, pos[2]], limit, v, Some(true));
-                            if v[(density - base) as usize] > 0.0 {
-                                found = y as f32;
+                            let d = v[(density - base) as usize];
+                            if d > 0.0 {
+                                found = match above.filter(|_| refine) {
+                                    Some(a) => y as f32 + cell as f32 * d / (d - a),
+                                    None => y as f32,
+                                };
                                 break;
                             }
+                            above = Some(d);
                             y -= cell;
                         }
                     }
@@ -426,6 +444,25 @@ mod tests {
                     assert!((got - want).abs() < 2e-4, "scale {scale} pos {pos:?} limit {limit}: {got} vs {want}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn blended_noise_matches_the_sampler() {
+        // Vanilla's overworld `old_blended_noise` (smeared Perlin octaves).
+        let blended = BlendedNoise {
+            xz_scale: 0.25,
+            y_scale: 0.125,
+            xz_factor: 80.0,
+            y_factor: 160.0,
+            smear_scale_multiplier: 8.0,
+        };
+        let sampler = blended.compile(&mut LegacyRandom::new(7)).unwrap();
+        let mut positions = vec![[0, 0, 0], [13, 64, -77], [100_000, 96, 100_000], [-3001, -40, 2077]];
+        positions.extend((-64..320).step_by(8).map(|y| [1000, y, -1000]));
+        for pos in positions {
+            let (got, want) = eval(&sampler, pos, 0.0);
+            assert!((got - want).abs() < 1e-3 * want.abs().max(1.0), "pos {pos:?}: {got} vs {want}");
         }
     }
 }

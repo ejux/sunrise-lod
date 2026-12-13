@@ -1,6 +1,6 @@
 //! Structure terrain adaptation from ordered rigid pieces and jigsaw junctions.
 //! Discovery/filtering of live structure starts is a separate world subsystem.
-use super::{DensitySampler, SampleError, SamplerContext, check_buffer};
+use super::{DensitySampler, SampleError, SamplerContext, check_buffer, export};
 use crate::noise::DensityVolume;
 use std::sync::{Arc, OnceLock};
 
@@ -234,6 +234,13 @@ impl Beardifier {
     }
 }
 impl DensitySampler for Beardifier {
+    /// Without structure pieces (the router's own placeholder) it is zero everywhere.
+    fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        if self.affected.is_some() {
+            return e.fail::<Self>();
+        }
+        Some(e.constant(0.0))
+    }
     fn sample_value(&self, _: &mut SamplerContext, position: [i32; 3]) -> Result<f32, SampleError> {
         Ok(
             if self

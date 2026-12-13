@@ -73,6 +73,23 @@ Minecraft 26.3 install via `sunrise-prepare` into `.local/`, ctl built here)
   its own way; no match attempted.
 - Far ring textures under shader packs: not possible through the pack API (fragment prelude can
   only discard; pack programs read one colour per vertex).
+- Far ring terrain matches the real world (user: "fly to it and a different chunk loads").
+  Measured with `DS_FAR_ACCURACY=1` (far_ring::report_accuracy: estimate vs `sample_column_grid`
+  Exact, 32x32 blocks at 5 places to x=100k): vanilla's preliminary surface was 10-15 blocks
+  under the real one everywhere (8-block snap, no jaggedness or 3D noise), drowning coastlines;
+  GPU precision was not the cause (same error at 0,0 and 100k). Now the engine's
+  `far_surface_sampler` (generator.rs) searches `<preset>/sloped_cheese` (the terrain density
+  before caves, compiled from the registry beside the router's `final_density` reference) down
+  from preliminary+48 on the 8-block lattice, refined to the zero crossing (FINDTOP word 6, in
+  surface.rs, export_eval.rs and ds_far_gen.csh). Exporter gained smeared Perlin (legacy blended
+  noise; ratio of Y scale to smear in f64 so whole fudge steps stay whole) and a structure-free
+  beardifier (0). Result: mean -0.1..+0.1 (1.8 at spawn), mean |d| 0.5-0.7 (2.3 at spawn), biome
+  96-100% (was 38% at 1000,1000). GPU vs CPU (`DS_FAR_GEN_VERIFY`, octree_lod tile path): 3-8 of
+  ~1M heights per level off by more than a block. Program 234 nodes; shader `v[]` raised to 256
+  and the mod refuses larger programs (CPU fallback). Frames no worse (worst 219 ms, 1% low
+  16.7 fps after tp); ring full in <10 s. Dropped accuracy: cave mouths, overhangs, horizontal
+  cell interpolation, the top slide above y ~240 (peaks there may stand slightly high). Shots:
+  run/shots/2026-12-12/flyto-before-cr16, flyto-after-cr21 (`ds_shots --view name:y:pitch:dz`).
 - Grey cells on the sea: stony-shore biome cells (stone, as in vanilla), isolated at coarse spacing.
 - Canopy commits (f25b680, d4a5a89, d070eaa) reverted: no visible difference, kept-code changes.
 - `cargo sunrise-mod check` refuses the built-in manifest ("[native] and Rust source must be declared

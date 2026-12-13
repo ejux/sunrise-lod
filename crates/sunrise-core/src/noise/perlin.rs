@@ -385,6 +385,9 @@ impl SmearedPerlinNoise {
     pub fn table(&self) -> &GradientTable {
         self.base.table()
     }
+    pub fn fudge_y_scale(&self) -> f64 {
+        self.fudge_y_scale
+    }
     pub fn range(&self) -> Result<[f32; 2], super::NanRange> {
         let bound = (self.fudge_y_scale.abs() + 2.0) as f32;
         if bound.is_nan() {

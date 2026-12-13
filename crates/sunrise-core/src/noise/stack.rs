@@ -69,6 +69,9 @@ pub struct PerlinLayer {
     pub offsets: [f64; 3],
     pub frequency: f64,
     pub amplitude: f32,
+    /// Smeared Perlin's Y fudge scale (`SmearedPerlinNoise`, vanilla's legacy blended noise);
+    /// 0 for plain Perlin.
+    pub smear: f64,
 }
 
 impl Noise for PerlinNoise {
@@ -78,6 +81,7 @@ impl Noise for PerlinNoise {
             offsets: *self.table().offsets(),
             frequency: 1.0,
             amplitude: 1.0,
+            smear: 0.0,
         });
         true
     }
@@ -113,6 +117,16 @@ impl Noise for PerlinNoise {
     }
 }
 impl Noise for SmearedPerlinNoise {
+    fn perlin_layers(&self, out: &mut Vec<PerlinLayer>) -> bool {
+        out.push(PerlinLayer {
+            permutations: *self.table().permutations(),
+            offsets: *self.table().offsets(),
+            frequency: 1.0,
+            amplitude: 1.0,
+            smear: self.fudge_y_scale(),
+        });
+        true
+    }
     fn range(&self) -> Result<[f32; 2], NanRange> {
         SmearedPerlinNoise::range(self)
     }

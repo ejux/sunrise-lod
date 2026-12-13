@@ -494,10 +494,13 @@ impl DetachedChunkGenerator {
     }
 
     /// Samples a `side * side` grid of surface estimates at
-    /// `(origin[0] + dx * step, origin[1] + dz * step)`: the noise router's 2D
-    /// `chunk_surface_level` and the noise biome at that height, without the 3D density, surface
-    /// rules, aquifers or carvers. Far cheaper than [`Self::sample_column_grid`], for terrain
-    /// seen from very far away (it can be off by a few blocks, misses overhangs and jagged peaks).
+    /// `(origin[0] + dx * step, origin[1] + dz * step)`: the terrain surface (the top of the
+    /// overworld's `sloped_cheese` density, searched down from vanilla's preliminary surface on
+    /// its 8-block cell lattice and refined to the crossing inside the cell; the preliminary
+    /// surface itself for generators without one) and the noise biome at that height, without
+    /// caves, surface rules, aquifers or carvers. Far cheaper than [`Self::sample_column_grid`],
+    /// for terrain seen from far away: about half a block from its exact surface, missing
+    /// overhangs, cave mouths and the top slide above y ~240.
     ///
     /// With `band_limit`, noise detail finer than the grid can resolve (above `0.5 / step`
     /// cycles per block) is faded out rather than aliased, so coarse grids show the large-scale

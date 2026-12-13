@@ -397,6 +397,8 @@ struct Pipeline<R: RandomSource> {
     aquifer: Option<[Arc<dyn DensitySampler>; 6]>,
     rule: MaterialRule,
     preliminary: Arc<dyn DensitySampler>,
+    /// Far-terrain surface (not vanilla): see [`far_surface_sampler`].
+    far_surface: Arc<dyn DensitySampler>,
     source: Arc<ResolvedBiomeSource>,
     surface: MaterialSurface<R::Positional>,
     noises: BTreeMap<String, Arc<dyn Noise>>,
@@ -514,6 +516,7 @@ where
             aquifer,
             rule,
             spawn_target,
+            sloped_cheese,
         } = data.decode_noise_settings(settings_json, seed, level)?;
         let preliminary = router.get(RouterField::ChunkSurfaceLevel).clone();
         let mut source_json = generator["biome_source"].to_string();
@@ -594,6 +597,7 @@ where
             default("minecraft:lava")?,
             default("minecraft:air")?,
         );
+        let far_surface = far_surface_sampler(sloped_cheese, &preliminary, settings.noise_min_y);
         let mut pipeline = Self {
             zoom: BiomeZoom::new(obfuscate_seed(seed)),
             data,
@@ -604,6 +608,7 @@ where
             climate,
             aquifer,
             rule,
+            far_surface,
             preliminary,
             source,
             surface,
@@ -2639,7 +2644,7 @@ where
                 let x = origin[0] + (index % side) as i32 * step;
                 let z = origin[1] + (index / side) as i32 * step;
                 let level = self
-                    .preliminary
+                    .far_surface
                     .sample_value(&mut context, [x, 0, z])
                     .map_err(stage("far surface level"))?;
                 let y = (level as i32).clamp(min, min + height - 1);
@@ -2674,7 +2679,7 @@ where
         };
         let mut e = Exporter::new();
         e.begin_set();
-        let surface_root = e.child(&self.preliminary);
+        let surface_root = e.child(&self.far_surface);
         if let Some(failure) = e.failure {
             eprintln!("gpu surface export: unsupported sampler {failure}");
         }
@@ -3071,6 +3076,34 @@ mod flat;
 mod mod_terrain;
 mod queries;
 use flat::FlatLayers;
+
+/// The far-terrain surface level (not vanilla): vanilla's preliminary surface sits 10-15 blocks
+/// under the real terrain (its density has no jaggedness or 3D detail, and it snaps down to an
+/// 8-block cell), enough to drown whole coastlines. This searches the terrain density before
+/// caves (`sloped_cheese`: the final density's sign near the surface, without cave mouths,
+/// horizontal cell interpolation or the top slide above y ~240) down from 48 blocks above that
+/// estimate, on the 8-block cell lattice, refined to the zero crossing inside the found cell.
+/// Measured against `sample_column_grid`: about half a block low on average. Falls back to the
+/// preliminary surface without a `sloped_cheese`.
+fn far_surface_sampler(
+    sloped_cheese: Option<Arc<dyn DensitySampler>>,
+    preliminary: &Arc<dyn DensitySampler>,
+    min_y: i32,
+) -> Arc<dyn DensitySampler> {
+    use sunrise_core::density::{BinaryOp, BinarySampler, ConstantSampler, FindTopSurfaceSampler};
+    let upper: Arc<dyn DensitySampler> = Arc::new(BinarySampler {
+        left: preliminary.clone(),
+        right: Arc::new(ConstantSampler(48.0)),
+        operation: BinaryOp::Add,
+    });
+    let Some(density) = sloped_cheese else {
+        return preliminary.clone();
+    };
+    match FindTopSurfaceSampler::new(density, upper, min_y, 8) {
+        Ok(search) => Arc::new(search.refined()),
+        Err(_) => preliminary.clone(),
+    }
+}
 pub use flat::FlatSettings;
 pub use queries::{
     BiomeSearch, DecorateStats, JigsawPieces, JigsawQuery, out_from_origin, spiral_around,

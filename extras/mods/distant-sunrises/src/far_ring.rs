@@ -3,8 +3,8 @@
 //! Thirteen nested levels of `SIDE x SIDE` height samples, level `k` spaced `32 << k` blocks
 //! (32 blocks to 131,072), each centred on the camera and snapped to two of its samples, so a
 //! level's window covers `±255` samples and the next level's hole is exactly its window. Samples
-//! come from the noise router's 2D `chunk_surface_level` and the noise biome
-//! (`DetachedChunkGenerator::sample_surface_grid`), band-limited on coarse levels, in tiles of
+//! come from the generator's terrain surface (`sloped_cheese`'s top, about half a block from the
+//! real one) and the noise biome (`DetachedChunkGenerator::sample_surface_grid`), band-limited on coarse levels, in tiles of
 //! `TILE x TILE` samples kept in memory while the window holds them and cached on disk per seed.
 //!
 //! The GPU holds each level as a toroidal (wrap-around) ring: world sample `(i, j)` lives in slot
@@ -707,6 +707,10 @@ pub fn provide_source(
             .join(seed.map_or_else(|| "unknown".to_owned(), |s| s.to_string()))
             .join(dimension.replace([':', '/'], "_"))
     });
+    if std::env::var_os("DS_FAR_ACCURACY").is_some() {
+        let g = generator.clone();
+        std::thread::spawn(move || report_accuracy(&g));
+    }
     ensure_workers();
     let mut st = sh.state.lock().unwrap();
     st.source = Some(Source {
@@ -715,6 +719,51 @@ pub fn provide_source(
         cache_dir,
     });
     sh.wake.notify_all();
+}
+
+/// `DS_FAR_ACCURACY` diagnostic: the far ring's surface estimate (unfiltered, as level 0 samples
+/// it) against the real column (`sample_column_grid`, exact) on 32 x 32 blocks at a few places,
+/// near spawn and far out. Logs signed mean, mean and max |difference| and the biome agreement.
+fn report_accuracy(g: &DetachedChunkGenerator) {
+    use mod_api::ColumnGridQuality;
+    const SIDE: usize = 32;
+    for origin in [[0, 0], [1000, 1000], [-3000, 2000], [10_000, -10_000], [100_000, 100_000]] {
+        let (Ok(est), Ok(real)) = (
+            g.sample_surface_grid(origin, 1, SIDE, false),
+            g.sample_column_grid(origin, 1, SIDE, ColumnGridQuality::Exact),
+        ) else {
+            eprintln!("DS_FAR_ACCURACY {origin:?}: sampling failed");
+            continue;
+        };
+        let (mut n, mut sum, mut abs, mut max, mut biome_ok) = (0, 0.0f64, 0.0f64, 0.0f64, 0);
+        for dz in 0..SIDE {
+            for dx in 0..SIDE {
+                let (Some(h), Some(y)) = (est.height(dx, dz), real.column_surface_y(dx, dz)) else {
+                    continue;
+                };
+                // The ring's top face (whole blocks, as `far_height`) against the real one.
+                let d = f64::from((h + 0.5).floor()) - f64::from(y);
+                n += 1;
+                sum += d;
+                abs += d.abs();
+                max = max.max(d.abs());
+                if est.biome(dx, dz).map(|b| b.identifier().to_string())
+                    == real.column_biome(dx, dz).map(|b| b.identifier().to_string())
+                {
+                    biome_ok += 1;
+                }
+            }
+        }
+        let n_f = f64::from(n.max(1));
+        eprintln!(
+            "DS_FAR_ACCURACY {origin:?}: n={n} mean={:.1} mean_abs={:.1} max_abs={max:.0} biome={:.0}% e.g. est={:?} real={:?}",
+            sum / n_f,
+            abs / n_f,
+            100.0 * f64::from(biome_ok) / n_f,
+            est.height(0, 0),
+            real.column_surface_y(0, 0),
+        );
+    }
 }
 
 /// GPU-resident path: the written tiles of a level as bits `(tx & 31) + 32 * (tz & 31)` (its

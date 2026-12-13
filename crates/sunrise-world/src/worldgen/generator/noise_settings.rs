@@ -8,6 +8,21 @@ pub(super) struct DecodedNoiseSettings {
     pub(super) aquifer: Option<[Arc<dyn DensitySampler>; 6]>,
     pub(super) rule: MaterialRule,
     pub(super) spawn_target: Vec<SpawnTargetPoint>,
+    /// The terrain density before caves (`<preset>/sloped_cheese`, which the router's final
+    /// density names), for far-terrain previews; `None` when the router names none.
+    pub(super) sloped_cheese: Option<Arc<dyn DensitySampler>>,
+}
+
+/// The registered `.../sloped_cheese` density `json` (the router's final density) names: inline,
+/// or beside a referenced `<preset>/final_density` (vanilla's own layout).
+fn sloped_cheese_name(json: &Value) -> Option<String> {
+    match json {
+        Value::String(s) if s.ends_with("/sloped_cheese") => Some(s.clone()),
+        Value::String(s) => s.strip_suffix("/final_density").map(|p| format!("{p}/sloped_cheese")),
+        Value::Array(items) => items.iter().find_map(sloped_cheese_name),
+        Value::Object(fields) => fields.values().find_map(sloped_cheese_name),
+        _ => None,
+    }
 }
 
 /// The 32-bit heights of a noise-settings definition, inside its level's build height.
@@ -81,6 +96,8 @@ impl GeneratorData {
         let mut densities = DensityRegistry::from_json(&data.noises, &data.densities)?;
         let router =
             NoiseRouter::from_json(&settings_json["noise_router"].to_string(), &mut densities)?;
+        let sloped_cheese_id = sloped_cheese_name(&settings_json["noise_router"]["final_density"])
+            .and_then(|name| densities.reference(&name));
         // NoiseGeneratorSettings.debugFunctions: a registered density or an
         // inline one, each with its label.
         let debug_functions = settings_json
@@ -115,6 +132,7 @@ impl GeneratorData {
             settings.legacy,
         )?;
         let router = library.compile_router(router)?;
+        let sloped_cheese = sloped_cheese_id.and_then(|id| library.function_sampler(id).ok());
         let debug_density = debug_functions
             .into_iter()
             .map(|(label, id)| Ok((label, library.function_sampler(id)?)))
@@ -155,6 +173,7 @@ impl GeneratorData {
             aquifer,
             rule,
             spawn_target,
+            sloped_cheese,
         })
     }
 }

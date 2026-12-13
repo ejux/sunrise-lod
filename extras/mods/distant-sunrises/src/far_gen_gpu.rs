@@ -23,6 +23,8 @@ const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback.
 const SLOTS: usize = 48;
 const GEN_PARAMS_BYTES: u32 = 128;
+/// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
+const MAX_SET_NODES: u32 = 256;
 /// Far-ring cells one pace unit buys (a pace unit was one 64 x 64 readback tile; a ring cell
 /// costs about a quarter of one with the lattice-corner fast path).
 const RING_UNIT_CELLS: usize = 1024;
@@ -203,6 +205,13 @@ pub fn ensure_program(
         FAILED.store(true, Ordering::Relaxed);
         return None;
     };
+    // The shader keeps a set's node values in `float v[MAX_SET_NODES]`.
+    let sizes = [built.surface_set, built.climate_set].map(|[a, b]| b.saturating_sub(a));
+    if sizes.iter().any(|&n| n > MAX_SET_NODES) {
+        eprintln!("distantsunrises: far gen program too large for the GPU ({sizes:?} > {MAX_SET_NODES})");
+        FAILED.store(true, Ordering::Relaxed);
+        return None;
+    }
     let id = sh.next_id;
     sh.next_id += 1;
     let p = Arc::new(Program {
