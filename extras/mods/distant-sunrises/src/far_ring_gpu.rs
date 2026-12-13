@@ -1,9 +1,10 @@
 //! GPU side of the far ring (`far_ring.rs`): one storage-buffer ring per level, one shared index
-//! mesh over a level's 510 x 510 cells, and one draw per active level (`ds_far_ring.vsh/fsh`).
+//! mesh over a level's 511 x 511 cells, and per active level one draw per run of visible
+//! 32 x 32-cell blocks (`ds_far_ring.vsh/fsh`).
 //!
-//! The index buffer lists the ring cells first and the centre cells `[CENTER_LO, CENTER_HI)`
-//! (always inside the finer level's hole) last, so a level whose finer level draws stops before
-//! the centre and only the few cells along the hole's edge are cut in the fragment shader.
+//! The index buffer is laid out block by block, each block's ring cells first and its centre
+//! cells `[CENTER_LO, CENTER_HI)^2` (always inside the finer level's hole) last, so a level whose
+//! finer level draws skips them and blocks outside the view frustum are never drawn.
 
 use crate::far_ring::{self, LEVEL_BYTES, LEVELS, SIDE};
 use crate::stage3_camera::CameraMatrices;
@@ -284,35 +285,138 @@ void sunrise_pack_vertex_init() {{
     )
 }
 
-/// The shared index buffer: ring cells, then centre cells. Returns `(bytes, ring indices)`.
+/// Cells per side of a culling block: the index buffer is laid out block by block and each
+/// frame draws only the blocks inside the view frustum ([`visible_ranges`]).
+const BLOCK: usize = 32;
+const BLOCKS: usize = SIDE.div_ceil(BLOCK);
+
+/// One culling block's cells in the index buffer, in cells: `start`, then `ring` cells outside
+/// the always-hidden centre, then the rest (`all` in total).
+#[derive(Clone, Copy, Debug)]
+struct BlockSpan {
+    start: u32,
+    ring: u32,
+    all: u32,
+}
+
+/// The block layout, row-major by block (`bv * BLOCKS + bu`). Within a block the ring cells come
+/// first and the centre cells `[CENTER_LO, CENTER_HI)^2` (always inside the finer level's hole)
+/// last, so a level whose finer level draws skips them and blocks wholly inside drop out.
+fn block_cells() -> (Vec<(usize, usize)>, Vec<BlockSpan>) {
+    let center = |c: usize| (CENTER_LO..CENTER_HI).contains(&c);
+    let mut cells = Vec::with_capacity(SIDE * SIDE);
+    let mut spans = Vec::with_capacity(BLOCKS * BLOCKS);
+    for bv in 0..BLOCKS {
+        for bu in 0..BLOCKS {
+            let start = cells.len() as u32;
+            let (us, vs) = (bu * BLOCK..((bu + 1) * BLOCK).min(SIDE), bv * BLOCK..((bv + 1) * BLOCK).min(SIDE));
+            let mut inner = Vec::new();
+            for v in vs {
+                for u in us.clone() {
+                    if center(u) && center(v) {
+                        inner.push((u, v));
+                    } else {
+                        cells.push((u, v));
+                    }
+                }
+            }
+            let ring = cells.len() as u32 - start;
+            cells.extend_from_slice(&inner);
+            spans.push(BlockSpan { start, ring, all: cells.len() as u32 - start });
+        }
+    }
+    (cells, spans)
+}
+
+/// The shared index buffer in [`block_cells`] order.
 /// Each cell is three quads (top, wall towards +u, wall towards +v) over the vertex ids
 /// `cell * 12 + part * 4 + corner` that `ds_far_ring.vsh` expands.
-pub fn index_bytes() -> (Vec<u8>, u32) {
+pub fn index_bytes() -> Vec<u8> {
     index_bytes_parts(3)
 }
 
 /// [`index_bytes`] with each cell's first `parts` quads (1: tops only, the water pass).
-fn index_bytes_parts(parts: u32) -> (Vec<u8>, u32) {
-    let center = |c: usize| (CENTER_LO..CENTER_HI).contains(&c);
-    let mut ring = Vec::with_capacity(SIDE * SIDE * 18);
-    let mut inner = Vec::new();
-    for v in 0..SIDE {
-        for u in 0..SIDE {
-            let base = ((v * SIDE + u) * 12) as u32;
-            let out = if center(u) && center(v) {
-                &mut inner
-            } else {
-                &mut ring
-            };
-            for part in 0..parts {
-                let a = base + part * 4;
-                out.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+fn index_bytes_parts(parts: u32) -> Vec<u8> {
+    let (cells, _) = block_cells();
+    let mut out = Vec::with_capacity(cells.len() * 6 * parts as usize);
+    for (u, v) in cells {
+        let base = ((v * SIDE + u) * 12) as u32;
+        for part in 0..parts {
+            let a = base + part * 4;
+            out.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+        }
+    }
+    bytemuck::cast_slice(&out).to_vec()
+}
+
+/// Lowest and highest world heights a cell can draw at (the sample encoding's range, the
+/// 1-block offset, the stand-in sink and the shader-pack water sink below that).
+const CELL_Y_MIN: f64 = -128.0 - 1.0 - 4.0 - 128.0;
+const CELL_Y_MAX: f64 = 8064.0;
+
+/// What [`visible_ranges`] needs about one level's placement this frame.
+struct LevelView {
+    /// Camera-relative world x/z of window cell `(0, 0)`'s centre.
+    rel: [f64; 2],
+    spacing: f64,
+    /// Camera-relative y range every cell lies in, before curvature.
+    y: [f64; 2],
+    /// Curvature drop per squared block (`FarFrame.cam.w`).
+    curvature: f64,
+}
+
+/// Index ranges (in cells) of the blocks whose bounds touch the view frustum, adjacent blocks
+/// merged into one range. `ring_only` drops each block's centre cells. Window cells map to
+/// world space directly (the toroidal slot wrap is in the shader's fetch), so the blocks need no
+/// wrapping here.
+fn visible_ranges(
+    spans: &[BlockSpan],
+    planes: &[[f64; 4]; 4],
+    view: &LevelView,
+    ring_only: bool,
+    out: &mut Vec<std::ops::Range<u32>>,
+) {
+    out.clear();
+    let s = view.spacing;
+    for bv in 0..BLOCKS {
+        let z0 = view.rel[1] + (bv * BLOCK) as f64 * s - 0.51 * s;
+        let z1 = view.rel[1] + (((bv + 1) * BLOCK).min(SIDE) as f64 - 0.49) * s;
+        for bu in 0..BLOCKS {
+            let span = spans[bv * BLOCKS + bu];
+            let n = if ring_only { span.ring } else { span.all };
+            if n == 0 {
+                continue;
+            }
+            let x0 = view.rel[0] + (bu * BLOCK) as f64 * s - 0.51 * s;
+            let x1 = view.rel[0] + (((bu + 1) * BLOCK).min(SIDE) as f64 - 0.49) * s;
+            let far2 = x0.abs().max(x1.abs()).powi(2) + z0.abs().max(z1.abs()).powi(2);
+            // The octree path sinks cells inside the LOD's reach by 1.5 spacings (`far_sink`).
+            let (y0, y1) = (view.y[0] - 1.5 * s - view.curvature * far2, view.y[1]);
+            let outside = planes.iter().any(|p| {
+                let x = if p[0] >= 0.0 { x1 } else { x0 };
+                let y = if p[1] >= 0.0 { y1 } else { y0 };
+                let z = if p[2] >= 0.0 { z1 } else { z0 };
+                p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0
+            });
+            if outside {
+                continue;
+            }
+            let r = span.start..span.start + n;
+            match out.last_mut() {
+                Some(last) if last.end == r.start => last.end = r.end,
+                _ => out.push(r),
             }
         }
     }
-    let ring_count = ring.len() as u32;
-    ring.extend_from_slice(&inner);
-    (bytemuck::cast_slice(&ring).to_vec(), ring_count)
+}
+
+/// Left, right, bottom, top planes of a camera-relative view-projection (inside where
+/// `dot(n, p) + d >= 0`), in f64 for the coarse levels' distances.
+fn frustum_planes(m: &[f32; 16]) -> [[f64; 4]; 4] {
+    let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]].map(f64::from);
+    let (x, y, w) = (row(0), row(1), row(3));
+    let add = |a: [f64; 4], b: [f64; 4], k: f64| std::array::from_fn(|i| a[i] + k * b[i]);
+    [add(w, x, 1.0), add(w, x, -1.0), add(w, y, 1.0), add(w, y, -1.0)]
 }
 
 struct Gpu {
@@ -320,8 +424,7 @@ struct Gpu {
     mesh: Option<mod_api::MeshRef>,
     /// Cell tops only, for the water pass (counts: a third of `mesh`'s).
     tops: Option<mod_api::MeshRef>,
-    ring_indices: u32,
-    all_indices: u32,
+    spans: Vec<BlockSpan>,
 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
@@ -371,8 +474,7 @@ pub fn ring_buffer(
         rings: [None; LEVELS],
         mesh: None,
         tops: None,
-        ring_indices: 0,
-        all_indices: 0,
+        spans: Vec::new(),
     });
     if gpu.rings[level].is_none() {
         gpu.rings[level] = host
@@ -401,8 +503,7 @@ pub fn prepare(
         rings: [None; LEVELS],
         mesh: None,
         tops: None,
-        ring_indices: 0,
-        all_indices: 0,
+        spans: Vec::new(),
     });
     for up in &uploads {
         let ring = match gpu.rings[up.level] {
@@ -426,7 +527,7 @@ pub fn prepare(
     let mesh = match gpu.mesh {
         Some(m) => m,
         None => {
-            let (indices, ring_count) = index_bytes();
+            let indices = index_bytes();
             let dummy = [0u8; 24];
             let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
             let desc = mod_api::MeshDescriptor::new(&vertex).with_indices(
@@ -436,8 +537,6 @@ pub fn prepare(
                 return;
             };
             gpu.mesh = Some(m);
-            gpu.ring_indices = ring_count;
-            gpu.all_indices = (indices.len() / 4) as u32;
             m
         }
     };
@@ -449,7 +548,7 @@ pub fn prepare(
         let tops = match gpu.tops {
             Some(m) => m,
             None => {
-                let (indices, _) = index_bytes_parts(1);
+                let indices = index_bytes_parts(1);
                 let dummy = [0u8; 24];
                 let vertex = [mod_api::MeshBufferInit::from_bytes(24, &dummy)];
                 let desc = mod_api::MeshDescriptor::new(&vertex).with_indices(
@@ -514,6 +613,11 @@ pub fn prepare(
     } else {
         inputs.vanilla_reach
     };
+    if gpu.spans.is_empty() {
+        gpu.spans = block_cells().1;
+    }
+    let planes = frustum_planes(&camera.view_projection());
+    let mut ranges = Vec::new();
     for (k, draw) in draws.iter().enumerate() {
         let Some(ring) = gpu.rings[k].filter(|_| draw.active) else {
             continue;
@@ -567,37 +671,43 @@ pub fn prepare(
         level
         };
         let level = level_bytes(draw.hole);
-        let count = if draw.hole.is_some() && !draw.all_cells {
-            gpu.ring_indices
-        } else {
-            gpu.all_indices
+        let view = LevelView {
+            rel,
+            spacing: s as f64,
+            y: [CELL_Y_MIN - camera.position[1], CELL_Y_MAX - camera.position[1]],
+            curvature: f64::from(curvature),
         };
+        let ring_only = draw.hole.is_some() && !draw.all_cells;
+        visible_ranges(&gpu.spans, &planes, &view, ring_only, &mut ranges);
         let bindings = DrawBindings::new()
             .inline_uniform("FarFrame", &frame)
             .inline_uniform("FarLevel", &level)
             .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
             .texture("Lightmap", TextureSource::Lightmap)
             .texture("FarTex", far_tex);
-        match context.draw_mesh(
-            stage,
-            pipeline,
-            mesh,
-            MeshDraw::indexed(0..count, 0),
-            &bindings,
-        ) {
-            Ok(batch) => prepared.push((stage, batch)),
-            Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
-                gpu.mesh = None;
-                return;
+        for r in &ranges {
+            match context.draw_mesh(
+                stage,
+                pipeline,
+                mesh,
+                MeshDraw::indexed(r.start * 18..r.end * 18, 0),
+                &bindings,
+            ) {
+                Ok(batch) => prepared.push((stage, batch)),
+                Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                    gpu.mesh = None;
+                    return;
+                }
+                Err(_) => {}
             }
-            Err(_) => {}
         }
         if let Some((water_stage, water_pipeline, tops)) = water {
             // Its own hole (`LevelDraw::water_hole`): then the centre cells go through it too.
-            let (water_level, water_count) = if draw.water_hole == draw.hole {
-                (level.clone(), count)
+            let water_level = if draw.water_hole == draw.hole {
+                level.clone()
             } else {
-                (level_bytes(draw.water_hole), gpu.all_indices)
+                visible_ranges(&gpu.spans, &planes, &view, false, &mut ranges);
+                level_bytes(draw.water_hole)
             };
             let water_bindings = DrawBindings::new()
                 .inline_uniform("FarFrame", &frame)
@@ -605,19 +715,21 @@ pub fn prepare(
                 .storage_buffer("FarSamples", ring.slice(0, LEVEL_BYTES))
                 .texture("Lightmap", TextureSource::Lightmap)
                 .texture("FarTex", far_tex);
-            match context.draw_mesh(
-                water_stage,
-                water_pipeline,
-                tops,
-                MeshDraw::indexed(0..water_count / 3, 0),
-                &water_bindings,
-            ) {
-                Ok(batch) => prepared.push((water_stage, batch)),
-                Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
-                    gpu.tops = None;
-                    return;
+            for r in &ranges {
+                match context.draw_mesh(
+                    water_stage,
+                    water_pipeline,
+                    tops,
+                    MeshDraw::indexed(r.start * 6..r.end * 6, 0),
+                    &water_bindings,
+                ) {
+                    Ok(batch) => prepared.push((water_stage, batch)),
+                    Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                        gpu.tops = None;
+                        return;
+                    }
+                    Err(_) => {}
                 }
-                Err(_) => {}
             }
         }
     }
@@ -670,21 +782,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn index_buffer_puts_the_centre_last() {
-        let (bytes, ring) = index_bytes();
-        let all = (bytes.len() / 4) as u32;
-        let cells = SIDE * SIDE;
-        assert_eq!(all as usize, cells * 18);
-        let center = (CENTER_HI - CENTER_LO) * (CENTER_HI - CENTER_LO);
-        assert_eq!(ring as usize, (cells - center) * 18);
+    fn index_buffer_is_block_ordered_with_each_centre_last() {
+        let bytes = index_bytes();
         let idx: &[u32] = bytemuck::cast_slice(&bytes);
+        let cells = SIDE * SIDE;
+        assert_eq!(idx.len(), cells * 18);
         assert!(idx.iter().all(|&i| (i as usize) < SIDE * SIDE * 12));
-        // Every centre index lies inside the always-hidden square.
-        for &i in &idx[ring as usize..] {
-            let cell = i as usize / 12;
-            let (u, v) = (cell % SIDE, cell / SIDE);
-            assert!((CENTER_LO..CENTER_HI).contains(&u) && (CENTER_LO..CENTER_HI).contains(&v));
+        let (_, spans) = block_cells();
+        let center = (CENTER_HI - CENTER_LO) * (CENTER_HI - CENTER_LO);
+        assert_eq!(spans.iter().map(|b| (b.all - b.ring) as usize).sum::<usize>(), center);
+        let mut next = 0;
+        for (k, b) in spans.iter().enumerate() {
+            assert_eq!(b.start, next, "blocks are contiguous");
+            next += b.all;
+            let (bu, bv) = (k % BLOCKS, k / BLOCKS);
+            for c in b.start..b.start + b.all {
+                let cell = idx[c as usize * 18] as usize / 12;
+                let (u, v) = (cell % SIDE, cell / SIDE);
+                assert_eq!((u / BLOCK, v / BLOCK), (bu, bv), "cell in its block");
+                let inside = (CENTER_LO..CENTER_HI).contains(&u) && (CENTER_LO..CENTER_HI).contains(&v);
+                assert_eq!(inside, c >= b.start + b.ring, "centre cells last");
+            }
         }
+        assert_eq!(next as usize, cells);
+        assert_eq!(index_bytes_parts(1).len() * 3, bytes.len());
+    }
+
+    /// A camera at the origin looking down +x with a 90 degree frustum, as planes.
+    fn planes_looking_plus_x() -> [[f64; 4]; 4] {
+        // Inside: x >= |z| and x >= |y| (90 degrees both ways).
+        [[1.0, 0.0, 1.0, 0.0], [1.0, 0.0, -1.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, -1.0, 0.0, 0.0]]
+    }
+
+    #[test]
+    fn culling_keeps_what_is_in_front_and_drops_what_is_behind() {
+        let (_, spans) = block_cells();
+        let half = (SIDE as f64 - 1.0) / 2.0;
+        let view = LevelView {
+            rel: [-half * 4.0, -half * 4.0],
+            spacing: 4.0,
+            y: [CELL_Y_MIN - 64.0, CELL_Y_MAX - 64.0],
+            curvature: 0.0,
+        };
+        let mut ranges = Vec::new();
+        visible_ranges(&spans, &planes_looking_plus_x(), &view, false, &mut ranges);
+        let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+        assert!(drawn > 0 && (drawn as usize) < SIDE * SIDE / 2, "{drawn}");
+        // Every cell in front of the camera within the 90 degree wedge is drawn.
+        let (cells, _) = block_cells();
+        let in_range = |c: u32| ranges.iter().any(|r| r.contains(&c));
+        for (k, &(u, v)) in cells.iter().enumerate() {
+            let (x, z) = (view.rel[0] + u as f64 * 4.0, view.rel[1] + v as f64 * 4.0);
+            if x > z.abs() + 8.0 {
+                assert!(in_range(k as u32), "cell {u},{v} in view but culled");
+            }
+            if x < -140.0 {
+                assert!(!in_range(k as u32), "cell {u},{v} behind but drawn");
+            }
+        }
+        // Ranges are merged and sorted.
+        assert!(ranges.windows(2).all(|w| w[0].end < w[1].start));
+        // Ring-only drops the centre blocks.
+        let mut ring = Vec::new();
+        visible_ranges(&spans, &planes_looking_plus_x(), &view, true, &mut ring);
+        let ring_drawn: u32 = ring.iter().map(|r| r.end - r.start).sum();
+        assert!(ring_drawn < drawn);
+    }
+
+    #[test]
+    fn frustum_planes_match_render_bridge_convention() {
+        // Identity view-projection: inside is |x| <= w, |y| <= w with w = 1.
+        let mut m = [0.0f32; 16];
+        for i in 0..4 {
+            m[i * 5] = 1.0;
+        }
+        let p = frustum_planes(&m);
+        let inside = |x: f64, y: f64| p.iter().all(|q| q[0] * x + q[1] * y + q[3] >= 0.0);
+        assert!(inside(0.5, -0.5));
+        assert!(!inside(1.5, 0.0) && !inside(0.0, -1.5));
     }
 
     #[test]
