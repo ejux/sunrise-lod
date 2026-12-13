@@ -954,6 +954,20 @@ fn backlog_scale(pending: usize) -> u32 {
     (pending / 64).clamp(1, 4) as u32
 }
 
+/// Section-upload time the tick spent since the last frame slice (µs): the slice only gets what
+/// is left of the frame's budget, so a tick frame never pays both caps.
+static TICK_UPLOAD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The frame slice's cap: its own `FRAME_UPLOAD_BUDGET x scale`, but never more than what the tick
+/// left of the frame's shared budget (`tick_budget x scale`).
+fn frame_slice_budget(
+    scale: u32,
+    tick_budget: std::time::Duration,
+    tick_spent: std::time::Duration,
+) -> std::time::Duration {
+    (FRAME_UPLOAD_BUDGET * scale).min((tick_budget * scale).saturating_sub(tick_spent))
+}
+
 /// `DS_FRAME_UPLOADS=0` keeps every upload in the tick (A/B benches).
 fn frame_uploads_on() -> bool {
     static ON: std::sync::LazyLock<bool> =
@@ -968,11 +982,24 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
         return;
     };
     let started = std::time::Instant::now();
-    let (batch, scale): (Vec<(SectionKey, BuiltSection)>, u32) = {
+    let tick_spent = std::time::Duration::from_micros(
+        TICK_UPLOAD_US.swap(0, std::sync::atomic::Ordering::Relaxed),
+    );
+    let (batch, budget): (Vec<(SectionKey, BuiltSection)>, std::time::Duration) = {
         let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
         let scale = backlog_scale(queue.len());
+        let budget = frame_slice_budget(
+            scale,
+            std::time::Duration::from_micros(
+                UPLOAD_BUDGET_US.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            tick_spent,
+        );
+        if budget.is_zero() {
+            return;
+        }
         let n = queue.len().min(FRAME_UPLOAD_SECTIONS * scale as usize);
-        (queue.drain(..n).collect(), scale)
+        (queue.drain(..n).collect(), budget)
     };
     if batch.is_empty() {
         return;
@@ -1040,7 +1067,7 @@ fn upload_frame_slice(host: &dyn mod_api::ClientHost, state: &mut ArenaState) {
                 }
             }
         }
-        if started.elapsed() >= FRAME_UPLOAD_BUDGET * scale {
+        if started.elapsed() >= budget {
             let mut queue = crate::frame_log::lock(&PENDING_SECTIONS);
             let newer = std::mem::take(&mut *queue);
             queue.extend(batch);
@@ -1210,6 +1237,10 @@ fn try_upload_pending(
         }
     }
     let upload_time = upload_at.elapsed();
+    TICK_UPLOAD_US.fetch_add(
+        upload_time.as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     // Only the active dimension owns arena section slots. Grow on `NodesFull` in place and retry
     // in the same frame.
     crate::fill_trace::record_server_phase(11, upload_time);
@@ -2935,6 +2966,18 @@ mod tests {
             |_| {},
         );
         assert_eq!(slot, None);
+    }
+
+    #[test]
+    fn the_frame_slice_gets_only_what_the_tick_left() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        // No tick this frame: the slice's own cap, as before.
+        assert_eq!(frame_slice_budget(1, ms(1), ms(0)), ms(1));
+        assert_eq!(frame_slice_budget(4, ms(1), ms(0)), ms(4));
+        // A tick that spent part of the shared budget leaves the rest; all of it leaves none.
+        assert_eq!(frame_slice_budget(4, ms(1), ms(3)), ms(1));
+        assert_eq!(frame_slice_budget(2, ms(1), ms(5)), Duration::ZERO);
     }
 
     fn buffer_err(e: BufferError) -> Result<(), ArenaError> {
