@@ -456,9 +456,10 @@ impl Pace {
 static PACE: Mutex<Pace> = Mutex::new(Pace::new());
 
 /// Far-ring cells per frame paced by the frame's measured GPU time (`ClientFrameStats::
-/// gpu_time_ns`, a few frames late): the budget grows by a quarter while a new reading stays
-/// under the quietest recent one x 1.25 + 2 ms (at least 8 ms), and halves when it does not.
-/// No floor it cannot leave: the frame's own GPU time decides, not a tile count.
+/// gpu_time_ns`, a few frames late), aiming it at the quietest recent reading x 1.25 + 2 ms (at
+/// least 8 ms): each new reading scales the budget by the square root of (target - quiet) /
+/// (reading - quiet), within 0.5-1.25. Grow-by-a-quarter, halve-on-overshoot saw-toothed between
+/// 1k and 5k cells (GPU 5-12 ms), averaging half of what the target holds steadily.
 struct GpuPace {
     cells: usize,
     recent: VecDeque<f32>,
@@ -493,11 +494,11 @@ impl GpuPace {
             let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
             if pending {
                 let slow_frame = frame_ns.is_some_and(|f| f > 20_000_000);
-                self.cells = if slow_frame || ms > (quiet * 1.25 + 2.0).max(8.0) {
-                    (self.cells / 2).max(Self::MIN)
-                } else {
-                    (self.cells + self.cells / 4).min(Self::MAX)
-                };
+                let target = (quiet * 1.25 + 2.0).max(8.0) - quiet;
+                // The ring's share of the reading; a reading at the quiet floor grows fully.
+                let share = (ms - quiet).max(0.1);
+                let scale = if slow_frame { 0.5 } else { (target / share).sqrt().clamp(0.5, 1.25) };
+                self.cells = ((self.cells as f32 * scale) as usize).clamp(Self::MIN, Self::MAX);
             }
         }
         Some(self.cells)
@@ -955,8 +956,12 @@ mod tests {
         assert_eq!(p.next(Some(5_000_000), None, true), Some(start));
         let grown = p.next(Some(5_100_000), None, true).unwrap();
         assert!(grown > start);
-        // 12 ms against a 5 ms quiet frame: over 8.25 ms, halve.
-        assert_eq!(p.next(Some(12_000_000), None, true), Some(grown / 2));
+        // 12 ms against a 5 ms quiet frame, target 8.25: share 7 ms of 3.25, scale ~0.68.
+        let cut = p.next(Some(12_000_000), None, true).unwrap();
+        assert!(cut < grown * 3 / 4 && cut > grown / 2, "{grown} -> {cut}");
+        // On target (quiet 5 ms -> 8.25 ms) the budget holds.
+        let held = p.next(Some(8_250_000), None, true).unwrap();
+        assert!(held.abs_diff(cut) <= cut / 50, "{cut} -> {held}");
         for n in 0..100 {
             p.next(Some(40_000_000 + n), None, true);
         }
