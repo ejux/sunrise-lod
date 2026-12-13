@@ -405,6 +405,7 @@ pub fn block_color(block_id: &str, biome_id: &str, water_color_hint: u32) -> [u8
             let tint = match name {
                 "spruce_leaves" => [97, 153, 97],
                 "birch_leaves" => [128, 167, 85],
+                "mangrove_leaves" => MANGROVE_FOLIAGE,
                 _ => biome_foliage_tint(biome_id),
             };
             return multiply_rgb(pack_rgb, tint);
@@ -476,8 +477,10 @@ pub fn block_color(block_id: &str, biome_id: &str, water_color_hint: u32) -> [u8
         "moss_block" | "moss_carpet" => [89, 109, 45],
         "sculk" => [12, 29, 36],
         // Foliage / leaves
-        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
-        | "mangrove_leaves" => scale_rgb(biome_foliage_tint(biome_id), 0.88),
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves" => {
+            scale_rgb(biome_foliage_tint(biome_id), 0.88)
+        }
+        "mangrove_leaves" => scale_rgb(MANGROVE_FOLIAGE, 0.88),
         "spruce_leaves" => [68, 106, 68],
         "birch_leaves" => [102, 135, 69],
         "cherry_leaves" => [235, 164, 188],
@@ -552,6 +555,10 @@ fn fallback_block_color(name: &str, biome_id: &str) -> [u8; 3] {
 /// it, so vanilla's ambient occlusion darkens it to this.
 pub const LEAF_HOLE_SHADE: f32 = 0.2;
 
+/// Vanilla's fixed mangrove leaf tint (`FoliageColor` mangrove, `0x92C648`): mangrove leaves do
+/// not take the biome's foliage colour.
+pub const MANGROVE_FOLIAGE: [u8; 3] = [0x92, 0xC6, 0x48];
+
 /// Brightness factor for the flat colour of a leaf face whose texels cover `coverage` (0..1) of
 /// it: the covered texels at full brightness, the holes showing the leaves behind at
 /// [`LEAF_HOLE_SHADE`]. The opaque-texel average alone draws distant canopies as solid sunlit
@@ -596,8 +603,10 @@ pub fn tint_source_for_block(block_id: &str) -> TintSource {
         | "sugar_cane" | "potted_fern" => TintSource::Grass,
         "spruce_leaves" => TintSource::Fixed([97, 153, 97]),
         "birch_leaves" => TintSource::Fixed([128, 167, 85]),
-        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
-        | "mangrove_leaves" | "vine" => TintSource::Foliage,
+        "mangrove_leaves" => TintSource::Fixed(MANGROVE_FOLIAGE),
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves" | "vine" => {
+            TintSource::Foliage
+        }
         _ => TintSource::None,
     }
 }
@@ -748,6 +757,10 @@ mod tint_lightmap_tests {
         assert_eq!(
             tint_source_for_block("minecraft:spruce_leaves"),
             TintSource::Fixed([97, 153, 97])
+        );
+        assert_eq!(
+            tint_source_for_block("minecraft:mangrove_leaves"),
+            TintSource::Fixed([146, 198, 72])
         );
         assert_eq!(tint_source_for_block("minecraft:water"), TintSource::Water);
         assert_eq!(tint_source_for_block("minecraft:stone"), TintSource::None);
