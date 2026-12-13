@@ -547,6 +547,20 @@ fn fallback_block_color(name: &str, biome_id: &str) -> [u8; 3] {
     [128, 128, 128]
 }
 
+/// Vanilla's shade brightness of a block with a full collision shape (`getShadeBrightness`),
+/// which leaves have: a leaf face seen through another leaf block's holes has leaves all round
+/// it, so vanilla's ambient occlusion darkens it to this.
+pub const LEAF_HOLE_SHADE: f32 = 0.2;
+
+/// Brightness factor for the flat colour of a leaf face whose texels cover `coverage` (0..1) of
+/// it: the covered texels at full brightness, the holes showing the leaves behind at
+/// [`LEAF_HOLE_SHADE`]. The opaque-texel average alone draws distant canopies as solid sunlit
+/// leaves, lighter than vanilla's and than the textured LOD up close.
+pub fn leaf_hole_factor(coverage: f32) -> f32 {
+    let c = coverage.clamp(0.0, 1.0);
+    c + (1.0 - c) * LEAF_HOLE_SHADE
+}
+
 fn strip_mc_namespace(id: &str) -> &str {
     id.strip_prefix("minecraft:").unwrap_or(id)
 }

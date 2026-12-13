@@ -428,6 +428,16 @@ impl BakedModelTable {
             for f in &mut faces {
                 f.occludes = false;
             }
+        } else if req.fluid.is_none() && block.contains("leaves") {
+            // The flat colour stands for the whole face far away: its holes show darker leaves.
+            for f in faces.iter_mut().filter(|f| f.exists && f.cutout) {
+                let k = crate::colors::leaf_hole_factor(f32::from(f.average[3]) / 255.0);
+                let dim = |c: u8| (f32::from(c) * k).round() as u8;
+                for c in 0..3 {
+                    f.average[c] = dim(f.average[c]);
+                    f.tinted_average[c] = dim(f.tinted_average[c]);
+                }
+            }
         }
         if faces.iter().all(|f| f.occludes) {
             flags |= MODEL_FULLY_OPAQUE;
@@ -770,6 +780,22 @@ pub(crate) mod tests {
         assert!(m.biome_coloured() && m.face_occludes == 0 && m.face_exists == 0x3F);
         let model = t.model(m.model_id).unwrap();
         assert!(model.faces.iter().all(|f| f.cutout && f.tint == BakedTint::Foliage));
+    }
+
+    #[test]
+    fn a_leaf_faces_flat_colour_counts_its_holes_as_shaded_leaves() {
+        let (mut t, s) = table();
+        t.bake(&req(1, "minecraft:oak_leaves", cuboid(FULL.0, FULL.1, "leaves", 0)), &s);
+        t.bake(&req(2, "minecraft:glass", cuboid(FULL.0, FULL.1, "leaves", -1)), &s);
+        let leaf = t.model(t.meta_for(1).model_id).unwrap().faces[Face::PosY as usize].average;
+        let glass = t.model(t.meta_for(2).model_id).unwrap().faces[Face::PosY as usize].average;
+        // Same texels: same coverage (tinted texels carry alpha 254, hence the slack), and glass
+        // keeps the plain average of its covered texels.
+        assert!(leaf[3].abs_diff(glass[3]) <= 1);
+        assert_eq!(&glass[..3], &[40, 120, 30]);
+        let k = crate::colors::leaf_hole_factor(f32::from(leaf[3]) / 255.0);
+        assert!(k < 1.0);
+        assert_eq!(&leaf[..3], &[40, 120, 30].map(|c: u8| (f32::from(c) * k).round() as u8));
     }
 
     #[test]

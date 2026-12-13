@@ -75,6 +75,15 @@ impl DecodedImage {
         ])
     }
 
+    /// Share (0..1) of pixels that `average_opaque_rgb` counts (`alpha >= 32`).
+    pub fn opaque_coverage(&self) -> f32 {
+        let px = self.rgba.as_chunks::<4>().0;
+        if px.is_empty() {
+            return 0.0;
+        }
+        px.iter().filter(|p| p[3] >= 32).count() as f32 / px.len() as f32
+    }
+
     /// Compute unweighted mean RGBA of all pixels (used for translucent `water_still.png`).
     pub fn average_rgba(&self) -> Option<[u8; 4]> {
         if self.width == 0 || self.height == 0 || self.rgba.len() < 4 {
@@ -203,7 +212,7 @@ pub fn reload_from_resources(host: &dyn ReloadContext) -> usize {
         let Ok(img) = decode_png(&bytes) else {
             continue;
         };
-        let Some(rgb) = img.average_opaque_rgb() else {
+        let Some(mut rgb) = img.average_opaque_rgb() else {
             continue;
         };
         let path = tex_id.path();
@@ -212,6 +221,11 @@ pub fn reload_from_resources(host: &dyn ReloadContext) -> usize {
             .unwrap_or(path)
             .strip_suffix(".png")
             .unwrap_or(path);
+        if stem.ends_with("_leaves") {
+            // Seen from afar, as the LOD's flat leaf colour (`bakery`): holes show shaded leaves.
+            let k = crate::colors::leaf_hole_factor(img.opaque_coverage());
+            rgb = rgb.map(|c| (f32::from(c) * k).round() as u8);
+        }
         if tex_id.namespace() == "minecraft" {
             if stem == "water_still" {
                 next.water_still_rgba = img.average_rgba();
