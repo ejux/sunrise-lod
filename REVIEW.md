@@ -50,15 +50,53 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Fix:** Release it first.
 - **Note:** The level's earlier rows are still lost after that, and the new buffer only gets later rows. A failed write should also mark the whole level dirty. That is not done.
 
+### 6. Far ring vertex load: every cell of every level went through the vertex shader
+`src/far_ring_gpu.rs` (`block_cells`, `visible_ranges`, `prepare`)
+
+- **Problem:** Each active level drew all 511² cells × 3 quads (top plus two walls), up to 9 or more levels, plus a tops-only water pass. Nothing was culled before the vertex shader, though at most about a quarter of each ring is in view.
+- **Fix:** The shared index buffer is now laid out in 32×32-cell blocks, each block's ring cells first and its always-hidden centre cells last. Each frame, every block's bounds (x/z from its cells plus the wall overhang, y from the sample encoding's whole range, minus the octree path's 1.5-spacing sink and the curvature drop at its far corner) is tested against the four side planes of the view frustum in f64. Visible blocks that are adjacent in the index buffer merge into one `draw_mesh` range, so a level costs about one draw per visible block row (16 at most), for the terrain and the water pass alike. No wrap is needed: the cells are window-relative (`uv`), and the toroidal slot wrap stays in the shader's fetch. A level whose finer level draws still skips the centre cells, now per block, and blocks wholly inside the centre drop out.
+- **Tests:** `index_buffer_is_block_ordered_with_each_centre_last`, `culling_keeps_what_is_in_front_and_drops_what_is_behind`, `frustum_planes_match_render_bridge_convention`.
+- **Check in game:** Frame log GPU time (`g_gpu_us`) should drop roughly with the visible fraction: compare looking at the horizon against before. Also compare worst frame and 1% lows over 30 s of flying with the far ring on. Screenshots ~1 s and ~3 s after `/tp` should match before. Turn fast (flick 180°) and screenshot the screen edges: there should be no missing ring cells at the borders. Check from high up (y 1000+) looking straight down, and with curvature on.
+
+### 8. Server thread waited on the ingest actor twice per requested section
+`src/network.rs` (`ServerSource::begin_section`, `ServerSyncRegistry::collect_answers`, `server_tick`), `src/pipeline.rs` (`ControlCmd::ServeSection`, `SERVED`)
+
+- **Problem:** Every LOD request from a player blocked the server thread on two round trips to the ingest actor (timestamp, then DTO), each waiting until the actor came round, which takes up to one actor iteration (32 chunks plus propagation, often milliseconds).
+- **Fix:** A source can now answer in the background. `handle` admits the request, posts one `ServeSection` command to the actor and returns at once. The actor checks the timestamp and builds the DTO, then pushes the answer to `SERVED`. The next `server_tick` hands the answers out: section data goes on the player's sender as before, and "not modified" replies go straight out. The limiter slot is held until the answer arrives. If the actor is dead the old synchronous path runs, and a dying actor answers every queued request with "not modified".
+- **Test:** `a_background_source_answers_on_the_next_tick_without_blocking`.
+- **Check in game:** On a dedicated or LAN server with a DS client joining, watch the server's TPS / MSPT while the client fills its LOD (fly fast). The server-side frame log should show no more ingest-wait time on the server thread. Answers come one server tick later, so the client's fill should not be noticeably slower.
+
+### 9. Model atlas rebuilt and re-uploaded whole on every new block state
+`src/pipeline.rs` (`client_tick`, `ClientModelState`), `src/render_bridge.rs` (`PendingTables::Append`, `queue_model_append`, `write_atlas`)
+
+- **Problem:** Each time new block states were baked, the tick rebuilt a 4 MiB atlas vec and every model's words, then queued a full 4 MiB texture upload plus the whole model table.
+- **Fix:** The atlas and words are kept in `ClientModelState`. Only models baked since the last upload are encoded, and they are queued as an append: their words at their model offset, the tint table, and only the atlas rows their tiles touched (`update_dynamic_texture_region`). A full upload still happens for a new arena, after a model reset (resource reload, `/ds remesh`), before the atlas exists, or when an earlier upload is still pending. A lost arena drops a pending append, and the replacement gets full tables.
+- **Test:** `an_append_writes_its_models_at_their_offset_and_only_its_atlas_rows`.
+- **Check in game:** Explore into new biomes (new block states) with the frame log on. Tick frames should no longer show multi-ms spikes when models arrive (`upload` time). New blocks should show correct textures right away. After F3+T, everything should still be textured.
+
+### 10. Tick and frame-slice upload budgets added up on one frame
+`src/render_bridge.rs` (`TICK_UPLOAD_US`, `frame_slice_budget`, `upload_frame_slice`)
+
+- **Problem:** On a tick frame, the tick uploaded for up to its budget × backlog scale (up to 4×), and then the frame slice added another 1 ms × scale. That could be about 8 ms of uploads on one frame.
+- **Fix:** The tick records its upload time, and the next frame slice only gets what is left of the shared budget (the CPU profile's budget × scale), never more than its old cap. Frames without a tick behave as before.
+- **Test:** `the_frame_slice_gets_only_what_the_tick_left`.
+- **Check in game:** `/tp` 20k blocks into new terrain with the frame log on. The worst frame and 1% lows over the next 10 s should improve, and every tick frame's upload time should stay under the single budget. The fill should take about as long as before.
+
+### 12. LOD fog jumped when the ring became resident; dry land below y=63 darkened
+`assets/.../include/lod_quad_frag.glsl`, `lod_quad_blocks.glsl`, `src/render_bridge.rs` (`quad_params_bytes`), `src/far_ring_gpu.rs` (`fog_near`), `src/shader_pack.rs` (pack prelude)
+
+- **Problem:** The LOD quads' far-ring fog took `misc.w` (the ring-water threshold, 0 unless the ring is GPU-resident) as its start, while the ring itself starts its fog at vanilla's edge (`FarLevel.blend.z`). The two disagreed on the octree path, and the LOD's fog jumped when residency changed. The sea-floor darkening used a fixed sea level of 63, so dry valleys and badlands floors below 63 went dark. Under a shader pack the same test painted them sea-floor blue.
+- **Fix:** `QuadParams` gained `far.x`, the far ring's own fog start for this frame (160 bytes now; the pack prelude declares it too). The depth tint, and the pack prelude's sea-floor colour, now apply only to faces without full sky light. Water columns store `15 − depth` sky light, and vanilla chunks carry real light, so sea floors still darken, while open-air land keeps sky 15.
+- **Check in game:** Find a valley floor below y=63 (badlands, or a deep river valley) at LOD distance. It should be lit like the land around it, with and without a shader pack. Ocean floors should still darken with depth. With the far ring on, fly from the octree path to the GPU-resident path (or toggle the setting) and screenshot: the fog at the LOD/ring seam should not jump.
+
 ## Open, ranked
 
-### 6. Far ring vertex load: about 3.1M vertex invocations per level, with no culling
-`src/far_ring_gpu.rs:290` (`index_bytes`), `:386` (`prepare`)
+### 16. A failed far-ring GPU dispatch leaves holes that never fill (new)
+`src/far_ring.rs:1247` (`forget_gpu_jobs`), `src/far_gen_gpu.rs:759` (`rings` lookup)
 
-- **Problem:** Each active level draws the full 510² cells × 3 quads (top plus two walls), with up to 9 or more levels, plus a tops-only water pass. Nothing is culled before the vertex shader, even though at most about a quarter of each ring is in view.
-- **Cost:** Tens of millions of vertex invocations per frame. Fix 1 removed the fragment side of that load, but this vertex side remains.
-- **Fix:** Order the index buffer by cell blocks (say 32×32) and issue one `draw_mesh` range per visible block, using a CPU frustum test on the block's bounds (the clipmap is toroidal, so wrap the block index). The alternative is a compute pass that compacts the visible blocks into an indirect buffer.
-- **Check:** GPU time per frame should drop roughly with the visible fraction. Screenshots should be unchanged at the screen edges after fast turns.
+- **Problem:** `take_gpu_jobs` marks tiles as written when it hands out jobs. When the compute pass is not added or the pipeline is missing, `forget_gpu_jobs` only removes the one tile key at each job's `(i0, j0)` corner. The strips a moved window gained are not tied to their own tiles, so their cells are never redone, and an unrelated tile is redone instead. Jobs whose level ring buffer couldn't be created are dropped silently but stay marked written.
+- **What the player sees:** Ring cells that keep the old window's samples. Their tags don't match, so they draw as holes (sky showing through) until the window jumps.
+- **Fix:** Forget every tile a job's rectangle overlaps, and forget jobs whose ring buffer is missing.
 
 ### 7. Far-ring bookkeeping every frame on the render thread
 `src/far_ring.rs:977` (`take_uploads`), `:776` (`drawn_tiles`), `:1098` (`missing_tiles`), `:1151` (`gpu_work_pending`)
@@ -67,26 +105,7 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Cost:** 165 µs measured with 9 levels in a release build, plus about 70 allocations.
 - **Fix:** Skip `ready` when the ring is GPU-resident. Cache the rest behind a generation counter that changes when a centre moves or a tile lands.
 
-### 8. Server thread waits on the ingest actor once per section
-`src/pipeline.rs:3691` (`PipelineSource`)
-
-- **Problem:** `octree_sync::server_tick` makes a synchronous round trip to the ingest actor for each section, with 25 ms wait loops.
-- **Cost:** TPS drops on worlds that publish LODs to clients, which the player feels as rubber-banding.
-- **Fix:** Send one batched request per tick, or read a snapshot the actor publishes.
-
-### 9. Model atlas rebuild on the render thread
-`src/pipeline.rs:3073` (`client_tick`)
-
-- **Problem:** Each tick bakes up to 64 models. Whenever `models_dirty` is set, the code rebuilds a 4 MiB atlas vec plus every model's words and metadata, then queues a full 4 MiB texture upload. This repeats each time new block states appear, which happens often while exploring.
-- **Cost:** Spikes on the tick frame of a few ms at worst.
-- **Fix:** Append to the atlas and upload only the changed rectangles and the new model words.
-
-### 10. Upload budgets add up on one frame
-`src/render_bridge.rs:945` (`try_upload_pending`), `:852`
-
-- **Problem:** The tick path uploads for up to 1 ms × `backlog_scale` (up to 4×), and the per-frame slice adds another 1 ms × scale. A tick frame with a large backlog can spend about 8 ms on uploads.
-- **Fix:** Use one shared per-frame budget that the tick path draws from instead of adding to.
-- **Check:** Look at the 1% lows in the frame log during a `/tp` into new terrain.
+- **Also (new):** `missing_tiles` (allocate, then sort every missing tile of every level) runs twice per frame on the GPU-resident path: once in `gpu_work_pending` and again in `take_gpu_jobs`.
 
 ### 11. Far-ring uploads: up to 384 separate `write_range` calls per frame
 `src/far_ring_gpu.rs:407`
@@ -94,11 +113,17 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - **Problem:** Each row is a separate 4 KiB write.
 - **Fix:** Merge contiguous rows of the same level into one write.
 
-### 12. Fog pops when the ring becomes resident; dry land below y=63 darkens
-`assets/.../include/lod_quad_frag.glsl:92,102`
+### 17. Coverage snapshot copied from scratch up to 20 times a second (new)
+`src/pipeline.rs:1331` (`publish_dim_status_delta` with `refresh_coverage`), `src/octree_ingest.rs:718` (`coverage_snapshot`)
 
-- **Problem:** The far-ring fog takes `misc.w` (the ring-water threshold, which is 0 while the ring isn't resident) as its "near" start. When the ring arrives, the fog start jumps. Separately, water depth is computed from a fixed sea level of 63, so dry land below y=63 (valleys, the badlands floor) gets water darkening.
-- **Fix:** Pass a dedicated fog-start uniform, and gate the depth tint on the cell's water flag.
+- **Problem:** While ingest runs, the actor copies every complete section key and partial column stack into fresh hash maps every 50 ms. That is O(stored sections) of copying per publish, and it delays ingest. It is not on the render thread.
+- **Fix:** Publish deltas, or keep the snapshot behind an `Arc` that is updated in place when nobody holds it (as `present_sections` already does).
+
+### 18. Legacy remote provider: the desired-section plan is rebuilt every tick under the runtime lock (new)
+`src/lib.rs` (`client_tick_body`, `remote_batch`)
+
+- **Problem:** With a legacy remote LOD provider, every client tick runs `desired_sections_coarse_to_fine_with_vanilla` (the full quadtree plan, 100–220 µs measured earlier) while holding `rt.inner` on the render thread. It then takes only the first 4 unrequested sections.
+- **Fix:** Cache the plan per camera chunk (and config), and build it outside the lock.
 
 ### 13. Transition hitches on remote level unload and logout
 - **Problem:** `pipeline::clear_all` (a barrier) and `shutdown_and_join` run on the render thread.
@@ -128,8 +153,10 @@ Ranked by what the player sees or feels. Paths are relative to `extras/mods/dist
 - `gpu_arena` slot allocation and reuse
 - Chain node lifetime
 
-## Not reviewed (context ran out)
-- `api.rs`, `bakery.rs`, `bluemap.rs`, `bluemap_feed.rs`, `canopy.rs`, `colors.rs`, `commands.rs`, `config.rs`, `dh_v2.rs`, `kept.rs`, `mesh.rs`, `mesh_queue.rs`, `network.rs`, `octree.rs`, `octree_ingest.rs`, `resource_colors.rs`, `shader_pack.rs`, `stage3_camera.rs`, `storage.rs`, `fill_trace.rs`
-- Most of `far_gen_gpu.rs` (lines 1–640), `far_ring.rs`, `gen_worker.rs` and `lod.rs`
-- The ingest actor loop (`pipeline.rs` ~1479–2192) and the mesh worker
-- `ds_far_gen.csh`
+## Reviewed in the second pass
+- `far_ring.rs`, `far_gen_gpu.rs` (job dispatch, readback, program upload), `ds_far_gen.csh` (ring cell encoding, tag/slot maths against `far_ring_geom.glsl`: consistent), the ingest actor loop (`pipeline.rs` ~1479–2192), the mesh worker, `client_tick_body` and `pipeline::client_tick`, `bluemap_feed::tick`, the octree-sync server path in `network.rs`, sky light of water columns in `octree_ingest.rs`.
+- Found correct: ring sample tags and toroidal slots agree between the generator and the vertex shader; the mesh worker skips superseded jobs before meshing; the actor's control queue survives `ClearAll`, so a queued answer is never lost.
+- `ds_far_gen.csh` keeps `float v[256]` per invocation (1 KiB of private memory, so it spills). That is inherent to the node-program interpreter and is paced by the GPU budget, so it is not listed as a bug.
+
+## Not reviewed
+- `api.rs`, `bakery.rs`, `bluemap.rs`, `canopy.rs`, `colors.rs`, `commands.rs`, `config.rs`, `dh_v2.rs`, `kept.rs`, `mesh.rs` (beyond the light fallback), `mesh_queue.rs`, `octree.rs` (beyond `mip_voxels`), most of `octree_ingest.rs`, `resource_colors.rs`, `storage.rs`, `fill_trace.rs`, `gen_worker.rs`, most of `lod.rs`. None of these runs on the render thread per frame, except through the paths reviewed above.
