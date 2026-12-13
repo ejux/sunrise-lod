@@ -20,9 +20,29 @@ const LEVEL_UNIFORM_BYTES: u32 = 208;
 /// Window cells always inside the finer level's hole (see `far_ring` tests).
 const CENTER_LO: usize = 129;
 const CENTER_HI: usize = 381;
-/// shortcut: how long after a /tp the ring stands in over vanilla's square (a guess at its
-/// load time, not vanilla's real progress); upgrade to the loaded chunks when it shows gaps.
-const VANILLA_LOAD_SECS: f32 = 6.0;
+/// After a /tp the ring stands in over vanilla's square until vanilla holds its whole chunk disc,
+/// then this much longer while the last chunks mesh (and at least this long after the jump).
+const VANILLA_MESH_SECS: f32 = 1.5;
+/// Stand-in never past this after a jump (a server that never fills the disc).
+const VANILLA_LOAD_MAX_SECS: f32 = 30.0;
+/// (seconds since the jump at the last frame, when vanilla's disc was first whole since it).
+static VANILLA_FULL_AT: Mutex<(f32, Option<std::time::Instant>)> = Mutex::new((f32::MAX, None));
+
+/// Whether the ring stands in over vanilla's square this frame (see [`VANILLA_MESH_SECS`]).
+fn standing_in(since_jump: f32, vanilla_full: bool) -> bool {
+    let mut g = VANILLA_FULL_AT.lock().unwrap();
+    if since_jump < g.0 {
+        g.1 = None; // a new jump
+    }
+    g.0 = since_jump;
+    if !vanilla_full {
+        g.1 = None;
+    } else if g.1.is_none() {
+        g.1 = Some(std::time::Instant::now());
+    }
+    let full_for = g.1.map_or(0.0, |t| t.elapsed().as_secs_f32());
+    since_jump < VANILLA_LOAD_MAX_SECS && (since_jump < VANILLA_MESH_SECS || full_for < VANILLA_MESH_SECS)
+}
 /// Ring rows uploaded per frame (4 KiB each).
 const ROWS_PER_FRAME: usize = 384;
 /// Height fog: density per block at sea level and its falloff with height.
@@ -314,6 +334,8 @@ pub struct FrameInputs {
     pub lod_reach: f32,
     /// Vanilla's loaded half-width in blocks: no ring over it.
     pub vanilla_reach: f32,
+    /// Vanilla holds every chunk of its render distance's disc.
+    pub vanilla_full: bool,
     pub curvature: bool,
     /// Shader pack active: the ring stops at the pack's DH far plane, whose depth linearisation
     /// is wrong beyond it (0 = no limit).
@@ -486,7 +508,7 @@ pub fn prepare(
     } else {
         (TextureSource::Lightmap, 0.0)
     };
-    let vanilla_reach = if far_ring::gpu_resident() && far_ring::since_jump() < VANILLA_LOAD_SECS {
+    let vanilla_reach = if far_ring::gpu_resident() && standing_in(far_ring::since_jump(), inputs.vanilla_full) {
         -inputs.vanilla_reach
     } else {
         inputs.vanilla_reach
@@ -634,6 +656,16 @@ pub fn forget_mesh() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stands_in_until_vanilla_is_whole_then_meshes() {
+        use super::standing_in;
+        assert!(standing_in(0.5, true), "always right after the jump");
+        assert!(standing_in(10.0, false), "vanilla still loading");
+        assert!(standing_in(10.1, true), "whole, but not yet meshed");
+        assert!(!standing_in(31.0, false), "capped");
+        assert!(standing_in(0.2, false), "a new jump");
+    }
+
     use super::*;
 
     #[test]

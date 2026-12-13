@@ -1459,6 +1459,7 @@ pub fn prepare_draws(
                 shading: frame.config.shading_enabled,
                 lod_reach: frame.config.render_distance_blocks(),
                 vanilla_reach: frame.vanilla_far_blocks,
+                vanilla_full: frame.vanilla_loaded_radius_chunks >= (frame.vanilla_far_blocks / 16.0).round(),
                 curvature: frame.config.far_terrain_curvature,
                 max_distance: if host.shader_pack_active() {
                     pack_far_plane(&frame.config)
