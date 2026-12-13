@@ -8,6 +8,8 @@ layout(std140) uniform FarFrame {
     vec4 fog;
     vec4 sun;
     vec4 misc;
+    vec4 cam_xz;
+    uvec4 vdrawn[52];
 };
 
 layout(std140) uniform FarLevel {

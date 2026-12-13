@@ -16,7 +16,8 @@ pub const PIPELINE: &str = "distantsunrises:far_ring";
 pub const WATER_SHADER: &str = "distantsunrises:core/ds_far_water";
 pub const WATER_PIPELINE: &str = "distantsunrises:far_water";
 
-const FRAME_BYTES: u32 = 128;
+const FRAME_BYTES: u32 =
+    128 + 16 + crate::render_bridge::VANILLA_DRAWN_WORDS as u32 * 4;
 const LEVEL_UNIFORM_BYTES: u32 = 208;
 /// Window cells always inside the finer level's hole (see `far_ring` tests).
 const CENTER_LO: usize = 129;
@@ -229,7 +230,7 @@ fn pack_prelude(water: bool) -> String {
         r#"const bool DS_TRANSLUCENT = {water};
 const bool DS_SHADOW = false;
 layout(set = 1, binding = 0, std140) uniform FarFrame {{
-    mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc;
+    mat4 view_proj; vec4 cam; vec4 fog; vec4 sun; vec4 misc; vec4 cam_xz; uvec4 vdrawn[52];
 }} ds_far_frame;
 layout(set = 1, binding = 1, std140) uniform FarLevel {{
     ivec4 slots; vec4 origin; vec4 hole; vec4 blend; ivec4 fine; uvec4 finer_tiles[8];
@@ -273,6 +274,8 @@ void sunrise_pack_vertex_init() {{
             ("FAR_BLEND", "ds_far_level.blend"),
             ("FAR_FINE", "ds_far_level.fine"),
             ("FAR_TILES", "ds_far_level.finer_tiles"),
+            ("FAR_CAMXZ", "ds_far_frame.cam_xz"),
+            ("FAR_VDRAWN", "ds_far_frame.vdrawn"),
             ("FAR_CAM", "ds_far_frame.cam"),
             // The terrain pass draws the floor, the water pass the surface at y = 63.
             ("FAR_SEABED", if water { "false" } else { "true" }),
@@ -636,6 +639,19 @@ pub fn prepare(
         far,
         inputs.max_distance,
     ]);
+    f32s(&[
+        camera.position[0].rem_euclid(16.0) as f32,
+        camera.position[2].rem_euclid(16.0) as f32,
+        0.0,
+        0.0,
+    ]);
+    let cam_chunk = [
+        (camera.position[0].floor() as i64 >> 4) as i32,
+        (camera.position[2].floor() as i64 >> 4) as i32,
+    ];
+    crate::render_bridge::vanilla_drawn_bits(host, cam_chunk)
+        .iter()
+        .for_each(|w| frame.extend_from_slice(&w.to_le_bytes()));
     let side = SIDE as i64;
     let tex_id = id(TEXTURE);
     let ready = TEXTURE_READY.load(std::sync::atomic::Ordering::Relaxed);

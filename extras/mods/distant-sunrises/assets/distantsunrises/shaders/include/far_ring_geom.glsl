@@ -67,6 +67,15 @@ bool far_finer_covers(ivec2 uv) {
         && far_finer_tile(ivec2(lo.x, hi.y)) && far_finer_tile(hi);
 }
 
+// Whether vanilla draws the chunk under camera-relative `rel` (the bitmap covers 40 chunks
+// around the camera's; past it, as before the bitmap, the square alone decides).
+bool far_vanilla_drawn(vec2 rel) {
+    ivec2 c = ivec2(floor((FAR_CAMXZ.xy + rel) / 16.0));
+    if (abs(c.x) > 40 || abs(c.y) > 40) return true;
+    uint i = uint((c.y + 40) * 81 + (c.x + 40));
+    return (FAR_VDRAWN[i >> 7u][(i >> 5u) & 3u] & (1u << (i & 31u))) != 0u;
+}
+
 // Inside the LOD's reach the ring sinks a cell and a half, so the real LOD always wins there
 // (a cell's one height sits above real valleys); it still shows where the LOD has not filled.
 float far_sink(ivec2 uv) {
@@ -136,9 +145,11 @@ FarVertex far_ring_vertex(int vi) {
     // the ring stays there.
     bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
         && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
-    // FAR_BLEND.z < 0: vanilla's chunks are still loading; stand in, 4 blocks under them.
+    // FAR_BLEND.z < 0 (vanilla's chunks are still loading) or a chunk vanilla does not draw
+    // yet: stand in, 4 blocks under them (no void until vanilla's mesh is up).
     float stand_in = 0.0;
-    if (over_vanilla && FAR_BLEND.z < 0.0) {
+    bool vanilla_drawn = far_vanilla_drawn(centre);
+    if (over_vanilla && (FAR_BLEND.z < 0.0 || !vanilla_drawn)) {
         over_vanilla = false;
         stand_in = 4.0;
     }
@@ -159,14 +170,17 @@ FarVertex far_ring_vertex(int vi) {
     // whose floor is not drawn yet (or past the square, where the LOD's water stops).
     // (Flat water only: a sea floor already sits under the real one.)
     if (!FAR_SEABED && v.water && FAR_BLEND.z > 0.0
-        && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z) v.world.y -= 128.0;
+        && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z && vanilla_drawn)
+        v.world.y -= 128.0;
     v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
     // A wall's over_vanilla depends on the corner's height; everything else is per cell or wall.
     v.cull = !(part == 0 ? ok : both) || in_hole || (part == 0 && over_vanilla);
     v.canopy = ((colour_from.y >> 24) & 8u) != 0u;
     v.tex = tex;
     v.height = h;
-    v.block_y = y;
+    // Shaded at its own height: a sunk cell (where the LOD has not filled yet) is still dry land,
+    // not a sea floor 48-192 blocks down (it showed black).
+    v.block_y = y + far_sink(uv);
     v.kind = (colour_from.y >> 28) & 15u;
     return v;
 }

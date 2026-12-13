@@ -8,6 +8,8 @@ layout(std140) uniform FarFrame {
     vec4 fog;         // rgb: fog colour, w: height fog density at sea level (1/blocks)
     vec4 sun;         // xyz: direction to the sun, w: height fog falloff (1/blocks)
     vec4 misc;        // x: shading on, y: sun glow strength
+    vec4 cam_xz;      // xy: camera x, z within its chunk (0..16)
+    uvec4 vdrawn[52]; // chunks vanilla draws around the camera's (`render_bridge::vanilla_drawn_bits`)
 };
 
 layout(std140) uniform FarLevel {
@@ -42,6 +44,8 @@ layout(location = 10) out float block_y;
 #define FAR_CAM cam
 #define FAR_FINE fine
 #define FAR_TILES finer_tiles
+#define FAR_CAMXZ cam_xz
+#define FAR_VDRAWN vdrawn
 #define FAR_SEABED true
 #include <distantsunrises:far_ring_geom.glsl>
 
