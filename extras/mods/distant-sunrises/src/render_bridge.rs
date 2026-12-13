@@ -541,6 +541,26 @@ type Tables = (Vec<u32>, Vec<u32>, Vec<u8>);
 enum PendingTables {
     Full(Tables),
     TintsOnly(Vec<u32>),
+    /// Models appended to the uploaded table: their words from `first_model`, the whole tint
+    /// table, and the atlas rows their tiles touched (`(first row, RGBA8 rows)`).
+    Append {
+        first_model: u32,
+        words: Vec<u32>,
+        tints: Vec<u32>,
+        rows: Option<(u32, Vec<u8>)>,
+    },
+}
+
+/// A model-table write: words from model `first`.
+struct ModelWrite<'a> {
+    first: u32,
+    words: &'a [u32],
+}
+
+/// An atlas write: the whole texture, or rows from `y0` of an existing one.
+enum AtlasWrite<'a> {
+    Full(&'a [u8]),
+    Rows { y0: u32, rgba: &'a [u8] },
 }
 
 static PENDING_TABLES: Mutex<Option<PendingTables>> = Mutex::new(None);
@@ -556,9 +576,37 @@ pub fn queue_model_tables(model_words: Vec<u32>, biome_tint_words: Vec<u32>, atl
         Some(PendingTables::Full((model_words, biome_tint_words, atlas)));
 }
 
+/// Queues models appended since the last table upload (see [`PendingTables::Append`]). Refused
+/// (`false`: the caller queues full tables instead) unless the atlas exists and nothing but a
+/// tint refresh is pending, which the append's newer tints replace.
+pub fn queue_model_append(
+    first_model: u32,
+    words: Vec<u32>,
+    tints: Vec<u32>,
+    rows: Option<(u32, Vec<u8>)>,
+) -> bool {
+    let mut slot = PENDING_TABLES.lock().unwrap();
+    if !ATLAS_CREATED.load(std::sync::atomic::Ordering::Relaxed)
+        || !matches!(*slot, None | Some(PendingTables::TintsOnly(_)))
+    {
+        return false;
+    }
+    *slot = Some(PendingTables::Append {
+        first_model,
+        words,
+        tints,
+        rows,
+    });
+    true
+}
+
 fn enqueue_biome_tints(slot: &mut Option<PendingTables>, biome_tint_words: Vec<u32>) {
     match slot {
-        Some(PendingTables::Full((_, pending_tints, _))) => {
+        Some(PendingTables::Full((_, pending_tints, _)))
+        | Some(PendingTables::Append {
+            tints: pending_tints,
+            ..
+        }) => {
             *pending_tints = biome_tint_words;
         }
         _ => *slot = Some(PendingTables::TintsOnly(biome_tint_words)),
@@ -709,6 +757,24 @@ fn restore_tables_if_empty(slot: &mut Option<PendingTables>, tables: PendingTabl
                 *slot = Some(PendingTables::Full((models, newer_tints, atlas)));
             }
         }
+        (
+            Some(PendingTables::TintsOnly(_)),
+            PendingTables::Append {
+                first_model,
+                words,
+                rows,
+                ..
+            },
+        ) => {
+            if let Some(PendingTables::TintsOnly(tints)) = slot.take() {
+                *slot = Some(PendingTables::Append {
+                    first_model,
+                    words,
+                    tints,
+                    rows,
+                });
+            }
+        }
         _ => {}
     }
 }
@@ -728,7 +794,11 @@ fn apply_arena_loss<T>(
     queued: PendingTables,
     teardown_state: impl FnOnce(T),
 ) {
-    restore_tables_if_empty(tables_slot, queued);
+    // An append only extends the lost arena's tables; the replacement gets full ones
+    // (`reset_arena_state` marks the models for a full upload).
+    if !matches!(queued, PendingTables::Append { .. }) {
+        restore_tables_if_empty(tables_slot, queued);
+    }
     if let Some(state) = arena_slot.take() {
         teardown_state(state);
     }
@@ -763,13 +833,48 @@ enum Published {
 fn publish_tables_with(
     queued: PendingTables,
     mut on_error: impl FnMut(&'static str, ArenaError),
-    mut write_models: impl FnMut(&[u32]) -> Result<(), ArenaError>,
+    mut write_models: impl FnMut(ModelWrite<'_>) -> Result<(), ArenaError>,
     mut write_tints: impl FnMut(&[u32]) -> Result<(), ArenaError>,
-    mut write_atlas: impl FnMut(&[u8]) -> bool,
+    mut write_atlas: impl FnMut(AtlasWrite<'_>) -> bool,
 ) -> Published {
     match queued {
+        PendingTables::Append {
+            first_model,
+            words,
+            tints,
+            rows,
+        } => {
+            for (what, r) in [
+                ("write models", write_models(ModelWrite { first: first_model, words: &words })),
+                ("write biome tints", write_tints(&tints)),
+            ] {
+                if let Err(e) = r {
+                    let lost = is_arena_lost(&e);
+                    on_error(what, e);
+                    if lost {
+                        return Published::ArenaLost(PendingTables::Append {
+                            first_model,
+                            words,
+                            tints,
+                            rows,
+                        });
+                    }
+                }
+            }
+            match &rows {
+                Some((y0, rgba)) if !write_atlas(AtlasWrite::Rows { y0: *y0, rgba }) => {
+                    Published::Retry(PendingTables::Append {
+                        first_model,
+                        words,
+                        tints,
+                        rows,
+                    })
+                }
+                _ => Published::Done,
+            }
+        }
         PendingTables::Full(tables) => {
-            if let Err(e) = write_models(&tables.0) {
+            if let Err(e) = write_models(ModelWrite { first: 0, words: &tables.0 }) {
                 let lost = is_arena_lost(&e);
                 on_error("write models", e);
                 if lost {
@@ -783,7 +888,7 @@ fn publish_tables_with(
                     return Published::ArenaLost(PendingTables::Full(tables));
                 }
             }
-            if write_atlas(&tables.2) {
+            if write_atlas(AtlasWrite::Full(&tables.2)) {
                 Published::Done
             } else {
                 Published::Retry(PendingTables::Full(tables))
@@ -805,9 +910,18 @@ fn publish_tables_with(
 /// Creates the baked face atlas on first use and updates it afterwards. A refused atlas leaves
 /// every model on its flat colour: tile size stays in the table, so the caller keeps trying
 /// rather than drawing from a missing texture.
-fn write_atlas(host: &mut dyn mod_api::ClientHost, atlas: &[u8]) -> bool {
+fn write_atlas(host: &mut dyn mod_api::ClientHost, write: AtlasWrite<'_>) -> bool {
     let id = mod_api::Identifier::parse(ATLAS_TEXTURE).expect("static texture id");
     let side = crate::pipeline::ATLAS_SIDE as u32;
+    let atlas = match write {
+        AtlasWrite::Rows { y0, rgba } => {
+            let rows = (rgba.len() / (side as usize * 4)) as u32;
+            return host
+                .update_dynamic_texture_region(&id, 0, [0, y0], [side, rows], rgba)
+                .is_ok();
+        }
+        AtlasWrite::Full(atlas) => atlas,
+    };
     let done = if ATLAS_CREATED.load(std::sync::atomic::Ordering::Relaxed) {
         host.update_dynamic_texture(&id, side, side, atlas)
     } else {
@@ -959,6 +1073,9 @@ fn try_upload_pending(
         let state = guard.as_mut().unwrap();
         let needed_models = match &queued {
             PendingTables::Full((words, _, _)) => (words.len() as u64).div_ceil(MODEL_WORDS),
+            PendingTables::Append {
+                first_model, words, ..
+            } => u64::from(*first_model) + (words.len() as u64).div_ceil(MODEL_WORDS),
             PendingTables::TintsOnly(_) => 0,
         };
         if needed_models > state.arena.max_models() {
@@ -981,10 +1098,10 @@ fn try_upload_pending(
             |what, e| {
                 report_arena::<()>(what, Err(e));
             },
-            |words| {
+            |m| {
                 state
                     .arena
-                    .write_models(&mut **host_cell.borrow_mut(), 0, words)
+                    .write_models(&mut **host_cell.borrow_mut(), m.first, m.words)
             },
             |words| {
                 state
@@ -2774,6 +2891,50 @@ mod tests {
 
     fn tables() -> PendingTables {
         PendingTables::Full((vec![1, 2], vec![3], vec![4, 5, 6]))
+    }
+
+    #[test]
+    fn an_append_writes_its_models_at_their_offset_and_only_its_atlas_rows() {
+        let mut errors = Vec::new();
+        let (mut models, mut rows) = (None, None);
+        let queued = PendingTables::Append {
+            first_model: 7,
+            words: vec![1, 2, 3],
+            tints: vec![9],
+            rows: Some((16, vec![0; 1024 * 4 * 8])),
+        };
+        let published = publish_tables_with(
+            queued,
+            |what, e| errors.push((what, e)),
+            |m| {
+                models = Some((m.first, m.words.to_vec()));
+                Ok(())
+            },
+            |_| Ok(()),
+            |a| {
+                rows = match a {
+                    AtlasWrite::Rows { y0, rgba } => Some((y0, rgba.len())),
+                    AtlasWrite::Full(_) => None,
+                };
+                true
+            },
+        );
+        assert_eq!(published, Published::Done);
+        assert_eq!(models, Some((7, vec![1, 2, 3])));
+        assert_eq!(rows, Some((16, 1024 * 4 * 8)));
+        assert!(errors.is_empty());
+        // A lost arena drops a pending append: the replacement gets full tables.
+        let mut slot = None;
+        let mut pending = Vec::new();
+        let mut arena = Some(());
+        apply_arena_loss(
+            &mut arena,
+            &mut slot,
+            &mut pending,
+            PendingTables::Append { first_model: 1, words: vec![], tints: vec![], rows: None },
+            |_| {},
+        );
+        assert_eq!(slot, None);
     }
 
     fn buffer_err(e: BufferError) -> Result<(), ArenaError> {

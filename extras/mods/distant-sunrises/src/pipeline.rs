@@ -744,6 +744,13 @@ struct ClientModelState {
     baked: usize,
     uploaded_biomes: Option<(String, usize)>,
     models_dirty: bool,
+    /// The face atlas and model words of the first `encoded` models, kept so new models only
+    /// append to them (`atlas` empty until the first encode).
+    atlas: Vec<u8>,
+    words: Vec<u32>,
+    encoded: usize,
+    /// The next table upload must be whole: a new arena, or nothing uploaded since a clear.
+    full_upload: bool,
 }
 
 static CLIENT_MODELS: LazyLock<Mutex<ClientModelState>> = LazyLock::new(Default::default);
@@ -2887,6 +2894,10 @@ pub fn invalidate_models() -> usize {
         cm.models.clear();
         cm.baked = 0;
         cm.models_dirty = true;
+        cm.encoded = 0;
+        cm.words.clear();
+        cm.atlas.clear();
+        cm.full_upload = true;
     }
     INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::QueueAll));
     STATUS
@@ -2903,6 +2914,7 @@ pub(crate) fn reset_arena_state() -> usize {
     {
         let mut cm = CLIENT_MODELS.lock().unwrap_or_else(|e| e.into_inner());
         cm.models_dirty = true;
+        cm.full_upload = true;
         cm.uploaded_biomes = None;
     }
     INGEST_ACTOR.with_queue(|q| q.push_control(ControlCmd::ResetArenaState));
@@ -2916,10 +2928,9 @@ pub(crate) fn reset_arena_state() -> usize {
 
 /// A new arena has empty model, tint and atlas tables: send them again without re-baking.
 pub(crate) fn mark_models_dirty() {
-    CLIENT_MODELS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .models_dirty = true;
+    let mut cm = CLIENT_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    cm.models_dirty = true;
+    cm.full_upload = true;
 }
 
 const fn face_of(direction: Direction) -> Face {
@@ -3139,11 +3150,31 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
             let water_idx = mapper.names.iter().position(|n| n == "minecraft:water");
             (mapper.biomes.clone(), water_idx)
         };
-        let mut atlas = vec![0u8; ATLAS_SIDE * ATLAS_SIDE * 4];
-        let words: Vec<u32> = (0..cm.models.len())
-            .filter_map(|i| cm.models.model(i as u32).map(|m| (i, m)))
-            .flat_map(|(i, m)| model_words(i, m, &mut atlas))
-            .collect();
+        // Encode only the models baked since the last upload, appending to the kept atlas and
+        // words: a new block state no longer rebuilds and re-sends the whole 4 MiB atlas.
+        let cm = &mut *cm;
+        if cm.encoded > cm.models.len() || cm.atlas.is_empty() {
+            cm.encoded = 0;
+            cm.words.clear();
+            cm.atlas = vec![0u8; ATLAS_SIDE * ATLAS_SIDE * 4];
+            cm.full_upload = true;
+        }
+        let first_model = (cm.words.len() / MODEL_WORDS as usize) as u32;
+        let mut rows: Option<(usize, usize)> = None;
+        for i in cm.encoded..cm.models.len() {
+            let Some(m) = cm.models.model(i as u32) else {
+                continue;
+            };
+            for t in m.faces.iter().filter_map(|f| f.tile) {
+                if (t as usize) < ATLAS_FACES {
+                    let y = (t as usize / (ATLAS_SIDE / TILE)) * TILE;
+                    rows = Some(rows.map_or((y, y + TILE), |(a, b)| (a.min(y), b.max(y + TILE))));
+                }
+            }
+            let w = model_words(i, m, &mut cm.atlas);
+            cm.words.extend_from_slice(&w);
+        }
+        cm.encoded = cm.models.len();
         let tint_words = tint_words_for(host, &biomes);
         let mut metas = Vec::with_capacity(total_states + 1);
         for id in 0..=total_states {
@@ -3156,7 +3187,18 @@ pub fn client_tick(host: &mut dyn ClientHost, active_dim: Option<&str>) {
             metas,
             water_model_id,
         });
-        crate::render_bridge::queue_model_tables(words, tint_words, atlas);
+        let row_bytes = ATLAS_SIDE * 4;
+        let appended = !cm.full_upload
+            && crate::render_bridge::queue_model_append(
+                first_model,
+                cm.words[first_model as usize * MODEL_WORDS as usize..].to_vec(),
+                tint_words.clone(),
+                rows.map(|(y0, y1)| (y0 as u32, cm.atlas[y0 * row_bytes..y1 * row_bytes].to_vec())),
+            );
+        if !appended {
+            cm.full_upload = false;
+            crate::render_bridge::queue_model_tables(cm.words.clone(), tint_words, cm.atlas.clone());
+        }
     } else if cm.uploaded_biomes.as_ref() != Some(&biome_key) && cm.baked == total_states {
         cm.uploaded_biomes = Some(biome_key);
         let biomes = MAPPER
