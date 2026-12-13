@@ -454,6 +454,41 @@ fn all_lut_words(p: &mod_api::SurfaceProgram) -> Vec<u32> {
     out
 }
 
+/// Queues a vegetation survey ([`crate::vegetation::note`]) for each biome of `raw`.
+fn note_biomes(raw: &RawTile, grid: &Grid) {
+    let mut seen = vec![false; raw.palette.len()];
+    for (idx, &b) in raw.biomes.iter().enumerate() {
+        let b = usize::from(b);
+        if b < seen.len() && !seen[b] {
+            seen[b] = true;
+            let (dx, dz) = ((idx % SUB_SIDE as usize) as i32, (idx / SUB_SIDE as usize) as i32);
+            crate::vegetation::note(&raw.palette[b], grid.origin[0] + dx * grid.step, grid.origin[1] + dz * grid.step);
+        }
+    }
+}
+
+/// Newly measured canopies: rewrite the colour table, then (at most every 10 s, and once the
+/// survey queue is quiet or 30 s passed) start the far rings over so they draw them.
+fn refresh_vegetation(host: &dyn mod_api::ClientHost, gpu: &mut Gpu) {
+    let version = crate::vegetation::version();
+    if version == gpu.vegetation {
+        return;
+    }
+    let since = gpu.restarted.map(|t| t.elapsed().as_secs());
+    if since.is_some_and(|s| s < 10) || (crate::vegetation::busy() && since.is_some_and(|s| s < 30)) {
+        return;
+    }
+    let words = all_lut_words(&gpu.program.program);
+    if gpu.lut.write_range(host, 0, &words_bytes(&words)).is_err() {
+        return;
+    }
+    gpu.vegetation = version;
+    gpu.restarted = Some(std::time::Instant::now());
+    if crate::far_ring::gpu_resident() {
+        crate::far_ring::restart_levels();
+    }
+}
+
 /// The raw tile from one tile's output words (height bits; biome entry, with the surface rules'
 /// top block + 1 in the high half, per sub-sample).
 pub fn raw_from_words(words: &[u32], p: &mod_api::SurfaceProgram) -> RawTile {
@@ -588,6 +623,10 @@ struct Gpu {
     free: Vec<usize>,
     in_flight: Vec<(mod_api::ReadbackTicket, usize, Request)>,
     program: Arc<Program>,
+    /// The [`crate::vegetation::version`] `lut` holds the canopy of, and when the rings last
+    /// restarted for a newer one.
+    vegetation: u64,
+    restarted: Option<std::time::Instant>,
 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
@@ -759,6 +798,7 @@ pub fn setup(
                         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                         .collect();
                     let raw = raw_from_words(&words, &gpu.program.program);
+                    note_biomes(&raw, &req.grid);
                     ANSWERED.fetch_add(1, Ordering::Relaxed);
                     let _ = req.reply.send(Some(raw));
                     gpu.free.push(slot);
@@ -822,11 +862,14 @@ pub fn setup(
             free: (0..SLOTS).collect(),
             in_flight: Vec::new(),
             program: Arc::clone(&program),
+            vegetation: crate::vegetation::version(),
+            restarted: None,
         });
         READY.store(true, Ordering::Relaxed);
         return;
     }
     let Some(gpu) = guard.as_mut() else { return };
+    refresh_vegetation(host, gpu);
     // Take this frame's tiles, then far-ring jobs with what the pace leaves.
     let mut batch: Vec<(usize, Request)> = Vec::new();
     let resident = crate::far_ring::gpu_resident();

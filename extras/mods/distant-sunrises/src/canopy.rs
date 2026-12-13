@@ -18,8 +18,14 @@ pub struct CanopyKind {
     pub height: (i32, i32),
 }
 
-/// The stand-in canopy of a vanilla biome, or `None` for biomes without dense trees.
+/// The stand-in canopy of a biome, or `None` for biomes without dense trees: as measured from
+/// its real trees ([`crate::vegetation`]) once surveyed, before that the table below.
 pub fn canopy_for_biome(biome: &str) -> Option<CanopyKind> {
+    crate::vegetation::learned(biome).unwrap_or_else(|| table_canopy(biome))
+}
+
+/// The hand-written stand-in canopy of a vanilla biome.
+fn table_canopy(biome: &str) -> Option<CanopyKind> {
     let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
     let kind = |leaves, spacing, radius, height| {
         Some(CanopyKind {
@@ -98,14 +104,14 @@ mod tests {
 
     #[test]
     fn forest_biomes_have_canopy_and_plains_do_not() {
-        assert_eq!(canopy_for_biome("minecraft:forest").unwrap().leaves, "oak_leaves");
-        assert!(canopy_for_biome("minecraft:plains").is_none());
-        assert!(canopy_for_biome("minecraft:ocean").is_none());
+        assert_eq!(table_canopy("minecraft:forest").unwrap().leaves, "oak_leaves");
+        assert!(table_canopy("minecraft:plains").is_none());
+        assert!(table_canopy("minecraft:ocean").is_none());
     }
 
     #[test]
     fn fine_and_coarse_coverage_roughly_agree() {
-        let kind = canopy_for_biome("forest").unwrap();
+        let kind = table_canopy("forest").unwrap();
         let n = 256;
         let count = |step: i32| {
             let mut c = 0;
@@ -123,7 +129,7 @@ mod tests {
 
     #[test]
     fn run_sits_above_the_top_block() {
-        let kind = canopy_for_biome("forest").unwrap();
+        let kind = table_canopy("forest").unwrap();
         let hit = (0..64)
             .flat_map(|x| (0..64).map(move |z| (x, z)))
             .find_map(|(x, z)| canopy_run(kind, x, z, 1, 70))

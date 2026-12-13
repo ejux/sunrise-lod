@@ -730,6 +730,7 @@ pub fn provide_source(
     world_dir: Option<&std::path::Path>,
     seed: Option<i64>,
     generator: impl FnOnce() -> Option<DetachedChunkGenerator>,
+    block_key: &dyn Fn(&str) -> Option<mod_api::BlockKey>,
 ) {
     let sh = shared();
     {
@@ -755,6 +756,7 @@ pub fn provide_source(
         let g = generator.clone();
         std::thread::spawn(move || report_accuracy(&g));
     }
+    crate::vegetation::provide(&generator, cache_dir.clone(), dimension, block_key);
     ensure_workers();
     let mut st = sh.state.lock().unwrap();
     st.source = Some(Source {
@@ -873,9 +875,22 @@ fn level_complete(level: &Level, k: usize) -> bool {
         })
 }
 
+/// Every level starts over (the canopy a biome draws changed): rings refill from scratch.
+pub fn restart_levels() {
+    let mut st = shared().state.lock().unwrap();
+    st.epoch += 1;
+    st.generation += 1;
+    st.in_flight.clear();
+    st.lod_changes.clear();
+    for level in &mut st.levels {
+        *level = Level::default();
+    }
+}
+
 /// Client side, every tick: where the camera is and how far the ring reaches. Moves each
 /// level's window, dropping the tiles it leaves and marking the rows it enters.
 pub fn update_view(view: View) {
+    crate::vegetation::set_center(view.camera[0], view.camera[2]);
     let sh = shared();
     let mut st = sh.state.lock().unwrap();
     let changed_dim = st
