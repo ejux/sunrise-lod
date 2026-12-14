@@ -86,10 +86,32 @@ median), ring full = last frame with `g_ring_missing > 0`.
    first 10 s while the budget is 5-17k cells and GPU time 3-5 ms; frames after the fill are
    8 ms median, 54 ms worst.
 
+## Half done (WIP commit, not built or run)
+
+Step 4.1, the comparison harness. `crates/sunrise-world/src/worldgen/generator.rs`:
+- `GeneratorWorker::exact_column(x, z, &mut Option<ProtoChunk>)`: the real column after carvers,
+  read from `generate_proto` of its chunk (cached across calls in one chunk). Top = highest
+  non-air, non-fluid block + 1; water = highest fluid above it; biome = `biome_id_at` at the top
+  block (no zoom, unlike `surface_sample`, so expect some biome mismatches from that alone).
+- Test `surface_sample_against_exact_columns` (`#[ignore = "daily"]`): 4 seeds x 12 chunks,
+  prints mismatch counts (height, block at same height, water, biome, height-diff histogram).
+- Neither has compiled yet: the first build was stopped when the session ended.
+
 ## Next
 
-Step 4 rest (PLAN-exact-near-lod.md): CPU `exact_column` and the comparison harness first
-(generator.rs tests; `surface_sample` is close but has no slope rules, extensions or carvers),
-then the lattice pass with final_density, certification, aquifer. After that steps 5-8.
-Also: the first-10-s spikes (150-290 ms), likely readback or pipeline work; check `ds-frames.csv`
-columns around them.
+1. Build and run the harness:
+   `SUNRISE_TEST_RESOURCES=C:/Users/Daniel/source/ds-review/.local/sunrise-client/26.3 cargo test --release -p sunrise-world --lib surface_sample_against_exact_columns -- --ignored --nocapture`
+   (a release build of sunrise-world takes ~10 min). Fix compile errors (`chunk.terrain.min_y()`,
+   `states.get(..).is_air()/has_fluid()` are the likely spots), record the numbers here, then
+   amend the WIP commit into a real one.
+2. Add the GPU side: compare the kernel's CPU mirror (`crates/sunrise-core/src/density/export_eval.rs`,
+   `surface_level`) and `DS_FAR_GEN_VERIFY` (`far_gen_gpu.rs`) against `exact_column`; extend the
+   verify report with the largest `final_density` error at lattice corners to set the ε of
+   PLAN-exact-near-lod.md 5.3.
+3. Then PLAN-exact-near-lod.md build order steps 2-10 (lattice pass with final_density, column
+   pass, flag buffer + CPU fallback, surface rules, aquifer, carvers, freeze, tree ground), then
+   steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
+4. Also: the 150-290 ms frames in the first 10 s after a /tp (s4d-pack run). They show low CPU
+   hook time and ~4.7 ms GPU, with `actor_wait_us` ~ the frame time; look at what the render
+   thread waits on there.
+5. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).

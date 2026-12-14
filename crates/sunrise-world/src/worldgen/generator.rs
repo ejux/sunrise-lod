@@ -3525,6 +3525,38 @@ impl GeneratorWorker {
         self.state.timings.chunks += 1;
         result
     }
+    /// The real column at `(x, z)` after carvers (what a loaded chunk shows before decoration),
+    /// read from its generated chunk: the oracle the far LOD is held to. `chunk` caches the last
+    /// chunk, so a run of columns in one chunk generates it once.
+    pub fn exact_column(
+        &mut self,
+        x: i32,
+        z: i32,
+        chunk: &mut Option<ProtoChunk>,
+    ) -> Result<Option<SurfaceSample>, GeneratorError> {
+        let pos = ChunkPos::new(x >> 4, z >> 4);
+        if chunk.as_ref().is_none_or(|c| c.position() != pos) {
+            *chunk = Some(self.generate_proto(pos)?);
+        }
+        let chunk = chunk.as_ref().expect("chunk just set");
+        let states = &chunk.data().states;
+        let min = chunk.terrain.min_y();
+        let mut y = chunk.surface_height(x, z) - 1;
+        let mut water = None;
+        while y >= min {
+            let state = chunk.block(x, y, z);
+            let props = states.get(state);
+            if !props.is_air() && !props.has_fluid() {
+                let biome = chunk.biome_id_at(x, y, z);
+                return Ok(Some(SurfaceSample { height: y + 1, state, water, biome }));
+            }
+            if props.has_fluid() && water.is_none() {
+                water = Some((y + 1, state));
+            }
+            y -= 1;
+        }
+        Ok(None)
+    }
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
     pub fn surface_sample(&mut self, x: i32, z: i32) -> Option<SurfaceSample> {
         self.pipeline.surface_sample(&mut self.state, x, z, None)
@@ -4766,6 +4798,45 @@ mod tests {
             program.entries.len(),
             program.biomes.len()
         );
+    }
+
+    /// The far LOD's comparison harness (PLAN-exact-near-lod.md 10.1): today's CPU surface sample
+    /// against the real column, per category, over seeds and spread-out chunks. Prints the counts;
+    /// asserts only that the oracle and the sample agree on most columns.
+    #[test]
+    #[ignore = "daily"]
+    fn surface_sample_against_exact_columns() {
+        let data = prepared_data();
+        let (mut total, mut height, mut state, mut water, mut biome) = (0, 0, 0, 0, 0);
+        let mut diffs = std::collections::BTreeMap::<i32, u32>::new();
+        for seed in [0i64, 1, 1234, -7] {
+            let generator =
+                OverworldGenerator::without_structures(data.clone(), seed).expect("generator");
+            let mut worker = generator.worker();
+            let mut chunk = None;
+            for probe in 0..12 {
+                let (cx, cz) = ((probe % 4) * 211 - 300, (probe / 4) * 173 - 250);
+                for i in 0..256 {
+                    let (x, z) = (cx * 16 + (i & 15), cz * 16 + (i >> 4));
+                    let real = worker.exact_column(x, z, &mut chunk).expect("chunk");
+                    let sample = worker.surface_sample(x, z);
+                    let (Some(real), Some(sample)) = (real, sample) else {
+                        continue;
+                    };
+                    total += 1;
+                    let d = sample.height - real.height;
+                    *diffs.entry(d.clamp(-4, 4)).or_default() += 1;
+                    height += u32::from(d != 0);
+                    state += u32::from(d == 0 && sample.state != real.state);
+                    water += u32::from(sample.water != real.water);
+                    biome += u32::from(sample.biome != real.biome);
+                }
+            }
+        }
+        eprintln!(
+            "columns {total}: height {height}, block (same height) {state}, water {water}, biome {biome}; height diff {diffs:?}"
+        );
+        assert!(total > 40_000 && height < total / 2);
     }
 
     #[test]
