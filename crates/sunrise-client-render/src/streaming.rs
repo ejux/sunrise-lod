@@ -494,6 +494,10 @@ impl MeshStreamer {
     pub fn meshed_columns(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         self.meshed.iter().copied()
     }
+    /// Columns with a section mesh in flight.
+    pub fn meshing_columns(&self) -> FxHashSet<(i32, i32)> {
+        self.meshing.keys().map(|&(x, _, z)| (x, z)).collect()
+    }
     /// Clear streaming state after resident remote columns have been removed.
     pub fn forget_columns(&mut self, world: &mut World, gone: &FxHashSet<(i32, i32)>) {
         // Every column held (a far teleport): no pending section is left to keep, and a

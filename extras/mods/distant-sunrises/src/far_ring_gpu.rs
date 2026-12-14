@@ -664,7 +664,7 @@ pub fn prepare(
         (camera.position[0].floor() as i64 >> 4) as i32,
         (camera.position[2].floor() as i64 >> 4) as i32,
     ];
-    crate::render_bridge::vanilla_drawn_bits(host, cam_chunk)
+    crate::render_bridge::vanilla_drawn_bits(host, cam_chunk, (inputs.vanilla_reach.abs() / 16.0).round() as i32)
         .iter()
         .for_each(|w| frame.extend_from_slice(&w.to_le_bytes()));
     let side = SIDE as i64;
@@ -841,7 +841,14 @@ fn draw_trees(
     }
     if gpu.trees_version != built.version {
         let need = built.bytes.len() as u64;
+        // After the version before it, only the changed bytes (a new area appends).
+        let mut range = if gpu.trees_version + 1 == built.version {
+            built.changed.clone()
+        } else {
+            0..built.bytes.len()
+        };
         if gpu.trees.is_none_or(|(_, size)| size < need) {
+            range = 0..built.bytes.len();
             if let Some((old, _)) = gpu.trees.take() {
                 let _ = old.release(host);
             }
@@ -855,7 +862,7 @@ fn draw_trees(
         let Some((buffer, _)) = gpu.trees else {
             return;
         };
-        if buffer.write_range(host, 0, &built.bytes).is_err() {
+        if !range.is_empty() && buffer.write_range(host, range.start as u64, &built.bytes[range]).is_err() {
             let _ = buffer.release(host);
             gpu.trees = None;
             return;
@@ -911,16 +918,37 @@ fn draw_trees(
         .storage_buffer("FarSamples", buffer.slice(0, size))
         .texture("Lightmap", TextureSource::Lightmap)
         .texture("FarTex", far_tex);
-    match context.draw_mesh(
-        stage,
-        pipeline,
-        mesh,
-        MeshDraw::vertices(0..built.boxes * crate::tree_lod::BOX_VERTICES),
-        &bindings,
-    ) {
-        Ok(batch) => prepared.push((stage, batch)),
-        Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => gpu.trees_mesh = None,
-        Err(_) => {}
+    // Only the areas in view (most of the reach is behind or beside the camera).
+    let planes = frustum_planes(&camera.view_projection());
+    let cam_y = camera.position[1];
+    let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+    for a in &built.areas {
+        let lo = [f64::from(a.lo[0] + rel[0]), f64::from(a.lo[1]) - cam_y - 64.0, f64::from(a.lo[2] + rel[1])]; // 64: the curvature drop
+        let hi = [f64::from(a.hi[0] + rel[0]), f64::from(a.hi[1]) - cam_y, f64::from(a.hi[2] + rel[1])];
+        let outside = planes.iter().any(|p| {
+            let x = if p[0] >= 0.0 { hi[0] } else { lo[0] };
+            let y = if p[1] >= 0.0 { hi[1] } else { lo[1] };
+            let z = if p[2] >= 0.0 { hi[2] } else { lo[2] };
+            p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0
+        });
+        if outside {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(last) if last.end == a.boxes.start => last.end = a.boxes.end,
+            _ => ranges.push(a.boxes.clone()),
+        }
+    }
+    let v = crate::tree_lod::BOX_VERTICES;
+    for r in ranges {
+        match context.draw_mesh(stage, pipeline, mesh, MeshDraw::vertices(r.start * v..r.end * v), &bindings) {
+            Ok(batch) => prepared.push((stage, batch)),
+            Err(mod_api::PipelineDrawError::Mesh(mod_api::MeshError::Stale)) => {
+                gpu.trees_mesh = None;
+                return;
+            }
+            Err(_) => {}
+        }
     }
 }
 

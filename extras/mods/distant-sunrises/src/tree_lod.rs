@@ -96,7 +96,10 @@ struct State {
     palette: Vec<u32>,
     paint_names: Vec<(String, String)>,
     paint_of: HashMap<(BlockKey, String), u16>,
-    areas: HashMap<[i32; 2], Vec<Run>>,
+    /// Held areas: when grown (the build draws them in that order, so a new area only
+    /// appends to the boxes) and their runs.
+    areas: HashMap<[i32; 2], (u64, Arc<Vec<Run>>)>,
+    grown: u64,
     /// The held areas grown on rough ground ([`EXACT`]).
     rough: HashSet<[i32; 2]>,
     in_flight: HashSet<[i32; 2]>,
@@ -118,6 +121,18 @@ pub struct Built {
     pub anchor: [i64; 2],
     pub bytes: Vec<u8>,
     pub boxes: u32,
+    /// The bytes that differ from version - 1's (the rest is unchanged, so only these need
+    /// uploading after it).
+    pub changed: std::ops::Range<usize>,
+    /// Per drawn area: its boxes' bounds (blocks from `anchor`, y absolute) and box range.
+    pub areas: Vec<AreaBoxes>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AreaBoxes {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    pub boxes: std::ops::Range<u32>,
 }
 
 fn state() -> &'static (Mutex<State>, Condvar) {
@@ -402,7 +417,9 @@ fn work() {
             Some(runs) => {
                 // Drawn first, written after: the write waits on the disk.
                 let saved = fresh.then(|| runs.clone());
-                st.areas.insert(area, runs);
+                st.grown += 1;
+                let seq = st.grown;
+                st.areas.insert(area, (seq, Arc::new(runs)));
                 if step == 1 {
                     st.rough.remove(&area);
                 } else {
@@ -852,12 +869,14 @@ fn build_loop() {
     let (lock, _) = state();
     let mut version = 0u64;
     let mut last = Instant::now() - Duration::from_secs(1);
+    let mut anchor = [i64::MAX / 2; 2];
+    let mut prev: Vec<u8> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(100));
         if last.elapsed() < Duration::from_millis(400) {
             continue;
         }
-        let (camera, areas, palette, vanilla) = {
+        let (camera, mut areas, palette, vanilla) = {
             let mut st = lock.lock().unwrap();
             let Some(camera) = st.camera else {
                 continue;
@@ -866,19 +885,32 @@ fn build_loop() {
                 continue;
             }
             st.dirty = false;
-            let areas: Vec<([i32; 2], Vec<Run>)> =
-                st.areas.iter().map(|(a, r)| (*a, r.clone())).collect();
+            // Pointer copies: the client tick and the growers wait on this lock.
+            let areas: Vec<([i32; 2], u64, Arc<Vec<Run>>)> =
+                st.areas.iter().map(|(a, (seq, r))| (*a, *seq, Arc::clone(r))).collect();
             (camera, areas, st.palette.clone(), st.vanilla)
         };
+        areas.sort_unstable_by_key(|a| a.1);
         last = Instant::now();
         version += 1;
-        let anchor = [
+        // Kept while the camera stays within 16k blocks, so unchanged areas keep their bytes.
+        let here = [
             (camera[0].floor() as i64).div_euclid(16) * 16,
             (camera[2].floor() as i64).div_euclid(16) * 16,
         ];
-        let mut bytes = Vec::new();
-        let mut boxes = 0u32;
-        let mut emit = |x: i32, z: i32, y0: i32, height: i32, word: u32, s: i32| {
+        if (here[0] - anchor[0]).abs() > 16_000 || (here[1] - anchor[1]).abs() > 16_000 {
+            anchor = here;
+        }
+        let anchor = anchor;
+        struct Out {
+            bytes: Vec<u8>,
+            boxes: u32,
+            lo: [f32; 3],
+            hi: [f32; 3],
+        }
+        let mut o = Out { bytes: Vec::with_capacity(prev.len()), boxes: 0, lo: [f32::MAX; 3], hi: [f32::MIN; 3] };
+        let mut drawn: Vec<AreaBoxes> = Vec::new();
+        let emit = |o: &mut Out, x: i32, z: i32, y0: i32, height: i32, word: u32, s: i32| {
             let (dx, dz) = (i64::from(x) - anchor[0], i64::from(z) - anchor[1]);
             if dx.abs() > 30_000 || dz.abs() > 30_000 {
                 return;
@@ -886,11 +918,20 @@ fn build_loop() {
             let w0 = (dx as i16 as u16 as u32) | (dz as i16 as u16 as u32) << 16;
             let w1 = ((y0 + 1024).clamp(0, 65535) as u32) | (height.clamp(1, 65535) as u32) << 16;
             for w in [w0, w1, word, s as u32] {
-                bytes.extend_from_slice(&w.to_le_bytes());
+                o.bytes.extend_from_slice(&w.to_le_bytes());
             }
-            boxes += 1;
+            o.boxes += 1;
+            let (bl, bh) = (
+                [dx as f32, y0 as f32, dz as f32],
+                [(dx + i64::from(s)) as f32, (y0 + height) as f32, (dz + i64::from(s)) as f32],
+            );
+            for i in 0..3 {
+                o.lo[i] = o.lo[i].min(bl[i]);
+                o.hi[i] = o.hi[i].max(bh[i]);
+            }
         };
-        for (area, runs) in &areas {
+        for (area, _, runs) in &areas {
+            let first = o.boxes;
             let centre = [
                 f64::from(area[0] * AREA_BLOCKS + AREA_BLOCKS / 2),
                 f64::from(area[1] * AREA_BLOCKS + AREA_BLOCKS / 2),
@@ -903,8 +944,9 @@ fn build_loop() {
             let s = scale_at(d);
             let paint = |p: u16| palette.get(usize::from(p)).copied().unwrap_or(0);
             if s == 1 {
-                for r in runs {
+                for r in runs.iter() {
                     emit(
+                        &mut o,
                         r.x,
                         r.z,
                         i32::from(r.y),
@@ -913,12 +955,11 @@ fn build_loop() {
                         1,
                     );
                 }
-                continue;
-            }
+            } else {
             // Coarser voxels: each run marks the s-block cells it passes through; a cell column's
             // marked cells merge into boxes, leaves winning the colour over logs.
             let mut cells: HashMap<[i32; 2], Vec<(i32, i32, u32)>> = HashMap::new();
-            for r in runs {
+            for r in runs.iter() {
                 let y0 = i32::from(r.y).div_euclid(s);
                 let y1 = (i32::from(r.y) + i32::from(r.len) - 1).div_euclid(s);
                 cells
@@ -940,24 +981,48 @@ fn build_loop() {
                         }
                         _ => {
                             if let Some(c) = cur {
-                                emit(cx * s, cz * s, c.0 * s, (c.1 - c.0 + 1) * s, c.2, s);
+                                emit(&mut o, cx * s, cz * s, c.0 * s, (c.1 - c.0 + 1) * s, c.2, s);
                             }
                             cur = Some((y0, y1, w));
                         }
                     }
                 }
                 if let Some(c) = cur {
-                    emit(cx * s, cz * s, c.0 * s, (c.1 - c.0 + 1) * s, c.2, s);
+                    emit(&mut o, cx * s, cz * s, c.0 * s, (c.1 - c.0 + 1) * s, c.2, s);
                 }
             }
+            }
+            if o.boxes > first {
+                drawn.push(AreaBoxes { lo: o.lo, hi: o.hi, boxes: first..o.boxes });
+            }
+            o.lo = [f32::MAX; 3];
+            o.hi = [f32::MIN; 3];
         }
+        let Out { bytes, boxes, .. } = o;
+        let changed = changed_range(&prev, &bytes);
+        prev.clone_from(&bytes);
         *built_slot().lock().unwrap() = Some(Arc::new(Built {
             version,
             anchor,
             bytes,
             boxes,
+            changed,
+            areas: drawn,
         }));
     }
+}
+
+/// The byte range of `new` that differs from `old` (to its end when the lengths differ), whole
+/// boxes of 16 bytes.
+fn changed_range(old: &[u8], new: &[u8]) -> std::ops::Range<usize> {
+    let first = old.iter().zip(new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
+    let end = if old.len() == new.len() {
+        new.len() - old.iter().rev().zip(new.iter().rev()).position(|(a, b)| a != b).unwrap_or(new.len() - first)
+    } else {
+        new.len()
+    };
+    let first = first / 16 * 16;
+    first..end.max(first).next_multiple_of(16).min(new.len())
 }
 
 /// Areas grown and loaded, the time growing took and the part of it spent waiting for the GPU

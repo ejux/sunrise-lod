@@ -71,9 +71,13 @@ bool far_finer_covers(ivec2 uv) {
 // around the camera's; past it, as before the bitmap, the square alone decides).
 bool far_vanilla_drawn(vec2 rel) {
     ivec2 c = ivec2(floor((FAR_CAMXZ.xy + rel) / 16.0));
-    // Past the bitmap: vanilla's disc, not its square (the corners showed sky at rd > 40).
-    float rd = abs(FAR_BLEND.z) / 16.0;
-    if (abs(c.x) > 40 || abs(c.y) > 40) return float(c.x * c.x + c.y * c.y) <= rd * rd;
+    // Past the bitmap: vanilla's view distance circle (`isInViewDistance`, a column of slack
+    // an axis), not its square (the corners showed sky at rd > 40).
+    if (abs(c.x) > 40 || abs(c.y) > 40) {
+        float rd = floor(abs(FAR_BLEND.z) / 16.0 + 0.5);
+        vec2 g = max(abs(vec2(c)) - 1.0, 0.0);
+        return dot(g, g) < rd * rd;
+    }
     uint i = uint((c.y + 40) * 81 + (c.x + 40));
     return (FAR_VDRAWN[i >> 7u][(i >> 5u) & 3u] & (1u << (i & 31u))) != 0u;
 }
@@ -142,8 +146,11 @@ FarVertex far_box_vertex(int vi) {
     v.normal = n;
     v.albedo = vec3(float(q.x & 0xFFu), float((q.x >> 8) & 0xFFu), float((q.x >> 16) & 0xFFu)) / 255.0;
     v.face = shade;
-    v.keep = !over_vanilla;
-    v.cull = over_vanilla;
+    // A face turned away from the camera (the same for its six vertices: they share its
+    // plane) collapses: half of every box, and all bottoms seen from above.
+    bool away = dot(n, v.world) > 0.0;
+    v.keep = !over_vanilla && !away;
+    v.cull = over_vanilla || away;
     v.water = false;
     v.kind = (q.x >> 24) & 15u;
     v.canopy = v.kind == 8u;

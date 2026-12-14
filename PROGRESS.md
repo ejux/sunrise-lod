@@ -54,6 +54,22 @@ median), ring full = last frame with `g_ring_missing > 0`.
    1% low 9.7 (larger budget: 4-9k cells a frame). No pack the GPU reads 14-16 ms for ~2.8k
    cells: ~3.5 us a cell, the kernel is the limit (step 4).
 
+4. Step 3, second part.
+   - Tree boxes: faces turned away from the camera collapse in the vertex shader; areas drawn
+     in grown order with per-area bounds, culled to the frustum on the CPU (one draw per run of
+     visible areas); a fixed anchor (moved past 16k blocks) so a rebuild uploads only the bytes
+     that changed (`Built::changed`, new areas append); runs held as `Arc` so the snapshot
+     under the state lock is pointer copies (A4, O15, O16).
+   - Vanilla's drawn bitmap: only columns in vanilla's view circle (`isInViewDistance`; the
+     square's corners are meshed but not drawn), and (engine) a column counts only once none of
+     its sections waits or meshes (`visit_rendered_chunk_columns`; `MeshStreamer::meshing_columns`,
+     `DirtySections::has_column`).
+   - Open: at (-330000, 70000) y 130, looking 46 degrees left of +z, a valley ~180 blocks out
+     shows sky in every run (also at bcc16d7b). It is inside vanilla's circle and nothing is
+     pending, but vanilla (also without DS) does not draw that side by 10 s: vanilla culls or
+     delays columns it has meshed, which the bitmap cannot see. Next: find what the engine's
+     `Resident::visible` / occlusion graph leaves out there, and expose that set instead.
+
 ## Next
 
 Step 3 rest: O5 (vegetation restart only coarse levels, keep tiles), pacing (A11, O7), tree boxes

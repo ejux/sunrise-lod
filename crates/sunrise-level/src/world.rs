@@ -80,6 +80,10 @@ impl DirtySections {
     pub fn retain_columns(&mut self, mut keep: impl FnMut(i32, i32) -> bool) {
         self.columns.retain(|&(x, z), _| keep(x, z));
     }
+    /// Whether any section of column `key` waits to be meshed.
+    pub fn has_column(&self, key: (i32, i32)) -> bool {
+        self.columns.get(&key).is_some_and(|m| !m.is_empty())
+    }
     /// The columns holding dirty sections, with their section indexes.
     pub fn columns(&self) -> impl Iterator<Item = ((i32, i32), SectionMask)> + '_ {
         self.columns.iter().map(|(&c, &m)| (c, m))

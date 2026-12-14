@@ -108,11 +108,18 @@ pub const VANILLA_DRAWN_WORDS: usize =
 pub fn vanilla_drawn_bits(
     host: &dyn mod_api::ClientHost,
     cam_chunk: [i32; 2],
+    render_distance: i32,
 ) -> [u32; VANILLA_DRAWN_WORDS] {
     let mut bits = [0u32; VANILLA_DRAWN_WORDS];
     let _ = host.visit_rendered_chunk_columns(&mut |[x, z]| {
         let (dx, dz) = (x - cam_chunk[0], z - cam_chunk[1]);
-        if dx.abs() <= VANILLA_DRAWN_RADIUS && dz.abs() <= VANILLA_DRAWN_RADIUS {
+        // Meshed is not drawn: vanilla draws only the columns in its view distance's circle
+        // (`ChunkTrackingView.isInViewDistance`), not the square's corners it loads and meshes.
+        // Taking those for drawn hid the far terrain there: sky through the corners.
+        if dx.abs() <= VANILLA_DRAWN_RADIUS
+            && dz.abs() <= VANILLA_DRAWN_RADIUS
+            && in_view_distance(dx, dz, render_distance)
+        {
             let i = ((dz + VANILLA_DRAWN_RADIUS) * VANILLA_DRAWN_SIDE + dx + VANILLA_DRAWN_RADIUS)
                 as usize;
             bits[i / 32] |= 1 << (i % 32);
@@ -120,6 +127,13 @@ pub fn vanilla_drawn_bits(
         std::ops::ControlFlow::Continue(())
     });
     bits
+}
+
+/// `ChunkTrackingView.isInViewDistance` (`sunrise_level::chunk_streamer::in_view_distance`):
+/// a column of slack on each axis.
+pub fn in_view_distance(dx: i32, dz: i32, radius: i32) -> bool {
+    let gap = |d: i32| i64::from((d.abs() - 1).max(0));
+    gap(dx) * gap(dx) + gap(dz) * gap(dz) < i64::from(radius) * i64::from(radius)
 }
 
 /// The `QuadParams` block: camera-relative view-projection, the camera split, near plane,
@@ -1782,6 +1796,7 @@ pub fn prepare_draws(
                 (camera.position[0].floor() as i64 >> 4) as i32,
                 (camera.position[2].floor() as i64 >> 4) as i32,
             ],
+            (frame.vanilla_far_blocks / 16.0).round() as i32,
         ),
     );
     let whole = |buf: mod_api::StorageBufferRef, i: usize| buf.slice(0, b.sizes[i]);

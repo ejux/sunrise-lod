@@ -57,8 +57,9 @@ pub trait ClientRenderClientHost {
     /// has queued for meshing, `[x, z]` in chunk coordinates (block X and Z shifted right by 4),
     /// in no particular order: the loaded footprint of vanilla terrain, which a distant-terrain
     /// mod rasterizes to meet it without a seam. A column joins once its sections are queued for
-    /// meshing after it loads, and leaves when it unloads or falls past the render distance.
-    /// Its meshes may still be in flight for a frame or two after it joins. Every section of a
+    /// meshing after it loads and none of them waits or meshes any more (a column being meshed,
+    /// or remeshed after an edit, is left out until its meshes are in), and leaves when it
+    /// unloads or falls past the render distance. Every section of a
     /// listed column, from the level's bottom to its top, is in the footprint.
     /// Return `ControlFlow::Break(())` to stop; the walk returns what the last call returned,
     /// `Continue(())` when it visited every column, including none. Nothing is visited before a

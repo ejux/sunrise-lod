@@ -11,7 +11,15 @@ impl ClientGame<'_> {
         &self,
         visit: &mut dyn FnMut([i32; 2]) -> std::ops::ControlFlow<()>,
     ) -> std::ops::ControlFlow<()> {
+        // Drawn, not just queued: a column whose sections still wait or mesh (a fresh /tp,
+        // part of a column admitted) is left out, so a far terrain stands in under it instead
+        // of leaving sky.
+        let pending = self.client.streaming.meshing_columns();
+        let dirty = &self.common.world.dirty_sections;
         for (x, z) in self.client.streaming.meshed_columns() {
+            if pending.contains(&(x, z)) || dirty.has_column((x, z)) {
+                continue;
+            }
             visit([x, z])?;
         }
         std::ops::ControlFlow::Continue(())

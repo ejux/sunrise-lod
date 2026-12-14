@@ -26,6 +26,7 @@ def main() -> int:
     p.add_argument("--label", required=True)
     p.add_argument("--tp-x", type=int, default=100000)
     p.add_argument("--tp-z", type=int, default=0)
+    p.add_argument("--mode", default="ds", help="ds, or vanilla (no DS) for A/B shots")
     p.add_argument("--y", type=int, default=300)
     p.add_argument("--watch", type=int, default=60, help="seconds to poll after the tp")
     p.add_argument("--shots", default="1,3,10,30", help="seconds after the tp")
@@ -49,7 +50,7 @@ def main() -> int:
     out.mkdir(parents=True)
     ns = argparse.Namespace(
         exe=a.exe, ctl=a.ctl, resources=a.resources,
-        mode="ds", label=a.label, out=str(out.parent), pack=a.pack, graphics=None, rd=12,
+        mode=a.mode, label=a.label, out=str(out.parent), pack=a.pack, graphics=None, rd=12,
         far=128, width=1280, height=720, fullscreen=True, max_fps=144, ds_setting=a.ds_setting,
         frame_log=a.frame_log, env=a.env, seed=1234,
     )
