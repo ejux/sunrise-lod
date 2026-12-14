@@ -71,10 +71,27 @@ bool far_finer_covers(ivec2 uv) {
 // around the camera's; past it, as before the bitmap, the square alone decides).
 bool far_vanilla_drawn(vec2 rel) {
     ivec2 c = ivec2(floor((FAR_CAMXZ.xy + rel) / 16.0));
-    if (abs(c.x) > 40 || abs(c.y) > 40) return true;
+    // Past the bitmap: vanilla's disc, not its square (the corners showed sky at rd > 40).
+    float rd = abs(FAR_BLEND.z) / 16.0;
+    if (abs(c.x) > 40 || abs(c.y) > 40) return float(c.x * c.x + c.y * c.y) <= rd * rd;
     uint i = uint((c.y + 40) * 81 + (c.x + 40));
     return (FAR_VDRAWN[i >> 7u][(i >> 5u) & 3u] & (1u << (i & 31u))) != 0u;
 }
+
+// Whether vanilla draws all of the xz box lo..hi (camera-relative): its four corners' chunks.
+bool far_vanilla_covers(vec2 lo, vec2 hi) {
+    return far_vanilla_drawn(lo) && far_vanilla_drawn(hi)
+        && far_vanilla_drawn(vec2(lo.x, hi.y)) && far_vanilla_drawn(vec2(hi.x, lo.y));
+}
+
+// Real LOD under the ring (octree path): the ring sits a block lower so the LOD wins. The
+// GPU-resident ring is the LOD, so it sits at the real height (a block low showed sky through
+// the seam at vanilla's border).
+float far_under() { return FAR_FINE.w != 0 ? 0.0 : 1.0; }
+
+// Cells of 1-8 blocks cover their sample's blocks [i*s, i*s + s), so they tile chunks; coarser
+// cells stay centred on their sample (the far terrain averages sub-samples around it).
+float far_align() { return FAR_ORIGIN.z <= 8.0 ? 0.5 : 0.0; }
 
 // Inside the LOD's reach the ring sinks a cell and a half, so the real LOD always wins there
 // (a cell's one height sits above real valleys); it still shows where the LOD has not filled.
@@ -113,15 +130,15 @@ FarVertex far_box_vertex(int vi) {
     else { l = vec3(uv.x, uv.y, 0.0); n = vec3(0.0, 0.0, -1.0); shade = 0.8; }
     vec2 xz = FAR_ORIGIN.xy + at + l.xz * s;
     float y = y0 + l.y * tall;
-    vec2 centre = FAR_ORIGIN.xy + at + 0.5 * s;
+    vec2 lo = FAR_ORIGIN.xy + at, hi = lo + s - 0.001;
     // Never inside vanilla's square, drawn there yet or not: vanilla grows its own trees there,
     // on its real ground (the stand-in ground is a few blocks off, so these looked sunk into
     // it or stood in rivers), and the ring stands in under it while it loads.
-    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z);
+    bool over_vanilla = max(max(abs(lo.x), abs(hi.x)), max(abs(lo.y), abs(hi.y))) < abs(FAR_BLEND.z);
     FarVertex v;
     float drop = FAR_CAM.w * dot(xz, xz);
     // A block under its height, as the ring's cells are drawn (the trees stand on them).
-    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop, xz.y);
+    v.world = vec3(xz.x, y - FAR_CAM.x - far_under() - drop, xz.y);
     v.normal = n;
     v.albedo = vec3(float(q.x & 0xFFu), float((q.x >> 8) & 0xFFu), float((q.x >> 16) & 0xFFu)) / 255.0;
     v.face = shade;
@@ -134,6 +151,26 @@ FarVertex far_box_vertex(int vi) {
     v.height = y0 + tall;
     v.block_y = y;
     return v;
+}
+
+bool far_in_hole(ivec2 uv) {
+    vec2 w = vec2(uv);
+    return FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
+        && far_finer_covers(uv);
+}
+
+// Camera-relative low corner of cell uv's footprint.
+vec2 far_cell_lo(ivec2 uv) {
+    return FAR_ORIGIN.xy + (vec2(uv) + far_align() - 0.5) * FAR_ORIGIN.z;
+}
+
+// Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain. The
+// cell's whole footprint decides: a cell sticking out past vanilla's edge stays, so no slit of
+// sky opens between them. Vanilla also skips sections farther above or below than its reach
+// (camera high up): the ring stays there.
+bool far_over_vanilla(vec2 lo, vec2 hi, float y) {
+    return max(max(abs(lo.x), abs(hi.x)), max(abs(lo.y), abs(hi.y))) < abs(FAR_BLEND.z)
+        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
 }
 
 FarVertex far_ring_vertex(int vi) {
@@ -188,29 +225,37 @@ FarVertex far_ring_vertex(int vi) {
     // A hair outward so neighbouring boxes overlap instead of leaving pinholes.
     c *= 1.0 + 0.004;
 
-    vec2 xz = FAR_ORIGIN.xy + (vec2(uv) + c) * spacing;
+    float align = far_align();
+    vec2 xz = FAR_ORIGIN.xy + (vec2(uv) + c + align) * spacing;
     float drop = FAR_CAM.w * dot(xz, xz);
     vec2 w = vec2(uv);
-    // Never over vanilla's loaded square (FAR_BLEND.z blocks around the camera): real terrain.
-    vec2 centre = FAR_ORIGIN.xy + w * spacing;
-    // Vanilla also skips sections farther above or below than its reach (camera high up):
-    // the ring stays there.
-    bool over_vanilla = max(abs(centre.x), abs(centre.y)) < abs(FAR_BLEND.z)
-        && abs(y - FAR_CAM.x) < abs(FAR_BLEND.z) - 16.0;
+    vec2 lo = far_cell_lo(uv), hi = lo + spacing - 0.001;
+    bool vanilla_drawn = far_vanilla_covers(lo, hi);
+    bool over_vanilla = far_over_vanilla(lo, hi, y);
     // FAR_BLEND.z < 0 (vanilla's chunks are still loading) or a chunk vanilla does not draw
     // yet: stand in, 4 blocks under them (no void until vanilla's mesh is up).
     float stand_in = 0.0;
-    bool vanilla_drawn = far_vanilla_drawn(centre);
     if (over_vanilla && (FAR_BLEND.z < 0.0 || !vanilla_drawn)) {
         over_vanilla = false;
         stand_in = 4.0;
     }
-    bool in_hole = FAR_HOLE.x <= FAR_HOLE.z && all(greaterThan(w, FAR_HOLE.xy)) && all(lessThan(w, FAR_HOLE.zw))
-        && far_finer_covers(uv);
+    // A wall at vanilla's edge stays while the cell past it draws: vanilla culls its border
+    // faces, so without it the step showed sky (the +x and +z edges, where walls belong to the
+    // cell inside).
+    if (part != 0 && over_vanilla) {
+        vec2 olo = far_cell_lo(other);
+        bool other_over = far_over_vanilla(olo, olo + spacing - 0.001, y)
+            && FAR_BLEND.z > 0.0 && far_vanilla_covers(olo, olo + spacing - 0.001);
+        over_vanilla = other_over;
+    }
+    bool in_hole = far_in_hole(uv);
+    // Likewise at the finer level's edge: its last cells have no wall outwards, so the wall from
+    // a hole cell stays while the cell past the hole draws (sky showed along the +x, +z edges).
+    if (part != 0 && in_hole) in_hole = far_in_hole(other);
 
     FarVertex v;
-    // About a block under the real LOD, so the LOD wins wherever both draw.
-    v.world = vec3(xz.x, y - FAR_CAM.x - 1.0 - drop - stand_in, xz.y);
+    // At the real height (GPU path), or a block under the real LOD so it wins (octree path).
+    v.world = vec3(xz.x, y - FAR_CAM.x - far_under() - drop - stand_in, xz.y);
     v.normal = n;
     v.albedo = vec3(float(colour_from.y & 0xFFu), float((colour_from.y >> 8) & 0xFFu),
         float((colour_from.y >> 16) & 0xFFu)) / 255.0;
@@ -222,7 +267,7 @@ FarVertex far_ring_vertex(int vi) {
     // whose floor is not drawn yet (or past the square, where the LOD's water stops).
     // (Flat water only: a sea floor already sits under the real one.)
     if (!FAR_SEABED && v.water && FAR_BLEND.z > 0.0
-        && max(abs(centre.x), abs(centre.y)) - 0.5 * spacing < FAR_BLEND.z && vanilla_drawn)
+        && max(max(max(lo.x, -hi.x), max(lo.y, -hi.y)), 0.0) < FAR_BLEND.z && vanilla_drawn)
         v.world.y -= 128.0;
     v.keep = (part == 0 ? ok : both) && !in_hole && !over_vanilla;
     // A wall's over_vanilla depends on the corner's height; everything else is per cell or wall.

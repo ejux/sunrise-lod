@@ -25,6 +25,7 @@ def main() -> int:
     p.add_argument("--exe", required=True)
     p.add_argument("--label", required=True)
     p.add_argument("--tp-x", type=int, default=100000)
+    p.add_argument("--tp-z", type=int, default=0)
     p.add_argument("--y", type=int, default=300)
     p.add_argument("--watch", type=int, default=60, help="seconds to poll after the tp")
     p.add_argument("--shots", default="1,3,10,30", help="seconds after the tp")
@@ -83,7 +84,7 @@ def main() -> int:
             g.call("look", "0", a.pitch)
             time.sleep(a.pre_tp)
             if not a.no_tp:
-                g.call("command", f"tp @s {a.tp_x} {a.y} 0")
+                g.call("command", f"tp @s {a.tp_x} {a.y} {a.tp_z}")
             if a.fly_z:
                 time.sleep(3)
                 g.call("fly", str(a.tp_x), str(a.y), "0", str(a.tp_x), str(a.y), str(a.fly_z),

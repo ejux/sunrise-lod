@@ -388,7 +388,7 @@ fn visible_ranges(
     let s = view.spacing;
     for bv in 0..BLOCKS {
         let z0 = view.rel[1] + (bv * BLOCK) as f64 * s - 0.51 * s;
-        let z1 = view.rel[1] + (((bv + 1) * BLOCK).min(SIDE) as f64 - 0.49) * s;
+        let z1 = view.rel[1] + (((bv + 1) * BLOCK).min(SIDE) as f64 + 0.01) * s; // cells of 1-8 blocks reach half a cell further (far_align)
         for bu in 0..BLOCKS {
             let span = spans[bv * BLOCKS + bu];
             let n = if ring_only { span.ring } else { span.all };
@@ -396,7 +396,7 @@ fn visible_ranges(
                 continue;
             }
             let x0 = view.rel[0] + (bu * BLOCK) as f64 * s - 0.51 * s;
-            let x1 = view.rel[0] + (((bu + 1) * BLOCK).min(SIDE) as f64 - 0.49) * s;
+            let x1 = view.rel[0] + (((bu + 1) * BLOCK).min(SIDE) as f64 + 0.01) * s; // cells of 1-8 blocks reach half a cell further (far_align)
             let far2 = x0.abs().max(x1.abs()).powi(2) + z0.abs().max(z1.abs()).powi(2);
             // The octree path sinks cells inside the LOD's reach by 1.5 spacings (`far_sink`).
             let (y0, y1) = (view.y[0] - 1.5 * s - view.curvature * far2, view.y[1]);
