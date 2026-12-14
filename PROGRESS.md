@@ -70,6 +70,13 @@ median), ring full = last frame with `g_ring_missing > 0`.
      delays columns it has meshed, which the bitmap cannot see. Next: find what the engine's
      `Resident::visible` / occlusion graph leaves out there, and expose that set instead.
 
+5. Step 3, last part: on a dimension change the GPU rings are released before their next use
+   (they drew the old dimension's terrain at the same coordinates, A8).
+   Not done from step 3, on purpose for now: O14's bitset tiles (the far-gen hook is 0.4-0.8 ms
+   a frame after the single `missing_tiles` scan), O19's index buffers (needs a cell-order
+   storage buffer bound into the ring, water and pack-prelude pipelines; 25 MB of VRAM, no frame
+   cost), O6 one dispatch per level.
+
 ## Next
 
 Step 3 rest: O5 (vegetation restart only coarse levels, keep tiles), pacing (A11, O7), tree boxes

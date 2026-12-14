@@ -929,6 +929,10 @@ pub fn update_view(view: View) {
         .as_ref()
         .is_none_or(|v| v.dimension != view.dimension);
     if changed_dim {
+        // The GPU rings hold the old dimension's samples, valid tags and all: dropped, not drawn.
+        if st.view.is_some() {
+            RINGS_STALE.store(true, Ordering::Relaxed);
+        }
         st.epoch += 1;
         st.source = None;
         st.in_flight.clear();
@@ -1344,6 +1348,9 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
     RING_PENDING.store(any && (missing.is_empty() || taken < missing.len()), Ordering::Relaxed);
     jobs
 }
+
+/// Set on a dimension change: `far_ring_gpu` releases its rings before using them again.
+pub static RINGS_STALE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the last [`take_gpu_jobs`] left tiles missing (the ring still fills).
 static RING_PENDING: AtomicBool = AtomicBool::new(false);

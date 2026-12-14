@@ -500,12 +500,23 @@ pub fn ring_buffer(
         trees_version: 0,
         trees_mesh: None,
     });
+    drop_stale_rings(host, gpu);
     if gpu.rings[level].is_none() {
         gpu.rings[level] = host
             .create_storage_buffer(&mod_api::StorageBufferDescriptor::new(LEVEL_BYTES))
             .ok();
     }
     gpu.rings[level]
+}
+
+/// After a dimension change the rings hold the old dimension's samples: released (recreated
+/// zeroed on next use), so nothing of them draws.
+fn drop_stale_rings(host: &dyn mod_api::ClientHost, gpu: &mut Gpu) {
+    if far_ring::RINGS_STALE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        for r in gpu.rings.iter_mut().filter_map(Option::take) {
+            let _ = r.release(host);
+        }
+    }
 }
 
 /// Runs of consecutive rows of one level as single writes: `(level, first row, bytes)`.
@@ -549,6 +560,7 @@ pub fn prepare(
         trees_version: 0,
         trees_mesh: None,
     });
+    drop_stale_rings(host, gpu);
     let mut lost = [false; LEVELS];
     for (level, row, bytes) in merge_rows(uploads) {
         if lost[level] {
