@@ -221,9 +221,35 @@ near ground meanwhile shows the coarse levels' big cells: the blocky look in the
 budget is `GpuPace`: the ring's share is taken to be the GPU reading over the quietest one of the
 last 240 frames, so anything else that raises GPU time after a /tp (~300k tree boxes drawn with no
 culling, vanilla's chunks) is read as ring cost and the budget sits at its 1,024-cell floor (median
-`g_ring_budget` 0 after tiles). Next: frustum-cull the tree boxes, and pace the ring by its own cost
-(frame time against the frame before ring work, or a fixed floor that fills the fine levels near the
-camera first) rather than by every GPU reading.
+`g_ring_budget` 0 after tiles). Coarse levels look done early only because a 10-30k-block jump barely
+moves their windows; the fine levels start from nothing, and `missing_tiles`' order is fine.
+- Cost: with the budget fixed at 16,384 cells a frame (a scratch override, since removed) the ring
+  filled in 12-15 s, but frames went from 30 fps (1% low 12-17, worst 78-171 ms, item 41's build)
+  to 12-13 fps (1% low 4, worst 264-301 ms): about 3 us of GPU a cell under the shader pack (coarse
+  cells run the surface five times for item 35's sub-samples, plus the rules' steepness pair). The
+  whole ring is ~3.1M cells, ~9 s of GPU here: it can't fill in 3 s without a cheaper kernel.
+- Next, in order: (1) the pacer: shrink on the GPU-reading share only when the GPU is the
+  bottleneck (reading near the frame time), else grow unless the frame is slow; keep
+  `ring_pace_grows_when_every_frame_is_slow_anyway` (frames swing 19-42 ms under the pack whatever
+  the ring does), add a test that a rising reading with frames under the cap doesn't shrink the
+  budget, and check fill time and 1% lows against item 41's numbers (`run/shots/2026-12-13/rough`).
+  (2) Cull the tree boxes to the view (`far_ring_gpu.rs` `draw_trees`: draw ranges per area from
+  `tree_lod::build_loop`). (3) A cheaper kernel for coarse levels: take the sub-samples' heights
+  from the finer level's written cells instead of four more surface searches.
+
+### Next for the seventh pass's goal (trees in ~3 s, then deterministic features)
+- Trees: 5.7-6.3 s now, bound by the GPU tiles (2 a frame while the ring has work, ~260 tiles a /tp:
+  ~130 exact within 410 blocks, the rest rough). Fewer exact tiles (`EXACT` 256) or a larger share
+  once the ring paces by its real cost. On-screen and near areas already go first (`next_area`); the
+  grower slots (`growing`) wake in no order, so a far area can grow before a near one queued after it.
+- Step 5, deterministic feature placement (not started): make the real world gen place each chunk's
+  features in a fixed order whatever the load order, so the LOD can predict every tree and stop
+  hiding its trees inside vanilla's square. From vanilla's code only: `ChunkGenerator.applyBiomeDecoration`
+  seeds each feature from the chunk and its index, but a feature writes into the 3 x 3 region, so
+  what a chunk's trees meet depends on which neighbours decorated first. Design to write before
+  code: decorate a chunk only once its neighbours that can write into it have, in a fixed order
+  (for example by chunk position), in the engine's generation scheduler, and add a harness that
+  generates the same area in two load orders and compares blocks.
 
 ### Open (sixth pass)
 - Octree mode, next: propagation (`propagate_with_opacities`) is now the actor's largest share during a fill
