@@ -1,9 +1,10 @@
 //! Vanilla's own trees in the far terrain, where they grow and as they are shaped.
 //!
 //! The far ring's 1, 2 and 4-block levels draw ground only. These trees stand on it instead: for
-//! each 6 x 6-chunk area out to [`REACH`] blocks (nearest first, on low-priority threads), the
-//! GPU sampler gives the ground of the area and the chunk around it (four 64 x 64-block tiles at
-//! 1-block spacing: the ring's own heights, surface blocks and biomes), and
+//! each 8 x 8-chunk area out to [`REACH`] blocks (nearest first, on low-priority threads), the
+//! GPU sampler gives the ground of the area and the chunk around it (64 x 64-block tiles at
+//! 1-block spacing, shared with the neighbouring areas: the ring's own heights, surface blocks
+//! and biomes), and
 //! `DetachedChunkGenerator::stand_in_trees` grows the biome tree features on it with vanilla's
 //! seeds, placement and shapes, taking the chunks' biomes from the GPU's. A tree stands where the live world grows it as far as the
 //! estimate matches the real ground (a feature's trees share one random: where the ground
@@ -24,9 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Chunks a side of one area: with the chunk around it, 2 x 2 GPU tiles of 64 x 64 blocks. The
-/// ring chunk's ground is had for every area, so a bigger area wastes less of it.
-const AREA: i32 = 6;
+/// Chunks a side of one area: 2 x 2 GPU tiles of 64 x 64 blocks. Its window (the area and the
+/// chunk around it) reaches into the tiles around those, which its neighbours share ([`tiles`]).
+const AREA: i32 = 8;
 const AREA_BLOCKS: i32 = AREA * 16;
 /// Window side in blocks (the area and one chunk around it).
 const WINDOW: usize = ((AREA + 2) * 16) as usize;
@@ -34,11 +35,17 @@ const WINDOW: usize = ((AREA + 2) * 16) as usize;
 pub const REACH: i32 = 1024;
 /// Areas are dropped past this.
 const KEEP: i32 = REACH + 256;
+/// Areas reaching nearer the camera than this (blocks) grow on the GPU's ground at every block,
+/// as vanilla's are; farther ones on ground sampled every [`ROUGH_STEP`] blocks and interpolated
+/// (a sixteenth of the GPU work), where the trees are drawn as 2 and 4-block voxels anyway. A
+/// rough area is grown again exactly once the camera comes this near.
+const EXACT: f64 = 320.0;
+const ROUGH_STEP: i32 = 4;
 /// Areas nearer than this ask the GPU ahead of other tiles (the vegetation survey): all of them.
 const URGENT: f64 = REACH as f64 + 64.0;
-/// The on-disk format of a grown area ([`save`]). 2: 6 x 6-chunk areas (1 had 2 x 2 under the
-/// same names).
-const CACHE_VERSION: u8 = 2;
+/// The on-disk format of a grown area ([`save`]). 3: 8 x 8-chunk areas (1 and 2 had 2 x 2 and
+/// 6 x 6 under the same names).
+const CACHE_VERSION: u8 = 3;
 
 /// Worker threads. Most of an area's time is the wait for its GPU tile (a few frames), so many
 /// wait at once; only [`growers`] of them grow trees at a time. They run at low priority.
@@ -90,6 +97,8 @@ struct State {
     paint_names: Vec<(String, String)>,
     paint_of: HashMap<(BlockKey, String), u16>,
     areas: HashMap<[i32; 2], Vec<Run>>,
+    /// The held areas grown on rough ground ([`EXACT`]).
+    rough: HashSet<[i32; 2]>,
     in_flight: HashSet<[i32; 2]>,
     camera: Option<[f64; 3]>,
     /// Half-width of vanilla's square (blocks) and the look direction (x, z, cos of the half
@@ -170,6 +179,7 @@ pub fn provide(
     }
     st.epoch += 1;
     st.areas.clear();
+    st.rough.clear();
     st.in_flight.clear();
     st.palette.clear();
     st.paint_names.clear();
@@ -265,6 +275,8 @@ pub fn set_camera(camera: [f64; 3], vanilla: f64, look: [f64; 3]) {
         let keep = KEEP / AREA_BLOCKS;
         st.areas
             .retain(|a, _| (a[0] - area[0]).abs() <= keep && (a[1] - area[1]).abs() <= keep);
+        let State { areas, rough, .. } = &mut *st;
+        rough.retain(|a| areas.contains_key(a));
         wake.notify_all();
     }
 }
@@ -301,13 +313,19 @@ fn next_area(st: &State) -> Option<[i32; 2]> {
             if best.is_some_and(|b| score >= b.0) {
                 continue;
             }
-            if st.areas.contains_key(&a) || st.in_flight.contains(&a) {
+            let held = st.areas.contains_key(&a) && !(st.rough.contains(&a) && exact(d));
+            if held || st.in_flight.contains(&a) {
                 continue;
             }
             best = Some((score, a));
         }
     }
     best.map(|b| b.1)
+}
+
+/// Whether an area whose centre is `d` blocks from the camera grows on exact ground.
+fn exact(d: f64) -> bool {
+    d - f64::from(AREA_BLOCKS) * std::f64::consts::FRAC_1_SQRT_2 < EXACT
 }
 
 /// Whether the area centred `centre` (camera-relative) lies wholly inside vanilla's square.
@@ -320,7 +338,7 @@ fn work() {
     crate::gen_worker::lower_current_thread_priority();
     let (lock, wake) = state();
     loop {
-        let (generator, dimension, epoch, area, tops, urgent, cache) = {
+        let (generator, dimension, epoch, area, tops, urgent, cache, step) = {
             let mut st = lock.lock().unwrap();
             loop {
                 if st.source.is_some()
@@ -333,32 +351,37 @@ fn work() {
                         f64::from(a[0] * AREA_BLOCKS + AREA_BLOCKS / 2) - cam[0],
                         f64::from(a[1] * AREA_BLOCKS + AREA_BLOCKS / 2) - cam[2],
                     ];
-                    let urgent = centre[0].hypot(centre[1]) < URGENT;
+                    let dist = centre[0].hypot(centre[1]);
+                    let step = if exact(dist) { 1 } else { ROUGH_STEP };
                     break (
                         g,
                         d,
                         st.epoch,
                         a,
                         st.tops.clone(),
-                        urgent,
+                        dist < URGENT,
                         st.cache_dir.clone(),
+                        step,
                     );
                 }
                 st = wake.wait(st).unwrap();
             }
         };
         let at = Instant::now();
-        let runs = match load(cache.as_deref(), area, epoch) {
+        let mut fresh = false;
+        // Only exact areas are kept on disk.
+        let loaded = (step == 1).then(|| load(cache.as_deref(), area, epoch)).flatten();
+        let runs = match loaded {
             Some(runs) => {
                 LOADED.fetch_add(1, Relaxed);
                 Some(runs)
             }
             None => {
-                let runs = grow(&generator, &dimension, area, &tops, epoch, urgent);
-                if let Some(r) = &runs {
+                let runs = grow(&generator, &dimension, area, &tops, epoch, urgent, step);
+                if runs.is_some() {
                     GROWN.fetch_add(1, Relaxed);
                     GROW_NS.fetch_add(at.elapsed().as_nanos() as u64, Relaxed);
-                    save(cache.as_deref(), area, r);
+                    fresh = step == 1;
                 }
                 runs
             }
@@ -370,9 +393,20 @@ fn work() {
         }
         match runs {
             Some(runs) => {
+                // Drawn first, written after: the write waits on the disk.
+                let saved = fresh.then(|| runs.clone());
                 st.areas.insert(area, runs);
+                if step == 1 {
+                    st.rough.remove(&area);
+                } else {
+                    st.rough.insert(area);
+                }
                 st.dirty = true;
                 wake.notify_all();
+                drop(st);
+                if let Some(runs) = saved {
+                    save(cache.as_deref(), area, &runs);
+                }
             }
             None => {
                 // The GPU is not ready yet (or the call failed): try again in a moment.
@@ -391,52 +425,90 @@ fn grow(
     tops: &HashMap<String, BlockState>,
     epoch: u64,
     urgent: bool,
+    step: i32,
 ) -> Option<Vec<Run>> {
     let chunk = [area[0] * AREA, area[1] * AREA];
     let origin = [(chunk[0] - 1) * 16, (chunk[1] - 1) * 16];
     let wait = Instant::now();
-    let sub = crate::far_ring::SUB_SIDE as usize;
-    let per = WINDOW / sub;
-    let origins: Vec<[i32; 2]> = (0..per * per)
-        .map(|t| {
-            [
-                origin[0] + ((t % per) * sub) as i32,
-                origin[1] + ((t / per) * sub) as i32,
-            ]
-        })
+    let sub = crate::far_ring::SUB_SIDE;
+    // Samples `step` blocks apart, sample (i, j) at block (i, j) * step; the window's columns
+    // lie between samples `lo` and `hi` (each side), in tiles of `sub` x `sub` samples.
+    let lo = origin.map(|o| o.div_euclid(step));
+    let hi = origin.map(|o| (o + WINDOW as i32 - 1).div_euclid(step) + 1);
+    let first = lo.map(|l| l.div_euclid(sub));
+    let per = [0, 1].map(|k| hi[k].div_euclid(sub) - first[k] + 1);
+    let keys: Vec<[i32; 3]> = (0..per[0] * per[1])
+        .map(|t| [first[0] + t % per[0], first[1] + t / per[0], step])
         .collect();
-    let raws = crate::far_gen_gpu::sample_tiles(generator, dimension, &origins, 1, false, urgent)?;
+    let raws = tiles(generator, dimension, &keys, epoch, urgent)?;
     GPU_NS.fetch_add(wait.elapsed().as_nanos() as u64, Relaxed);
-    // The window column (x, z): its tile and the sample's index in it.
-    let at = |x: usize, z: usize| (&raws[(z / sub) * per + x / sub], (z % sub) * sub + x % sub);
+    // Sample (i, j): its height and palette entry, and its tile (for the entry's names).
+    let sample = |i: i32, j: i32| {
+        let t = (j.div_euclid(sub) - first[1]) * per[0] + i.div_euclid(sub) - first[0];
+        let raw = &*raws[t as usize];
+        let n = (j.rem_euclid(sub) * sub + i.rem_euclid(sub)) as usize;
+        (raw.heights[n], raw.biomes[n], raw)
+    };
     let mut levels = Vec::with_capacity(WINDOW * WINDOW);
     let mut ground = Vec::with_capacity(WINDOW * WINDOW);
     let mut biomes = Vec::with_capacity(WINDOW * WINDOW);
     for z in 0..WINDOW {
         for x in 0..WINDOW {
-            let (raw, i) = at(x, z);
-            let (h, b) = (raw.heights[i], raw.biomes[i]);
-            if !h.is_finite() || b == u8::MAX {
+            let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+            let (i, j) = (wx.div_euclid(step), wz.div_euclid(step));
+            let (fx, fz) = (
+                wx.rem_euclid(step) as f32 / step as f32,
+                wz.rem_euclid(step) as f32 / step as f32,
+            );
+            // Names from the nearest sample; the height between the four around (exact at a
+            // sample, so at every column when `step` is 1).
+            let near = sample(i + i32::from(fx >= 0.5), j + i32::from(fz >= 0.5));
+            let weights = [(1.0 - fx) * (1.0 - fz), fx * (1.0 - fz), (1.0 - fx) * fz, fx * fz];
+            let (mut sum, mut weight) = (0.0f32, 0.0f32);
+            for (k, w) in weights.into_iter().enumerate() {
+                if w > 0.0 {
+                    let h = sample(i + (k % 2) as i32, j + (k / 2) as i32).0;
+                    if h.is_finite() {
+                        sum += h * w;
+                        weight += w;
+                    }
+                }
+            }
+            let (b, raw) = (near.1, near.2);
+            if weight <= 0.0 || b == u8::MAX {
                 levels.push(f32::NAN);
                 ground.push(None);
                 biomes.push(None);
                 continue;
             }
-            levels.push(h);
+            levels.push(sum / weight);
             ground.push(tops.get(raw.top(usize::from(b))).copied());
             biomes.push(raw.palette.get(usize::from(b)).map(String::as_str));
         }
     }
     let blocks = {
         let (count, freed) = growing();
+        let gate = Instant::now();
         let mut n = count.lock().unwrap();
         while *n >= growers() {
             n = freed.wait(n).unwrap();
         }
         *n += 1;
         drop(n);
-        let blocks =
-            generator.stand_in_trees(chunk, [AREA as usize, AREA as usize], &levels, &ground, &biomes);
+        GATE_NS.fetch_add(gate.elapsed().as_nanos() as u64, Relaxed);
+        // Normal priority while growing: below it, the growers got a quarter of a core after a
+        // /tp (vanilla's own chunk workers are normal). The render and server threads stay
+        // above both.
+        let _normal = crate::gen_worker::PriorityBoost::new();
+        let stand = Instant::now();
+        let blocks = generator.stand_in_trees(
+            chunk,
+            [AREA as usize, AREA as usize],
+            &levels,
+            &ground,
+            &biomes,
+        );
+        STAND_NS.fetch_add(stand.elapsed().as_nanos() as u64, Relaxed);
         *count.lock().unwrap() -= 1;
         freed.notify_one();
         blocks.ok()?
@@ -450,21 +522,30 @@ fn grow(
     };
     // Column by column, bottom up: runs of one paint.
     let mut cols: HashMap<[i32; 2], Vec<(i32, u16)>> = HashMap::new();
-    {
-        let (lock, _) = state();
-        let mut st = lock.lock().unwrap();
-        if st.epoch != epoch {
-            return Some(Vec::new());
-        }
-        for (pos, block) in blocks {
-            let key = block.block();
-            let Some((name, kind)) = st.blocks.get(&key).cloned() else {
-                continue;
-            };
-            let biome = biome_at(pos[0], pos[2])
-                .unwrap_or("minecraft:plains")
-                .to_owned();
-            let paint = paint(&mut st, key, &name, kind, biome);
+    // The paint of each (block, biome) met here (`None`: not a tree block), from the shared
+    // palette once each: the growers share its lock.
+    let mut paints: HashMap<(BlockKey, &str), Option<u16>> = HashMap::new();
+    for (pos, block) in blocks {
+        let key = block.block();
+        let biome = biome_at(pos[0], pos[2]).unwrap_or("minecraft:plains");
+        let found = match paints.get(&(key, biome)) {
+            Some(&p) => p,
+            None => {
+                let (lock, _) = state();
+                let mut st = lock.lock().unwrap();
+                if st.epoch != epoch {
+                    return Some(Vec::new());
+                }
+                let p = st
+                    .blocks
+                    .get(&key)
+                    .cloned()
+                    .map(|(name, kind)| paint(&mut st, key, &name, kind, biome.to_owned()));
+                paints.insert((key, biome), p);
+                p
+            }
+        };
+        if let Some(paint) = found {
             cols.entry([pos[0], pos[2]])
                 .or_default()
                 .push((pos[1], paint));
@@ -492,6 +573,124 @@ fn grow(
         }
     }
     Some(runs)
+}
+
+/// Tiles the cache keeps: about the reach's worth of areas on screen (20 KB each).
+const TILE_CACHE: usize = 768;
+
+enum Tile {
+    Ready(Arc<crate::far_ring::RawTile>, u64),
+    Asked,
+}
+
+#[derive(Default)]
+struct Tiles {
+    epoch: u64,
+    tiles: HashMap<[i32; 3], Tile>,
+    uses: u64,
+}
+
+fn tile_cache() -> &'static (Mutex<Tiles>, Condvar) {
+    static T: OnceLock<(Mutex<Tiles>, Condvar)> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// The ground tiles `keys` (tile x, z and sample spacing: `SUB_SIDE` samples a side, the tile at
+/// sample `(x, z) * SUB_SIDE`; all of one spacing), each asked of the GPU once while it is kept:
+/// neighbouring areas' windows share the tiles they overlap. Tiles another worker has asked for
+/// are waited on. `None` when one is not had.
+fn tiles(
+    generator: &DetachedChunkGenerator,
+    dimension: &str,
+    keys: &[[i32; 3]],
+    epoch: u64,
+    urgent: bool,
+) -> Option<Vec<Arc<crate::far_ring::RawTile>>> {
+    let sub = crate::far_ring::SUB_SIDE;
+    let (lock, cv) = tile_cache();
+    let mut mine = Vec::new();
+    {
+        let mut c = lock.lock().unwrap();
+        if c.epoch != epoch {
+            c.epoch = epoch;
+            c.tiles.clear();
+        }
+        for &k in keys {
+            if !c.tiles.contains_key(&k) {
+                c.tiles.insert(k, Tile::Asked);
+                mine.push(k);
+            }
+        }
+    }
+    if !mine.is_empty() {
+        TILES_ASKED.fetch_add(mine.len() as u64, Relaxed);
+        let step = keys[0][2];
+        let origins: Vec<[i32; 2]> =
+            mine.iter().map(|k| [k[0] * sub * step, k[1] * sub * step]).collect();
+        let got =
+            crate::far_gen_gpu::sample_tiles(generator, dimension, &origins, step, false, urgent);
+        let mut c = lock.lock().unwrap();
+        if c.epoch == epoch {
+            match got {
+                Some(raws) => {
+                    for (k, raw) in mine.iter().zip(raws) {
+                        c.uses += 1;
+                        let at = c.uses;
+                        c.tiles.insert(*k, Tile::Ready(Arc::new(raw), at));
+                    }
+                }
+                None => {
+                    for k in &mine {
+                        c.tiles.remove(k);
+                    }
+                }
+            }
+            // Least recently used first.
+            let ready = c.tiles.len().saturating_sub(TILE_CACHE);
+            if ready > 0 {
+                let mut old: Vec<([i32; 3], u64)> = c
+                    .tiles
+                    .iter()
+                    .filter_map(|(k, t)| match t {
+                        Tile::Ready(_, at) if !keys.contains(k) => Some((*k, *at)),
+                        _ => None,
+                    })
+                    .collect();
+                old.sort_unstable_by_key(|o| o.1);
+                for (k, _) in old.into_iter().take(ready) {
+                    c.tiles.remove(&k);
+                }
+            }
+        }
+        cv.notify_all();
+    }
+    let mut c = lock.lock().unwrap();
+    loop {
+        if c.epoch != epoch {
+            return None;
+        }
+        let mut out = Vec::with_capacity(keys.len());
+        let mut waiting = false;
+        for k in keys {
+            match c.tiles.get(k) {
+                Some(Tile::Ready(raw, _)) => out.push(Arc::clone(raw)),
+                Some(Tile::Asked) => waiting = true,
+                // Another worker's ask failed: the caller tries again later.
+                None => return None,
+            }
+        }
+        if !waiting {
+            c.uses += 1;
+            let at = c.uses;
+            for k in keys {
+                if let Some(Tile::Ready(_, used)) = c.tiles.get_mut(k) {
+                    *used = at;
+                }
+            }
+            return Some(out);
+        }
+        c = cv.wait(c).unwrap();
+    }
 }
 
 /// The paint of `key` (`name`, far-ring `kind`) in `biome`, added on first use.
@@ -760,6 +959,11 @@ static GROWN: AtomicU64 = AtomicU64::new(0);
 static LOADED: AtomicU64 = AtomicU64::new(0);
 static GROW_NS: AtomicU64 = AtomicU64::new(0);
 static GPU_NS: AtomicU64 = AtomicU64::new(0);
+/// Time waiting for a grower slot (ns) and ground tiles asked of the GPU.
+static GATE_NS: AtomicU64 = AtomicU64::new(0);
+/// Time in `stand_in_trees` (ns).
+static STAND_NS: AtomicU64 = AtomicU64::new(0);
+static TILES_ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// The areas in reach that are neither held nor growing (what [`next_area`] would still pick).
 fn missing(st: &State) -> usize {
@@ -779,21 +983,25 @@ fn missing(st: &State) -> usize {
     n
 }
 
-/// `/ds status`: `trees=held/growing/boxes/ms an area (of it GPU wait)/loaded from disk`, then
-/// `trees_missing=` the areas in reach not had or growing yet.
+/// `/ds status`: `trees=held/growing/boxes/ms an area (of it GPU wait, grower-slot wait, the
+/// engine's growing)/loaded
+/// from disk/ground tiles asked`, then `trees_missing=` the areas in reach not had or growing yet.
 pub fn status() -> String {
     let (lock, _) = state();
     let st = lock.lock().unwrap();
     let boxes = built().map_or(0, |b| b.boxes);
     let grown = GROWN.load(Relaxed).max(1);
     format!(
-        "trees={}/{}/{}/{}ms({}gpu)/{}disk trees_missing={}",
+        "trees={}/{}/{}/{}ms({}gpu,{}gate,{}grow)/{}disk/{}tiles trees_missing={}",
         st.areas.len(),
         st.in_flight.len(),
         boxes,
         GROW_NS.load(Relaxed) / grown / 1_000_000,
         GPU_NS.load(Relaxed) / grown / 1_000_000,
+        GATE_NS.load(Relaxed) / grown / 1_000_000,
+        STAND_NS.load(Relaxed) / grown / 1_000_000,
         LOADED.load(Relaxed),
+        TILES_ASKED.load(Relaxed),
         missing(&st)
     )
 }
@@ -861,9 +1069,17 @@ mod tests {
     #[test]
     fn areas_inside_vanilla_are_left_to_vanilla() {
         assert!(inside_vanilla([0.0, 0.0], 192.0));
-        assert!(inside_vanilla([120.0, -120.0], 192.0));
+        assert!(inside_vanilla([100.0, -100.0], 192.0));
         // Reaching within a chunk of vanilla's edge: grown (vanilla may not have it yet).
         assert!(!inside_vanilla([165.0, 0.0], 192.0));
         assert!(!inside_vanilla([0.0, 0.0], 0.0));
     }
+
+    #[test]
+    fn areas_reaching_within_exact_grow_on_exact_ground() {
+        // An area's nearest corner, not its centre, decides.
+        assert!(exact(EXACT + 40.0));
+        assert!(!exact(EXACT + 100.0));
+    }
 }
+

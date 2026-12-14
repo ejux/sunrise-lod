@@ -20,11 +20,27 @@ const GROUP: u32 = 64;
 const SAMPLES: usize = (SUB_SIDE * SUB_SIDE) as usize;
 /// Bytes of one tile's output: a f32 height and a biome entry per sub-sample.
 const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
-/// Tiles the output buffer can hold between a dispatch and its readback.
-const SLOTS: usize = 64;
-/// GPU-resident, urgent tiles a frame may take whatever the frame-time pacer allows (4096 cells
-/// each, charged to the ring's GPU budget).
-const URGENT_TILES: usize = 12;
+/// Tiles the output buffer can hold between a dispatch and its readback (a few frames of
+/// [`URGENT_TILES_MAX`]).
+const SLOTS: usize = 160;
+/// GPU-resident, urgent tiles a second may take whatever the frame-time pacer allows (4096 cells
+/// each, charged to the ring's GPU budget): 12 a frame at 30 fps, more in a longer frame, so the
+/// stalls right after a /tp don't hold up the trees' ground ([`urgent_tiles`]).
+const URGENT_TILES_PER_S: f64 = 360.0;
+/// At most this many urgent tiles in one frame.
+const URGENT_TILES_MAX: usize = 48;
+
+/// Urgent tiles this frame may take after a frame of `frame_ns` (at least the 30 fps share).
+/// While the far ring still has tiles to write (`ring_pending`), two (out of its budget): the
+/// terrain's own GPU pace is slow under a shader pack, and the trees would wait on it for a
+/// minute.
+fn urgent_tiles(frame_ns: Option<u64>, ring_pending: bool) -> usize {
+    if ring_pending {
+        return 2;
+    }
+    let s = frame_ns.map_or(0.0, |ns| ns as f64 / 1e9).max(1.0 / 30.0);
+    ((URGENT_TILES_PER_S * s).round() as usize).min(URGENT_TILES_MAX)
+}
 const GEN_PARAMS_BYTES: u32 = 192;
 /// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
 const MAX_SET_NODES: u32 = 256;
@@ -930,17 +946,30 @@ pub fn setup(
     let mut batch: Vec<(usize, Request)> = Vec::new();
     let resident = crate::far_ring::gpu_resident();
     let allowed;
+    let paced;
     // Before SHARED: never hold it while taking far_ring's lock.
     let ring_pending = resident && crate::far_ring::gpu_work_pending();
+    let stats = if resident {
+        host.client_session().client_frame_stats()
+    } else {
+        None
+    };
     {
         let mut sh = SHARED.lock().unwrap();
         let pending = !sh.queue.is_empty() || ring_pending;
-        let paced = PACE.lock().unwrap().next(pending);
+        paced = PACE.lock().unwrap().next(pending);
         // GPU-resident, a tile's cells come out of the ring's GPU-timed budget below, so near
-        // (urgent) tiles, the trees' ground, need not wait on the frame-time pacer as well.
+        // (urgent) tiles, the trees' ground, need not wait on the frame-time pacer as well; and
+        // while the ring has tiles to write, only a couple go ahead of it.
         let urgent = sh.queue.iter().take_while(|r| r.urgent).count();
         allowed = if resident {
-            paced.max(urgent.min(URGENT_TILES))
+            let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
+            let urgent = urgent.min(urgent_tiles(frame_ns, ring_pending));
+            if ring_pending {
+                urgent
+            } else {
+                paced.max(urgent)
+            }
         } else {
             paced
         };
@@ -957,14 +986,14 @@ pub fn setup(
         }
     }
     let jobs = if resident {
-        let stats = host.client_session().client_frame_stats();
         let gpu_ns = stats.as_ref().and_then(|f| f.gpu_time_ns);
         let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
         let budget = GPU_PACE
             .lock()
             .unwrap()
             .next(gpu_ns, frame_ns, ring_pending)
-            .map_or(allowed.saturating_sub(batch.len()) * RING_UNIT_CELLS, |b| {
+            // Without GPU readings the frame-time pacer's count stands in, less the tiles taken.
+            .map_or(paced.saturating_sub(batch.len()) * RING_UNIT_CELLS, |b| {
                 b.saturating_sub(batch.len() * SAMPLES)
             });
         crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
@@ -1093,6 +1122,23 @@ pub fn setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urgent_tiles_keep_their_rate_through_long_frames() {
+        assert_eq!(urgent_tiles(None, false), 12);
+        assert_eq!(
+            urgent_tiles(Some(8_000_000), false),
+            12,
+            "never under the 30 fps share"
+        );
+        assert_eq!(urgent_tiles(Some(100_000_000), false), 36);
+        assert_eq!(urgent_tiles(Some(700_000_000), false), URGENT_TILES_MAX);
+        assert_eq!(
+            urgent_tiles(Some(100_000_000), true),
+            2,
+            "a share beside the terrain"
+        );
+    }
 
     /// `ds_far_gen.csh` `biome_search` over `climate_tree`, line for line.
     fn tree_search(tree: &[i32], t: [i32; 6]) -> i32 {

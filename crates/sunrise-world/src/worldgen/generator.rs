@@ -4535,7 +4535,7 @@ mod tests {
         let mut worker = generator.worker();
         let (mut same, mut total) = (0usize, 0usize);
         for origin in [[10, 10], [-200, 340], [512, -96], [-3000, 2500], [77, 1800], [-2500, 2500]] {
-            let size = 6usize;
+            let size = 8usize;
             let side = (size + 2) * 16;
             let base = [(origin[0] - 1) * 16, (origin[1] - 1) * 16];
             let columns = worker.surface_level_grid(base, 1, side, false).expect("grid");

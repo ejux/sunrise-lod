@@ -187,6 +187,44 @@ Saved areas: `DSTR` v2 (v1 files were 2 x 2 areas and are grown again).
   worst 415-675 / 234-1,013 ms. The stalls are the terrain and vanilla side (DS's render-thread
   times stay small in them); the trees cost a little of the 1% low.
 
+### 41. Tree ground: shared tiles, rough past 320 blocks, a share beside the terrain
+`src/tree_lod.rs` (`tiles`, `EXACT`, `ROUGH_STEP`, `grow`), `src/far_gen_gpu.rs` (`urgent_tiles`,
+`sample_tiles`). Measured with `/ds status` splitting an area's time (`ms(gpu,gate,grow)`: GPU wait,
+grower-slot wait, the engine's growing) and the ring's progress (`far_levels`, logged by the check).
+- Areas are 8 x 8 chunks, 2 x 2 tiles, and their windows' tiles are kept in a small cache
+  (`TILE_CACHE`) that neighbouring areas share: 4.7 tiles asked an area instead of 16.
+- The ground kernel is expensive: frames with 8-32k ring cells had median 62 ms frames (GPU timer
+  readings under the shader pack miss most of it), and 1-block ground for the whole 1,024-block
+  reach was ~900 tiles, more GPU work than the terrain ring. Areas reaching within `EXACT` (320
+  blocks) keep exact 1-block ground and vanilla's trees; farther ones sample every 4 blocks
+  (`ROUGH_STEP`: one tile covers 256 blocks) and interpolate the height (biome and top block from
+  the nearest sample). They grow again exactly once the camera comes within 320; only exact areas
+  are saved.
+- Tree tiles were charged to the far ring's GPU budget and, at 12 a frame (or the frame-time pacer's
+  count, up to 24), starved the ring: it went 0 cells for seconds. While the ring has tiles to write
+  the trees now take 2 a frame; otherwise 360 a second (more in a long frame, at most 48). Without
+  GPU readings the ring's budget is the pacer's count less the tiles taken (it was the tiles'
+  allowance, which a tree-tile floor turned into 0).
+- The growers ran below normal priority and got a quarter of a core after a /tp (thread cycles over
+  TSC cycles, a scratch probe since removed); they now run at normal while growing (render and
+  server threads stay above). A release benchmark (since removed) put an 8 x 8 area at 43 ms on one
+  thread and 69 ms each on 12. Grown areas are drawn before they are written to disk.
+- In game, three /tps to unseen ground: trees in 5.7-6.3 s (item 40: 5.6-5.9 s, but the ring got
+  nothing meanwhile), and the ring at 40 s 1,853-2,756 of ~3,450 tiles against 1,251-1,883 for the
+  commit before item 40 (`59c22fdb`, same check).
+- Tests: `urgent_tiles_keep_their_rate_through_long_frames`, `areas_reaching_within_exact_grow_on_exact_ground`.
+
+### The far ring itself fills slowly (found in the seventh pass, open)
+On unseen ground the GPU ring has its coarse levels (8-11) by ~3 s but its 1-8 block levels only a
+few percent written; at 40 s about a third to two thirds (same on `59c22fdb`, trees on or off). The
+near ground meanwhile shows the coarse levels' big cells: the blocky look in the player's shots. Its
+budget is `GpuPace`: the ring's share is taken to be the GPU reading over the quietest one of the
+last 240 frames, so anything else that raises GPU time after a /tp (~300k tree boxes drawn with no
+culling, vanilla's chunks) is read as ring cost and the budget sits at its 1,024-cell floor (median
+`g_ring_budget` 0 after tiles). Next: frustum-cull the tree boxes, and pace the ring by its own cost
+(frame time against the frame before ring work, or a fixed floor that fills the fine levels near the
+camera first) rather than by every GPU reading.
+
 ### Open (sixth pass)
 - Octree mode, next: propagation (`propagate_with_opacities`) is now the actor's largest share during a fill
   (260-435 ms a second from 2 to 10 s after a /tp). Measure it the same way (scratch benchmark of a propagation
