@@ -1279,28 +1279,35 @@ fn any_missing(st: &mut State) -> bool {
 pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
     let mut st = shared().state.lock().unwrap();
     if st.source.is_none() {
+        RING_PENDING.store(false, Ordering::Relaxed);
         return Vec::new();
     }
     let mut jobs = Vec::new();
     let mut cells = 0usize;
-    // The strips the windows gained, whatever the budget: their tiles count as written already.
-    for level in &mut st.levels {
-        for job in level.strips.drain(..) {
-            cells += (job.w * job.h) as usize;
-            jobs.push(job);
-        }
+    // The strips the windows gained (their tiles count as written already), when they fit the
+    // budget; else their tiles count as missing again and go through the paced path below (a
+    // /tp of a few thousand blocks gained ~130k cells of strips: one frame of 0.4 s of GPU).
+    let strips: Vec<GpuJob> = st.levels.iter_mut().flat_map(|l| l.strips.drain(..)).collect();
+    let strip_cells: usize = strips.iter().map(|j| (j.w * j.h) as usize).sum();
+    if strip_cells <= max_cells {
+        cells = strip_cells;
+        jobs = strips;
+    } else {
+        forget_jobs_in(&mut st, &strips);
     }
-    let missing = if cells < max_cells && any_missing(&mut st) {
+    let any = any_missing(&mut st);
+    let missing = if cells < max_cells && any {
         missing_tiles(&st)
     } else {
         Vec::new()
     };
     crate::frame_log::gauge(crate::frame_log::Gauge::RingMissing, missing.len() as u64);
-    for (_, k, tile) in missing {
+    let mut taken = 0;
+    for &(_, k, tile) in &missing {
         if cells >= max_cells {
             break;
         }
-        st.generation += 1;
+        taken += 1;
         let level = &mut st.levels[k];
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
@@ -1310,7 +1317,18 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
             jobs.push(job);
         }
     }
+    if taken > 0 {
+        st.generation += 1;
+    }
+    RING_PENDING.store(any && (missing.is_empty() || taken < missing.len()), Ordering::Relaxed);
     jobs
+}
+
+/// Whether the last [`take_gpu_jobs`] left tiles missing (the ring still fills).
+static RING_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn ring_pending() -> bool {
+    RING_PENDING.load(Ordering::Relaxed)
 }
 
 /// The samples a level's window gains moving from centre `old` to `new` (both within half a

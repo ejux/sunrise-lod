@@ -26,6 +26,25 @@ median), ring full = last frame with `g_ring_missing > 0`.
    disc decides. No pack: ring full 12.0 s, worst 149 ms, 1% low 21 fps (noise vs baseline).
    Pack: 12.0 s, worst 249 ms, 1% low 8.2.
 
+2. Stutters (step 2), plus the readback items of step 3 that live in the same code.
+   - Strips a window gains go out only when they fit the frame's budget; otherwise their tiles
+     count as missing and go through the paced path (A1/O10).
+   - Urgent (tree) tiles: a fixed count a frame, never scaled by frame time (A2): 2 while the
+     ring pends (not charged to it), else what the budget buys at 4 cells a sample, 1-12.
+   - Stale urgent requests from before a jump (epoch bumped by `tree_lod::set_camera`) and
+     requests older than the 8 s answer timeout are dropped unrun (O4).
+   - One readback a frame for the batch's contiguous slots; tiles decoded on the waiting thread
+     (O13, A3); a lost readback answers its tiles `None` and only 30 in a row turn the GPU path
+     off (A6); `fail_all` answers everything waiting; tickets released on a program change (A7).
+   - `take_gpu_jobs` keeps `ring_pending()` (no second `missing_tiles` scan a frame) and bumps
+     the generation once (A9/O14 partly).
+   Pack: worst 249 -> 62 ms, 1% low 8.2 -> 17.2 fps. No pack: worst 149 -> 30 ms, 1% low 21 -> 38.
+   /tp 2,500 blocks (strips): worst 68 -> 36 ms, 1% low 29 -> 43.
+   Fill: still ~2,000 of ~3,450 tiles missing at 11 s (budget 1-3k cells a frame at ~3 us of GPU
+   a cell); the missing count jumps back up at ~4 s: a vegetation update restarts every level (O5).
+
 ## Next
 
-Step 2 (stutters), then the rest of the user's list in order.
+Step 3 rest: O5 (vegetation restart only coarse levels, keep tiles), pacing (A11, O7), tree boxes
+(A4), ring bookkeeping (O14 bitsets), tree rebuild lock (O15), index buffers (O19), dimension
+change (A8). Then step 4 (exact near LOD), which is what can make the fill fast.

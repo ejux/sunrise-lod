@@ -23,23 +23,19 @@ const TILE_BYTES: u64 = (SAMPLES * 8) as u64;
 /// Tiles the output buffer can hold between a dispatch and its readback (a few frames of
 /// [`URGENT_TILES_MAX`]).
 const SLOTS: usize = 160;
-/// GPU-resident, urgent tiles a second may take whatever the frame-time pacer allows (4096 cells
-/// each, charged to the ring's GPU budget): 12 a frame at 30 fps, more in a longer frame, so the
-/// stalls right after a /tp don't hold up the trees' ground ([`urgent_tiles`]).
-const URGENT_TILES_PER_S: f64 = 360.0;
-/// At most this many urgent tiles in one frame.
-const URGENT_TILES_MAX: usize = 48;
+/// At most this many urgent tiles (the trees' ground) in one frame.
+const URGENT_TILES_MAX: usize = 12;
 
-/// Urgent tiles this frame may take after a frame of `frame_ns` (at least the 30 fps share).
-/// While the far ring still has tiles to write (`ring_pending`), two (out of its budget): the
-/// terrain's own GPU pace is slow under a shader pack, and the trees would wait on it for a
-/// minute.
-fn urgent_tiles(frame_ns: Option<u64>, ring_pending: bool) -> usize {
+/// Urgent tiles this frame may take, out of the ring's GPU budget `budget_cells`: a fixed count
+/// per frame, never more in a longer frame (scaling with frame time made one slow frame buy a
+/// slower one). While the far ring still has tiles to write, two, not charged to it: the trees
+/// keep moving but the terrain comes first. Otherwise what the budget buys at about four ring
+/// cells a sample (1-block tiles miss the lattice fast path), at least one.
+fn urgent_tiles(budget_cells: usize, ring_pending: bool) -> usize {
     if ring_pending {
         return 2;
     }
-    let s = frame_ns.map_or(0.0, |ns| ns as f64 / 1e9).max(1.0 / 30.0);
-    ((URGENT_TILES_PER_S * s).round() as usize).min(URGENT_TILES_MAX)
+    (budget_cells / (4 * SAMPLES)).clamp(1, URGENT_TILES_MAX)
 }
 const GEN_PARAMS_BYTES: u32 = 192;
 /// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
@@ -94,8 +90,26 @@ struct Grid {
 struct Request {
     grid: Grid,
     urgent: bool,
-    reply: Sender<Option<RawTile>>,
+    /// The tile's words, decoded by the waiting thread (not on the render thread).
+    reply: Sender<Option<Vec<u8>>>,
     program: u64,
+    /// [`URGENT_EPOCH`] when asked: urgent requests from before a jump are dropped unrun.
+    epoch: u64,
+    asked: std::time::Instant,
+}
+
+/// Bumped when the near LOD's camera jumps ([`new_urgent_epoch`]): queued urgent tiles asked
+/// for the old place are answered `None` instead of being run (they went ahead of the new
+/// place's for 1-3 s after a /tp).
+static URGENT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn new_urgent_epoch() {
+    URGENT_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether a queued request is still wanted: not from before a jump, nor given up on.
+fn stale(r: &Request) -> bool {
+    (r.urgent && r.epoch != URGENT_EPOCH.load(Ordering::Relaxed)) || r.asked.elapsed() > ANSWER_TIMEOUT
 }
 
 pub struct Program {
@@ -283,7 +297,7 @@ pub fn sample_tiles(
     let mut replies = Vec::with_capacity(origins.len());
     let mut sh = SHARED.lock().unwrap();
     for &origin in origins {
-        let (tx, rx): (Sender<Option<RawTile>>, Receiver<Option<RawTile>>) = channel();
+        let (tx, rx): (Sender<Option<Vec<u8>>>, Receiver<Option<Vec<u8>>>) = channel();
         let req = Request {
             grid: Grid {
                 origin,
@@ -294,6 +308,8 @@ pub fn sample_tiles(
             urgent,
             reply: tx,
             program: program.id,
+            epoch: URGENT_EPOCH.load(Ordering::Relaxed),
+            asked: std::time::Instant::now(),
         };
         if urgent {
             // Behind the other urgent ones: they were asked for in nearest-first order.
@@ -307,9 +323,13 @@ pub fn sample_tiles(
     drop(sh);
     let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
     let mut tiles = Vec::with_capacity(origins.len());
-    for rx in replies {
+    for (rx, &origin) in replies.into_iter().zip(origins) {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        tiles.push(rx.recv_timeout(left).ok().flatten()?);
+        let bytes = rx.recv_timeout(left).ok().flatten()?;
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        let raw = raw_from_words(words, &program.program);
+        note_biomes(&raw, &Grid { origin, step, side: SUB_SIDE, band });
+        tiles.push(raw);
         if urgent {
             LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);
         }
@@ -692,8 +712,12 @@ struct Gpu {
     lut: mod_api::StorageBufferRef,
     /// `entries`' length: the entries then their [`climate_tree`] (built once, not per frame).
     entries_bytes: u64,
-    free: Vec<usize>,
-    in_flight: Vec<(mod_api::ReadbackTicket, usize, Request)>,
+    /// Readbacks in flight, oldest first: one per frame's batch of tiles, in the contiguous
+    /// slots `first..first + requests.len()` of `out` (one staging buffer a frame, not one a tile).
+    in_flight: VecDeque<(mod_api::ReadbackTicket, usize, Vec<Request>)>,
+    /// Readbacks lost in a row (the frame graph skipped the pass): the GPU path gives up only
+    /// after [`LOST_LIMIT`] of them, not on one bad frame.
+    lost: u32,
     program: Arc<Program>,
     /// The [`crate::vegetation::version`] `lut` holds the canopy of, and when the rings last
     /// restarted for a newer one.
@@ -857,29 +881,30 @@ pub fn setup(
         return;
     }
     let mut guard = GPU.lock().unwrap();
-    // Answer finished tiles.
+    // Answer finished tiles, oldest batch first (their slots free in order).
     if let Some(gpu) = guard.as_mut() {
-        let mut i = 0;
-        while i < gpu.in_flight.len() {
-            match gpu.in_flight[i].0.poll_readback(host) {
-                Ok(None) => i += 1,
+        while let Some((ticket, _, _)) = gpu.in_flight.front() {
+            match ticket.poll_readback(host) {
+                Ok(None) => break,
                 Ok(Some(bytes)) => {
-                    let (_, slot, req) = gpu.in_flight.swap_remove(i);
-                    let words: Vec<u32> = bytes
-                        .chunks_exact(4)
-                        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                        .collect();
-                    let raw = raw_from_words(&words, &gpu.program.program);
-                    note_biomes(&raw, &req.grid);
-                    ANSWERED.fetch_add(1, Ordering::Relaxed);
-                    let _ = req.reply.send(Some(raw));
-                    gpu.free.push(slot);
+                    let (_, _, reqs) = gpu.in_flight.pop_front().unwrap();
+                    gpu.lost = 0;
+                    for (req, tile) in reqs.into_iter().zip(bytes.chunks(TILE_BYTES as usize)) {
+                        ANSWERED.fetch_add(1, Ordering::Relaxed);
+                        let _ = req.reply.send(Some(tile.to_vec()));
+                    }
                 }
                 Err(_) => {
-                    let (_, slot, req) = gpu.in_flight.swap_remove(i);
-                    let _ = req.reply.send(None);
-                    gpu.free.push(slot);
-                    FAILED.store(true, Ordering::Relaxed);
+                    // Lost (the pass did not run this frame): those tiles go back to the CPU.
+                    let (_, _, reqs) = gpu.in_flight.pop_front().unwrap();
+                    for req in reqs {
+                        let _ = req.reply.send(None);
+                    }
+                    gpu.lost += 1;
+                    if gpu.lost >= LOST_LIMIT {
+                        fail_all(host, gpu);
+                        return;
+                    }
                 }
             }
         }
@@ -888,9 +913,12 @@ pub fn setup(
     let Some(program) = program else { return };
     // (Re)build the buffers for a new program.
     if guard.as_ref().is_none_or(|g| g.program_id != program.id) {
-        if let Some(old) = guard.take() {
-            for (_, _, req) in old.in_flight {
-                let _ = req.reply.send(None);
+        if let Some(mut old) = guard.take() {
+            for (ticket, _, reqs) in old.in_flight.drain(..) {
+                let _ = ticket.release(host);
+                for req in reqs {
+                    let _ = req.reply.send(None);
+                }
             }
             for b in [old.prog, old.entries, old.out, old.lut] {
                 let _ = b.release(host);
@@ -921,6 +949,7 @@ pub fn setup(
         })();
         let Some((prog, ent, out, lut)) = built else {
             FAILED.store(true, Ordering::Relaxed);
+            drain_queue();
             return;
         };
         let entries_bytes = entries.len() as u64 * 4;
@@ -931,8 +960,8 @@ pub fn setup(
             entries: ent,
             out,
             lut,
-            free: (0..SLOTS).collect(),
-            in_flight: Vec::new(),
+            in_flight: VecDeque::new(),
+            lost: 0,
             program: Arc::clone(&program),
             vegetation: crate::vegetation::version(),
             restarted: None,
@@ -943,59 +972,58 @@ pub fn setup(
     let Some(gpu) = guard.as_mut() else { return };
     refresh_vegetation(host, gpu);
     // Take this frame's tiles, then far-ring jobs with what the pace leaves.
-    let mut batch: Vec<(usize, Request)> = Vec::new();
+    let mut batch: Vec<Request> = Vec::new();
     let resident = crate::far_ring::gpu_resident();
-    let allowed;
-    let paced;
-    // Before SHARED: never hold it while taking far_ring's lock.
-    let ring_pending = resident && crate::far_ring::gpu_work_pending();
+    // Before SHARED: never hold it while taking far_ring's lock. Last frame's answer (the
+    // missing tiles are only listed once a frame, by `take_gpu_jobs`).
+    let ring_pending = resident && crate::far_ring::ring_pending();
     let stats = if resident {
         host.client_session().client_frame_stats()
     } else {
         None
     };
+    let gpu_ns = stats.as_ref().and_then(|f| f.gpu_time_ns);
+    let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
+    let (first, room) = contiguous_free(&gpu.in_flight);
+    let paced;
+    let mut budget = 0;
     {
         let mut sh = SHARED.lock().unwrap();
         let pending = !sh.queue.is_empty() || ring_pending;
         paced = PACE.lock().unwrap().next(pending);
-        // GPU-resident, a tile's cells come out of the ring's GPU-timed budget below, so near
+        // GPU-resident, a tile's cells come out of the ring's GPU-timed budget, so near
         // (urgent) tiles, the trees' ground, need not wait on the frame-time pacer as well; and
         // while the ring has tiles to write, only a couple go ahead of it.
-        let urgent = sh.queue.iter().take_while(|r| r.urgent).count();
-        allowed = if resident {
-            let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
-            let urgent = urgent.min(urgent_tiles(frame_ns, ring_pending));
-            if ring_pending {
-                urgent
-            } else {
-                paced.max(urgent)
-            }
+        let allowed = if resident {
+            budget = GPU_PACE
+                .lock()
+                .unwrap()
+                .next(gpu_ns, frame_ns, ring_pending)
+                .unwrap_or(paced * RING_UNIT_CELLS);
+            let urgent = sh.queue.iter().take_while(|r| r.urgent).count();
+            let urgent = urgent.min(urgent_tiles(budget, ring_pending));
+            if ring_pending { urgent } else { (budget / (4 * SAMPLES)).max(urgent) }
         } else {
             paced
         };
-        while batch.len() < allowed && !gpu.free.is_empty() {
+        while batch.len() < allowed.min(room) {
             let Some(req) = sh.queue.pop_front() else {
                 break;
             };
-            if req.program != gpu.program_id {
+            if req.program != gpu.program_id || stale(&req) {
+                if stale(&req) {
+                    STALE.fetch_add(1, Ordering::Relaxed);
+                }
                 let _ = req.reply.send(None);
                 continue;
             }
-            let slot = gpu.free.pop().unwrap();
-            batch.push((slot, req));
+            batch.push(req);
         }
     }
     let jobs = if resident {
-        let gpu_ns = stats.as_ref().and_then(|f| f.gpu_time_ns);
-        let frame_ns = stats.as_ref().and_then(|f| f.frame_time_ns);
-        let budget = GPU_PACE
-            .lock()
-            .unwrap()
-            .next(gpu_ns, frame_ns, ring_pending)
-            // Without GPU readings the frame-time pacer's count stands in, less the tiles taken.
-            .map_or(paced.saturating_sub(batch.len()) * RING_UNIT_CELLS, |b| {
-                b.saturating_sub(batch.len() * SAMPLES)
-            });
+        // The tiles' cells are the ring's while it pends only past the trees' two.
+        let taken = if ring_pending { 0 } else { batch.len() * 4 * SAMPLES };
+        let budget = budget.saturating_sub(taken);
         crate::frame_log::gauge(crate::frame_log::Gauge::RingBudget, budget as u64);
         crate::frame_log::gauge(crate::frame_log::Gauge::GpuUs, gpu_ns.unwrap_or(0) / 1000);
         crate::far_ring::take_gpu_jobs(budget)
@@ -1021,11 +1049,11 @@ pub fn setup(
     }
     let assets = host.render_assets();
     let Ok(pipeline) = assets.compute_pipeline(&id(SHADER)) else {
-        FAILED.store(true, Ordering::Relaxed);
-        for (_, req) in batch {
+        for req in batch {
             let _ = req.reply.send(None);
         }
         crate::far_ring::forget_gpu_jobs(&jobs);
+        fail_all(host, gpu);
         return;
     };
     let desc = mod_api::ComputePassDescriptor::new("distantsunrises:far_gen").before_stage(stage);
@@ -1037,10 +1065,11 @@ pub fn setup(
     }) * 4;
     let prog_len = layout.map_or(p.words.len() as u64, |l| u64::from(l.prog_words)) * 4;
     let entries_bytes = gpu.entries_bytes;
-    let mut tickets: Vec<Option<mod_api::ReadbackTicket>> = vec![None; batch.len()];
+    let mut ticket: Option<mod_api::ReadbackTicket> = None;
     let added = graph.add_compute_pass(desc, &mut |ctx| {
-        for (n, (slot, req)) in batch.iter().enumerate() {
-            let offset = *slot as u64 * TILE_BYTES;
+        let mut run = 0;
+        for (n, req) in batch.iter().enumerate() {
+            let offset = (first + n) as u64 * TILE_BYTES;
             let params = gen_params(&req.grid, &p, SAMPLES as u32, [0; 4]);
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
@@ -1056,9 +1085,16 @@ pub fn setup(
                 )
                 .is_err()
             {
-                continue;
+                break;
             }
-            tickets[n] = out.request_readback(host, offset, TILE_BYTES).ok();
+            run = n + 1;
+        }
+        // One readback for the frame's tiles (a staging buffer each cost the render thread
+        // two blocking error-scope pops and driver allocations).
+        if run > 0 {
+            ticket = out
+                .request_readback(host, first as u64 * TILE_BYTES, run as u64 * TILE_BYTES)
+                .ok();
         }
         for (job, ring) in jobs.iter().zip(&rings) {
             let Some(ring) = ring else { continue };
@@ -1101,21 +1137,67 @@ pub fn setup(
     if added.is_err() {
         crate::far_ring::forget_gpu_jobs(&jobs);
     }
-    let ok = added.is_ok();
-    for ((slot, req), ticket) in batch.into_iter().zip(tickets) {
-        match (ok, ticket) {
-            (true, Some(t)) => {
-                DISPATCHED.fetch_add(1, Ordering::Relaxed);
-                gpu.in_flight.push((t, slot, req));
+    match (added.is_ok(), ticket) {
+        (true, Some(t)) => {
+            DISPATCHED.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            gpu.in_flight.push_back((t, first, batch));
+        }
+        (ok, t) => {
+            if let Some(t) = t {
+                let _ = t.release(host);
             }
-            _ => {
+            for req in batch {
                 let _ = req.reply.send(None);
-                gpu.free.push(slot);
-                if !ok {
-                    FAILED.store(true, Ordering::Relaxed);
+            }
+            if !ok {
+                gpu.lost += 1;
+                if gpu.lost >= LOST_LIMIT {
+                    fail_all(host, gpu);
                 }
             }
         }
+    }
+}
+
+/// Readbacks lost (or passes refused) in a row before the GPU path gives up for this run.
+const LOST_LIMIT: u32 = 30;
+/// Queued requests dropped unrun as [`stale`].
+static STALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The first free slot of `out` and how many follow it free (slots are taken and freed in
+/// order, one batch a frame).
+fn contiguous_free(in_flight: &VecDeque<(mod_api::ReadbackTicket, usize, Vec<Request>)>) -> (usize, usize) {
+    let (Some(front), Some(back)) = (in_flight.front(), in_flight.back()) else {
+        return (0, SLOTS);
+    };
+    ring_room(front.1, back.1 + back.2.len())
+}
+
+/// [`contiguous_free`] for the oldest batch starting at `tail` and the newest ending at `head`.
+fn ring_room(tail: usize, head: usize) -> (usize, usize) {
+    if head > tail {
+        if head < SLOTS { (head, SLOTS - head) } else { (0, tail) }
+    } else {
+        (head, tail - head)
+    }
+}
+
+/// The GPU path is off for this run: answer everything waiting (the waiters sample on the CPU
+/// at once instead of after [`ANSWER_TIMEOUT`]) and free the readbacks.
+fn fail_all(host: &dyn mod_api::ClientHost, gpu: &mut Gpu) {
+    FAILED.store(true, Ordering::Relaxed);
+    for (ticket, _, reqs) in gpu.in_flight.drain(..) {
+        let _ = ticket.release(host);
+        for req in reqs {
+            let _ = req.reply.send(None);
+        }
+    }
+    drain_queue();
+}
+
+fn drain_queue() {
+    for req in SHARED.lock().unwrap().queue.drain(..) {
+        let _ = req.reply.send(None);
     }
 }
 
@@ -1124,20 +1206,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn urgent_tiles_keep_their_rate_through_long_frames() {
-        assert_eq!(urgent_tiles(None, false), 12);
-        assert_eq!(
-            urgent_tiles(Some(8_000_000), false),
-            12,
-            "never under the 30 fps share"
-        );
-        assert_eq!(urgent_tiles(Some(100_000_000), false), 36);
-        assert_eq!(urgent_tiles(Some(700_000_000), false), URGENT_TILES_MAX);
-        assert_eq!(
-            urgent_tiles(Some(100_000_000), true),
-            2,
-            "a share beside the terrain"
-        );
+    fn urgent_tiles_never_grow_with_frame_time() {
+        assert_eq!(urgent_tiles(0, false), 1, "at least one");
+        assert_eq!(urgent_tiles(8 * 4 * SAMPLES, false), 8, "what the budget buys");
+        assert_eq!(urgent_tiles(usize::MAX / 2, false), URGENT_TILES_MAX);
+        assert_eq!(urgent_tiles(usize::MAX / 2, true), 2, "a share beside the terrain");
+    }
+
+    #[test]
+    fn readback_slots_are_taken_in_order_and_wrap() {
+        assert_eq!(ring_room(0, 10), (10, SLOTS - 10));
+        assert_eq!(ring_room(5, SLOTS), (0, 5), "wraps once the end is used");
+        assert_eq!(ring_room(20, 7), (7, 13), "wrapped: up to the oldest");
+        assert_eq!(ring_room(0, SLOTS), (0, 0), "full");
     }
 
     /// `ds_far_gen.csh` `biome_search` over `climate_tree`, line for line.

@@ -263,6 +263,13 @@ pub fn set_camera(camera: [f64; 3], vanilla: f64, look: [f64; 3]) {
     let moved = st
         .camera
         .is_none_or(|c| (c[0] - camera[0]).abs() > 16.0 || (c[2] - camera[2]).abs() > 16.0);
+    // A jump: the ground tiles still queued for the old place are dropped unrun.
+    if st
+        .camera
+        .is_some_and(|c| (c[0] - camera[0]).abs() > KEEP as f64 || (c[2] - camera[2]).abs() > KEEP as f64)
+    {
+        crate::far_gen_gpu::new_urgent_epoch();
+    }
     st.camera = Some(camera);
     st.look = look;
     if (st.vanilla - vanilla).abs() > 0.5 {
