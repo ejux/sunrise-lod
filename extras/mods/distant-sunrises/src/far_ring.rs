@@ -609,6 +609,9 @@ struct Level {
     /// GPU-resident path: the strips its window gained since the last frame, dispatched first.
     strips: Vec<GpuJob>,
     tiles: HashMap<(i32, i32), Arc<Vec<Sample>>>,
+    /// GPU-resident path: written tiles to write again, after the missing ones (the canopy
+    /// colours changed); they keep drawing meanwhile.
+    stale: HashSet<(i32, i32)>,
     dirty_rows: Vec<bool>,
     any_dirty: bool,
     /// Samples taken (not from disk) and their total time, for the status line and the doc.
@@ -889,11 +892,22 @@ fn level_complete(level: &Level, k: usize) -> bool {
         })
 }
 
-/// Every level starts over (the canopy a biome draws changed): rings refill from scratch.
+/// Every level starts over (the canopy a biome draws changed): rings refill from scratch. On
+/// the GPU-resident path only the levels that draw canopy (spacing over 4) are written again,
+/// after the missing tiles, and keep drawing until then (a restart cost a whole extra fill).
 pub fn restart_levels() {
     let mut st = shared().state.lock().unwrap();
-    st.epoch += 1;
     st.generation += 1;
+    if gpu_resident() {
+        for (k, level) in st.levels.iter_mut().enumerate() {
+            if spacing(k) > 4 {
+                let Level { tiles, stale, .. } = level;
+                stale.extend(tiles.keys().copied());
+            }
+        }
+        return;
+    }
+    st.epoch += 1;
     st.in_flight.clear();
     st.lod_changes.clear();
     for level in &mut st.levels {
@@ -966,6 +980,8 @@ pub fn update_view(view: View) {
                 && j0 <= c[1] + i64::from(HALF)
         };
         level.tiles.retain(|&(tx, tz), _| inside(tx, tz, center));
+        let Level { tiles, stale, .. } = level;
+        stale.retain(|t| tiles.contains_key(t));
         if gpu_resident() {
             // A written tile holds the cells that were inside the window: on a small move it
             // stays written once the strip the window gained is (dispatched first, this frame);
@@ -978,6 +994,7 @@ pub fn update_view(view: View) {
                 Some(o) => level.strips.extend(entered_strips(k, o, center)),
                 None => {
                     level.tiles.clear();
+                    level.stale.clear();
                     level.strips.clear();
                     jumped = true;
                 }
@@ -1214,7 +1231,9 @@ fn missing_tiles(st: &State) -> Vec<(u64, usize, (i32, i32))> {
         let s = spacing(k) as f64;
         let half = f64::from(TILE) * 0.5;
         for t in needed_tiles(k, center, level.hole) {
-            if level.tiles.contains_key(&t) || covered_by_finer(st, k, t) {
+            let held = level.tiles.contains_key(&t);
+            let redo = held && level.stale.contains(&t);
+            if (held && !redo) || covered_by_finer(st, k, t) {
                 continue;
             }
             let dx = (f64::from(t.0) * f64::from(TILE) + half) * s - cam[0];
@@ -1230,7 +1249,8 @@ fn missing_tiles(st: &State) -> Vec<(u64, usize, (i32, i32))> {
             let off = d > 2.0 * f64::from(TILE) * s
                 && dx * view.look[0] + dz * view.look[1] < view.look[2] * d;
             let behind = if off { 4.0 } else { 1.0 };
-            out.push(((defer * behind * d / s) as u64, k, t));
+            let later = if redo { 64.0 } else { 1.0 };
+            out.push(((later * defer * behind * d / s) as u64, k, t));
         }
     }
     out.sort_unstable();
@@ -1311,6 +1331,7 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
         let level = &mut st.levels[k];
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
+        level.stale.remove(&tile);
         // Cells over vanilla's square are sampled too: they stand in while its chunks load.
         if let Some(job) = tile_job(k, tile, c) {
             cells += (job.w * job.h) as usize;

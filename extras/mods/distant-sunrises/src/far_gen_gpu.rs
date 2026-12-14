@@ -619,7 +619,7 @@ impl Pace {
                 self.recent.pop_front();
             }
         }
-        let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+        let quiet = low_percentile(&self.recent);
         if dt > 0.0 && queued {
             if dt > quiet * 1.25 + 1.0 {
                 self.tiles = (self.tiles / 2).max(Self::FLOOR);
@@ -666,7 +666,19 @@ impl GpuPace {
     /// few seconds, and never over three times the quickest, rather than over a fixed 20 ms:
     /// under a heavy shader pack every frame was over 20 ms, so the budget sat at its floor and
     /// the rings took a minute or more to fill.
-    fn next(&mut self, gpu_ns: Option<u64>, frame_ns: Option<u64>, pending: bool) -> Option<usize> {
+    ///
+    /// The reading's rise over the quiet floor is taken as the ring's cost only while the GPU is
+    /// the bottleneck (the reading near the frame time): otherwise whatever else raised it (tree
+    /// boxes, vanilla's chunks after a /tp) held the ring at its floor while frames had room.
+    /// `fresh`: the windows jumped a few seconds ago and the view is mostly empty, so the ring
+    /// may take frames up to about 60 fps instead of a quarter over the quiet frame.
+    fn next(
+        &mut self,
+        gpu_ns: Option<u64>,
+        frame_ns: Option<u64>,
+        pending: bool,
+        fresh: bool,
+    ) -> Option<usize> {
         let ns = gpu_ns?;
         if self.last != Some(ns) {
             self.last = Some(ns);
@@ -675,30 +687,47 @@ impl GpuPace {
             if self.recent.len() > 240 {
                 self.recent.pop_front();
             }
-            let quiet = self.recent.iter().copied().fold(f32::MAX, f32::min);
+            // A low percentile, not the minimum: one quick frame (a menu, a loading screen)
+            // made every later one look slow for seconds.
+            let quiet = low_percentile(&self.recent);
             if pending {
-                let slow_frame = frame_ns.is_some_and(|f| {
-                    let f = f as f32 / 1e6;
+                let f = frame_ns.map(|f| f as f32 / 1e6);
+                let slow_frame = f.is_some_and(|f| {
                     self.frames.push_back(f);
                     if self.frames.len() > 240 {
                         self.frames.pop_front();
                     }
                     let mut sorted: Vec<f32> = self.frames.iter().copied().collect();
                     sorted.sort_by(f32::total_cmp);
-                    let (quick, typical) = (sorted[0], sorted[sorted.len() / 2]);
+                    let (quick, typical) = (sorted[sorted.len() / 10], sorted[sorted.len() / 2]);
                     f > (typical + (typical * 0.35).max(6.0))
                         .min(quick * 3.0)
-                        .max(20.0)
+                        .max(if fresh { 20.0f32 } else { 16.0 }.max(quick * 1.2))
                 });
-                let target = (quiet * 1.25 + 2.0).max(8.0) - quiet;
+                let gpu_bound = f.is_none_or(|f| ms > 0.8 * f);
+                let target = if fresh { (16.0 - quiet).max(4.0) } else { (quiet * 1.25 + 2.0).max(8.0) - quiet };
                 // The ring's share of the reading; a reading at the quiet floor grows fully.
                 let share = (ms - quiet).max(0.1);
-                let scale = if slow_frame { 0.5 } else { (target / share).sqrt().clamp(0.5, 1.25) };
+                let scale = if slow_frame {
+                    0.5
+                } else if gpu_bound {
+                    (target / share).sqrt().clamp(0.5, 1.25)
+                } else {
+                    1.25
+                };
                 self.cells = ((self.cells as f32 * scale) as usize).clamp(Self::MIN, Self::MAX);
             }
         }
         Some(self.cells)
     }
+}
+
+/// The 2nd percentile of `v` (0 when empty): past a stray quick frame, but still below a
+/// sustained cost of the ring's own (a median would take that for the floor and run away).
+fn low_percentile(v: &VecDeque<f32>) -> f32 {
+    let mut sorted: Vec<f32> = v.iter().copied().collect();
+    sorted.sort_by(f32::total_cmp);
+    sorted.get(sorted.len() / 50).copied().unwrap_or(0.0)
 }
 
 static GPU_PACE: Mutex<GpuPace> = Mutex::new(GpuPace::new());
@@ -977,6 +1006,7 @@ pub fn setup(
     // Before SHARED: never hold it while taking far_ring's lock. Last frame's answer (the
     // missing tiles are only listed once a frame, by `take_gpu_jobs`).
     let ring_pending = resident && crate::far_ring::ring_pending();
+    let fresh = resident && crate::far_ring::since_jump() < 10.0;
     let stats = if resident {
         host.client_session().client_frame_stats()
     } else {
@@ -998,7 +1028,7 @@ pub fn setup(
             budget = GPU_PACE
                 .lock()
                 .unwrap()
-                .next(gpu_ns, frame_ns, ring_pending)
+                .next(gpu_ns, frame_ns, ring_pending, fresh)
                 .unwrap_or(paced * RING_UNIT_CELLS);
             let urgent = sh.queue.iter().take_while(|r| r.urgent).count();
             let urgent = urgent.min(urgent_tiles(budget, ring_pending));
@@ -1263,7 +1293,7 @@ mod tests {
         for i in 0..40u64 {
             // A steady GPU reading, as under a shader pack, while frames stretch with the budget.
             let frame = 7_000_000 + pace.cells as u64 * 1_000;
-            cells = pace.next(Some(3_700_000 + i), Some(frame), true).unwrap();
+            cells = pace.next(Some(3_700_000 + i), Some(frame), true, false).unwrap();
         }
         assert!(cells < 20_000, "{cells}");
     }
@@ -1277,9 +1307,29 @@ mod tests {
         for i in 0..40u64 {
             // Swinging 19-42 ms, as measured under a shader pack in an unfocused window.
             let frame = [19_000_000, 33_000_000, 42_000_000, 30_000_000][i as usize % 4];
-            cells = pace.next(Some(4_000_000 + i), Some(frame), true).unwrap();
+            cells = pace.next(Some(4_000_000 + i), Some(frame), true, false).unwrap();
         }
         assert!(cells > 100_000, "{cells}");
+    }
+
+    #[test]
+    fn ring_pace_does_not_shrink_for_gpu_time_that_has_room() {
+        // Tree boxes raise the reading from 4 to 9 ms while frames stay at 16 ms (a 60 fps cap):
+        // not the ring's cost, the GPU has room.
+        let mut pace = GpuPace::new();
+        let mut cells = 0;
+        for i in 0..60u64 {
+            let gpu = if i < 20 { 4_000_000 } else { 9_000_000 } + i;
+            cells = pace.next(Some(gpu), Some(16_000_000), true, false).unwrap();
+        }
+        assert!(cells > 100_000, "{cells}");
+        // GPU-bound (the reading is the frame): the share above the floor decides.
+        let mut pace = GpuPace::new();
+        for i in 0..60u64 {
+            let gpu = if i < 20 { 4_000_000 } else { 30_000_000 } + i;
+            cells = pace.next(Some(gpu), Some(31_000_000), true, false).unwrap();
+        }
+        assert!(cells < 4_000, "{cells}");
     }
 
     #[test]
@@ -1325,22 +1375,22 @@ mod tests {
     #[test]
     fn gpu_pace_backs_off_on_slow_gpu_frames_only() {
         let mut p = GpuPace::new();
-        assert_eq!(p.next(None, None, true), None);
-        let start = p.next(Some(5_000_000), None, true).unwrap();
+        assert_eq!(p.next(None, None, true, false), None);
+        let start = p.next(Some(5_000_000), None, true, false).unwrap();
         // The same reading again changes nothing; a quiet new one grows the budget.
-        assert_eq!(p.next(Some(5_000_000), None, true), Some(start));
-        let grown = p.next(Some(5_100_000), None, true).unwrap();
+        assert_eq!(p.next(Some(5_000_000), None, true, false), Some(start));
+        let grown = p.next(Some(5_100_000), None, true, false).unwrap();
         assert!(grown > start);
         // 12 ms against a 5 ms quiet frame, target 8.25: share 7 ms of 3.25, scale ~0.68.
-        let cut = p.next(Some(12_000_000), None, true).unwrap();
+        let cut = p.next(Some(12_000_000), None, true, false).unwrap();
         assert!(cut < grown * 3 / 4 && cut > grown / 2, "{grown} -> {cut}");
         // On target (quiet 5 ms -> 8.25 ms) the budget holds.
-        let held = p.next(Some(8_250_000), None, true).unwrap();
+        let held = p.next(Some(8_250_000), None, true, false).unwrap();
         assert!(held.abs_diff(cut) <= cut / 50, "{cut} -> {held}");
         for n in 0..100 {
-            p.next(Some(40_000_000 + n), None, true);
+            p.next(Some(40_000_000 + n), None, true, false);
         }
-        assert_eq!(p.next(Some(41_000_000), None, true), Some(GpuPace::MIN));
+        assert_eq!(p.next(Some(41_000_000), None, true, false), Some(GpuPace::MIN));
     }
 
     #[test]

@@ -43,6 +43,17 @@ median), ring full = last frame with `g_ring_missing > 0`.
    Fill: still ~2,000 of ~3,450 tiles missing at 11 s (budget 1-3k cells a frame at ~3 us of GPU
    a cell); the missing count jumps back up at ~4 s: a vegetation update restarts every level (O5).
 
+3. Step 3, first part.
+   - Vegetation update: on the GPU path only levels over 4 blocks are written again, after the
+     missing tiles, and keep drawing meanwhile (O5; it threw the whole ring away at ~4 s).
+   - `GpuPace`: the reading's rise is the ring's cost only when GPU-bound (reading > 0.8 frame);
+     otherwise it grows unless the frame is slow (REVIEW next step 1). Floors are the 2nd
+     percentile, not the minimum (A11). For 10 s after a jump the ring may take frames to ~16 ms.
+     Test `ring_pace_does_not_shrink_for_gpu_time_that_has_room`.
+   Ring full after /tp: pack 18.5 s, no pack 19.5 s (was not full at 20 s). Pack worst 136 ms,
+   1% low 9.7 (larger budget: 4-9k cells a frame). No pack the GPU reads 14-16 ms for ~2.8k
+   cells: ~3.5 us a cell, the kernel is the limit (step 4).
+
 ## Next
 
 Step 3 rest: O5 (vegetation restart only coarse levels, keep tiles), pacing (A11, O7), tree boxes
