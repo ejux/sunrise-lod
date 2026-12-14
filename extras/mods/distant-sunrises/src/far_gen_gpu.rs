@@ -739,6 +739,8 @@ struct Gpu {
     out: mod_api::StorageBufferRef,
     /// Per biome of the program: [`lut_words`].
     lut: mod_api::StorageBufferRef,
+    /// Corner heights of this frame's coarse ring jobs ([`CORNER_FLOATS`]).
+    corners: mod_api::StorageBufferRef,
     /// `entries`' length: the entries then their [`climate_tree`] (built once, not per frame).
     entries_bytes: u64,
     /// Readbacks in flight, oldest first: one per frame's batch of tiles, in the contiguous
@@ -780,6 +782,7 @@ pub fn pipelines() -> Vec<mod_api::ComputePipeline> {
                     .entry(storage("Entries", true))
                     .entry(storage("Out", false))
                     .entry(storage("Lut", true))
+                    .entry(storage("Corners", true))
                     .build()
                     .expect("static far gen layout"),
             )
@@ -949,7 +952,7 @@ pub fn setup(
                     let _ = req.reply.send(None);
                 }
             }
-            for b in [old.prog, old.entries, old.out, old.lut] {
+            for b in [old.prog, old.entries, old.out, old.lut, old.corners] {
                 let _ = b.release(host);
             }
         }
@@ -974,9 +977,10 @@ pub fn setup(
             let ent = make(&words_bytes(&entries), false)?;
             let out = make(&vec![0u8; (TILE_BYTES as usize) * SLOTS], true)?;
             let lut = make(&words_bytes(&all_lut_words(p)), false)?;
-            Some((prog, ent, out, lut))
+            let corners = make(&vec![0u8; CORNER_FLOATS * 4], false)?;
+            Some((prog, ent, out, lut, corners))
         })();
-        let Some((prog, ent, out, lut)) = built else {
+        let Some((prog, ent, out, lut, corners)) = built else {
             FAILED.store(true, Ordering::Relaxed);
             drain_queue();
             return;
@@ -989,6 +993,7 @@ pub fn setup(
             entries: ent,
             out,
             lut,
+            corners,
             in_flight: VecDeque::new(),
             lost: 0,
             program: Arc::clone(&program),
@@ -1087,7 +1092,9 @@ pub fn setup(
         return;
     };
     let desc = mod_api::ComputePassDescriptor::new("distantsunrises:far_gen").before_stage(stage);
-    let (prog, entries, out, lut) = (gpu.prog, gpu.entries, gpu.out, gpu.lut);
+    let (prog, entries, out, lut, corner_buf) = (gpu.prog, gpu.entries, gpu.out, gpu.lut, gpu.corners);
+    let mut corner_at = 0usize;
+    let mut no_room: Vec<crate::far_ring::GpuJob> = Vec::new();
     let p = Arc::clone(&gpu.program.program);
     let layout = rule_layout(&p);
     let lut_len = layout.map_or((p.biomes.len().max(1) * LUT_WORDS) as u64, |l| {
@@ -1106,7 +1113,8 @@ pub fn setup(
                 .storage_buffer("Prog", prog.slice(0, prog_len))
                 .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", out.slice(offset, TILE_BYTES))
-                .storage_buffer("Lut", lut.slice(0, lut_len));
+                .storage_buffer("Lut", lut.slice(0, lut_len))
+                .storage_buffer("Corners", corner_buf.slice(0, 4));
             if ctx
                 .dispatch(
                     pipeline,
@@ -1143,18 +1151,50 @@ pub fn setup(
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0)
             });
-            let params = gen_params(
+            let mut params = gen_params(
                 &grid,
                 &p,
                 cells,
                 [1, job.i0 as i32, job.j0 as i32, *NO_BIOME],
             );
+            // Cells of 16 blocks or more: their corners first, each evaluated once.
+            if s >= 16 {
+                let n = ((job.w + 1) * (job.h + 1)) as usize;
+                if corner_at + n > CORNER_FLOATS {
+                    no_room.push(*job);
+                    continue;
+                }
+                let corner_grid = Grid {
+                    origin: [grid.origin[0] - (s / 2) as i32, grid.origin[1] - (s / 2) as i32],
+                    step: grid.step,
+                    side: job.w as i32 + 1,
+                    band: grid.band,
+                };
+                let cparams = gen_params(&corner_grid, &p, n as u32, [2, 0, 0, 0]);
+                let cbind = mod_api::DrawBindings::new()
+                    .inline_uniform("GenParams", &cparams)
+                    .storage_buffer("Prog", prog.slice(0, prog_len))
+                    .storage_buffer("Entries", entries.slice(0, entries_bytes))
+                    .storage_buffer("Out", corner_buf.slice(corner_at as u64 * 4, n as u64 * 4))
+                    .storage_buffer("Lut", lut.slice(0, lut_len))
+                    // Read-only alongside the written range: any other buffer will do.
+                    .storage_buffer("Corners", lut.slice(0, 4));
+                if ctx.dispatch(pipeline, &cbind, [(n as u32).div_ceil(GROUP), 1, 1]).is_err() {
+                    no_room.push(*job);
+                    continue;
+                }
+                // GenParams' `surface.w` (bytes 44..48): where this job's corners start.
+                params[44..48].copy_from_slice(&(corner_at as u32).to_le_bytes());
+                // Binding offsets must be 256-byte aligned (64 floats).
+                corner_at += n.next_multiple_of(64);
+            }
             let bindings = mod_api::DrawBindings::new()
                 .inline_uniform("GenParams", &params)
                 .storage_buffer("Prog", prog.slice(0, prog_len))
                 .storage_buffer("Entries", entries.slice(0, entries_bytes))
                 .storage_buffer("Out", ring.slice(0, crate::far_ring::LEVEL_BYTES))
-                .storage_buffer("Lut", lut.slice(0, lut_len));
+                .storage_buffer("Lut", lut.slice(0, lut_len))
+                .storage_buffer("Corners", corner_buf.slice(0, CORNER_FLOATS as u64 * 4));
             if ctx
                 .dispatch(pipeline, &bindings, [cells.div_ceil(GROUP), 1, 1])
                 .is_ok()
@@ -1166,6 +1206,8 @@ pub fn setup(
     });
     if added.is_err() {
         crate::far_ring::forget_gpu_jobs(&jobs);
+    } else if !no_room.is_empty() {
+        crate::far_ring::forget_gpu_jobs(&no_room);
     }
     match (added.is_ok(), ticket) {
         (true, Some(t)) => {
@@ -1188,6 +1230,10 @@ pub fn setup(
         }
     }
 }
+
+/// Corner heights one frame's coarse ring jobs may take (8 MiB): more than the largest budget's
+/// cells; a job past it waits for the next frame.
+const CORNER_FLOATS: usize = 1 << 21;
 
 /// Readbacks lost (or passes refused) in a row before the GPU path gives up for this run.
 const LOST_LIMIT: u32 = 30;

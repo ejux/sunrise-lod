@@ -9,12 +9,14 @@ layout(local_size_x = 64) in;
 layout(std140) uniform GenParams {
     ivec4 grid;      // x0, z0, step, side
     vec4 band;       // x: band limit (cycles per block), 0 = none
-    uvec4 surface;   // set start, set end, FINDTOP root, 0
+    uvec4 surface;   // set start, set end, FINDTOP root, first corner in Corners (ring cells of 16+)
     uvec4 climate;   // set start, set end, entry count, climate tree root (in Entries words)
     uvec4 roots_a;   // climate roots 0-3
     uvec4 roots_b;   // climate roots 4-5, clamp min y, clamp max y (as two's complement)
     uvec4 zoom;      // zoom seed: x = high word, y = low word; z = first sample, w = sample count
-    ivec4 ring;      // x: 1 = write far-ring samples into a level ring; y, z: sample i, j of the first
+    ivec4 ring;      // x: 1 = write far-ring samples into a level ring, 2 = corner heights only
+                     // (one f32 each into Out, for the ring cells that read them); y, z: sample
+                     // i, j of the first
     // Surface rules (`export_rules`, 0 words = none): rule code at rules_a.x in Prog (rule and
     // condition offsets relative to it), noise set [rules_a.y, rules_a.z), rules_a.w noise roots
     // at rules_d.x in Prog. rules_b: preliminary node, its offset (f32 bits), block x biome colour
@@ -32,6 +34,9 @@ layout(std430) readonly buffer Entries { int entries[]; };
 layout(std430) buffer Out { uint outv[]; };
 // Far-ring colours, 8 words per biome (`far_gen_gpu::lut_words`).
 layout(std430) readonly buffer Lut { uint lut[]; };
+// Corner heights of the ring job's cells (16 blocks or more), written by its corner pass
+// (`ring.x == 2`): (side + 1) per row, from the cell (0, 0)'s -x -z corner.
+layout(std430) readonly buffer Corners { float corners[]; };
 
 const uint NODE_WORDS = 8u;
 const uint LAYER_WORDS = 16u;
@@ -782,7 +787,7 @@ uvec2 ring_cell(float h, uint biome, int i, int j, int x, int z, int step, uint 
 // interpreter for the driver to compile, and with ten of them (the surface, four cell
 // sub-samples, the climate, the rules twice with two steepness neighbours each) a cold
 // shader cache took 36 s to build the pipeline at startup.
-const int P_SURFACE = 0;  // then P_SURFACE + 1..4: the cell's sub-samples
+const int P_SURFACE = 0;
 const int P_CLIMATE = 5, P_RULES = 6, P_STEEP_X = 7, P_STEEP_Z = 8, P_DONE = 9;
 
 void main() {
@@ -793,11 +798,10 @@ void main() {
     int x = grid.x + int(index % uint(side)) * grid.z;
     int z = grid.y + int(index / uint(side)) * grid.z;
     float limit = band.x;
-    // A ring cell `step` blocks wide stands for all the ground it covers, not the one point at
-    // its centre: water or land by the majority of four sub-samples (ties keep the centre's), at
+    // A ring cell of 16 blocks or more stands for all the ground it covers, not the one point at
+    // its centre: water or land by the majority of its four corners (ties keep the centre's), at
     // the mean height of that majority. Point samples put a narrow river in or out of a coarse
     // cell by chance, so it jumped sideways, broke up or vanished from one level to the next.
-    int lo = -((grid.z + 2) >> 2), hi = grid.z >> 2;
     float wet = 0.0, dry = 0.0, nwet = 0.0, ndry = 0.0;
     float level = 0.0, preliminary = 0.0, hx = 0.0;
     uint biome = 0xFFFFu;
@@ -809,10 +813,7 @@ void main() {
     for (int guard = 0; guard < 16 && phase != P_DONE; guard++) {
         uint s0 = surface.x, s1 = surface.y;
         ivec3 pos = ivec3(x, 0, z);
-        if (phase > P_SURFACE && phase < P_CLIMATE) {
-            int n = phase - 1;
-            pos = ivec3(x + ((n & 1) == 0 ? lo : hi), 0, z + ((n & 2) == 0 ? lo : hi));
-        } else if (phase == P_CLIMATE) {
+        if (phase == P_CLIMATE) {
             int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
             s0 = climate.x; s1 = climate.y;
             pos = quart_at_block(ivec3(x, y, z)) << 2;
@@ -829,17 +830,27 @@ void main() {
         bool try_rules = false;
         if (phase == P_SURFACE) {
             level = surface_from_v();
+            if (ring.x == 2) {
+                outv[index] = floatBitsToUint(level);
+                return;
+            }
             // The preliminary surface (a node of the same lattice corner) before `v` is reused.
             preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
             bool finite = !isnan(level) && !isinf(level);
-            next = !finite ? P_DONE : (ring.x == 1 && grid.z >= 2 ? P_SURFACE + 1 : P_CLIMATE);
-        } else if (phase < P_CLIMATE) {
-            float h = surface_from_v();
-            if (!isnan(h) && !isinf(h)) {
-                if (h < SEA_TOP) { wet += h; nwet += 1.0; } else { dry += h; ndry += 1.0; }
-            }
-            next = phase + 1;
-            if (next == P_CLIMATE) {
+            next = !finite ? P_DONE : P_CLIMATE;
+            // Cells of 2-8 blocks are point samples, the column at their own position, so a
+            // sample never changes when a finer level replaces it (exact near LOD, D5); at 4 and 8
+            // blocks the sub-samples also missed the lattice the corner-only path assumes (D4).
+            // Coarser cells take their four corners, each evaluated once by the job's corner pass
+            // and shared by the four cells around it (five evaluations a cell were most of the fill).
+            if (finite && ring.x == 1 && grid.z >= 16) {
+                uint a = index % uint(side), b = index / uint(side), cw = uint(side) + 1u;
+                for (uint n = 0u; n < 4u; n++) {
+                    float h = corners[surface.w + (b + (n >> 1u)) * cw + a + (n & 1u)];
+                    if (!isnan(h) && !isinf(h)) {
+                        if (h < SEA_TOP) { wet += h; nwet += 1.0; } else { dry += h; ndry += 1.0; }
+                    }
+                }
                 bool water = nwet == ndry ? level < SEA_TOP : nwet > ndry;
                 if (water && nwet > 0.0) level = wet / nwet;
                 else if (!water && ndry > 0.0) level = dry / ndry;

@@ -77,8 +77,19 @@ median), ring full = last frame with `g_ring_missing > 0`.
    storage buffer bound into the ring, water and pack-prelude pipelines; 25 MB of VRAM, no frame
    cost), O6 one dispatch per level.
 
+6. Step 4, first part: cells of 2-8 blocks are point samples (no sub-sample phases). Levels of
+   16+ blocks get a corner pass first: one dispatch writes the surface level at the cell corners
+   into a scratch buffer (`Corners`, 2M floats, offsets 256-byte aligned), then the ring cell
+   takes the majority of its 4 corners (ties keep the centre), so a cell no longer pays 4 FINDTOPs.
+   Numbers (-40000,40000 y140, 20 s): ring full 11.3 s without the pack (was 17.1), 11.4 s with
+   it (was 16.9); worst frame 103 / 150 ms, 1% low 25.4 / 14.3 fps. The worst frames sit in the
+   first 10 s while the budget is 5-17k cells and GPU time 3-5 ms; frames after the fill are
+   8 ms median, 54 ms worst.
+
 ## Next
 
-Step 3 rest: O5 (vegetation restart only coarse levels, keep tiles), pacing (A11, O7), tree boxes
-(A4), ring bookkeeping (O14 bitsets), tree rebuild lock (O15), index buffers (O19), dimension
-change (A8). Then step 4 (exact near LOD), which is what can make the fill fast.
+Step 4 rest (PLAN-exact-near-lod.md): CPU `exact_column` and the comparison harness first
+(generator.rs tests; `surface_sample` is close but has no slope rules, extensions or carvers),
+then the lattice pass with final_density, certification, aquifer. After that steps 5-8.
+Also: the first-10-s spikes (150-290 ms), likely readback or pipeline work; check `ds-frames.csv`
+columns around them.
