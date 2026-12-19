@@ -137,21 +137,23 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 static DISPATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// `DS_FAR_GEN_VERIFY=1`: every GPU tile is also sampled on the CPU and compared (parity report
-/// in `ds status`, per level: samples, height misses over one block, biome misses).
+/// `DS_FAR_GEN_VERIFY=1`: every GPU tile ([`sample_tiles`], all callers) is also sampled on the
+/// CPU and compared. Parity report in `ds status`, per log2(step): samples, height misses over
+/// one block, biome misses, largest and mean height difference in blocks.
 pub fn verify_enabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("DS_FAR_GEN_VERIFY").is_some())
 }
 
 const LEVELS: usize = 16;
-static CMP: [[std::sync::atomic::AtomicU64; 3]; LEVELS] =
-    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; LEVELS];
+/// Per bucket: samples, height misses, biome misses, max |diff| and sum |diff| in 1/1024 block.
+static CMP: [[std::sync::atomic::AtomicU64; 5]; LEVELS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 5] }; LEVELS];
 
-/// Adds one tile's GPU-vs-CPU differences to the parity counters.
+/// Adds one tile's GPU-vs-CPU differences to the parity counters of bucket `level`.
 pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
     let l = usize::from(level).min(LEVELS - 1);
-    let (mut n, mut bad_h, mut bad_b) = (0u64, 0u64, 0u64);
+    let (mut n, mut bad_h, mut bad_b, mut max_d, mut sum_d) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for i in 0..gpu.heights.len() {
         let (a, b) = (gpu.heights[i], cpu.heights[i]);
         if a.is_nan() != b.is_nan() {
@@ -162,7 +164,11 @@ pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
             continue;
         }
         n += 1;
-        if (a - b).abs() > 1.0 {
+        let d = (a - b).abs();
+        let fixed = (f64::from(d) * 1024.0) as u64;
+        max_d = max_d.max(fixed);
+        sum_d += fixed;
+        if d > 1.0 {
             bad_h += 1;
         }
         let name = |t: &RawTile| t.palette.get(usize::from(t.biomes[i])).cloned();
@@ -173,6 +179,30 @@ pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
     CMP[l][0].fetch_add(n, Ordering::Relaxed);
     CMP[l][1].fetch_add(bad_h, Ordering::Relaxed);
     CMP[l][2].fetch_add(bad_b, Ordering::Relaxed);
+    CMP[l][3].fetch_max(max_d, Ordering::Relaxed);
+    CMP[l][4].fetch_add(sum_d, Ordering::Relaxed);
+}
+
+/// The CPU twin of one GPU tile (`sample_surface_grid`, what the kernel reproduces), compared.
+fn verify_tile(
+    generator: &mod_api::DetachedChunkGenerator,
+    origin: [i32; 2],
+    step: i32,
+    band: bool,
+    gpu: &RawTile,
+) {
+    let side = SUB_SIDE as usize;
+    let Ok(grid) = generator.sample_surface_grid(origin, step, side, band) else {
+        return;
+    };
+    let mut cpu = RawTile::empty();
+    for idx in 0..side * side {
+        let (x, z) = (idx % side, idx / side);
+        if let (Some(h), Some(b)) = (grid.height(x, z), grid.biome(x, z)) {
+            cpu.put(idx, h, b.identifier().as_str());
+        }
+    }
+    compare(step.max(1).ilog2() as u8, gpu, &cpu);
 }
 
 fn parity_report() -> String {
@@ -184,9 +214,11 @@ fn parity_report() -> String {
         let n = c[0].load(Ordering::Relaxed);
         if n > 0 {
             out.push_str(&format!(
-                "{l}:{n}/{}/{},",
+                "{l}:{n}/{}/{}/{:.3}/{:.4},",
                 c[1].load(Ordering::Relaxed),
-                c[2].load(Ordering::Relaxed)
+                c[2].load(Ordering::Relaxed),
+                c[3].load(Ordering::Relaxed) as f64 / 1024.0,
+                c[4].load(Ordering::Relaxed) as f64 / 1024.0 / n as f64
             ));
         }
     }
@@ -338,6 +370,9 @@ pub fn sample_tiles(
         let words: &[u32] = bytemuck::cast_slice(&bytes);
         let raw = raw_from_words(words, &program.program);
         note_biomes(&raw, &Grid { origin, step, side: SUB_SIDE, band });
+        if verify_enabled() {
+            verify_tile(generator, origin, step, band, &raw);
+        }
         tiles.push(raw);
         if urgent {
             LOD_ANSWERED.fetch_add(1, Ordering::Relaxed);

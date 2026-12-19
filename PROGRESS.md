@@ -239,6 +239,30 @@ median), ring full = last frame with `g_ring_missing > 0`.
       the pacer froze at when the ring went idle (was 1,796), so its first frames took 35-43 ms
       of GPU. That is the GpuPace feedback item (Next 4), not the merge. Memory: kept 4.6 MiB
       (was 5.5), legacy 6.8 MiB, octree 46.1 MiB (same).
+    - Shader pack (`main-merge-pack`, Fluxxy 1.0.0, same place): the pack loads (properties
+      notes only), DS terrain draws under its sky, clouds and fog. Ring fill 10.8 s, refill
+      burst near 31 s drained in 10.8 s; 0-10 s worst 286 ms (one frame at the /tp), 10-20 s
+      worst 29.2 ms, 1% low 54.5, 0.1% low 36.8 fps; 20-60 s worst 30.0 ms, 0.1% low 36.8 fps.
+      Item 7's pack run (Dec 18, 20 s): ring 16.4 s, worst 868 ms, 10-20 s 1% low 41.8 fps.
+      The item 7 GPU timer begin (`draw_frame.rs`) survived the merge.
+
+13. `DS_FAR_GEN_VERIFY` compares every GPU tile now. The check moved from
+    `far_ring::sample_tile` into `far_gen_gpu::sample_tiles`, which all readback callers use
+    (tree tiles, gen_worker grids, ring CPU path). The GPU-resident ring has no readback, so
+    verify mode queues 8 ring tiles per level (`far_ring::verify_ring_tile`), sampled again
+    once the ring is written, asked as urgent (non-urgent requests starve behind the ring's
+    budget and time out into the CPU). Report per log2(step): samples / height misses over
+    1 block / biome misses / max |dh| / mean |dh|; `verify_ring=<queued>/<taken>`.
+    Run `verify-parity` (no pack, (-40000, 40000) y 140, 60 s): ring levels, steps 2-1024:
+    32768 samples each, max |dh| 0.001-0.004 blocks, one 8-block outlier at step 16, biome
+    misses 6-18 per level (0.02-0.05 %). Tree tiles: step 1, 966,656 samples, 3 over a block
+    (max 18.2), 514 biome misses; step 4, 335,872, 22 over (max 15.8), 180 biome misses;
+    mean |dh| <= 0.0005. So the kernel matches the CPU to f32 rounding, except rare columns
+    where FINDTOP stops at another crossing (a sub-ulp density difference near a thin
+    overhang or cave roof) and biome-boundary samples.
+    Not measured yet: `final_density` error at lattice corners. Today's kernel outputs heights
+    only, never densities. Step 2's lattice pass is the first to output them, and its VERIFY
+    leg will measure that error and set epsilon (PLAN 8.1).
 
 ## Next
 
@@ -247,8 +271,8 @@ median), ring full = last frame with `g_ring_missing > 0`.
    `export_eval.rs` tested against `final_density` and `exact_column(.., Noise ..)` first, then
    the lattice and column passes in the kernel. Then step 3 (certification margins, flag buffer,
    CPU fallback), and the rest of the plan in order.
-2. Measure the GPU's `final_density` error at lattice corners (extend `DS_FAR_GEN_VERIFY`) to
-   set epsilon.
+2. Measure the GPU's `final_density` error at lattice corners once step 2's lattice pass
+   exists (the VERIFY plumbing of item 13 carries it) and set epsilon.
 3. Then steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
 4. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
    Optional later: GpuPace delayed-feedback saw-tooth (OPTIMIZATIONS.md 7 / the 30-50 ms frames

@@ -664,7 +664,14 @@ struct State {
     draw_cache: Option<(u64, Vec<(bool, [u32; 32], bool)>)>,
     /// Whether any tile was missing ([`missing_tiles`] non-empty) at a generation.
     missing_cache: Option<(u64, bool)>,
+    /// `DS_FAR_GEN_VERIFY`: GPU-resident ring tiles to sample again through the compared
+    /// readback path, and how many each level has had.
+    verify: Vec<TileKey>,
+    verified: [u32; LEVELS],
 }
+
+/// Ring tiles per level that verify mode samples again (the ring has no readback).
+const VERIFY_PER_LEVEL: u32 = 8;
 
 struct Shared {
     state: Mutex<State>,
@@ -1336,6 +1343,11 @@ pub fn take_gpu_jobs(max_cells: usize) -> Vec<GpuJob> {
         let Some(c) = level.center else { continue };
         level.tiles.insert(tile, gpu_written());
         level.stale.remove(&tile);
+        if crate::far_gen_gpu::verify_enabled() && st.verified[k] < VERIFY_PER_LEVEL {
+            st.verified[k] += 1;
+            st.verify.push((k as u8, tile.0, tile.1));
+            shared().wake.notify_one();
+        }
         // Cells over vanilla's square are sampled too: they stand in while its chunks load.
         if let Some(job) = tile_job(k, tile, c) {
             cells += (job.w * job.h) as usize;
@@ -1464,8 +1476,13 @@ pub fn status_line() -> String {
         ));
     }
     format!(
-        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} {} {} far_levels={}",
+        "far_ring={active}/{levels} far_tiles={held}/{needed} far_sampled={sampled} far_ms={ms} far_disk={disk} {}{} {} far_levels={}",
         crate::far_gen_gpu::status(),
+        if crate::far_gen_gpu::verify_enabled() {
+            format!(" verify_ring={}/{}", st.verify.len(), st.verified.iter().sum::<u32>())
+        } else {
+            String::new()
+        },
         crate::tree_lod::status(),
         per.join(",")
     )
@@ -1535,25 +1552,6 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
             band,
             false,
         ) {
-            if crate::far_gen_gpu::verify_enabled() {
-                if let Ok(grid) = generator.sample_surface_grid(
-                    [x0 as i32, z0 as i32],
-                    sub_step as i32,
-                    side,
-                    band,
-                ) {
-                    let mut cpu = RawTile::empty();
-                    for idx in 0..side * side {
-                        if let (Some(h), Some(b)) = (
-                            grid.height(idx % side, idx / side),
-                            grid.biome(idx % side, idx / side),
-                        ) {
-                            cpu.put(idx, h, b.identifier().as_str());
-                        }
-                    }
-                    crate::far_gen_gpu::compare(key.0, &raw, &cpu);
-                }
-            }
             return Some(raw);
         }
         let grid = match generator.sample_surface_grid(
@@ -1595,6 +1593,29 @@ fn sample_tile(source: &Source, key: TileKey) -> Option<RawTile> {
     Some(raw)
 }
 
+/// `DS_FAR_GEN_VERIFY`: ring tile `key`'s grid (as [`sample_tile`] lays it out) through
+/// `far_gen_gpu::sample_tiles`, which compares it on the CPU. Asked as urgent: GPU-resident,
+/// other requests wait behind the ring's budget past their timeout.
+fn verify_ring_tile(source: &Source, key: TileKey) {
+    let s = spacing(key.0 as usize);
+    let sub_step = s / i64::from(SUPER);
+    let t = i64::from(TILE);
+    let x0 = i64::from(key.1) * t * s + sub_offset(s, 0);
+    let z0 = i64::from(key.2) * t * s + sub_offset(s, 0);
+    let last = i64::from(SUB_SIDE - 1) * sub_step;
+    let inside = |v: i64| v.abs() <= WORLD_LIMIT && (v + last).abs() <= WORLD_LIMIT;
+    if inside(x0) && inside(z0) {
+        let _ = crate::far_gen_gpu::sample(
+            &source.generator,
+            &source.dimension,
+            [x0 as i32, z0 as i32],
+            sub_step as i32,
+            band_limited(key.0 as usize),
+            true,
+        );
+    }
+}
+
 /// [`overlay_real_lod`] against `dimension`'s column store, under the runtime lock.
 fn overlay_from_store(
     dimension: &str,
@@ -1629,6 +1650,16 @@ fn worker_loop(sh: &Shared) {
             // Never take far_gen_gpu's lock under this one: its render-thread side takes this
             // one under its own (`gpu_work_pending`).
             let source = st.source.clone();
+            // Only once the ring is written: until then `far_gen_gpu` serves urgent requests
+            // alone and these would time out into the CPU path.
+            if !RING_PENDING.load(Ordering::Relaxed)
+                && let Some(source) = &source
+                && let Some(key) = st.verify.pop()
+            {
+                drop(st);
+                verify_ring_tile(source, key);
+                continue;
+            }
             let _ = sh
                 .wake
                 .wait_timeout(st, std::time::Duration::from_millis(250))
