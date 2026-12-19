@@ -1333,6 +1333,12 @@ impl Renderer {
                 .set_bound_mod_slots(bound);
             prepared || live_hooks
         };
+        // The separate sky pass already stamped the start. Otherwise start it here, before any
+        // frame-graph slot (Distant Sunrises' ring generation runs in BeforeWorld) and before the
+        // world, so the frame's GPU time includes their cost.
+        if !separate_sky && let Some(timer) = &mut self.gpu_timer {
+            timer.begin(&mut encoder);
+        }
         if frame_graph.is_some() {
             post::execute_pack_fg_slot(
                 &mut frame_graph,
@@ -2151,9 +2157,6 @@ impl Renderer {
                 0,
                 bytemuck::cast_slice(&self.draws),
             );
-        }
-        if !separate_sky && let Some(timer) = &mut self.gpu_timer {
-            timer.begin(&mut encoder);
         }
         // The frame's statistics (`show_stats`): a CPU frame's at once; a GPU frame's when the
         // pass's counts come back, with the CPU's part of it: the sections the walk listed but

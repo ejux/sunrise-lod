@@ -86,6 +86,20 @@ median), ring full = last frame with `g_ring_missing > 0`.
    first 10 s while the budget is 5-17k cells and GPU time 3-5 ms; frames after the fill are
    8 ms median, 54 ms worst.
 
+7. Task step 1: post-/tp frame spikes under a shader pack. `crates/sunrise-client-render/src/gfx/draw_frame.rs`:
+   a pack that draws its own sky takes the non-separate-sky path, whose `gpu_timer.begin` sat after
+   the world and mod compute passes; `gpu_time_ns` read ~5 ms while the ring took 20-40 ms, so
+   `GpuPace` raised the budget blind. The begin now runs before the frame-graph `BeforeWorld` slot
+   (and any other world work), and the late begin is gone.
+   Numbers (-40000,40000 y140, 20 s, same window as item 6). Pack: ring full 13.2 -> 16.4 s,
+   worst frame 170.6 -> 50.3 ms, 1% low 13.3 -> 27.6 fps, 0.1% low 5.9 -> 19.9 fps, GPU reading
+   during fill 5.7 ms -> 12-17 ms. No pack: ring full 12.3 -> 12.7 s, worst 84.6 -> 53.5 ms,
+   1% low 25.4 -> 25.3 fps (unchanged path; run noise). `run/shots/2026-12-18/`: `base-s4-pack-before`,
+   `s1-timer-pack`, `base-s4-before2`, `s1-timer-nopack`. A first no-pack run (`base-s4-before`)
+   was polluted by a leftover process and is discarded.
+   Still open in the 20 s trace: GpuPace's delayed readings still saw-tooth (pack worst 50 ms sits
+   where the budget jumped to 7-13k cells for a few frames); see OPTIMIZATIONS.md 7.
+
 ## Half done (WIP commit, not built or run)
 
 Step 4.1, the comparison harness. `crates/sunrise-world/src/worldgen/generator.rs`:
@@ -111,7 +125,6 @@ Step 4.1, the comparison harness. `crates/sunrise-world/src/worldgen/generator.r
 3. Then PLAN-exact-near-lod.md build order steps 2-10 (lattice pass with final_density, column
    pass, flag buffer + CPU fallback, surface rules, aquifer, carvers, freeze, tree ground), then
    steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
-4. Also: the 150-290 ms frames in the first 10 s after a /tp (s4d-pack run). They show low CPU
-   hook time and ~4.7 ms GPU, with `actor_wait_us` ~ the frame time; look at what the render
-   thread waits on there.
-5. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
+4. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
+   Optional later: GpuPace delayed-feedback saw-tooth (OPTIMIZATIONS.md 7 / the 30-50 ms frames
+   left in the first 10 s after a /tp; the blind timer is fixed, item 7 above).
