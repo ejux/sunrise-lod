@@ -100,31 +100,28 @@ median), ring full = last frame with `g_ring_missing > 0`.
    Still open in the 20 s trace: GpuPace's delayed readings still saw-tooth (pack worst 50 ms sits
    where the budget jumped to 7-13k cells for a few frames); see OPTIMIZATIONS.md 7.
 
-## Half done (WIP commit, not built or run)
-
-Step 4.1, the comparison harness. `crates/sunrise-world/src/worldgen/generator.rs`:
-- `GeneratorWorker::exact_column(x, z, &mut Option<ProtoChunk>)`: the real column after carvers,
-  read from `generate_proto` of its chunk (cached across calls in one chunk). Top = highest
-  non-air, non-fluid block + 1; water = highest fluid above it; biome = `biome_id_at` at the top
-  block (no zoom, unlike `surface_sample`, so expect some biome mismatches from that alone).
-- Test `surface_sample_against_exact_columns` (`#[ignore = "daily"]`): 4 seeds x 12 chunks,
-  prints mismatch counts (height, block at same height, water, biome, height-diff histogram).
-- Neither has compiled yet: the first build was stopped when the session ended.
+8. Exact near LOD, plan build order 1: the comparison harness.
+   `crates/sunrise-world/src/worldgen/generator.rs`:
+   - `GeneratorWorker::exact_column(x, z, &mut Option<ProtoChunk>)`: the real column after carvers,
+     read from `generate_proto` of its chunk (cached across calls in one chunk). Top = highest
+     non-air, non-fluid block + 1; water = highest fluid above it (reset across air gaps as
+     `ColumnScan` does); biome = `biome_id_at` at the top block.
+   - Test `surface_sample_against_exact_columns` (`#[ignore = "daily"]`): 4 seeds x 12 chunks,
+     prints mismatch counts (height, block at same height, water, biome, height-diff histogram).
+   - Baseline vs today's `surface_sample` (12,288 columns): height 619 (5.0%), block at same
+     height 0, water 311 (2.5%), biome 161 (1.3%). Height diff histogram (clamped at +-4):
+     -4:147, 0:11669, +1:87, +2:60, +3:48, +4:277 (the tails are cave mouths/overhangs and
+     badlands pillars / icebergs rising above the floor).
 
 ## Next
 
-1. Build and run the harness:
-   `SUNRISE_TEST_RESOURCES=C:/Users/Daniel/source/ds-review/.local/sunrise-client/26.3 cargo test --release -p sunrise-world --lib surface_sample_against_exact_columns -- --ignored --nocapture`
-   (a release build of sunrise-world takes ~10 min). Fix compile errors (`chunk.terrain.min_y()`,
-   `states.get(..).is_air()/has_fluid()` are the likely spots), record the numbers here, then
-   amend the WIP commit into a real one.
-2. Add the GPU side: compare the kernel's CPU mirror (`crates/sunrise-core/src/density/export_eval.rs`,
-   `surface_level`) and `DS_FAR_GEN_VERIFY` (`far_gen_gpu.rs`) against `exact_column`; extend the
-   verify report with the largest `final_density` error at lattice corners to set the ε of
-   PLAN-exact-near-lod.md 5.3.
-3. Then PLAN-exact-near-lod.md build order steps 2-10 (lattice pass with final_density, column
-   pass, flag buffer + CPU fallback, surface rules, aquifer, carvers, freeze, tree ground), then
-   steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
+1. Exact near LOD, plan build order 2: export `final_density`, extend the kernel with a lattice
+   pass (4 x 8 x 4 lattice columns, sound bound, K = 6 cells) and a column pass using
+   `fill_cell` arithmetic; point samples at levels 0-3 with integer tops. Then step 3
+   (certification margins, flag buffer, CPU fallback), and the rest of the plan in order.
+2. Measure the GPU's `final_density` error at lattice corners (extend `DS_FAR_GEN_VERIFY`) to
+   set epsilon.
+3. Then steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
 4. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
    Optional later: GpuPace delayed-feedback saw-tooth (OPTIMIZATIONS.md 7 / the 30-50 ms frames
    left in the first 10 s after a /tp; the blind timer is fixed, item 7 above).

@@ -3546,12 +3546,16 @@ impl GeneratorWorker {
         while y >= min {
             let state = chunk.block(x, y, z);
             let props = states.get(state);
-            if !props.is_air() && !props.has_fluid() {
+            if props.has_fluid() {
+                if water.is_none() {
+                    water = Some((y + 1, state));
+                }
+            } else if props.is_air() {
+                // Match ColumnScan's water reset across air gaps.
+                water = None;
+            } else {
                 let biome = chunk.biome_id_at(x, y, z);
                 return Ok(Some(SurfaceSample { height: y + 1, state, water, biome }));
-            }
-            if props.has_fluid() && water.is_none() {
-                water = Some((y + 1, state));
             }
             y -= 1;
         }
@@ -4836,7 +4840,7 @@ mod tests {
         eprintln!(
             "columns {total}: height {height}, block (same height) {state}, water {water}, biome {biome}; height diff {diffs:?}"
         );
-        assert!(total > 40_000 && height < total / 2);
+        assert!(total > 10_000 && height < total / 2);
     }
 
     #[test]
