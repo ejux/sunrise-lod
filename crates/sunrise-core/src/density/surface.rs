@@ -95,6 +95,12 @@ impl DensitySampler for FindTopSurfaceSampler {
         let upper = e.child(&self.upper_bound)?;
         let start = e.next_id();
         let density = e.with_free_y(self.cell_height, |e| e.child(&self.density))?;
+        // ds_far_gen.csh searches with run_dep, which cannot run a FINDTOP inside the search.
+        let nested = (start..e.next_id())
+            .any(|n| e.nodes[n as usize * export::NODE_WORDS] & 255 == export::op::FINDTOP);
+        if nested {
+            return e.fail::<Self>();
+        }
         Some(e.push(
             export::op::FINDTOP,
             [density, upper, self.lower_bound as u32, self.cell_height as u32, start, u32::from(self.refine)],

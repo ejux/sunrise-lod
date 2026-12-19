@@ -147,6 +147,41 @@ median), ring full = last frame with `g_ring_missing > 0`.
    at 60 s. One 650 ms frame 0.8 s after the tp on the merged build (pre-merge: 230 ms there).
    DS memory gauges equal (octree 46.2 MiB, kept 3.2, legacy 6.8). Terrain, water and the far
    ring draw correctly in the shots.
+   The bench build does not build tests: the DS test mock `RecordingPass` lacked the dev
+   build's new `WorldDrawContext::draw_text_mesh` (fixed; 312 DS tests pass).
+
+10. `ds_far_gen.csh` against `export_eval.rs` (KERNEL-DEEPDIVE Pass 4 shader table):
+    - Perlin X/Y blends and INTERP's X blend use the CPU's `a + t * (b - a)` (`lerp`), not
+      `mix()` (1).
+    - `pow`/`log` follow Rust's `powf`/`ln` for every input (`cpu_pow`, `cpu_ln`: negative base
+      with an integer exponent, 0 with a non-positive exponent, x <= 0), for unary kinds 5-7 and
+      POWER; `sqrt` of a negative is NaN (3).
+    - Repeating gradients use Rust's `div_euclid`/`rem_euclid` for either sign of the period
+      (the old fix-up was floor division, wrong when `to < from`); `rem_euclid` likewise (4).
+    - An unknown op is NaN, as on the CPU; the export refuses a FINDTOP nested inside another's
+      search (`FindTopSurfaceSampler::export`), which `run_dep` cannot run (5).
+    - The climate height floors `level` as the rules do (was `int()`, toward zero) (9).
+    - Export-time checks: a spline deeper than `MAX_SPLINE_DEPTH` (8, `spline_eval`'s stack)
+      fails the export (6); `ensure_program` refuses a climate tree whose fan-out passes 6 or
+      whose search stack passes 40 (`climate_tree_needs`; the test tree of 700 points needs 6
+      and 18) (7).
+    - Not done, (2) `precise`: the vendored naga 30.0.1 GLSL frontend has no `precise` keyword
+      (the shader would be refused) and its SPIR-V writer never emits `NoContraction`, so the
+      driver may still fuse multiply-adds. Needs naga support or a measured epsilon.
+    - (8) biome zoom distances in f32 on the GPU: not changed (covered by the biome margin).
+    - lod_ host items confirmed: the reset dispatches max(2 x section high-water, 4096) threads
+      rounded up to 64 (`render_bridge.rs` near line 1554); each mod dispatch records its own
+      wgpu compute pass (`gfx/mod_compute.rs`), so wgpu orders `lod_scan`'s `Ctrl` writes before
+      their indirect use.
+    - `DS_FAR_GEN_VERIFY` compares nothing today: only `far_ring::sample_tile` calls
+      `compare`, and ring and tree tiles take the GPU readback path (`gpu_tiles=348`,
+      `far_sampled=0`, `parity=` empty). Next 2 has to extend it before epsilon can be measured.
+    Check (Dec 19, no pack, (-40000, 40000) y 140, idle machine, `shader-parity-nopoll`): GPU
+    path on, all 12 levels full, ring missing 0 by 10-20 s; 10-60 s worst 25.0 ms, 1% low
+    59-80 fps, 0.1% low 43-51 fps, median 7.1 ms. First 10 s worst 136.7 ms. A refill burst at
+    20-40 s (missing up to 2,277) shows in the merged build too. A first build declared NaN/inf
+    as `const` bitcasts, which naga cannot fold: the GPU path fell back (`far_gen=Auto(failed)`);
+    they are functions now.
 
 ## Next
 

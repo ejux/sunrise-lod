@@ -67,6 +67,23 @@ uvec2 word64(uint at) { return uvec2(prog[at + 1u], prog[at]); }
 int perm(uint base, int i) { return int(prog[base + uint(i & 255)]); }
 
 float smoothstep6(float t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+// export_eval.rs `lerp`: a + t * (b - a). GLSL mix() may be a * (1 - t) + b * t, which rounds
+// differently.
+float lerp(float t, float a, float b) { return a + t * (b - a); }
+// Rust f32 powf/ln for every input: GLSL pow is undefined for a negative base (and for 0 with a
+// non-positive exponent), log for x <= 0.
+// Functions, not consts: naga cannot fold a bitcast in a constant expression.
+float nan_value() { return uintBitsToFloat(0x7FC00000u); }
+float inf_value() { return uintBitsToFloat(0x7F800000u); }
+float cpu_pow(float b, float e) {
+    if (e == 0.0) return 1.0;
+    if (b > 0.0) return pow(b, e);
+    if (b == 0.0) return e > 0.0 ? 0.0 : inf_value();
+    if (e != floor(e)) return nan_value();
+    float r = pow(-b, e);
+    return fract(abs(e) * 0.5) != 0.0 ? -r : r;
+}
+float cpu_ln(float x) { return x > 0.0 ? log(x) : (x == 0.0 ? -inf_value() : nan_value()); }
 
 const vec3 GRAD[16] = vec3[16](
     vec3(1, 1, 0), vec3(-1, 1, 0), vec3(1, -1, 0), vec3(-1, -1, 0),
@@ -91,8 +108,8 @@ float perlin(uint perm_at, ivec3 cell, vec3 p, float fade_y) {
              + g.z * (p.z - float((i >> 2) & 1));
     }
     float fx = smoothstep6(p.x), fy = smoothstep6(fade_y), fz = smoothstep6(p.z);
-    float l0 = mix(mix(c[0], c[1], fx), mix(c[2], c[3], fx), fy);
-    float l1 = mix(mix(c[4], c[5], fx), mix(c[6], c[7], fx), fy);
+    float l0 = lerp(fy, lerp(fx, c[0], c[1]), lerp(fx, c[2], c[3]));
+    float l1 = lerp(fy, lerp(fx, c[4], c[5]), lerp(fx, c[6], c[7]));
     return l0 + fz * (l1 - l0);
 }
 
@@ -244,8 +261,8 @@ ivec3 apply_ctx(uint ctx, ivec3 pos) {
 }
 
 int rem_euclid(int a, int m) {
-    int r = a % m;
-    return r < 0 ? r + m : r;
+    int r = a - (a / m) * m;
+    return r < 0 ? r + abs(m) : r;
 }
 
 float eval_node(uint n, uint s0, ivec3 pos, float limit) {
@@ -254,7 +271,7 @@ float eval_node(uint n, uint s0, ivec3 pos, float limit) {
     uint head = prog[at];
     ivec3 p = apply_ctx(head >> 12, pos);
     uint o = head & 255u;
-    float r = 0.0;
+    float r = nan_value();
     if (o == 0u) {
         r = pf(at + 1u);
     } else if (o == 1u) {
@@ -266,9 +283,10 @@ float eval_node(uint n, uint s0, ivec3 pos, float limit) {
             distance = clamp(coordinate, min(from, to), max(from, to)) - from;
         } else {
             int delta = coordinate - from;
+            // Rust div_euclid / rem_euclid: rem in [0, |period|) for either sign of period.
             int cycle = delta / period;
-            int rem = delta % period;
-            if (rem != 0 && ((delta ^ period) < 0)) { cycle--; rem += period; }
+            int rem = delta - cycle * period;
+            if (rem < 0) { cycle -= period > 0 ? 1 : -1; rem += abs(period); }
             distance = (prog[at + 2u] == 2u && (cycle & 1) != 0) ? period - rem : rem;
         }
         r = pf(at + 5u) + float(distance) * pf(at + 6u);
@@ -287,10 +305,10 @@ float eval_node(uint n, uint s0, ivec3 pos, float limit) {
         else if (kind == 1u) r = -x;
         else if (kind == 2u) r = x * x;
         else if (kind == 3u) r = x * x * x;
-        else if (kind == 4u) r = sqrt(x);
-        else if (kind == 5u) r = log(x);
-        else if (kind == 6u) r = pow(q0, x);
-        else if (kind == 7u) r = pow(x, q0);
+        else if (kind == 4u) r = x < 0.0 ? nan_value() : sqrt(x);
+        else if (kind == 5u) r = cpu_ln(x);
+        else if (kind == 6u) r = cpu_pow(q0, x);
+        else if (kind == 7u) r = cpu_pow(x, q0);
         else if (kind == 8u) r = 1.0 / x;
         else if (kind == 9u) r = (x == 0.0) ? x : sign(x);
         else if (kind == 10u) { float c = clamp(x, -1.0, 1.0); r = c / 2.0 - c * c * c / 24.0; }
@@ -338,13 +356,13 @@ float eval_node(uint n, uint s0, ivec3 pos, float limit) {
         float q = mode == 0u ? floor(y) : (mode == 1u ? floor(y + 0.5) : (mode == 2u ? ceil(y) : trunc(y)));
         r = (m == 0.0) ? x : q * m;
     } else if (o == 10u) {
-        r = pow(v[prog[at + 1u] - s0], v[prog[at + 2u] - s0]);
+        r = cpu_pow(v[prog[at + 1u] - s0], v[prog[at + 2u] - s0]);
     } else if (o == 12u) {
         int cx = int(prog[at + 5u]), cz = int(prog[at + 6u]);
         float ax = float(rem_euclid(p.x, cx)) / float(cx);
         float az = float(rem_euclid(p.z, cz)) / float(cz);
-        float x0 = mix(v[prog[at + 1u] - s0], v[prog[at + 2u] - s0], ax);
-        float x1 = mix(v[prog[at + 3u] - s0], v[prog[at + 4u] - s0], ax);
+        float x0 = lerp(ax, v[prog[at + 1u] - s0], v[prog[at + 2u] - s0]);
+        float x1 = lerp(ax, v[prog[at + 3u] - s0], v[prog[at + 4u] - s0]);
         r = x0 + az * (x1 - x0);
     }
     return r;
@@ -814,7 +832,7 @@ void main() {
         uint s0 = surface.x, s1 = surface.y;
         ivec3 pos = ivec3(x, 0, z);
         if (phase == P_CLIMATE) {
-            int y = clamp(int(level), int(roots_b.z), int(roots_b.w));
+            int y = clamp(int(floor(level)), int(roots_b.z), int(roots_b.w));
             s0 = climate.x; s1 = climate.y;
             pos = quart_at_block(ivec3(x, y, z)) << 2;
         } else if (phase == P_RULES) {

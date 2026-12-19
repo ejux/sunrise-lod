@@ -244,6 +244,15 @@ pub fn ensure_program(
         FAILED.store(true, Ordering::Relaxed);
         return None;
     }
+    // `biome_search` keeps 6 children a node (`cn[6]`) and a 40-entry stack.
+    let (fan_out, stack) = climate_tree_needs(&climate_tree(&built.entries));
+    if fan_out > SEARCH_CHILDREN || stack > SEARCH_STACK {
+        eprintln!(
+            "distantsunrises: climate tree too large for the GPU search (fan-out {fan_out}, stack {stack})"
+        );
+        FAILED.store(true, Ordering::Relaxed);
+        return None;
+    }
     let id = sh.next_id;
     sh.next_id += 1;
     let p = Arc::new(Program {
@@ -341,6 +350,25 @@ pub fn sample_tiles(
 /// then the first child's node index and the child count (0: a leaf, whose first word is its
 /// entry index).
 const TREE_WORDS: usize = 16;
+
+/// Children a node may have and stack entries `ds_far_gen.csh` `biome_search` holds.
+const SEARCH_CHILDREN: usize = 6;
+const SEARCH_STACK: usize = 40;
+
+/// The largest child count of `tree`'s nodes, and the most stack entries `biome_search` can hold
+/// at once: popping a node and pushing all its children adds `count - 1` per level.
+fn climate_tree_needs(tree: &[i32]) -> (usize, usize) {
+    fn walk(tree: &[i32], node: usize) -> (usize, usize) {
+        let at = node * TREE_WORDS;
+        let count = tree[at + 15] as usize;
+        let first = tree[at + 14] as usize;
+        (first..first + count).fold((count, 1), |(fan, stack), child| {
+            let (f, s) = walk(tree, child);
+            (fan.max(f), stack.max(count - 1 + s))
+        })
+    }
+    walk(tree, 0)
+}
 
 /// The parameter points as a search tree (vanilla `Climate.RTree`, up to 6 children a node),
 /// children of a node contiguous, root first. `ds_far_gen.csh` `biome_search` walks it with
@@ -1401,6 +1429,8 @@ mod tests {
             })
             .collect();
         let tree = climate_tree(&entries);
+        // 700 points: 6 x 117, 6 x 20, 5 x 4, 4 leaves: 5 + 5 + 4 + 3 + 1 stack entries.
+        assert_eq!(climate_tree_needs(&tree), (6, 18));
         for _ in 0..3000 {
             let t: [i32; 6] = std::array::from_fn(|_| rnd(15000));
             let linear = (0..entries.len())

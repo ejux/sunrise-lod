@@ -10,6 +10,9 @@ use super::*;
 use std::collections::HashMap;
 
 pub const NODE_WORDS: usize = 8;
+/// Spline levels `ds_far_gen.csh` `spline_eval` can walk (its stack arrays hold 8 entries), the
+/// constant leaf included.
+pub const MAX_SPLINE_DEPTH: usize = 8;
 pub const LAYER_WORDS: usize = 16;
 pub const NONE: u32 = u32::MAX;
 
@@ -279,8 +282,28 @@ impl Exporter {
         }
         Some((first, layers.len() as u32))
     }
-    /// Adds a spline's records; its offset. Coordinates are exported as nodes.
+    /// Adds a spline's records; its offset. Coordinates are exported as nodes. Fails for a spline
+    /// nested deeper than [`MAX_SPLINE_DEPTH`].
     pub fn spline(&mut self, spline: &CubicSpline<usize>, coords: &[u32]) -> Option<u32> {
+        fn depth(spline: &CubicSpline<usize>) -> usize {
+            match spline {
+                CubicSpline::Constant(_) => 1,
+                CubicSpline::Multipoint(node) => {
+                    1 + node
+                        .points
+                        .iter()
+                        .map(|p| depth(&p.value))
+                        .max()
+                        .unwrap_or(0)
+                }
+            }
+        }
+        if depth(spline) > MAX_SPLINE_DEPTH {
+            return self.fail::<CubicSpline<usize>>();
+        }
+        self.spline_records(spline, coords)
+    }
+    fn spline_records(&mut self, spline: &CubicSpline<usize>, coords: &[u32]) -> Option<u32> {
         match spline {
             CubicSpline::Constant(value) => {
                 let at = self.splines.len() as u32;
@@ -290,7 +313,7 @@ impl Exporter {
             CubicSpline::Multipoint(node) => {
                 let mut children = Vec::with_capacity(node.points.len());
                 for point in &node.points {
-                    children.push(self.spline(&point.value, coords)?);
+                    children.push(self.spline_records(&point.value, coords)?);
                 }
                 let at = self.splines.len() as u32;
                 self.splines
