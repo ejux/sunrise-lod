@@ -397,6 +397,41 @@ LOD's stand-in reads the exact tiles. Each is testable alone (section 10).
 O3, O4, O10, O11 and O13-O15 stay independent and should land early, since they decide the fill's
 worst frames whatever the terrain kernel is.
 
+### 8.1 Step 2 in detail (measured Dec 19)
+
+Probe `final_density_export_size` (generator.rs tests): today's exporter turns `final_density`,
+in one set on the 8-block Y lattice, into **708 nodes**: 16 outside every `interpolated`, 5
+`INTERP` nodes, and 173 nodes per lattice-corner context (692 = 4 x 173, the 4 X/Z corner copies
+`with_corner` makes). The kernel holds `v[256]` a set, so the 4-corner `INTERP` export cannot
+carry it. The 5 `interpolated` nodes are the main body (`mul(blend_density(..), 0.64)`) and
+noodle's four (`overworld/caves/noodle`: toggle, thickness, ridge A, ridge B; same 4 x 8 x 4
+cells). Noodle is `range_choice(toggle, -1e6, 0, 64, ..)`: 64, which leaves the `min` alone,
+wherever its interpolated toggle is `< 0`. Its Y band is -60 to 320, so a height test skips
+nothing at the surface; the toggle test is the skip.
+
+Design, in the order to build it:
+
+1. **Export: two sets.** Set L (lattice) holds the inputs of all 5 `interpolated` nodes evaluated
+   at one lattice point (X, Z snapped with offset 0, Y on a lattice row): 5 roots, about 173 nodes
+   after sharing, inside `v[256]`. Set B (per block) is the 16 outside nodes with each `INTERP`
+   replaced by a new op that reads interpolated slot k (0-4) of the current block. A new exporter
+   mode makes `InterpolatedSampler::export` emit that op and record its input as an L root,
+   instead of the 4 corner copies. Fails the export as now when L passes 256.
+2. **Lattice pass**, per 4-block lattice column of the job plus border: the sound bound (5.1,
+   with `max(beard)` and the open `range_choice` check), then step down lattice rows evaluating
+   set L, keeping 5 values a row for the top cell and K = 6 more: 5 x 7 x 4 B = 140 B a column.
+   A row "can be solid" when the main body's corner value, squeezed and with `max(beard)`, is
+   `> 0` at any of the cell's 4 corners (noodle only lowers).
+3. **Column pass**, per sample: from `max(top_cell)` down, per block `fill_cell` (Z, then X,
+   then Y by repeated addition) on slot 0; if the toggle slot interpolates `< 0`, noodle is 64
+   and slots 2-4 are skipped; else interpolate them and run set B. First `d > 0` is the top.
+4. **CPU twin first.** Add the same split to `export_eval.rs` and test it against
+   `final_density.sample_value` per block over the harness's chunks (bit-equal on the CPU: same
+   order of operations), and the CPU column walk against `exact_column(.., Noise ..)` heights
+   before writing the shader.
+5. Then the shader, with `DS_FAR_GEN_VERIFY` extended to the GPU readback tiles (today it
+   compares nothing, PROGRESS item 10) to measure `ε` for step 3.
+
 ## 9. Not covered (decoration that changes the top)
 
 | Feature | Changes | Cost to add |

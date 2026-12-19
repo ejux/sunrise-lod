@@ -2310,6 +2310,12 @@ trait SeededPipeline: Send + Sync {
     fn climate_fields_at(&self, _pos: [i32; 3]) -> Option<[f32; 6]> {
         None
     }
+    /// `final_density` exported as one set on the 8-block Y lattice: (nodes, nodes outside
+    /// `interpolated`, nodes per lattice corner, INTERP nodes), or the sampler that failed.
+    #[cfg(test)]
+    fn final_density_export_size(&self) -> Result<[usize; 4], String> {
+        Err("no router".into())
+    }
     fn structure_starts(
         &self,
         worker: &mut WorkerState,
@@ -2780,6 +2786,22 @@ where
             }
             Ok(out)
         })
+    }
+    #[cfg(test)]
+    fn final_density_export_size(&self) -> Result<[usize; 4], String> {
+        use sunrise_core::density::export::{Exporter, NODE_WORDS, op};
+        let mut e = Exporter::new();
+        e.begin_set();
+        let root = e.with_free_y(8, |e| e.child(self.router.get(RouterField::FinalDensity)));
+        if root.is_none() {
+            return Err(format!("{:?}", e.failure));
+        }
+        let [start, end] = e.end_set().map(|n| n as usize);
+        let heads = (start..end).map(|n| e.nodes[n * NODE_WORDS]);
+        let outside = heads.clone().filter(|w| w >> 12 == 0).count();
+        let interp = heads.filter(|w| w & 255 == op::INTERP).count();
+        let total = end - start;
+        Ok([total, outside, (total - outside) / 4, interp])
     }
     fn climate_fields_at(&self, pos: [i32; 3]) -> Option<[f32; 6]> {
         let mut context = sunrise_core::density::SamplerContext::default();
@@ -4942,6 +4964,17 @@ mod tests {
 
     fn worker_biome_name(generator: &OverworldGenerator, id: BiomeId) -> String {
         generator.data().biome_name(id).to_owned()
+    }
+
+    /// Step 2 of PLAN-exact-near-lod.md: whether `final_density` fits the kernel's `v[256]`.
+    #[test]
+    #[ignore = "daily"]
+    fn final_density_export_size() {
+        let generator = OverworldGenerator::without_structures(prepared_data(), 1234).unwrap();
+        let worker = generator.worker();
+        let size = worker.pipeline.final_density_export_size();
+        eprintln!("final_density [nodes, outside interpolated, per corner, INTERP]: {size:?}");
+        assert!(size.is_ok());
     }
 
     #[test]

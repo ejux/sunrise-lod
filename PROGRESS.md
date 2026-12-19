@@ -183,12 +183,19 @@ median), ring full = last frame with `g_ring_missing > 0`.
     as `const` bitcasts, which naga cannot fold: the GPU path fell back (`far_gen=Auto(failed)`);
     they are functions now.
 
+11. Step 2 sizing. Test `final_density_export_size` (`#[ignore = "daily"]`, dev profile, 4.6 s):
+    today's exporter makes `final_density` 708 nodes in one set (16 outside `interpolated`,
+    5 `INTERP`: the main body and noodle's four, 173 nodes per lattice-corner context), against
+    the kernel's `v[256]`. Exported once at a lattice point the 5 inputs are about 173 nodes and
+    fit. Step 2 planned on that split: PLAN-exact-near-lod.md 8.1.
+
 ## Next
 
-1. Exact near LOD, plan build order 2: export `final_density`, extend the kernel with a lattice
-   pass (4 x 8 x 4 lattice columns, sound bound, K = 6 cells) and a column pass using
-   `fill_cell` arithmetic; point samples at levels 0-3 with integer tops. Then step 3
-   (certification margins, flag buffer, CPU fallback), and the rest of the plan in order.
+1. Exact near LOD, plan build order 2, as PLAN 8.1 lays it out: two-set export (lattice inputs
+   of all 5 `interpolated` nodes; per-block remainder with an interpolated-slot op), CPU twin in
+   `export_eval.rs` tested against `final_density` and `exact_column(.., Noise ..)` first, then
+   the lattice and column passes in the kernel. Then step 3 (certification margins, flag buffer,
+   CPU fallback), and the rest of the plan in order.
 2. Measure the GPU's `final_density` error at lattice corners (extend `DS_FAR_GEN_VERIFY`) to
    set epsilon.
 3. Then steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
