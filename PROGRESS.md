@@ -118,6 +118,36 @@ median), ring full = last frame with `g_ring_missing > 0`.
      and biome 161 came from counting mismatched heights and the unzoomed stored-quart biome.
      Asserts pinned at these values.
 
+9. Moved onto Sunrise dev build `dev-2026-12-02-814d486` (the newest `dev-*` tag and GitHub
+   release on Dec 19; `origin/main` is further on). ds-blind's root snapshot (b37fb973) was cut
+   from upstream `1427a62e9c` (Nov 28, rollup #269), so the merge (a91546a9) uses that commit as
+   its base; `origin` is fetch-only in this checkout (push URL disabled).
+   Upstream between the two, as it touches DS:
+   - density, noise, export: no change. DS mod: no change.
+   - worldgen (19 files): fluid tags resolved against the fluid registry (mod fluids too),
+     `/place feature` loot seeds, mod holder-set kinds, a feature can read the world seed and
+     dimension. Nothing on the noise/surface/carver path the far sampler or `exact_column` uses.
+   - rendering (73 files in sunrise-client-render): memory and perf work (one `QuadShape` per
+     baked face, clouds drop CPU vertices, idle mesher workers return buffers, hand depth-reset
+     scissor), shader-pack terrain probe fixtures. No change to the mod frame graph or compute
+     dispatch DS uses.
+   - shaders: pack GLSL goes through the shader guard before naga; GLSL `&&`/`||`
+     short-circuit with side effects; compute shaders using `subgroupBarrier()` are refused on
+     adapters without `SUBGROUP_BARRIER` (DS's compute shaders use no subgroup barrier).
+   - mod API / vocab: `LevelHost::dimension`, `PlayerRef::language`, holder-set kinds, block
+     energy queries; removed `HookParts` string lookups and `java_math::mth_sin/mth_cos`. DS used
+     none of the removed items (it built unchanged).
+   Conflicts were overlaps with upstream PRs ds-blind already carried in an earlier form
+   (subgroup barriers, backend checks): the merge commit lists each resolution.
+   Check (Dec 19, no pack, (-40000, 40000) y 140, `run/shots/2026-12-19/`): the machine had an
+   outside GPU load (51-68% busy before launch), so numbers are only an A/B against the
+   pre-merge build (`bin-s1-timer`) run back to back, not comparable to item 7. Merged vs
+   pre-merge, 10-20 s after the tp: worst 60.9 vs 66.1 ms, 1% low 19.5 vs 17.9, 0.1% low 16.4
+   vs 15.1; 20-40 s: 1% low 22.5 vs 10.8, 0.1% low 14.5 vs 8.4; ring full at ~30 s vs not full
+   at 60 s. One 650 ms frame 0.8 s after the tp on the merged build (pre-merge: 230 ms there).
+   DS memory gauges equal (octree 46.2 MiB, kept 3.2, legacy 6.8). Terrain, water and the far
+   ring draw correctly in the shots.
+
 ## Next
 
 1. Exact near LOD, plan build order 2: export `final_density`, extend the kernel with a lattice
