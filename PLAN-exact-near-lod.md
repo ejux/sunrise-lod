@@ -63,13 +63,17 @@ can make that block for block.
    position, nearest parameter point (`gen/climate`). Blocks read biomes through the zoom
    (`BiomeZoom::quart_at_block`, the fiddled 3D Voronoi).
 2. **Noise fill** (`gen/terrain.rs:772-940`, `fill_noise_inner`): `final_density.sample_volume`
-   over the chunk at 1-block steps. `final_density` is `min(squeeze(0.64 * interpolated(
-   blend(slide(range_choice(sloped_cheese, .., min(sloped_cheese, 5 * entrances), caves) +
-   beardifier)))), noodle)`, so everything inside `interpolated` is evaluated **only at the
-   4 x 8 x 4 lattice corners** and filled per block by `InterpolatedSampler::fill_cell`
+   over the chunk at 1-block steps. `final_density` (prepared data,
+   `worldgen/density_function/overworld/final_density.json`) is
+   `add(min(squeeze(interpolated(mul(blend_density(slide(range_choice(sloped_cheese, ..,
+   min(sloped_cheese, 5 * entrances), caves))), 0.64))), noodle), beardifier)`: the 0.64 is
+   **inside** `interpolated`; squeeze, the min with noodle and the beardifier are **outside** it,
+   per block. Everything inside `interpolated` is evaluated **only at the 4 x 8 x 4 lattice
+   corners** and filled per block by `InterpolatedSampler::fill_cell`
    (`core/density/interpolation.rs:361-440`): lerp in Z, then X, then Y by **repeated addition**
-   from the cell bottom (`value += increment`, whose rounding the code notes is observable). All in
-   `f32`. A block is solid iff its density is `> 0`.
+   from the cell bottom (`value += increment`, whose rounding the code notes is observable); then
+   squeeze, min with noodle, plus beardifier. All in `f32`. A block is solid iff its density is
+   `> 0`.
 3. **Aquifer** (`gen/aquifer/noise_based.rs:625-750`), for every block with density `<= 0`: above
    `skip_above_y` (from the highest 4-block-quantized preliminary surface over the chunk plus a
    9-block border, `:237-248`) the global fluid (water up to sea level 62, lava under -54); else the
@@ -169,13 +173,23 @@ columns** covering the job plus a 1-column border (plus 4 for aquifer offsets, 5
 
 1. Evaluate the 2D parts once (O1's scratch-buffer pattern).
 2. Find a **sound upper bound** (D6): the highest lattice `y` where `final_density` can be `> 0`.
-   `final_density <= 0.64 * squeeze(slide(sloped_cheese + beard))`, and `sloped_cheese` is the 2D
+   `final_density <= squeeze(0.64 * slide(sloped_cheese)) + max(beard)`: the min with noodle only
+   lowers it, squeeze keeps order, and the beardifier is added after both, so it must be bounded
+   separately (0 with structures off; step 9 adds its maximum). `sloped_cheese` is the 2D
    depth/factor/jaggedness term plus `base_3d_noise`, whose maximum the interval code already gives
-   (`core/density/interval.rs`). So `bound(y) = 2D term at y + max(base_3d_noise) + max(beard)` is
-   computed with no 3D noise; start at the highest lattice `y` where `bound(y) > 0`. Usually a few
-   cells above today's `preliminary + 48` start, sometimes below it (measure; O8 then becomes moot).
-3. Step down the 8-block lattice evaluating `final_density` (not `sloped_cheese`) until the density
-   is `> 0`, then **K = 6 more cells** (48 blocks). Store `top_cell` and the K + 1 corner values.
+   (`core/density/interval.rs`). Open: `range_choice`'s in-range branch is
+   `min(sloped_cheese, ..)`, but its out-of-range cave branch (where `sloped_cheese >= 1.5625`) is
+   not obviously `<= sloped_cheese`; check it or bound it with its own interval before trusting
+   the bound. So the bound is computed with no 3D noise; start at the highest
+   lattice `y` where it is `> 0`. Usually a few cells above today's `preliminary + 48` start,
+   sometimes below it (measure; O8 then becomes moot).
+3. Step down the 8-block lattice evaluating the **interpolated node only**
+   (`mul(blend_density(..), 0.64)`, not the whole `final_density` and not `sloped_cheese`) at
+   lattice rows, until some block of the cell can be `> 0` after squeeze, min and beard, then
+   **K = 6 more cells** (48 blocks). Store `top_cell` and the K + 1 corner values of that node.
+   Interpolating whole `final_density` values would smear noodle, squeeze and beardifier across
+   the cell, which vanilla does not do. Today's `INTERP` (`export_eval.rs` near line 349) snaps
+   only X and Z, so the Y part must come from the column pass's `fill_cell` walk.
 4. Also store the preliminary surface (`floor`, 4-block quantized as `noise_based.rs:297-305`
    reads it) for the aquifer and the minimum surface level.
 
@@ -186,11 +200,15 @@ Scratch: 4 + 7 x 4 bytes a lattice column, about 30 KB per 32 x 32-sample job at
 One thread per sample. For a sample at `(x, z)` in lattice cell `(cx, cz)`:
 
 1. Start at `max(top_cell)` over the cell's 4 corners (no block above it can be solid: trilinear
-   weights are convex, and `fill_cell`'s rounding can't make a non-positive pair positive). Walk down
-   block by block with **`fill_cell`'s exact arithmetic**: `z00 = lerp(az, c0, c4)` .. then X, then
-   `low + increment` repeatedly from the cell bottom, `inverse` multipliers, no division, all
-   `precise` (no contraction).
-2. The first `d > 0` is the top. If the walk leaves the K-cell window, flag the column (5.5).
+   weights are convex, `fill_cell`'s rounding can't make a non-positive pair positive, and the
+   lattice bound already includes `max(beard)`). Walk down block by block with **`fill_cell`'s
+   exact arithmetic** on the stored interpolated-node corners: Z first, then X (`fill_cell`'s
+   order; today's `INTERP` mixes X then Z, which rounds differently), then `low + increment`
+   repeatedly from the cell bottom, `inverse` multipliers, no division, all `precise` (no
+   contraction).
+2. Per block: `d = min(squeeze(v), noodle) + beard`. Noodle is evaluated only inside its own
+   height band (a bounds test skips it for most surface blocks); beard is 0 with structures off.
+   The first `d > 0` is the top. If the walk leaves the K-cell window, flag the column (5.5).
 3. Above the top, ask the aquifer (5.4) for each block up to the possible fluid level. Barrier
    solids raise the top.
 4. Biome at the top block (zoom + climate; climate per quart is shared through a small per-job
