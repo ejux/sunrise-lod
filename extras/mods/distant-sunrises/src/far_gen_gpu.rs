@@ -37,7 +37,7 @@ fn urgent_tiles(budget_cells: usize, ring_pending: bool) -> usize {
     }
     (budget_cells / (4 * SAMPLES)).clamp(1, URGENT_TILES_MAX)
 }
-const GEN_PARAMS_BYTES: u32 = 192;
+const GEN_PARAMS_BYTES: u32 = 256;
 /// Node values one set may hold (`float v[256]` in `ds_far_gen.csh`).
 const MAX_SET_NODES: u32 = 256;
 /// Far-ring cells one pace unit buys (a pace unit was one 64 x 64 readback tile; a ring cell
@@ -139,7 +139,8 @@ static ANSWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// `DS_FAR_GEN_VERIFY=1`: every GPU tile ([`sample_tiles`], all callers) is also sampled on the
 /// CPU and compared. Parity report in `ds status`, per log2(step): samples, height misses over
-/// one block, biome misses, largest and mean height difference in blocks.
+/// one block (any difference for exact tops), biome misses, largest and mean height
+/// difference in blocks.
 pub fn verify_enabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var_os("DS_FAR_GEN_VERIFY").is_some())
@@ -168,7 +169,8 @@ pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
         let fixed = (f64::from(d) * 1024.0) as u64;
         max_d = max_d.max(fixed);
         sum_d += fixed;
-        if d > 1.0 {
+        // Exact tops (steps up to 8) must match to the block; the far surface within one.
+        if d > if exact_tops_enabled() && l <= 3 { 0.5 } else { 1.0 } {
             bad_h += 1;
         }
         let name = |t: &RawTile| t.palette.get(usize::from(t.biomes[i])).cloned();
@@ -184,8 +186,10 @@ pub fn compare(level: u8, gpu: &RawTile, cpu: &RawTile) {
 }
 
 /// The CPU twin of one GPU tile (`sample_surface_grid`, what the kernel reproduces), compared.
+/// With exact tops on, the heights are `SurfaceTables::exact_top` on the kernel's own tables.
 fn verify_tile(
     generator: &mod_api::DetachedChunkGenerator,
+    program: &mod_api::SurfaceProgram,
     origin: [i32; 2],
     step: i32,
     band: bool,
@@ -202,6 +206,23 @@ fn verify_tile(
             cpu.put(idx, h, b.identifier().as_str());
         }
     }
+    let grid = Grid { origin, step, side: SUB_SIDE, band };
+    if let Some(exact) = exact_for(&grid, program) {
+        let tables = mod_api::SurfaceTables { words: &program.words };
+        let limit = if band { 0.5 / step as f32 } else { 0.0 };
+        let [min_y, max_y] = program.clamp_y;
+        for idx in 0..side * side {
+            let x = origin[0] + (idx % side) as i32 * step;
+            let z = origin[1] + (idx / side) as i32 * step;
+            let level = tables.surface_level(program.surface_set, program.surface_root, x, z, limit);
+            if !level.is_finite() {
+                continue;
+            }
+            let start = (level.floor() as i32 + 32).clamp(min_y, max_y);
+            let top = tables.exact_top(exact, [x, z], [start, min_y, max_y]).0;
+            cpu.heights[idx] = top.map_or(f32::NAN, |t| t as f32);
+        }
+    }
     compare(step.max(1).ilog2() as u8, gpu, &cpu);
 }
 
@@ -209,7 +230,19 @@ fn parity_report() -> String {
     if !verify_enabled() {
         return String::new();
     }
-    let mut out = String::from(" parity=");
+    let mut out = String::new();
+    let eps = *EPS.lock().unwrap();
+    if eps.0 > 0 {
+        out.push_str(&format!(
+            " eps={}/{:e}/{:e}/{}/{:.3}",
+            eps.0,
+            eps.1,
+            eps.2 / eps.0 as f64,
+            eps.3,
+            eps.4
+        ));
+    }
+    out.push_str(" parity=");
     for (l, c) in CMP.iter().enumerate() {
         let n = c[0].load(Ordering::Relaxed);
         if n > 0 {
@@ -368,10 +401,16 @@ pub fn sample_tiles(
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         let bytes = rx.recv_timeout(left).ok().flatten()?;
         let words: &[u32] = bytemuck::cast_slice(&bytes);
+        let grid = Grid { origin, step, side: SUB_SIDE, band };
+        if exact_eps_enabled()
+            && let Some(exact) = exact_for(&grid, &program.program)
+        {
+            verify_eps(words, &program.program, exact, &grid);
+        }
         let raw = raw_from_words(words, &program.program);
         note_biomes(&raw, &Grid { origin, step, side: SUB_SIDE, band });
         if verify_enabled() {
-            verify_tile(generator, origin, step, band, &raw);
+            verify_tile(generator, &program.program, origin, step, band, &raw);
         }
         tiles.push(raw);
         if urgent {
@@ -962,7 +1001,67 @@ fn gen_params(r: &Grid, p: &mod_api::SurfaceProgram, count: u32, ring: [i32; 4])
         }
         _ => out.extend_from_slice(&[0u8; 64]),
     }
+    match exact_for(r, p) {
+        Some(e) => {
+            let [cx, cy, cz] = e.cell.map(|c| c as u32);
+            let mut roots = [0u32; 8];
+            roots[..e.roots.len()].copy_from_slice(&e.roots);
+            u(&mut out, &[e.lattice[0], e.lattice[1], e.block[0], e.block[1]]);
+            let mode = if exact_eps_enabled() { 2 } else { 1 };
+            u(&mut out, &[e.root, e.roots.len() as u32, cx | cy << 8 | cz << 16, mode]);
+            u(&mut out, &roots);
+        }
+        None => out.extend_from_slice(&[0u8; 64]),
+    }
     out
+}
+
+/// `DS_EXACT_TOPS=1`: point samples (steps of 8 blocks or less) take exact column tops,
+/// `final_density`'s as the chunk's noise fill finds them (PLAN-exact-near-lod.md step 2).
+pub fn exact_tops_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS_EXACT_TOPS").is_ok_and(|v| v == "1" || v == "2"))
+}
+
+/// `DS_EXACT_TOPS=2` (debug, terrain draws wrong): exact-top tiles carry the main body's
+/// lattice value at the corner under each top instead, which verify mode measures against
+/// the CPU ([`verify_eps`]): the GPU's `final_density` error at lattice corners.
+fn exact_eps_enabled() -> bool {
+    exact_tops_enabled() && std::env::var("DS_EXACT_TOPS").is_ok_and(|v| v == "2")
+}
+
+/// [`verify_eps`]'s totals: corners, max |diff|, sum |diff|, corners over 1e-5, max |value|.
+static EPS: std::sync::Mutex<(u64, f64, f64, u64, f64)> = std::sync::Mutex::new((0, 0.0, 0.0, 0, 0.0));
+
+/// `DS_EXACT_TOPS=2`: each word pair of `words` (value bits, corner Y) against the CPU's lattice
+/// set at the same corner.
+fn verify_eps(words: &[u32], program: &mod_api::SurfaceProgram, exact: &mod_api::ExactSets, grid: &Grid) {
+    let tables = mod_api::SurfaceTables { words: &program.words };
+    let side = grid.side as usize;
+    let [cx, _, cz] = exact.cell;
+    let mut lv = vec![0.0f32; (exact.lattice[1] - exact.lattice[0]) as usize];
+    let mut eps = EPS.lock().unwrap();
+    for idx in 0..side * side {
+        let x = grid.origin[0] + (idx % side) as i32 * grid.step;
+        let z = grid.origin[1] + (idx / side) as i32 * grid.step;
+        let at = [x.div_euclid(cx) * cx, words[idx * 2 + 1] as i32, z.div_euclid(cz) * cz];
+        tables.run(exact.lattice, at, 0.0, &mut lv, None);
+        let cpu = lv[(exact.roots[0] - exact.lattice[0]) as usize];
+        let gpu = f32::from_bits(words[idx * 2]);
+        let d = f64::from((gpu - cpu).abs());
+        eps.0 += 1;
+        eps.1 = eps.1.max(d);
+        eps.2 += d;
+        eps.3 += u64::from(d > 1e-5);
+        eps.4 = eps.4.max(f64::from(cpu.abs()));
+    }
+}
+
+/// The exact sets grid `r` uses, when exact tops are on for it and fit the kernel.
+fn exact_for<'a>(r: &Grid, p: &'a mod_api::SurfaceProgram) -> Option<&'a mod_api::ExactSets> {
+    let e = p.exact.as_ref().filter(|_| exact_tops_enabled() && r.step <= 8)?;
+    let fits = e.roots.len() <= 8 && e.cell.iter().all(|&c| (1..256).contains(&c)) && e.cell[1] <= 8;
+    fits.then_some(e)
 }
 
 /// The frame's GPU work: poll finished tiles, then dispatch queued ones. Call from the render
@@ -1526,6 +1625,7 @@ mod tests {
             zoom_seed: 0,
             entries: vec![],
             biomes,
+            exact: None,
             rules: Some(mod_api::SurfaceRules {
                 blocks: vec!["minecraft:sand".into()],
                 ..Default::default()
@@ -1552,6 +1652,7 @@ mod tests {
             zoom_seed: -5,
             entries: vec![],
             biomes: vec![],
+            exact: None,
             rules: None,
         };
         let req = Grid {
@@ -1585,6 +1686,7 @@ mod tests {
             zoom_seed: 0,
             entries: vec![],
             biomes: vec![],
+            exact: None,
             rules: None,
         };
         let make = |origin: [i32; 2], step: i32| Grid {

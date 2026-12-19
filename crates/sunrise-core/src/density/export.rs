@@ -152,6 +152,24 @@ impl Exporter {
         };
         Some(k as u32)
     }
+    /// Exports `density` as [`ExactSets`]; `None` (no failure recorded) when its `interpolated`
+    /// nodes differ in cell size or pass [`MAX_SLOTS`].
+    pub fn exact_sets(&mut self, density: &Arc<dyn DensitySampler>) -> Option<ExactSets> {
+        self.begin_set();
+        self.begin_slots();
+        let root = self.child(density);
+        let block = self.end_set();
+        let slots = self.take_slots();
+        let root = root?;
+        let cell = slots.first()?.cell;
+        if slots.len() > MAX_SLOTS || slots.iter().any(|s| s.cell != cell) {
+            return None;
+        }
+        self.begin_set();
+        let roots = slots.iter().map(|s| self.child(&s.input)).collect::<Option<Vec<_>>>()?;
+        let lattice = self.end_set();
+        Some(ExactSets { lattice, roots, cell, block, root })
+    }
     /// Starts a set of nodes evaluated together (one program); node ids stay global.
     pub fn begin_set(&mut self) {
         self.seen.clear();
@@ -412,4 +430,26 @@ pub struct SurfaceProgram {
     pub biomes: Vec<String>,
     /// The surface rules for the top block, when they flatten (`None`: colour by biome).
     pub rules: Option<super::export_rules::SurfaceRules>,
+    /// `final_density` as two sets, for exact column tops (`None`: it does not export so).
+    pub exact: Option<ExactSets>,
+}
+
+/// The most `interpolated` slots [`ExactSets`] carries (the overworld has 5).
+pub const MAX_SLOTS: usize = 8;
+
+/// A density exported as two sets (PLAN-exact-near-lod.md 8.1): the inputs of its
+/// `interpolated` nodes, evaluated at lattice corners, and the rest, evaluated per block with
+/// those inputs interpolated into [`op::SLOT`]s ([`export_eval::Tables::exact_top`]).
+///
+/// [`export_eval::Tables::exact_top`]: super::export_eval::Tables::exact_top
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExactSets {
+    /// Node range of the lattice set and its root per slot.
+    pub lattice: [u32; 2],
+    pub roots: Vec<u32>,
+    /// The cell size all slots share.
+    pub cell: [i32; 3],
+    /// Node range of the per-block set and its root (the density).
+    pub block: [u32; 2],
+    pub root: u32,
 }

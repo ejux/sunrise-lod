@@ -2,7 +2,7 @@
 //! kernel (`ds_far_gen.csh`) uses (fixed-point noise coordinates, f32 elsewhere), so the export
 //! and the numerics can be checked against the real samplers without a GPU.
 
-use super::export::{NODE_WORDS, NONE, LAYER_WORDS, NOISE_BAND, NOISE_SWAP, op};
+use super::export::{ExactSets, MAX_SLOTS, NODE_WORDS, NONE, LAYER_WORDS, NOISE_BAND, NOISE_SWAP, op};
 
 const SMOOTH: fn(f32) -> f32 = |v| v * v * v * (v * (v * 6.0 - 15.0) + 10.0);
 const GRADIENTS: [[f32; 3]; 16] = [
@@ -445,6 +445,88 @@ impl<'a> Tables<'a> {
         let mut v = vec![0.0f32; (block[1] - block[0]) as usize];
         self.run_slots(block, pos, limit, &mut v, &slots);
         v[(root - block[0]) as usize]
+    }
+
+    /// The top of column `(x, z)` under `exact`: the block above its highest `d > 0`, or
+    /// `None`. Walks down from the cell holding `start` to `min_y` as `fill_cell` fills a chunk:
+    /// the lattice set at the cell's 8 corners, each slot blended Z, then X, then up Y by
+    /// repeated addition, then the block set per block from the cell's top. Ground in the first
+    /// cell may go on above `start`: then the walk starts again from `max_y`'s cell. Returns
+    /// the top and whether it restarted. The kernel's `exact_top` is this, line for line.
+    pub fn exact_top(
+        &self,
+        exact: &ExactSets,
+        [x, z]: [i32; 2],
+        [start, min_y, max_y]: [i32; 3],
+    ) -> (Option<i32>, bool) {
+        let first = self.exact_walk(exact, [x, z], start, min_y);
+        let top_cell = max_y.div_euclid(exact.cell[1]);
+        match first {
+            (_, true) if start.div_euclid(exact.cell[1]) < top_cell => {
+                (self.exact_walk(exact, [x, z], max_y, min_y).0, true)
+            }
+            (top, _) => (top, false),
+        }
+    }
+
+    /// [`Tables::exact_top`] from `start`'s cell alone: (top, found in that first cell).
+    fn exact_walk(&self, exact: &ExactSets, [x, z]: [i32; 2], start: i32, min_y: i32) -> (Option<i32>, bool) {
+        let [cx, cy, cz] = exact.cell;
+        let inv = exact.cell.map(|c| 1.0 / c as f32);
+        let (x0, z0) = (x.div_euclid(cx) * cx, z.div_euclid(cz) * cz);
+        let (ax, az) = ((x - x0) as f32 * inv[0], (z - z0) as f32 * inv[2]);
+        let slots = exact.roots.len();
+        let mut lv = vec![0.0f32; (exact.lattice[1] - exact.lattice[0]) as usize];
+        let mut bv = vec![0.0f32; (exact.block[1] - exact.block[0]) as usize];
+        // Slot k's value at the 4 X/Z corners (index dx + 2 dz) of lattice row `y`.
+        let mut row = |y: i32| {
+            let mut out = [[0.0f32; 4]; MAX_SLOTS];
+            for c in 0..4 {
+                let at = [x0 + (c & 1) * cx, y, z0 + (c >> 1) * cz];
+                self.run(exact.lattice, at, 0.0, &mut lv, None);
+                for (k, root) in exact.roots.iter().enumerate() {
+                    out[k][c as usize] = lv[(root - exact.lattice[0]) as usize];
+                }
+            }
+            out
+        };
+        let mut bottom = start.div_euclid(cy) * cy;
+        let mut upper = row(bottom + cy);
+        let mut first = true;
+        let mut values = [[0.0f32; 8]; MAX_SLOTS];
+        let mut slot = [0.0f32; MAX_SLOTS];
+        while bottom >= min_y {
+            let lower = row(bottom);
+            for k in 0..slots {
+                let (l, u) = (lower[k], upper[k]);
+                // `fill_cell`'s corners: index x + 2 y + 4 z.
+                let z00 = lerp(az, l[0], l[2]);
+                let z01 = lerp(az, u[0], u[2]);
+                let z10 = lerp(az, l[1], l[3]);
+                let z11 = lerp(az, u[1], u[3]);
+                let low = lerp(ax, z00, z10);
+                let high = lerp(ax, z01, z11);
+                let increment = (high - low) * inv[1];
+                let mut value = low + increment * 0.0;
+                for v in values[k].iter_mut().take(cy as usize) {
+                    *v = value;
+                    value += increment;
+                }
+            }
+            for j in (0..cy).rev() {
+                for k in 0..slots {
+                    slot[k] = values[k][j as usize];
+                }
+                self.run_slots(exact.block, [x, bottom + j, z], 0.0, &mut bv, &slot[..slots]);
+                if bv[(exact.root - exact.block[0]) as usize] > 0.0 {
+                    return (Some(bottom + j + 1), first);
+                }
+            }
+            first = false;
+            upper = lower;
+            bottom -= cy;
+        }
+        (None, false)
     }
 
     /// The surface level at block `(x, z)` (the root of `set`).

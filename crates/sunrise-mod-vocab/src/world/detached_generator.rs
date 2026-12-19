@@ -268,6 +268,10 @@ impl ColumnGrid {
 }
 
 pub use sunrise_core::density::export::SurfaceProgram;
+/// A [`SurfaceProgram`]'s `final_density` as two sets, for exact column tops (`SurfaceProgram::exact`).
+pub use sunrise_core::density::export::ExactSets;
+/// The CPU evaluator of a [`SurfaceProgram`]'s words, the reference a GPU kernel is checked against.
+pub use sunrise_core::density::export_eval::Tables as SurfaceTables;
 /// The surface rules a [`SurfaceProgram`] may carry (`SurfaceProgram::rules`).
 pub use sunrise_core::density::export_rules::SurfaceRules;
 

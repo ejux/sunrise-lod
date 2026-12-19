@@ -2927,18 +2927,11 @@ where
         use sunrise_core::density::export_eval::Tables;
         let final_density = self.router.get(RouterField::FinalDensity);
         let mut e = Exporter::new();
-        e.begin_set();
-        e.begin_slots();
-        let root = e.child(final_density);
-        let block = e.end_set();
-        let slots = e.take_slots();
-        e.begin_set();
-        let roots: Option<Vec<u32>> = slots.iter().map(|s| e.child(&s.input)).collect();
-        let lattice = e.end_set();
-        let (Some(root), Some(roots)) = (root, roots) else {
+        let Some(exact) = e.exact_sets(final_density) else {
             return Err(format!("{:?}", e.failure));
         };
-        let cells: Vec<[i32; 3]> = slots.iter().map(|s| s.cell).collect();
+        let (lattice, roots, block, root) = (exact.lattice, exact.roots, exact.block, exact.root);
+        let cells = vec![exact.cell; roots.len()];
         let words = e.finish();
         let tables = Tables { words: &words };
         let mut context = sunrise_core::density::SamplerContext::default();
@@ -3024,6 +3017,10 @@ where
             entries.push(row);
         }
         let rules = self.gpu_rules(&mut e, surface_root, &biomes);
+        let exact = e.exact_sets(self.router.get(RouterField::FinalDensity));
+        if e.failed() {
+            return None;
+        }
         let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
         Some(SurfaceProgram {
             rules,
@@ -3036,6 +3033,7 @@ where
             zoom_seed: self.zoom.seed(),
             entries,
             biomes,
+            exact,
         })
     }
     fn lod_grid(
@@ -5835,6 +5833,49 @@ mod tests {
         assert!(check.lattice <= 256 && check.block <= 256, "kernel holds v[256] a set");
         assert!(errors.iter().all(|e| e.is_finite()), "NaN in the twin");
         assert!(worst < 1e-2, "worst {worst}");
+    }
+
+    /// Step 2 of PLAN-exact-near-lod.md 8.1: the GPU program's exact walk (`exact_top`, from the
+    /// far surface + 32 as the kernel starts it) against the chunk's Noise stage.
+    #[test]
+    #[ignore = "daily"]
+    fn exact_top_matches_the_noise_stage() {
+        use sunrise_core::density::export_eval::Tables;
+        let generator = OverworldGenerator::without_structures(prepared_data(), 1234).unwrap();
+        let mut worker = generator.worker();
+        let program = worker.gpu_surface_program().expect("program");
+        let exact = program.exact.clone().expect("exact sets");
+        let tables = Tables { words: &program.words };
+        let [min_y, max_y] = program.clamp_y;
+        let mut cache = ExactColumnCache::default();
+        let (mut equal, mut restarted, mut barrier, mut other) = (0, 0, 0, Vec::new());
+        let mut total = 0;
+        for probe in 0..12 {
+            let (cx, cz) = ((probe % 4) * 211 - 300, (probe / 4) * 173 - 250);
+            for i in 0..256 {
+                let (x, z) = (cx * 16 + (i & 15), cz * 16 + (i >> 4));
+                let level = tables.surface_level(program.surface_set, program.surface_root, x, z, 0.0);
+                let start = (level.floor() as i32 + 32).clamp(min_y, max_y);
+                let (top, again) = tables.exact_top(&exact, [x, z], [start, min_y, max_y]);
+                let chunk = worker.exact_column(x, z, ProtoStage::Noise, &mut cache).unwrap();
+                let chunk = chunk.map(|s| s.height);
+                total += 1;
+                restarted += u32::from(again);
+                match (top, chunk) {
+                    (a, b) if a == b => equal += 1,
+                    // An aquifer barrier made stone of `d <= 0` above the density's top.
+                    (Some(a), Some(b)) if b > a => barrier += 1,
+                    _ => other.push((x, z, top, chunk)),
+                }
+            }
+        }
+        eprintln!(
+            "exact_top vs Noise stage: {total} columns, equal {equal}, chunk higher {barrier}, \
+             restarted {restarted}, other {} {:?}",
+            other.len(),
+            &other[..other.len().min(5)]
+        );
+        assert!(other.is_empty());
     }
 
     #[test]

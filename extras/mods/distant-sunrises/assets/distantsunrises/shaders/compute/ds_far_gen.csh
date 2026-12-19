@@ -27,6 +27,13 @@ layout(std140) uniform GenParams {
     uvec4 rules_b;
     uvec4 rules_c;
     uvec4 rules_d;
+    // Exact column tops (`SurfaceProgram::exact`, `exact_top` below), for point samples:
+    // exact_a: lattice set start, end, block set start, end. exact_b: block root, slot count,
+    // cell x | y << 8 | z << 16, 1 = on. exact_c, exact_d: lattice root of slots 0-7.
+    uvec4 exact_a;
+    uvec4 exact_b;
+    uvec4 exact_c;
+    uvec4 exact_d;
 };
 
 layout(std430) readonly buffer Prog { uint prog[]; };
@@ -43,6 +50,8 @@ const uint LAYER_WORDS = 16u;
 const uint NONE = 0xFFFFFFFFu;
 
 float v[256];
+// The current block's interpolated slot values (`op::SLOT`, exact tops).
+float slot_v[8];
 
 uint sec(uint i) { return prog[i]; }
 float pf(uint at) { return uintBitsToFloat(prog[at]); }
@@ -357,6 +366,8 @@ float eval_node(uint n, uint s0, ivec3 pos, float limit) {
         r = (m == 0.0) ? x : q * m;
     } else if (o == 10u) {
         r = cpu_pow(v[prog[at + 1u] - s0], v[prog[at + 2u] - s0]);
+    } else if (o == 13u) {
+        r = slot_v[prog[at + 1u]];
     } else if (o == 12u) {
         int cx = int(prog[at + 5u]), cz = int(prog[at + 6u]);
         float ax = float(rem_euclid(p.x, cx)) / float(cx);
@@ -409,6 +420,82 @@ void run(uint s0, uint s1, ivec3 pos, float limit) {
         }
         v[n - s0] = r;
     }
+}
+
+// ---- exact column tops (`Tables::exact_top` in export_eval.rs, line for line) ----
+const int EXACT_NONE = -2147483647;
+float row_lo[32];
+float row_up[32];
+float exact_vals[64];
+
+ivec3 exact_cell() {
+    uint w = exact_b.z;
+    return ivec3(int(w & 255u), int((w >> 8) & 255u), int((w >> 16) & 255u));
+}
+uint exact_root(uint k) { return k < 4u ? exact_c[k] : exact_d[k - 4u]; }
+
+// Slot k's value at the 4 X/Z corners (index dx + 2 dz) of lattice row `y`, into row_lo.
+void exact_row(int x0, int y, int z0, ivec3 cell) {
+    for (uint c = 0u; c < 4u; c++) {
+        run(exact_a.x, exact_a.y, ivec3(x0 + int(c & 1u) * cell.x, y, z0 + int(c >> 1u) * cell.z), 0.0);
+        for (uint k = 0u; k < exact_b.y; k++) row_lo[k * 4u + c] = v[exact_root(k) - exact_a.x];
+    }
+}
+
+// `Tables::exact_walk`: the top from `start`'s cell down, and whether it was in that first cell.
+int exact_walk(int x, int z, int start, int min_y, out bool in_first) {
+    ivec3 cell = exact_cell();
+    vec3 inv = vec3(1.0) / vec3(cell);
+    int x0 = x - rem_euclid(x, cell.x), z0 = z - rem_euclid(z, cell.z);
+    float ax = float(x - x0) * inv.x;
+    float az = float(z - z0) * inv.z;
+    int bottom = start - rem_euclid(start, cell.y);
+    exact_row(x0, bottom + cell.y, z0, cell);
+    for (uint i = 0u; i < 32u; i++) row_up[i] = row_lo[i];
+    in_first = false;
+    bool first = true;
+    for (int guard = 0; guard < 256 && bottom >= min_y; guard++) {
+        exact_row(x0, bottom, z0, cell);
+        for (uint k = 0u; k < exact_b.y; k++) {
+            uint b = k * 4u;
+            // `fill_cell`'s blend: Z, then X, then up Y by repeated addition.
+            float z00 = row_lo[b] + az * (row_lo[b + 2u] - row_lo[b]);
+            float z01 = row_up[b] + az * (row_up[b + 2u] - row_up[b]);
+            float z10 = row_lo[b + 1u] + az * (row_lo[b + 3u] - row_lo[b + 1u]);
+            float z11 = row_up[b + 1u] + az * (row_up[b + 3u] - row_up[b + 1u]);
+            float low = z00 + ax * (z10 - z00);
+            float high = z01 + ax * (z11 - z01);
+            float inc = (high - low) * inv.y;
+            float value = low + inc * 0.0;
+            for (int j = 0; j < cell.y; j++) {
+                exact_vals[k * 8u + uint(j)] = value;
+                value = value + inc;
+            }
+        }
+        for (int j = cell.y - 1; j >= 0; j--) {
+            for (uint k = 0u; k < exact_b.y; k++) slot_v[k] = exact_vals[k * 8u + uint(j)];
+            run(exact_a.z, exact_a.w, ivec3(x, bottom + j, z), 0.0);
+            if (v[exact_b.x - exact_a.z] > 0.0) {
+                in_first = first;
+                return bottom + j + 1;
+            }
+        }
+        first = false;
+        for (uint i = 0u; i < 32u; i++) row_up[i] = row_lo[i];
+        bottom -= cell.y;
+    }
+    return EXACT_NONE;
+}
+
+// `Tables::exact_top`: ground in the first cell may go on above `start`, then from the top.
+int exact_top(int x, int z, int start) {
+    int min_y = int(roots_b.z), max_y = int(roots_b.w), cy = exact_cell().y;
+    bool in_first;
+    int top = exact_walk(x, z, start, min_y, in_first);
+    if (in_first && start - rem_euclid(start, cy) < max_y - rem_euclid(max_y, cy)) {
+        top = exact_walk(x, z, max_y, min_y, in_first);
+    }
+    return top;
 }
 
 // The surface height the surface node set leaves in `v` after `run(surface.x, surface.y, ..)`.
@@ -855,6 +942,24 @@ void main() {
             // The preliminary surface (a node of the same lattice corner) before `v` is reused.
             preliminary = rules_a.x != 0u ? v[rules_b.x - surface.x] + uintBitsToFloat(rules_b.y) : 0.0;
             bool finite = !isnan(level) && !isinf(level);
+            // Exact tops: the block above the column's highest `final_density > 0`, searched
+            // from 32 blocks over the far surface (export_eval.rs `exact_top`).
+            if (finite && exact_b.w != 0u) {
+                int top = exact_top(x, z, clamp(int(floor(level)) + 32, int(roots_b.z), int(roots_b.w)));
+                finite = top != EXACT_NONE;
+                level = finite ? float(top) : nan_value();
+                // Debug (`DS_EXACT_TOPS=2`): slot 0's lattice value at the corner under the top
+                // and that corner's Y, for `far_gen_gpu::verify_eps` (no height or biome).
+                if (exact_b.w == 2u) {
+                    ivec3 cell = exact_cell();
+                    int y0 = finite ? top - 1 : int(roots_b.z);
+                    y0 -= rem_euclid(y0, cell.y);
+                    run(exact_a.x, exact_a.y, ivec3(x - rem_euclid(x, cell.x), y0, z - rem_euclid(z, cell.z)), 0.0);
+                    outv[index * 2u] = floatBitsToUint(v[exact_c.x - exact_a.x]);
+                    outv[index * 2u + 1u] = uint(y0);
+                    return;
+                }
+            }
             next = !finite ? P_DONE : P_CLIMATE;
             // Cells of 2-8 blocks are point samples, the column at their own position, so a
             // sample never changes when a finer level replaces it (exact near LOD, D5); at 4 and 8

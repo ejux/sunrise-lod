@@ -1,0 +1,13 @@
+ids = [
+    "type:ExactSets",
+    "type:SurfaceTables",
+]
+why = """
+`SurfaceProgram::exact`: the router's `final_density` exported as two sets (the inputs of its
+`interpolated` nodes on the lattice, the rest per block), so a compute shader can find exact
+column tops as the chunk's noise fill does. `SurfaceTables` is the CPU evaluator of the
+program's words (`exact_top`, `surface_level`), the reference a mod checks its kernel against.
+"""
+migrate = """
+Additive; a `SurfaceProgram` literal gains `exact: None`.
+"""

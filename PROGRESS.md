@@ -279,16 +279,42 @@ median), ring full = last frame with `g_ring_missing > 0`.
     The kernel (lattice and column passes, item 5 of 8.1) is next; the real chunk walk is
     `fill_cell` (Z, then X, then Y by repeated addition), which the shader should follow.
 
+15. Step 2, GPU half, first cut (`DS_EXACT_TOPS=1`, off by default). `Exporter::exact_sets`
+    exports a density as `ExactSets` (lattice set, slot roots, shared cell, block set, root);
+    `SurfaceProgram::exact` carries `final_density`'s (mod-vocab exports `ExactSets` and the
+    CPU evaluator as `SurfaceTables`; changes/surface-program-exact.toml). The CPU walk
+    `Tables::exact_top` follows `fill_cell` (corners x + 2y + 4z, blend Z, X, then Y by
+    repeated addition) from 32 blocks over the far surface, starting again from the top when
+    ground fills the first cell. Daily test `exact_top_matches_the_noise_stage` (the GPU
+    program's own tables, 12 chunks of seed 1234, 3,072 columns): equal 3,069, chunk higher
+    3 (aquifer barriers: stone at `d <= 0`, step 5), restarted 0, nothing else.
+    Kernel: `exact_top` / `exact_walk` in ds_far_gen.csh, line for line with it, for steps up
+    to 8 blocks (point samples: tree tiles, ring levels 0-2); GenParams grows to 256 bytes
+    (`exact_a`-`exact_d`); `op::SLOT` reads `slot_v`. The game's GLSL frontend refuses
+    `precise`, so the driver may fuse the blends.
+    Verify (`exact-verify`, (-40000, 40000), 90 s, any difference counts at steps <= 8):
+    step 1 970,752 samples, 16 off by one block; step 2 24,576, 0; step 4 319,488, 8 off by
+    one; step 8 12,288, 0. Biome misses rise to ~1% there because the CPU side still takes
+    the biome at the far surface's height.
+    Corner error (`DS_EXACT_TOPS=2`, debug: tiles carry slot 0's lattice value under each top,
+    `verify_eps`): 638,976 corners, max |diff| 1.07e-4, mean 1.0e-6, 9,698 over 1e-5, values up
+    to 1.0. So epsilon about 2e-4 for step 3 (the noise tests' tolerance too).
+    Cost: GPU time a frame 17.8 ms median, 128 ms max, against 2.4 / 35 ms off; ring not full
+    in 60 s against 12.9 s. Frame times in these runs were capped near 4 fps for both (another
+    `sunrise-client` held the GPU, then the window was throttled), so only the GPU gauge and
+    fill compare. Each point sample evaluates ~20 lattice corners alone; the shared lattice
+    pass of PLAN 8.1 item 2 is what makes it affordable.
+
 ## Next
 
-1. Exact near LOD, plan build order 2: the two-set export and its CPU twin are done (item 14);
-   next the lattice and column passes in the kernel (PLAN 8.1 items 2, 3, 5): upload both sets,
-   lattice pass with the sound bound, column pass through `fill_cell`'s order, integer tops,
-   and a CPU walk in `fill_cell` order in export_eval.rs to compare the shader with. Then step 3 (certification margins, flag buffer,
-   CPU fallback), and the rest of the plan in order.
-2. Measure the GPU's `final_density` error at lattice corners once step 2's lattice pass
-   exists (the VERIFY plumbing of item 13 carries it) and set epsilon.
-3. Then steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
-4. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
+1. Exact near LOD, plan build order 2: exact tops work on the GPU (item 15) but cost ~7x the
+   GPU time. Next: a shared lattice pass (one workgroup's samples share the corner rows of
+   their 4-block lattice columns, in shared memory: 16x fewer at step 1), a tighter start
+   than +32 (the restart keeps it right), the noodle toggle skip; then turn it on by default
+   for steps <= 8 and take the biome at the exact top on the CPU side too. Then step 3
+   (certification margins with epsilon 2e-4 from item 15, flag buffer, CPU fallback), and
+   the rest of the plan in order.
+2. Then steps 5-8 of the task (rule G trees, overscan, dither melt + pack patch, extras).
+3. Deferred from step 3: O14 bitsets, O19 index buffers, O6. Open: the sky hole at (-330000,70000).
    Optional later: GpuPace delayed-feedback saw-tooth (OPTIMIZATIONS.md 7 / the 30-50 ms frames
    left in the first 10 s after a /tp; the blind timer is fixed, item 7 above).
