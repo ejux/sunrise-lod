@@ -102,16 +102,21 @@ median), ring full = last frame with `g_ring_missing > 0`.
 
 8. Exact near LOD, plan build order 1: the comparison harness.
    `crates/sunrise-world/src/worldgen/generator.rs`:
-   - `GeneratorWorker::exact_column(x, z, &mut Option<ProtoChunk>)`: the real column after carvers,
-     read from `generate_proto` of its chunk (cached across calls in one chunk). Top = highest
-     non-air, non-fluid block + 1; water = highest fluid above it (reset across air gaps as
-     `ColumnScan` does); biome = `biome_id_at` at the top block.
-   - Test `surface_sample_against_exact_columns` (`#[ignore = "daily"]`): 4 seeds x 12 chunks,
-     prints mismatch counts (height, block at same height, water, biome, height-diff histogram).
-   - Baseline vs today's `surface_sample` (12,288 columns): height 619 (5.0%), block at same
-     height 0, water 311 (2.5%), biome 161 (1.3%). Height diff histogram (clamped at +-4):
-     -4:147, 0:11669, +1:87, +2:60, +3:48, +4:277 (the tails are cave mouths/overhangs and
-     badlands pillars / icebergs rising above the floor).
+   - `GeneratorWorker::exact_column(x, z, stage, &mut ExactColumnCache)`: the real column after
+     `ProtoStage::Surface` or `Carvers`, read from `generate_proto_stage` of its chunk (cached
+     across calls in one chunk), walking down from the build limit. Top = highest non-air,
+     non-fluid block + 1; water = highest fluid above it (reset across air gaps as `ColumnScan`
+     does); biome = the far sample's zoomed lookup (`zoom.quart_at_block`) at the top block, from
+     the neighbour chunk's `Biomes` stage when the quart lands outside.
+   - Test `surface_sample_against_exact_columns` (`#[ignore = "daily"]`, needs
+     `SUNRISE_TEST_RESOURCES`): 4 seeds x 12 chunks, scores `surface_sample` against Surface (its
+     own error) and Carvers separately; block, water and biome count only where heights match.
+   - Numbers (12,288 columns): carvers change the height of 472. vs Surface: height 147 (all -4
+     or less: badlands pillars and icebergs, which `surface_sample` skips), block 0, water 0,
+     biome 19. vs Carvers: height 619 (-4:147, 0:11669, +1:87, +2:60, +3:48, +4:277; the +
+     side is the 472 carved columns), block 0, water 0, biome 19. The first baseline's water 311
+     and biome 161 came from counting mismatched heights and the unzoomed stored-quart biome.
+     Asserts pinned at these values.
 
 ## Next
 

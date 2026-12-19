@@ -3503,6 +3503,23 @@ pub struct SurfaceSample {
 
 pub type LodColumn = (Option<SurfaceSample>, Vec<(i32, i32, BlockStateId)>);
 
+/// [`GeneratorWorker::exact_column`]'s chunk at one stage, plus the `Biomes`-stage neighbours
+/// the biome zoom reached from it.
+pub struct ExactColumnCache {
+    chunk: Option<ProtoChunk>,
+    stage: ProtoStage,
+    neighbours: Vec<ProtoChunk>,
+}
+impl Default for ExactColumnCache {
+    fn default() -> Self {
+        Self {
+            chunk: None,
+            stage: ProtoStage::Carvers,
+            neighbours: Vec::new(),
+        }
+    }
+}
+
 /// Per-thread generation state.
 pub struct GeneratorWorker {
     pipeline: Arc<dyn SeededPipeline>,
@@ -3525,23 +3542,28 @@ impl GeneratorWorker {
         self.state.timings.chunks += 1;
         result
     }
-    /// The real column at `(x, z)` after carvers (what a loaded chunk shows before decoration),
-    /// read from its generated chunk: the oracle the far LOD is held to. `chunk` caches the last
-    /// chunk, so a run of columns in one chunk generates it once.
+    /// The real column at `(x, z)` after `stage` (`Surface` or `Carvers`; `Carvers` is what a
+    /// loaded chunk shows before decoration), read from its generated chunk: the oracle the far
+    /// LOD is held to. The biome uses the far sample's zoomed lookup at the top block, from the
+    /// neighbour chunk's `Biomes` stage when the zoom lands there. `cache` keeps the last chunk
+    /// and its neighbours, so a run of columns in one chunk generates it once.
     pub fn exact_column(
         &mut self,
         x: i32,
         z: i32,
-        chunk: &mut Option<ProtoChunk>,
+        stage: ProtoStage,
+        cache: &mut ExactColumnCache,
     ) -> Result<Option<SurfaceSample>, GeneratorError> {
         let pos = ChunkPos::new(x >> 4, z >> 4);
-        if chunk.as_ref().is_none_or(|c| c.position() != pos) {
-            *chunk = Some(self.generate_proto(pos)?);
+        if cache.chunk.as_ref().is_none_or(|c| c.position() != pos) || cache.stage != stage {
+            cache.chunk = Some(self.generate_proto_stage(pos, stage)?);
+            cache.stage = stage;
+            cache.neighbours.clear();
         }
-        let chunk = chunk.as_ref().expect("chunk just set");
+        let chunk = cache.chunk.as_ref().expect("chunk just set");
         let states = &chunk.data().states;
-        let min = chunk.terrain.min_y();
-        let mut y = chunk.surface_height(x, z) - 1;
+        let (min, height) = self.pipeline.level();
+        let mut y = min + height - 1;
         let mut water = None;
         while y >= min {
             let state = chunk.block(x, y, z);
@@ -3554,7 +3576,21 @@ impl GeneratorWorker {
                 // Match ColumnScan's water reset across air gaps.
                 water = None;
             } else {
-                let biome = chunk.biome_id_at(x, y, z);
+                let quart = self.pipeline.zoom().quart_at_block(BlockPos::new(x, y, z));
+                let at = ChunkPos::new(quart[0] >> 2, quart[2] >> 2);
+                let biome = if at == pos {
+                    *chunk.biomes().noise_biome(quart)
+                } else {
+                    let i = match cache.neighbours.iter().position(|c| c.position() == at) {
+                        Some(i) => i,
+                        None => {
+                            let n = self.generate_proto_stage(at, ProtoStage::Biomes)?;
+                            cache.neighbours.push(n);
+                            cache.neighbours.len() - 1
+                        }
+                    };
+                    *cache.neighbours[i].biomes().noise_biome(quart)
+                };
                 return Ok(Some(SurfaceSample { height: y + 1, state, water, biome }));
             }
             y -= 1;
@@ -4805,42 +4841,68 @@ mod tests {
     }
 
     /// The far LOD's comparison harness (PLAN-exact-near-lod.md 10.1): today's CPU surface sample
-    /// against the real column, per category, over seeds and spread-out chunks. Prints the counts;
-    /// asserts only that the oracle and the sample agree on most columns.
+    /// against the real column after `Surface` (the sample's own error) and after `Carvers`, per
+    /// category, over seeds and spread-out chunks. Block, water and biome count only where the
+    /// heights match. Asserts pin the counts at their measured values.
     #[test]
     #[ignore = "daily"]
     fn surface_sample_against_exact_columns() {
+        #[derive(Default, Debug)]
+        struct Score {
+            height: u32,
+            state: u32,
+            water: u32,
+            biome: u32,
+            diffs: std::collections::BTreeMap<i32, u32>,
+        }
+        impl Score {
+            fn add(&mut self, sample: &SurfaceSample, real: &SurfaceSample) {
+                let d = sample.height - real.height;
+                *self.diffs.entry(d.clamp(-4, 4)).or_default() += 1;
+                self.height += u32::from(d != 0);
+                if d == 0 {
+                    self.state += u32::from(sample.state != real.state);
+                    self.water += u32::from(sample.water != real.water);
+                    self.biome += u32::from(sample.biome != real.biome);
+                }
+            }
+        }
         let data = prepared_data();
-        let (mut total, mut height, mut state, mut water, mut biome) = (0, 0, 0, 0, 0);
-        let mut diffs = std::collections::BTreeMap::<i32, u32>::new();
+        let (mut total, mut carved) = (0u32, 0u32);
+        let (mut surface, mut carvers) = (Score::default(), Score::default());
         for seed in [0i64, 1, 1234, -7] {
             let generator =
                 OverworldGenerator::without_structures(data.clone(), seed).expect("generator");
             let mut worker = generator.worker();
-            let mut chunk = None;
+            let (mut at_surface, mut at_carvers) =
+                (ExactColumnCache::default(), ExactColumnCache::default());
             for probe in 0..12 {
                 let (cx, cz) = ((probe % 4) * 211 - 300, (probe / 4) * 173 - 250);
                 for i in 0..256 {
                     let (x, z) = (cx * 16 + (i & 15), cz * 16 + (i >> 4));
-                    let real = worker.exact_column(x, z, &mut chunk).expect("chunk");
+                    let s = worker.exact_column(x, z, ProtoStage::Surface, &mut at_surface);
+                    let c = worker.exact_column(x, z, ProtoStage::Carvers, &mut at_carvers);
                     let sample = worker.surface_sample(x, z);
-                    let (Some(real), Some(sample)) = (real, sample) else {
+                    let (Some(s), Some(c), Some(sample)) =
+                        (s.expect("chunk"), c.expect("chunk"), sample)
+                    else {
                         continue;
                     };
                     total += 1;
-                    let d = sample.height - real.height;
-                    *diffs.entry(d.clamp(-4, 4)).or_default() += 1;
-                    height += u32::from(d != 0);
-                    state += u32::from(d == 0 && sample.state != real.state);
-                    water += u32::from(sample.water != real.water);
-                    biome += u32::from(sample.biome != real.biome);
+                    carved += u32::from(s.height != c.height);
+                    surface.add(&sample, &s);
+                    carvers.add(&sample, &c);
                 }
             }
         }
-        eprintln!(
-            "columns {total}: height {height}, block (same height) {state}, water {water}, biome {biome}; height diff {diffs:?}"
-        );
-        assert!(total > 10_000 && height < total / 2);
+        eprintln!("columns {total}, carver-changed height {carved}");
+        eprintln!("vs Surface: {surface:?}");
+        eprintln!("vs Carvers: {carvers:?}");
+        // Measured 2026-12-19: carved 472, Surface height 147 (extensions), Carvers 619, biome 19.
+        assert!(total > 10_000 && carved <= 472);
+        assert!(carvers.height <= 619 && surface.height <= 147);
+        assert!(carvers.state == 0 && carvers.water == 0 && carvers.biome <= 19);
+        assert!(surface.state == 0 && surface.water == 0 && surface.biome <= 19);
     }
 
     #[test]
