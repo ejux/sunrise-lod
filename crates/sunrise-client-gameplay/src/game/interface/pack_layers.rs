@@ -114,7 +114,7 @@ fn layer_table(
 
 impl ClientGame<'_> {
     /// Apply the picked pack's per-state layers and remesh when the resolved table changes.
-    pub(super) fn sync_pack_layers(&mut self) {
+    pub(super) fn sync_pack_layers(&mut self, lp: &mut crate::game::ClientTurn) {
         let registry = self.common.pack.assets.registry;
         let facts = self.common.res.facts();
         let items = self
@@ -173,7 +173,7 @@ impl ClientGame<'_> {
             self.client.streaming.layer_overrides = Arc::from([]);
         }
         if changed {
-            self.all_sections_changed();
+            self.all_sections_changed(lp);
         }
     }
 }

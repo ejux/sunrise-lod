@@ -188,7 +188,7 @@ pub trait Commands {
     /// another level (`execute in minecraft:the_nether run tp Alex 0 70 0`)
     /// happens at the next tick's start, as the console's. Whether it ran
     /// without failing. During a guest's turn, live players (including the
-    /// acting player) are reachable; displaced outer players are excluded
+    /// acting player) are reachable; suspended players are excluded
     /// from name, UUID and selector resolution on this path only.
     fn run_command(&mut self, line: &str) -> bool {
         unimplemented!("Commands::run_command")

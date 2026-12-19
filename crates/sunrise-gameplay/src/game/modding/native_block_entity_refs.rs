@@ -1,5 +1,4 @@
-//! Block entity handles: storage writes join the journal; explicit world notifications happen
-//! immediately and survive abort. Raw mod storage writes and restores synthesize no notice.
+//! Block entity handles: storage writes join the journal; `set_changed` settles with the root commit. Raw mod storage writes and restores synthesize no notice.
 use crate::game::{ServerGame, server_side::native_menus::PendingMenuOpen};
 use mod_api::__private::game::*;
 use mod_api::{
@@ -21,21 +20,26 @@ use sunrise_sim::save;
 use sunrise_world::registry::BlockStateId;
 
 impl ServerGame<'_> {
-    pub fn block_entity_sync(&mut self, entity: BlockEntityRef) -> Result<(), LevelWriteError> {
+    pub fn block_entity_sync(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        entity: BlockEntityRef,
+    ) -> Result<(), LevelWriteError> {
         if !self.common.is_logical_server() {
             return Err(LevelWriteError::Unavailable);
         }
         let fields = entity.fields();
-        if self.block_entity_identity(fields.level, fields.position) != Some(entity) {
+        if self.block_entity_identity(lp, fields.level, fields.position) != Some(entity) {
             return Err(LevelWriteError::Stale);
         }
-        let world = if fields.level.dimension() == self.common.dim.key() {
-            &mut self.common.world
+        let world = if fields.level.dimension() == lp.common.lv.dim().key() {
+            &mut lp.common.lv.world
         } else {
             self.server
                 .levels
                 .0
-                .parked_world_mut_of(fields.level.dimension_id())
+                .home_mut_of(fields.level.dimension_id())
+                .map(|l| &mut l.common.world)
                 .ok_or(LevelWriteError::Stale)?
         };
         let [x, y, z] = fields.position;
@@ -48,16 +52,17 @@ impl ServerGame<'_> {
     /// no mod listens.
     pub(in crate::game::server_side) fn removed_block_entity_data(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         pos: [i32; 3],
         state: BlockStateId,
     ) -> Option<Compound> {
         if !mod_api::__private::listened(mod_api::HookId::PlayerDestroyedBlock) {
             return None;
         }
-        let entity = loaded_block_entity(&self.common.world, pos)?;
+        let entity = loaded_block_entity(&lp.common.lv.world, pos)?;
         let block = &self.common.pack.assets.registry.state(state)?.name;
         save_without_metadata(
-            &self.common.world,
+            &lp.common.lv.world,
             (pos[0], pos[1], pos[2]),
             entity,
             block,
@@ -69,12 +74,13 @@ impl ServerGame<'_> {
     /// `CustomName`, for a block `block`: what a handle to it reads.
     pub(in crate::game) fn saved_block_entity_data(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         key: (i32, i32, i32),
         entity: &BlockEntity,
         block: &str,
     ) -> Option<Compound> {
         save_without_metadata(
-            &self.common.world,
+            &lp.common.lv.world,
             key,
             entity,
             block,
@@ -87,21 +93,27 @@ impl ServerGame<'_> {
     /// non-provider, cancelled open, or an unconnected player such as a fake player.
     pub(in crate::game) fn player_open_menu(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         player: PlayerRef,
         entity: BlockEntityRef,
     ) -> Result<bool, BlockEntityError> {
-        self.native_block_entity_target(entity)
+        self.native_block_entity_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        if self.player_handle_read(player).is_none() || !self.level_in_place(entity.fields().level)
+        if self.player_handle_view(lp, player).is_none()
+            || self.player_suspended(lp, player)
+            || !self.handle_is_installed(lp, entity.fields().level)
         {
             return Ok(false);
         }
+        let Some(key) = self.server_player_key(lp, player) else {
+            return Ok(false);
+        };
         let Some(conn) = self.server.lan.as_ref().and_then(|host| {
             host.hub
                 .guests
                 .iter()
                 .find(|guest| {
-                    guest.uuid == player.fields().uuid
+                    guest.player == key
                         && guest.placed
                         && !guest.disconnect_pending
                         && guest.dimension == entity.fields().level.dimension_id()
@@ -113,20 +125,22 @@ impl ServerGame<'_> {
         if self.menu_click_in_progress(conn) {
             return Ok(false);
         }
-        if self.menu_open_waits(conn) {
-            self.defer_menu_open(conn, PendingMenuOpen::Block(player, entity));
+        if self.menu_open_waits(lp, conn) {
+            self.defer_menu_open(lp, conn, PendingMenuOpen::Block(player, entity));
             return Ok(true);
         }
-        self.finish_player_open_menu(conn, player, entity)
+        self.finish_player_open_menu(lp, conn, player, entity)
     }
 
     pub(in crate::game) fn finish_player_open_menu(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         conn: u32,
         player: PlayerRef,
         entity: BlockEntityRef,
     ) -> Result<bool, BlockEntityError> {
-        if !self.level_in_place(entity.fields().level)
+        let key = self.server_player_key(lp, player);
+        if !self.handle_is_installed(lp, entity.fields().level)
             || self
                 .server
                 .lan
@@ -134,17 +148,18 @@ impl ServerGame<'_> {
                 .and_then(|host| host.hub.guest(conn))
                 .is_none_or(|guest| {
                     guest.disconnect_pending
-                        || guest.uuid != player.uuid()
+                        || Some(guest.player) != key
                         || guest.dimension != entity.fields().level.dimension_id()
                 })
-            || self.player_handle_read(player).is_none()
+            || self.player_handle_view(lp, player).is_none()
+            || self.player_suspended(lp, player)
         {
             return Ok(false);
         }
-        self.native_block_entity_target(entity)
+        self.native_block_entity_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
         let [x, y, z] = entity.fields().position;
-        match self.open_block_menu(conn, (x, y, z)) {
+        match self.open_block_menu(lp, conn, (x, y, z)) {
             sunrise_gameplay_common::game::lan_actions::MenuOpen::Stale => {
                 Err(BlockEntityError::Stale)
             }
@@ -157,19 +172,21 @@ impl ServerGame<'_> {
     /// `LevelChunk.getBlockEntities`). None for reversed bounds, a stale handle or a client.
     pub(in crate::game) fn level_block_entities(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         level: LevelRef,
         min: [i32; 3],
         max: [i32; 3],
     ) -> Option<Vec<BlockEntityAt>> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_world(lp, level)?;
         // The level's moving pistons as its ticks hold them now, not the copy collision reads.
-        let ticks = if level.dimension() == self.common.dim.key() {
-            &self.common.block_ticks
+        let ticks = if level.dimension() == lp.common.lv.dim().key() {
+            &lp.common.lv.block_ticks
         } else {
             self.server
                 .levels
                 .0
-                .parked_block_ticks_of(level.dimension_id())?
+                .home_of(level.dimension_id())
+                .map(|l| &l.common.block_ticks)?
         };
         let registry = self.common.pack.assets.registry;
         Some(
@@ -210,25 +227,27 @@ impl ServerGame<'_> {
     /// Change the lock through the same storage used by container opening and saving.
     pub(in crate::game) fn block_entity_set_lock(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         lock: Option<Compound>,
     ) -> Result<bool, BlockEntityError> {
         let (key, block) = self
-            .native_block_entity_write_target(entity)
+            .native_block_entity_write_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        if matches!((self.world.block_lock(key), &lock), (None, None))
-            || matches!((self.world.block_lock(key), &lock), (Some(Tag::Compound(old)), Some(new)) if old == new)
+        if matches!((lp.common.lv.world.block_lock(key), &lock), (None, None))
+            || matches!((lp.common.lv.world.block_lock(key), &lock), (Some(Tag::Compound(old)), Some(new)) if old == new)
         {
             return Ok(false);
         }
-        let Some(mut tag) = self
+        let Some(mut tag) = lp
             .common
+            .lv
             .world
             .block_entities
             .get(&key)
             .and_then(|current| {
                 save_with_metadata(
-                    &self.common.world,
+                    &lp.common.lv.world,
                     key,
                     current,
                     &block,
@@ -243,41 +262,52 @@ impl ServerGame<'_> {
                 tag.insert("lock".into(), Tag::Compound(lock));
             }
             None => {
-                tag.remove(&"lock".into());
+                tag.remove_str("lock");
             }
         }
-        self.journal_block_entity(key);
-        self.common.world.set_block_lock(key, &Tag::Compound(tag));
-        self.block_entity_updated(key);
-        self.container_changed(key);
+        self.journal_block_entity(lp, key);
+        lp.common.lv.world.set_block_lock(key, &Tag::Compound(tag));
+        self.block_entity_updated(lp, key);
+        self.container_changed(lp, key);
         Ok(true)
+    }
+
+    /// Whether `level` names the level the turn has installed: the level a player of this turn is in.
+    fn handle_is_installed(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        level: LevelRef,
+    ) -> bool {
+        self.handle_dim(lp, level) == Ok(lp.common.lv.dim())
     }
 
     /// A loaded block entity of the server level in place, when a write may change it.
     pub(in crate::game) fn native_block_entity_write_key(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Option<(i32, i32, i32)> {
-        if !self.level_in_place(entity.fields().level) {
+        if !self.handle_is_installed(lp, entity.fields().level) {
             return None;
         }
         let pos = entity.fields().position;
-        self.native_block_entity_target(entity)?;
+        self.native_block_entity_target(lp, entity)?;
         Some((pos[0], pos[1], pos[2]))
     }
 
     /// The block entity's key and block name when a write may change it.
     fn native_block_entity_write_target(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Option<((i32, i32, i32), String)> {
-        let key = self.native_block_entity_write_key(entity)?;
+        let key = self.native_block_entity_write_key(lp, entity)?;
         let block = self
             .common
             .pack
             .assets
             .registry
-            .state(self.common.world.block(key.0, key.1, key.2))?
+            .state(lp.common.lv.world.block(key.0, key.1, key.2))?
             .name
             .clone();
         Some((key, block))
@@ -288,14 +318,15 @@ impl ServerGame<'_> {
     /// or unwritable handle. Notification is explicit; this does not resize slots.
     pub(in crate::game) fn block_entity_set_data_slot(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         slot: u32,
         value: i32,
     ) -> Result<bool, BlockEntityError> {
         let key = self
-            .native_block_entity_write_key(entity)
+            .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        let Some(block_entity) = self.mod_block_entity_write_target(key) else {
+        let Some(block_entity) = self.mod_block_entity_write_target(lp, key) else {
             return Ok(false);
         };
         let index = slot as usize;
@@ -306,7 +337,7 @@ impl ServerGame<'_> {
         {
             return Ok(false);
         }
-        self.write_mod_block_entity(key, |block_entity| block_entity.data[index] = value);
+        self.write_mod_block_entity(lp, key, |block_entity| block_entity.data[index] = value);
         Ok(true)
     }
 
@@ -314,24 +345,29 @@ impl ServerGame<'_> {
     /// write and journal as scalar data-slot writes.
     pub(in crate::game) fn block_entity_set_data_slots(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         values: Vec<i32>,
     ) -> Result<bool, BlockEntityDataError> {
         let key = self
-            .native_block_entity_write_key(entity)
+            .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityDataError::Stale)?;
         let block_entity = self
-            .mod_block_entity_write_target(key)
+            .mod_block_entity_write_target(lp, key)
             .ok_or(BlockEntityDataError::Unavailable)?;
         if block_entity.data == values {
             return Ok(false);
         }
-        self.write_mod_block_entity(key, |block_entity| block_entity.data = values);
+        self.write_mod_block_entity(lp, key, |block_entity| block_entity.data = values);
         Ok(true)
     }
 
-    fn mod_block_entity_write_target(&self, key: (i32, i32, i32)) -> Option<&ModBlockEntity> {
-        let BlockEntity::Mod(block_entity) = self.common.world.block_entities.get(&key)? else {
+    fn mod_block_entity_write_target<'a>(
+        &self,
+        lp: &'a crate::game::server_side::ServerTurn,
+        key: (i32, i32, i32),
+    ) -> Option<&'a ModBlockEntity> {
+        let BlockEntity::Mod(block_entity) = lp.common.lv.world.block_entities.get(&key)? else {
             return None;
         };
         Some(block_entity)
@@ -340,22 +376,24 @@ impl ServerGame<'_> {
     // The target was resolved above, and journaling invokes no listener that could replace it.
     fn write_mod_block_entity(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         key: (i32, i32, i32),
         edit: impl FnOnce(&mut ModBlockEntity),
     ) {
-        self.journal_block_entity(key);
-        self.edit_mod_block_entity(key, edit);
+        self.journal_block_entity(lp, key);
+        self.edit_mod_block_entity(lp, key, edit);
     }
 
     /// `edit` on a resolved mod holder; the caller journaled the storage. Notification is the
     /// mod's explicit responsibility, including any notice it wants while restoring storage.
     fn edit_mod_block_entity(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         key: (i32, i32, i32),
         edit: impl FnOnce(&mut ModBlockEntity),
     ) {
         let BlockEntity::Mod(block_entity) =
-            self.common.world.block_entities.get_mut(&key).unwrap()
+            lp.common.lv.world.block_entities.get_mut(&key).unwrap()
         else {
             unreachable!("resolved mod holder replaced before its write")
         };
@@ -365,6 +403,7 @@ impl ServerGame<'_> {
     /// Replace internal storage under the existing transaction; external ITEMS routing is separate.
     pub(in crate::game) fn block_entity_set_item_slot(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         tx: &TransactionContext,
         slot: u32,
@@ -374,12 +413,12 @@ impl ServerGame<'_> {
             return Err(BlockEntityItemError::InvalidContext);
         }
         let key = self
-            .native_block_entity_write_key(entity)
+            .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityItemError::Stale)?;
         let block_entity = self
-            .mod_block_entity_write_target(key)
+            .mod_block_entity_write_target(lp, key)
             .ok_or(BlockEntityItemError::Unavailable)?;
-        mod_item_slots(&self.common.world, key, slot)?;
+        mod_item_slots(&lp.common.lv.world, key, slot)?;
         if let Some(stack) = &stack {
             if stack.count == 0
                 || stack.item.as_ref() == "minecraft:air"
@@ -404,19 +443,16 @@ impl ServerGame<'_> {
         // A slot of a list already its full length: the journal keeps that slot, not the
         // entity's whole saved data. A list still to grow is kept whole, length and all.
         if index < block_entity.items.len() {
-            self.journal_block_entity_slot(key, index);
-            self.edit_mod_block_entity(key, |block_entity| {
+            self.journal_block_entity_slot(lp, key, index);
+            self.edit_mod_block_entity(lp, key, |block_entity| {
                 *block_entity.item_slot_mut(index) = stack;
             });
         } else {
-            self.write_mod_block_entity(key, |block_entity| {
+            self.write_mod_block_entity(lp, key, |block_entity| {
                 *block_entity.item_slot_mut(index) = stack;
             });
         }
-        self.journal_chunk_save(
-            (key.0 >> 4, key.2 >> 4),
-            sunrise_gameplay_common::game::transactions::SaveChunkScope::Level,
-        );
+        self.journal_chunk_save(lp, (key.0 >> 4, key.2 >> 4));
         Ok(true)
     }
 
@@ -429,19 +465,21 @@ impl ServerGame<'_> {
     /// abort puts the block entity, its name, `lock`, loot table roll and attachments back.
     pub(in crate::game) fn block_entity_merge_data(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, BlockEntityError> {
-        self.write_block_entity_data(entity, data, false, true)
+        self.write_block_entity_data(lp, entity, data, false, true)
     }
 
     /// `merge_data` with `BlockEntity.setChanged` only: no `Level.sendBlockUpdated`.
     pub(in crate::game) fn block_entity_merge_data_quiet(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, BlockEntityError> {
-        self.write_block_entity_data(entity, data, false, false)
+        self.write_block_entity_data(lp, entity, data, false, false)
     }
 
     /// Replaces the saved payload, retaining identity and position metadata.
@@ -449,43 +487,47 @@ impl ServerGame<'_> {
     /// Ok(false) for unsupported data or no change; Stale for an invalidated handle.
     pub(in crate::game) fn block_entity_replace_data(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, BlockEntityError> {
-        self.write_block_entity_data(entity, data, true, true)
+        self.write_block_entity_data(lp, entity, data, true, true)
     }
 
     /// `replace_data` with `BlockEntity.setChanged` only: no `Level.sendBlockUpdated`.
     pub(in crate::game) fn block_entity_replace_data_quiet(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, BlockEntityError> {
-        self.write_block_entity_data(entity, data, true, false)
+        self.write_block_entity_data(lp, entity, data, true, false)
     }
 
     fn write_block_entity_data(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         data: Compound,
         replace: bool,
         send: bool,
     ) -> Result<bool, BlockEntityError> {
         let (key, block) = self
-            .native_block_entity_write_target(entity)
+            .native_block_entity_write_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
         let nbt = Tag::Compound(mod_payload(data));
         if sunrise_game_data::nbt_path::too_deep(&nbt, 0) {
             return Ok(false);
         }
-        let Some(old) = self
+        let Some(old) = lp
             .common
+            .lv
             .world
             .block_entities
             .get(&key)
             .and_then(|current| {
                 save_with_metadata(
-                    &self.common.world,
+                    &lp.common.lv.world,
                     key,
                     current,
                     &block,
@@ -500,27 +542,27 @@ impl ServerGame<'_> {
         if merged == old {
             return Ok(false);
         }
-        self.journal_block_entity(key);
+        self.journal_block_entity(lp, key);
         let cleared = matches!(
-            self.world.block_entities.get(&key),
+            lp.common.lv.world.block_entities.get(&key),
             Some(BlockEntity::Mod(current)) if current.shapes_cleared()
         );
-        if !self.load_block_entity_data(key, &merged) {
+        if !self.load_block_entity_data(lp, key, &merged) {
             return Ok(false);
         }
         if cleared
-            && let Some(BlockEntity::Mod(loaded)) = self.common.world.block_entities.get_mut(&key)
+            && let Some(BlockEntity::Mod(loaded)) = lp.common.lv.world.block_entities.get_mut(&key)
         {
             loaded.keep_shapes_cleared(true);
         }
         // `BlockDataAccessor.setData`: `setChanged`, then `sendBlockUpdated` unless the mod
         // keeps the send for `block_entity_sync`.
         if send {
-            self.block_entity_updated(key);
+            self.block_entity_updated(lp, key);
         } else {
-            self.world.modified.insert((key.0 >> 4, key.2 >> 4));
+            lp.common.lv.world.modified.insert((key.0 >> 4, key.2 >> 4));
         }
-        self.container_changed(key);
+        self.container_changed(lp, key);
         Ok(true)
     }
 
@@ -529,14 +571,15 @@ impl ServerGame<'_> {
     /// (`container_loot::unpack_loot`).
     pub(in crate::game) fn block_entity_set_loot_table(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         table: &str,
         seed: i64,
     ) -> Result<bool, BlockEntityError> {
         let (key, block) = self
-            .native_block_entity_write_target(entity)
+            .native_block_entity_write_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        let Some(entity) = self.common.world.block_entities.get(&key) else {
+        let Some(entity) = lp.common.lv.world.block_entities.get(&key) else {
             return Err(BlockEntityError::Stale);
         };
         let Some(table) = sunrise_game_data::identifier::normalize_id(table) else {
@@ -551,8 +594,9 @@ impl ServerGame<'_> {
             table: Tag::String(table.as_str().into()),
             seed: (seed != 0).then_some(Tag::Long(seed)),
         };
-        let current = self
+        let current = lp
             .common
+            .lv
             .world
             .chunks
             .get(&(key.0 >> 4, key.2 >> 4))
@@ -563,11 +607,11 @@ impl ServerGame<'_> {
         }) {
             return Ok(false);
         }
-        self.journal_block_entity(key);
-        self.common.world.with_chunk_extras(key, |extras| {
+        self.journal_block_entity(lp, key);
+        lp.common.lv.world.with_chunk_extras(key, |extras| {
             extras.pending_loot.insert(key, pending);
         });
-        self.common.world.modified.insert((key.0 >> 4, key.2 >> 4));
+        lp.common.lv.world.modified.insert((key.0 >> 4, key.2 >> 4));
         Ok(true)
     }
 
@@ -576,30 +620,52 @@ impl ServerGame<'_> {
     /// slots now, with no player. False when no table waits.
     pub(in crate::game) fn block_entity_unpack_loot_table(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Result<bool, BlockEntityError> {
         let (key, _) = self
-            .native_block_entity_write_target(entity)
+            .native_block_entity_write_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        if !self.block_loot_pending(key) {
+        if !self.block_loot_pending(lp, key) {
             return Ok(false);
         }
-        self.journal_block_entity(key);
-        self.unpack_loot(LootTarget::Block(key), None);
+        self.journal_block_entity(lp, key);
+        self.unpack_loot(lp, LootTarget::Block(key), None);
         Ok(true)
     }
 
-    /// `BlockEntity.setChanged`: notify at once, including inside a transaction. An abort
-    /// restores storage, not notifications already delivered to observers or comparators.
+    /// `BlockEntity.setChanged` in the handle's level: at once outside a transaction, else at the root commit for the same holder only.
     pub(in crate::game) fn block_entity_set_changed(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Result<bool, BlockEntityError> {
-        let key = self
-            .native_block_entity_write_key(entity)
-            .ok_or(BlockEntityError::Stale)?;
-        self.container_changed(key);
-        Ok(true)
+        self.in_handle_level(
+            lp,
+            entity.fields().level,
+            BlockEntityError::Stale,
+            BlockEntityError::Stale,
+            |game, lp| {
+                let key = game
+                    .native_block_entity_write_key(lp, entity)
+                    .ok_or(BlockEntityError::Stale)?;
+                let holder = lp
+                    .common
+                    .lv
+                    .world
+                    .block_entities
+                    .identity(key)
+                    .ok_or(BlockEntityError::Stale)?;
+                game.after_commit(
+                    lp,
+                    sunrise_gameplay_common::game::transactions::After::ChangedHolder {
+                        holder,
+                        silent: false,
+                    },
+                );
+                Ok(true)
+            },
+        )
     }
 
     /// Removes any resident block entity in place (`Level.removeBlockEntity`,
@@ -607,14 +673,16 @@ impl ServerGame<'_> {
     /// block or state and without running `pre_remove_side_effects`.
     pub(in crate::game) fn block_entity_remove(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Result<(), BlockEntityError> {
         let key = self
-            .native_block_entity_write_key(entity)
+            .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        let state = self.common.world.block(key.0, key.1, key.2);
-        let current = self
+        let state = lp.common.lv.world.block(key.0, key.1, key.2);
+        let current = lp
             .common
+            .lv
             .world
             .block_entities
             .get(&key)
@@ -628,15 +696,18 @@ impl ServerGame<'_> {
             gateway: matches!(current, BlockEntity::EndGateway(_)),
             had_shapes: matches!(current, BlockEntity::Mod(entity) if entity.shapes().is_some()),
         };
-        let deferred = self.journal_explicit_remove_block_entity(key, effects);
+        let deferred = self.journal_explicit_remove_block_entity(lp, key, effects);
         // LevelChunk.removeBlockEntity (i) + (iv): remove from map, retire attachments and
         // watches, invalidate generation, and free/remove the ticker.
-        self.common.world.block_entities.remove(&key);
-        self.common.world.block_names.remove(&key);
-        self.common.world.forget_block_entity_source_unmodified(key);
-        self.server.hoppers.remove(&key);
+        lp.common.lv.world.block_entities.remove(&key);
+        lp.common.lv.world.block_names.remove(&key);
+        lp.common
+            .lv
+            .world
+            .forget_block_entity_source_unmodified(key);
+        lp.lv.hoppers.remove(&key);
         if !deferred {
-            self.apply_removed_block_entity_effects(effects);
+            self.apply_removed_block_entity_effects(lp, effects);
         }
         Ok(())
     }
@@ -647,31 +718,33 @@ impl ServerGame<'_> {
     /// or at root commit when deferred.
     pub(in crate::game) fn apply_removed_block_entity_effects(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         effects: sunrise_gameplay_common::game::transactions::RemovedBlockEntityEffects,
     ) {
         // (ii) Server-side game-event listener unregister (LevelChunk.java:486-493).
         if effects.sculk {
-            self.sculk_unregister_listener(effects.pos);
+            self.sculk_unregister_listener(lp, effects.pos);
         }
         if effects.gateway {
-            self.server.be_anims.level.gateway_servers.remove(&[
-                effects.pos.0,
-                effects.pos.1,
-                effects.pos.2,
-            ]);
+            lp.lv
+                .anims
+                .gateway_servers
+                .remove(&[effects.pos.0, effects.pos.1, effects.pos.2]);
         }
         let at = BlockPos::new(effects.pos.0, effects.pos.1, effects.pos.2);
         // (iii) BlockEntity.setRemoved subclass effects: JukeboxBlockEntity stops its
         // song, BeaconBlockEntity plays its deactivation sound.
         if effects.jukebox {
-            self.common
+            lp.common
+                .lv
                 .level_events
                 .push(sunrise_world::level::LevelEvent::GameEvent {
                     pos: at,
                     event: "minecraft:jukebox_stop_play",
                     state: Some(effects.state),
                 });
-            self.common
+            lp.common
+                .lv
                 .level_events
                 .push(sunrise_world::level::LevelEvent::LevelEvent {
                     id: 1011,
@@ -681,7 +754,8 @@ impl ServerGame<'_> {
                 });
         }
         if effects.beacon {
-            self.common
+            lp.common
+                .lv
                 .level_events
                 .push(sunrise_world::level::LevelEvent::Sound {
                     pos: at,
@@ -692,51 +766,54 @@ impl ServerGame<'_> {
                 });
         }
         if effects.jukebox || effects.beacon {
-            let _ = self.server_process_level_events();
+            let _ = self.server_process_level_events(lp);
         }
         // Fluids and neighbours read published shapes; notify them when shapes disappear,
         // matching `block_entity_set_shapes(..., None)`.
         if effects.had_shapes {
-            let state = self
+            let state = lp
                 .common
+                .lv
                 .world
                 .block(effects.pos.0, effects.pos.1, effects.pos.2);
-            self.with_level(|b, level, ticks| {
+            self.with_level(lp, |b, level, ticks| {
                 let block = b.block(state);
                 b.update_neighbors_at(level, ticks, at, block);
             });
-            let _ = self.server_process_level_events();
+            let _ = self.server_process_level_events(lp);
         }
     }
 
     /// Register a generation-bound observer in its level's keyed contents index.
     pub(in crate::game) fn block_entity_watch_contents(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         source: mod_api::BlockPos,
         enabled: bool,
     ) -> Result<(), mod_api::ContentsWatchError> {
         let fields = entity.fields();
-        if !self.level_in_place(fields.level)
-            || self.block_entity_identity(fields.level, fields.position) != Some(entity)
+        if !self.handle_is_installed(lp, fields.level)
+            || self.block_entity_identity(lp, fields.level, fields.position) != Some(entity)
         {
             return Err(mod_api::ContentsWatchError::Stale);
         }
         let [x, y, z] = fields.position;
         if !sunrise_gameplay_common::game::api_values::block_state::block_listens(
             mod_api::HookId::ContentsChanged,
-            self.common.world.block(x, y, z),
+            lp.common.lv.world.block(x, y, z),
         ) {
             return Err(mod_api::ContentsWatchError::NotSubscribed);
         }
-        self.journal_block_entity((x, y, z));
-        let observer = self
+        self.journal_block_entity(lp, (x, y, z));
+        let observer = lp
             .common
+            .lv
             .world
             .block_entities
             .identity((x, y, z))
             .unwrap();
-        self.common.world.block_entities.contents_watches.set(
+        lp.common.lv.world.block_entities.contents_watches.set(
             observer,
             (source.x, source.y, source.z),
             enabled,
@@ -750,13 +827,14 @@ impl ServerGame<'_> {
     /// transaction an abort puts the old ones back.
     pub fn block_entity_set_shapes(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         shapes: Option<BlockEntityShapes>,
     ) -> Result<bool, BlockEntityShapesError> {
         let key = self
-            .native_block_entity_write_key(entity)
+            .native_block_entity_write_key(lp, entity)
             .ok_or(BlockEntityShapesError::Stale)?;
-        let state = self.common.world.block(key.0, key.1, key.2);
+        let state = lp.common.lv.world.block(key.0, key.1, key.2);
         if !self.common.collision.publishes_shapes(state) {
             return Err(BlockEntityShapesError::NotDeclared);
         }
@@ -764,7 +842,7 @@ impl ServerGame<'_> {
             .map(sunrise_level::containers::PublishedShapes::new)
             .transpose()?
             .map(std::sync::Arc::new);
-        let Some(current) = self.mod_block_entity_write_target(key) else {
+        let Some(current) = self.mod_block_entity_write_target(lp, key) else {
             return Err(BlockEntityShapesError::Stale);
         };
         if current.shapes() == shapes.as_deref() {
@@ -792,14 +870,14 @@ impl ServerGame<'_> {
                 warned.push(block);
             }
         }
-        self.write_mod_block_entity(key, |block_entity| {
+        self.write_mod_block_entity(lp, key, |block_entity| {
             block_entity.set_shapes(shapes);
         });
-        self.block_entity_updated(key);
+        self.block_entity_updated(lp, key);
         // Fluids and other neighbours read the shape: tell them it changed (the shulker lid's
         // `doNeighborUpdates`, without its shape updates).
         let at = BlockPos::new(key.0, key.1, key.2);
-        self.with_level(|b, level, ticks| {
+        self.with_level(lp, |b, level, ticks| {
             let block = b.block(state);
             b.update_neighbors_at(level, ticks, at, block);
         });
@@ -810,8 +888,12 @@ impl ServerGame<'_> {
     /// has none or isn't nameable (chests, barrels, furnaces, hoppers, brewing stands,
     /// banners, beacons, enchanting tables, command blocks...), or for a stale handle or a
     /// client.
-    pub(in crate::game) fn block_entity_name(&self, entity: BlockEntityRef) -> Option<String> {
-        let (world, block_entity) = self.native_block_entity_target(entity)?;
+    pub(in crate::game) fn block_entity_name(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        entity: BlockEntityRef,
+    ) -> Option<String> {
+        let (world, block_entity) = self.native_block_entity_target(lp, entity)?;
         let [x, y, z] = entity.fields().position;
         match block_entity {
             BlockEntity::Banner(banner) => banner.name.clone(),
@@ -830,51 +912,52 @@ impl ServerGame<'_> {
     /// stale handle or a client.
     pub(in crate::game) fn block_entity_viewers(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
     ) -> Option<Vec<PlayerRef>> {
         if !self.common.is_logical_server() {
             return None;
         }
-        self.native_block_entity_target(entity)?;
-        let epoch = self.common.native_lifecycle.epoch()?;
+        self.native_block_entity_target(lp, entity)?;
         let fields = entity.fields();
         let level = fields.level;
         let [x, y, z] = fields.position;
         let key = (x, y, z);
+        let players = crate::game::server_side::players::ServerPlayersRef::new(
+            &self.server.players,
+            &lp.common.pl,
+            &lp.pl,
+        );
         let mut viewers: Vec<PlayerRef> = self
             .server
             .lan
             .iter()
-            .flat_map(|host| host.hub.guests.simulation_iter().map(move |g| (host, g)))
-            .filter(|(host, g)| {
+            .flat_map(|host| host.hub.guests.simulation_iter())
+            .filter(|g| {
                 // The acting guest's mode is live in `Game` during its turn; the hub
                 // hears of a change only in the put-back at the end of `guest_turn`.
-                let spectator = if self.server.lan_acting_uuid == Some(g.uuid) {
-                    self.common.spectator()
+                let spectator = if self.server.players.actor_uuid() == Some(g.uuid) {
+                    self.common.spectator(&lp.common)
                 } else {
-                    g.spectator()
+                    sunrise_sim::lan::GuestRead::of(g, &players).is_some_and(|g| g.spectator())
                 };
                 g.participates_online()
                     && g.placed
                     && !spectator
                     && g.dimension == level.dimension_id()
-                    && host.menus.get(&g.conn).is_some_and(|menus| {
+                    && players.menus(g.player).is_some_and(|menus| {
                         menus.menu_holds(g.menu.as_ref(), key, fields.generation)
                     })
             })
-            .map(|(_, g)| {
-                let id = sunrise_gameplay_common::game::entity_ids::entity_id_bits(g.entity_id);
-                player_ref(mod_api::EntityRef::new(epoch, id), g.uuid)
-            })
+            .filter_map(|g| self.server_player_ref(lp, g.player))
             .collect();
-        if self.level_in_place(level)
-            && !self.server.lan_acting_fake
-            && !self.common.spectator()
-            && self
-                .common
-                .container
-                .is_some_and(|open| open == key || self.common.chest_other_half(open) == Some(key))
-            && let Some(player) = self.native_acting_player()
+        if self.handle_is_installed(lp, level)
+            && !self.server.players.actor_fake()
+            && !self.common.spectator(&lp.common)
+            && lp.common.pl.container.is_some_and(|open| {
+                open == key || self.common.chest_other_half(&lp.common, open) == Some(key)
+            })
+            && let Some(player) = self.native_acting_player(lp)
             && !viewers.contains(&player)
         {
             viewers.push(player);
@@ -888,14 +971,16 @@ impl ServerGame<'_> {
     /// unwritable handle. Inside a transaction an abort puts the name back.
     pub(in crate::game) fn block_entity_set_name(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         entity: BlockEntityRef,
         name: Option<&str>,
     ) -> Result<bool, BlockEntityError> {
         let (key, block) = self
-            .native_block_entity_write_target(entity)
+            .native_block_entity_write_target(lp, entity)
             .ok_or(BlockEntityError::Stale)?;
-        let nameable = self
+        let nameable = lp
             .common
+            .lv
             .world
             .block_entities
             .get(&key)
@@ -903,21 +988,22 @@ impl ServerGame<'_> {
         if !nameable {
             return Ok(false);
         }
-        self.journal_block_entity(key);
-        match self.common.world.block_entities.get_mut(&key) {
+        self.journal_block_entity(lp, key);
+        match lp.common.lv.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Banner(banner)) => banner.name = name.map(str::to_owned),
             _ => {
                 match name {
-                    Some(name) => self
+                    Some(name) => lp
                         .common
+                        .lv
                         .world
                         .block_names
                         .insert(key, Tag::String(name.into())),
-                    None => self.common.world.block_names.remove(&key),
+                    None => lp.common.lv.world.block_names.remove(&key),
                 };
             }
         }
-        self.block_entity_updated(key);
+        self.block_entity_updated(lp, key);
         Ok(true)
     }
 }
@@ -1004,6 +1090,7 @@ mod tests {
     use mod_api::ServerHost;
     use mod_api::TransactionError;
     use std::sync::Arc;
+    use sunrise_gameplay_common::game::SideGame as _;
     use sunrise_level::world::World;
     use sunrise_level::{chunk::Chunk, containers::ModBlockEntityFields};
     #[cfg(test)]
@@ -1046,7 +1133,7 @@ mod tests {
             Some(Tag::Float(bits)) => f32::from_bits(*bits),
             other => panic!("{key} is {other:?}"),
         };
-        let slots = |data: &Compound| match data.get(&"Items".into()) {
+        let slots = |data: &Compound| match data.get_str("Items") {
             Some(Tag::List(items)) => items
                 .iter()
                 .map(|item| match item.get("Slot") {
@@ -1123,49 +1210,70 @@ mod tests {
             return;
         }
         with_game(|game| {
-            let key = (1, 64, 1);
-            let pos = [key.0, key.1, key.2];
-            let level = game.level("minecraft:overworld").unwrap();
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.world
-                .block_entities
-                .insert(key, BlockEntity::Chest(vec![None; 27]));
-            game.world.block_log = Some(Vec::new());
-            let holder = game.block_entity(level, pos).unwrap();
-            let (lease, entity) = game.world.block_entities.take(&key).unwrap();
-            assert!(game.block_entity(level, pos).is_none());
-            assert_eq!(holder.sync(game), Ok(()));
-            assert_eq!(game.world.block_log.as_deref(), Some(&[key][..]));
-            assert!(game.world.block_entities.put(lease, entity));
-            game.world.block_log = Some(Vec::new());
+            game.with_turn(|game, lp| {
+                let key = (1, 64, 1);
+                let pos = [key.0, key.1, key.2];
+                let level = game.level(lp, "minecraft:overworld").unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(key, BlockEntity::Chest(vec![None; 27]));
+                lp.common.lv.world.open_block_log();
+                let holder = game.block_entity(lp, level, pos).unwrap();
+                let (lease, entity) = lp.common.lv.world.block_entities.take(&key).unwrap();
+                assert!(game.block_entity(lp, level, pos).is_none());
+                assert_eq!(holder.sync(&mut game.at(lp)), Ok(()));
+                assert_eq!(lp.common.lv.world.block_log.as_deref(), Some(&[key][..]));
+                assert!(
+                    !lp.common.lv.world.pending_blocks.is_empty(),
+                    "a notification with no block write is pending for its holder"
+                );
+                assert!(lp.common.lv.world.block_entities.put(lease, entity));
+                lp.common.lv.world.open_block_log();
 
-            game.enter_command_level(Dim::Nether).unwrap();
-            game.world.block_log = Some(Vec::new());
-            assert_eq!(holder.sync(game), Ok(()));
-            assert_eq!(game.dim, Dim::Nether);
-            assert!(game.world.block_log.as_ref().unwrap().is_empty());
-            assert_eq!(
-                game.native_level_world(level).unwrap().block_log.as_deref(),
-                Some(&[key][..]),
-            );
+                (lp.common.lv.dim() != Dim::Nether
+                    && !game.common.options.execution_role.is_client())
+                .then_some(lp.common.lv.dim())
+                .filter(|_| game.set_root_dim(lp, Dim::Nether).is_ok())
+                .expect("entered Nether");
+                lp.common.lv.world.open_block_log();
+                assert_eq!(holder.sync(&mut game.at(lp)), Ok(()));
+                assert_eq!(lp.common.lv.dim(), Dim::Nether);
+                assert!(lp.common.lv.world.block_log.as_ref().unwrap().is_empty());
+                assert_eq!(
+                    game.native_level_world(lp, level)
+                        .unwrap()
+                        .block_log
+                        .as_deref(),
+                    Some(&[key][..]),
+                );
 
-            let world = game
-                .server
-                .levels
-                .0
-                .parked_world_mut_of("minecraft:overworld")
-                .unwrap();
-            world.block_entities.remove(&key);
-            world
-                .block_entities
-                .insert(key, BlockEntity::Chest(vec![None; 27]));
-            assert_eq!(holder.sync(game), Err(LevelWriteError::Stale));
-            assert_eq!(
-                game.native_level_world(level).unwrap().block_log.as_deref(),
-                Some(&[key][..]),
-            );
+                let world = game
+                    .server
+                    .levels
+                    .0
+                    .home_mut_of("minecraft:overworld")
+                    .map(|l| &mut l.common.world)
+                    .unwrap();
+                world.block_entities.remove(&key);
+                world
+                    .block_entities
+                    .insert(key, BlockEntity::Chest(vec![None; 27]));
+                assert_eq!(holder.sync(&mut game.at(lp)), Err(LevelWriteError::Stale));
+                assert_eq!(
+                    game.native_level_world(lp, level)
+                        .unwrap()
+                        .block_log
+                        .as_deref(),
+                    Some(&[key][..]),
+                );
+            });
         });
     }
 
@@ -1181,91 +1289,110 @@ mod tests {
             return;
         }
         with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let level = game.level("minecraft:overworld").unwrap();
-            let pos = (1, 64, 1);
-            let holder = || {
-                BlockEntity::Mod(Box::new(ModBlockEntity::new(
-                    "test:holder".into(),
-                    ModBlockEntityFields {
-                        nbt: compound("{count:3}"),
-                        ..Default::default()
-                    },
-                )))
-            };
-            game.world.block_entities.insert(pos, holder());
-            let original = game.block_entity(level, [1, 64, 1]).unwrap();
-            game.with_level(|_, host, ticks| {
-                let wrapped = super::super::mod_api_host::LevelTicks::new(&*host, ticks);
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let level = game.level(lp, "minecraft:overworld").unwrap();
+                let pos = (1, 64, 1);
+                let holder = || {
+                    BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                        "test:holder".into(),
+                        ModBlockEntityFields {
+                            nbt: compound("{count:3}"),
+                            ..Default::default()
+                        },
+                    )))
+                };
+                lp.common.lv.world.block_entities.insert(pos, holder());
+                let original = game.block_entity(lp, level, [1, 64, 1]).unwrap();
+                game.with_level(lp, |_, host, ticks| {
+                    let wrapped = super::super::mod_api_host::LevelTicks::new(&*host, ticks);
+                    assert_eq!(
+                        mod_api::LevelHost::block_entity(&wrapped, [1, 64, 1]),
+                        mod_api::LevelHost::block_entity(&*host, [1, 64, 1]),
+                    );
+                    assert_eq!(
+                        mod_api::LevelHost::block_entity(&wrapped, [1, 64, 1]),
+                        Some(original),
+                    );
+                    assert_eq!(
+                        mod_api::LevelHost::block_entity(&wrapped, [1, 400, 1]),
+                        None,
+                    );
+                    // The ticks wrapper hands the same reads through, saved data included.
+                    let data = mod_api::LevelHost::block_entity_data(&*host, original);
+                    assert_eq!(
+                        data.as_ref().and_then(|data| data.get_str("count")),
+                        Some(&mod_api::Tag::Int(3))
+                    );
+                    assert_eq!(
+                        mod_api::LevelHost::block_entity_data(&wrapped, original),
+                        data,
+                    );
+                });
+                assert_eq!(original.set_data_slots(&mut game.at(lp), vec![7]), Ok(true));
+                let mut tentative = None;
+                let _: Result<(), ()> = game.storage_transaction(lp, |game, lp, _| {
+                    game.journal_block_entity(lp, pos);
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .insert(pos, BlockEntity::Chest(vec![]));
+                    assert_eq!(original.data_slots(&game.at_ref(lp)), None);
+                    tentative = game.block_entity(lp, level, [1, 64, 1]);
+                    Err(())
+                });
+                assert_eq!(original.data_slots(&game.at_ref(lp)), Some(vec![7]));
+                assert_eq!(tentative.unwrap().data(&game.at_ref(lp)), None);
+                let (lease, taken) = lp.common.lv.world.block_entities.take(&pos).unwrap();
+                assert_eq!(original.data_slots(&game.at_ref(lp)), None);
+                assert!(lp.common.lv.world.block_entities.put(lease, taken));
+                assert_eq!(original.data_slots(&game.at_ref(lp)), Some(vec![7]));
+                lp.common.lv.world.block_entities.remove(&pos);
+                lp.common.lv.world.block_entities.insert(pos, holder());
+                let replacement = game.block_entity(lp, level, [1, 64, 1]).unwrap();
+                assert_ne!(original, replacement);
+                let stale = Err(BlockEntityError::Stale);
+                assert_eq!(original.set_lock(&mut game.at(lp), None), stale);
+                assert_eq!(original.set_name(&mut game.at(lp), Some("stale")), stale);
                 assert_eq!(
-                    mod_api::LevelHost::block_entity(&wrapped, [1, 64, 1]),
-                    mod_api::LevelHost::block_entity(&*host, [1, 64, 1]),
+                    original.merge_data(&mut game.at(lp), Compound::new()),
+                    stale
                 );
                 assert_eq!(
-                    mod_api::LevelHost::block_entity(&wrapped, [1, 64, 1]),
-                    Some(original),
+                    original.replace_data(&mut game.at(lp), Compound::new()),
+                    stale
+                );
+                assert_eq!(original.set_changed(&mut game.at(lp)), stale);
+                assert_eq!(original.set_data_slot(&mut game.at(lp), 0, 99), stale);
+                assert_eq!(
+                    original.set_data_slots(&mut game.at(lp), vec![99]),
+                    Err(BlockEntityDataError::Stale)
                 );
                 assert_eq!(
-                    mod_api::LevelHost::block_entity(&wrapped, [1, 400, 1]),
-                    None,
+                    original.item_slot(&game.at_ref(lp), 0),
+                    Err(BlockEntityItemError::Stale)
                 );
-                // The ticks wrapper hands the same reads through, saved data included.
-                let data = mod_api::LevelHost::block_entity_data(&*host, original);
+                assert_eq!(replacement.data_slots(&game.at_ref(lp)), Some(vec![]));
                 assert_eq!(
-                    data.as_ref().and_then(|data| data.get(&"count".into())),
-                    Some(&mod_api::Tag::Int(3))
+                    replacement.set_data_slots(&mut game.at(lp), vec![8]),
+                    Ok(true)
                 );
-                assert_eq!(
-                    mod_api::LevelHost::block_entity_data(&wrapped, original),
-                    data,
-                );
-            });
-            assert_eq!(original.set_data_slots(game, vec![7]), Ok(true));
-            let mut tentative = None;
-            let _: Result<(), ()> = game.storage_transaction(|game, _| {
-                game.journal_block_entity(pos);
-                game.world
+                lp.common
+                    .lv
+                    .world
                     .block_entities
-                    .insert(pos, BlockEntity::Chest(vec![]));
-                assert_eq!(original.data_slots(game), None);
-                tentative = game.block_entity(level, [1, 64, 1]);
-                Err(())
+                    .load_chunk(vec![(pos, holder())]);
+                assert_eq!(
+                    replacement.set_data_slots(&mut game.at(lp), vec![99]),
+                    Err(BlockEntityDataError::Stale)
+                );
             });
-            assert_eq!(original.data_slots(game), Some(vec![7]));
-            assert_eq!(tentative.unwrap().data(game), None);
-            let (lease, taken) = game.world.block_entities.take(&pos).unwrap();
-            assert_eq!(original.data_slots(game), None);
-            assert!(game.world.block_entities.put(lease, taken));
-            assert_eq!(original.data_slots(game), Some(vec![7]));
-            game.world.block_entities.remove(&pos);
-            game.world.block_entities.insert(pos, holder());
-            let replacement = game.block_entity(level, [1, 64, 1]).unwrap();
-            assert_ne!(original, replacement);
-            let stale = Err(BlockEntityError::Stale);
-            assert_eq!(original.set_lock(game, None), stale);
-            assert_eq!(original.set_name(game, Some("stale")), stale);
-            assert_eq!(original.merge_data(game, Compound::new()), stale);
-            assert_eq!(original.replace_data(game, Compound::new()), stale);
-            assert_eq!(original.set_changed(game), stale);
-            assert_eq!(original.set_data_slot(game, 0, 99), stale);
-            assert_eq!(
-                original.set_data_slots(game, vec![99]),
-                Err(BlockEntityDataError::Stale)
-            );
-            assert_eq!(
-                original.item_slot(game, 0),
-                Err(BlockEntityItemError::Stale)
-            );
-            assert_eq!(replacement.data_slots(game), Some(vec![]));
-            assert_eq!(replacement.set_data_slots(game, vec![8]), Ok(true));
-            game.world.block_entities.load_chunk(vec![(pos, holder())]);
-            assert_eq!(
-                replacement.set_data_slots(game, vec![99]),
-                Err(BlockEntityDataError::Stale)
-            );
         });
     }
 
@@ -1315,46 +1442,50 @@ mod tests {
         use super::super::native_entity_refs::tests::with_game;
         use mod_api::BlockUpdateFlags;
         with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let level = game.level("minecraft:overworld").unwrap();
-            let chest = game.pack.assets.registry.default_state("minecraft:chest");
-            let flags = BlockUpdateFlags::NEIGHBORS;
-            assert_eq!(
-                game.level_set_block(level, [0, 64, 0], chest.unwrap(), flags),
-                Ok(true)
-            );
-            let chest = game.block_entity(level, [0, 64, 0]).unwrap();
-            let key = (0, 64, 0);
-            let lock = compound("{lock:{items:\"minecraft:stick\"}}");
-            let table = compound("{LootTable:\"minecraft:chests/simple_dungeon\"}");
-            let before = game.world.block_entity_extras(key);
-
-            let host: &mut dyn ServerHost = game;
-            let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
-                assert!(
-                    chest
-                        .set_lock(host, Some(compound("{items:\"minecraft:stick\"}")))
-                        .unwrap()
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let level = game.level(lp, "minecraft:overworld").unwrap();
+                let chest = game.pack.assets.registry.default_state("minecraft:chest");
+                let flags = BlockUpdateFlags::NEIGHBORS;
+                assert_eq!(
+                    game.level_set_block(lp, level, [0, 64, 0], chest.unwrap(), flags),
+                    Ok(true)
                 );
-                assert!(chest.merge_data(host, table.clone()).unwrap());
-                Err(())
-            });
-            assert_eq!(aborted, Err(TransactionError::Aborted(())));
-            assert_eq!(game.world.block_entity_extras(key), before);
-            assert!(game.world.block_lock(key).is_none());
+                let chest = game.block_entity(lp, level, [0, 64, 0]).unwrap();
+                let key = (0, 64, 0);
+                let lock = compound("{lock:{items:\"minecraft:stick\"}}");
+                let table = compound("{LootTable:\"minecraft:chests/simple_dungeon\"}");
+                let before = lp.common.lv.world.block_entity_extras(key);
 
-            let host: &mut dyn ServerHost = game;
-            let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
-                assert!(chest.merge_data(host, lock.clone()).unwrap());
-                assert!(chest.merge_data(host, table.clone()).unwrap());
-                Ok(())
+                let host: &mut dyn ServerHost = &mut game.at(lp);
+                let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    assert!(
+                        chest
+                            .set_lock(host, Some(compound("{items:\"minecraft:stick\"}")))
+                            .unwrap()
+                    );
+                    assert!(chest.merge_data(host, table.clone()).unwrap());
+                    Err(())
+                });
+                assert_eq!(aborted, Err(TransactionError::Aborted(())));
+                assert_eq!(lp.common.lv.world.block_entity_extras(key), before);
+                assert!(lp.common.lv.world.block_lock(key).is_none());
+
+                let host: &mut dyn ServerHost = &mut game.at(lp);
+                let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    assert!(chest.merge_data(host, lock.clone()).unwrap());
+                    assert!(chest.merge_data(host, table.clone()).unwrap());
+                    Ok(())
+                });
+                assert_eq!(committed, Ok(()));
+                assert!(lp.common.lv.world.block_lock(key).is_some());
+                assert_ne!(lp.common.lv.world.block_entity_extras(key), before);
             });
-            assert_eq!(committed, Ok(()));
-            assert!(game.world.block_lock(key).is_some());
-            assert_ne!(game.world.block_entity_extras(key), before);
         });
     }
 
@@ -1366,193 +1497,251 @@ mod tests {
         use sunrise_gameplay_common::game::Dim;
 
         with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let level = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let level = game.level(lp, "minecraft:overworld").unwrap();
+                let registry = game.pack.assets.registry;
 
-            // 1. Mod block entity: leaves block & state untouched, invalidates handle, clears
-            //    name/lock/watches, does not mark chunk unsaved, does not drop items.
-            let mod_key = (1, 64, 1);
-            let mod_pos = [1, 64, 1];
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            game.world.set(1, 64, 1, stone).unwrap();
-            let mut mod_be = ModBlockEntity::new(
-                "test:holder".into(),
-                ModBlockEntityFields {
-                    nbt: compound("{count:9}"),
-                    ..Default::default()
-                },
-            );
-            *mod_be.item_slot_mut(0) = Some(ItemStack::new("minecraft:diamond", 4));
-            game.world
-                .block_entities
-                .insert(mod_key, BlockEntity::Mod(Box::new(mod_be)));
-            let mod_ref = game.block_entity(level, mod_pos).unwrap();
-            game.world
-                .block_names
-                .insert(mod_key, Tag::String("Holder".into()));
-            assert_eq!(mod_ref.set_lock(game, Some(Compound::new())), Ok(true));
-            game.world.modified.clear();
-            game.entities.dropped.clear();
+                // 1. Mod block entity: leaves block & state untouched, invalidates handle, clears
+                //    name/lock/watches, does not mark chunk unsaved, does not drop items.
+                let mod_key = (1, 64, 1);
+                let mod_pos = [1, 64, 1];
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                lp.common.lv.world.set(1, 64, 1, stone).unwrap();
+                let mut mod_be = ModBlockEntity::new(
+                    "test:holder".into(),
+                    ModBlockEntityFields {
+                        nbt: compound("{count:9}"),
+                        ..Default::default()
+                    },
+                );
+                *mod_be.item_slot_mut(0) = Some(ItemStack::new("minecraft:diamond", 4));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(mod_key, BlockEntity::Mod(Box::new(mod_be)));
+                let mod_ref = game.block_entity(lp, level, mod_pos).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_names
+                    .insert(mod_key, Tag::String("Holder".into()));
+                assert_eq!(
+                    mod_ref.set_lock(&mut game.at(lp), Some(Compound::new())),
+                    Ok(true)
+                );
+                lp.common.lv.world.modified.clear();
+                let items_before = lp.common.lv.bodies.items.len();
 
-            assert_eq!(mod_ref.remove(game), Ok(()));
-            assert_eq!(game.world.block(1, 64, 1), stone);
-            assert!(game.block_entity(level, mod_pos).is_none());
-            assert_eq!(mod_ref.remove(game), Err(BlockEntityError::Stale));
-            assert_eq!(mod_ref.name(game), None);
-            assert_eq!(mod_ref.lock(game), None);
-            assert!(!game.world.block_names.contains_key(&mod_key));
-            assert!(game.world.block_lock(mod_key).is_none());
-            assert!(
-                game.entities.dropped.is_empty(),
-                "preRemoveSideEffects must not run"
-            );
-            assert!(
-                !game.world.modified.contains(&(0, 0)),
-                "LevelChunk.removeBlockEntity does not mark the chunk unsaved"
-            );
+                assert_eq!(mod_ref.remove(&mut game.at(lp)), Ok(()));
+                assert_eq!(lp.common.lv.world.block(1, 64, 1), stone);
+                assert!(game.block_entity(lp, level, mod_pos).is_none());
+                assert_eq!(
+                    mod_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+                assert_eq!(mod_ref.name(&game.at_ref(lp)), None);
+                assert_eq!(mod_ref.lock(&game.at_ref(lp)), None);
+                assert!(!lp.common.lv.world.block_names.contains_key(&mod_key));
+                assert!(lp.common.lv.world.block_lock(mod_key).is_none());
+                assert_eq!(
+                    lp.common.lv.bodies.items.len(),
+                    items_before,
+                    "preRemoveSideEffects must not run"
+                );
+                assert!(
+                    !lp.common.lv.world.modified.contains(&(0, 0)),
+                    "LevelChunk.removeBlockEntity does not mark the chunk unsaved"
+                );
 
-            // 2. Vanilla chest: leaves chest block untouched, does not drop contents, does not
-            //    mark chunk modified, and next container access creates a fresh empty entity.
-            let chest_key = (2, 64, 1);
-            let chest_pos = [2, 64, 1];
-            let chest_state = registry.default_state("minecraft:chest").unwrap();
-            game.world.set(2, 64, 1, chest_state).unwrap();
-            let mut chest_slots = vec![None; 27];
-            chest_slots[0] = Some(ItemStack::new("minecraft:diamond", 3));
-            game.world
-                .block_entities
-                .insert(chest_key, BlockEntity::Chest(chest_slots));
-            let chest_ref = game.block_entity(level, chest_pos).unwrap();
-            assert_eq!(chest_ref.set_name(game, Some("Stash")), Ok(true));
-            game.world.modified.clear();
-            game.entities.dropped.clear();
+                // 2. Vanilla chest: leaves chest block untouched, does not drop contents, does not
+                //    mark chunk modified, and next container access creates a fresh empty entity.
+                let chest_key = (2, 64, 1);
+                let chest_pos = [2, 64, 1];
+                let chest_state = registry.default_state("minecraft:chest").unwrap();
+                lp.common.lv.world.set(2, 64, 1, chest_state).unwrap();
+                let mut chest_slots = vec![None; 27];
+                chest_slots[0] = Some(ItemStack::new("minecraft:diamond", 3));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(chest_key, BlockEntity::Chest(chest_slots));
+                let chest_ref = game.block_entity(lp, level, chest_pos).unwrap();
+                assert_eq!(
+                    chest_ref.set_name(&mut game.at(lp), Some("Stash")),
+                    Ok(true)
+                );
+                lp.common.lv.world.modified.clear();
+                let items_before = lp.common.lv.bodies.items.len();
 
-            assert_eq!(chest_ref.remove(game), Ok(()));
-            assert_eq!(game.world.block(2, 64, 1), chest_state);
-            assert!(game.block_entity(level, chest_pos).is_none());
-            assert_eq!(chest_ref.remove(game), Err(BlockEntityError::Stale));
-            assert!(
-                game.entities.dropped.is_empty(),
-                "chest contents must not drop"
-            );
-            assert!(!game.world.modified.contains(&(0, 0)));
+                assert_eq!(chest_ref.remove(&mut game.at(lp)), Ok(()));
+                assert_eq!(lp.common.lv.world.block(2, 64, 1), chest_state);
+                assert!(game.block_entity(lp, level, chest_pos).is_none());
+                assert_eq!(
+                    chest_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+                assert_eq!(
+                    lp.common.lv.bodies.items.len(),
+                    items_before,
+                    "chest contents must not drop"
+                );
+                assert!(!lp.common.lv.world.modified.contains(&(0, 0)));
 
-            // Accessing the still-chest block recreates a fresh, empty block entity.
-            game.spectator_open_menu(chest_pos);
-            let fresh_chest = game
-                .block_entity(level, chest_pos)
-                .expect("accessing an entity-bearing chest creates a fresh entity");
-            assert_ne!(fresh_chest, chest_ref);
-            let fresh_data = fresh_chest.data(game).unwrap();
-            assert!(
-                match fresh_data.get(&"Items".into()) {
-                    None => true,
-                    Some(Tag::List(items)) => items.is_empty(),
-                    _ => false,
-                },
-                "freshly recreated chest must be empty, got {fresh_data:?}"
-            );
+                // Accessing the still-chest block recreates a fresh, empty block entity.
+                game.spectator_open_menu(lp, chest_pos);
+                let fresh_chest = game
+                    .block_entity(lp, level, chest_pos)
+                    .expect("accessing an entity-bearing chest creates a fresh entity");
+                assert_ne!(fresh_chest, chest_ref);
+                let fresh_data = fresh_chest.data(&game.at_ref(lp)).unwrap();
+                assert!(
+                    match fresh_data.get_str("Items") {
+                        None => true,
+                        Some(Tag::List(items)) => items.is_empty(),
+                        _ => false,
+                    },
+                    "freshly recreated chest must be empty, got {fresh_data:?}"
+                );
 
-            // 3. Same-block property change followed by remove keeps the new property state
-            //    while removing the kept block entity.
-            let prop_pos = [3, 64, 1];
-            game.world.set(3, 64, 1, chest_state).unwrap();
-            game.world
-                .block_entities
-                .insert((3, 64, 1), BlockEntity::Chest(vec![None; 27]));
-            assert_eq!(
-                level.set_block_property(game, prop_pos, "facing", "east", BlockUpdateFlags::NONE),
-                Ok(true)
-            );
-            let after_prop_state = game.world.block(3, 64, 1);
-            assert_ne!(after_prop_state, chest_state);
-            let prop_ref = game.block_entity(level, prop_pos).unwrap();
-            assert_eq!(prop_ref.remove(game), Ok(()));
-            assert_eq!(game.world.block(3, 64, 1), after_prop_state);
-            assert!(game.block_entity(level, prop_pos).is_none());
+                // 3. Same-block property change followed by remove keeps the new property state
+                //    while removing the kept block entity.
+                let prop_pos = [3, 64, 1];
+                lp.common.lv.world.set(3, 64, 1, chest_state).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert((3, 64, 1), BlockEntity::Chest(vec![None; 27]));
+                assert_eq!(
+                    level.set_block_property(
+                        &mut game.at(lp),
+                        prop_pos,
+                        "facing",
+                        "east",
+                        BlockUpdateFlags::NONE
+                    ),
+                    Ok(true)
+                );
+                let after_prop_state = lp.common.lv.world.block(3, 64, 1);
+                assert_ne!(after_prop_state, chest_state);
+                let prop_ref = game.block_entity(lp, level, prop_pos).unwrap();
+                assert_eq!(prop_ref.remove(&mut game.at(lp)), Ok(()));
+                assert_eq!(lp.common.lv.world.block(3, 64, 1), after_prop_state);
+                assert!(game.block_entity(lp, level, prop_pos).is_none());
 
-            // 4. Jukebox setRemoved: posts jukebox_stop_play and emits level event 1011.
-            let jukebox_pos = [4, 64, 1];
-            let jukebox_state = registry.default_state("minecraft:jukebox").unwrap();
-            game.world.set(4, 64, 1, jukebox_state).unwrap();
-            game.world.block_entities.insert(
-                (4, 64, 1),
-                BlockEntity::Jukebox(sunrise_level::containers::Jukebox::default()),
-            );
-            let jukebox_ref = game.block_entity(level, jukebox_pos).unwrap();
-            game.start_audio_capture();
-            game.server.lan_events.clear();
-            crate::game::sculk_server::TEST_POSTED_EVENTS
-                .with(|e| *e.borrow_mut() = Some(Vec::new()));
-            assert_eq!(jukebox_ref.remove(game), Ok(()));
-            let posted = crate::game::sculk_server::TEST_POSTED_EVENTS
-                .with(|e| e.borrow_mut().take().unwrap_or_default());
-            assert!(
-                posted
-                    .iter()
-                    .any(|(ev, _, _)| *ev == "minecraft:jukebox_stop_play"),
-                "removing a jukebox must post jukebox_stop_play, got {posted:?}"
-            );
-            assert!(
-                game.server
-                    .lan_events
-                    .iter()
-                    .any(|e| e.kind == 1011 && e.pos == jukebox_pos),
-                "removing a jukebox must emit level event 1011, got {:?}",
-                game.server.lan_events
-            );
+                // 4. Jukebox setRemoved: posts jukebox_stop_play and emits level event 1011.
+                let jukebox_pos = [4, 64, 1];
+                let jukebox_state = registry.default_state("minecraft:jukebox").unwrap();
+                lp.common.lv.world.set(4, 64, 1, jukebox_state).unwrap();
+                lp.common.lv.world.block_entities.insert(
+                    (4, 64, 1),
+                    BlockEntity::Jukebox(sunrise_level::containers::Jukebox::default()),
+                );
+                let jukebox_ref = game.block_entity(lp, level, jukebox_pos).unwrap();
+                game.start_audio_capture();
+                lp.lv.lan_events.clear();
+                crate::game::sculk_server::TEST_POSTED_EVENTS
+                    .with(|e| *e.borrow_mut() = Some(Vec::new()));
+                assert_eq!(jukebox_ref.remove(&mut game.at(lp)), Ok(()));
+                let posted = crate::game::sculk_server::TEST_POSTED_EVENTS
+                    .with(|e| e.borrow_mut().take().unwrap_or_default());
+                assert!(
+                    posted
+                        .iter()
+                        .any(|(ev, _, _)| *ev == "minecraft:jukebox_stop_play"),
+                    "removing a jukebox must post jukebox_stop_play, got {posted:?}"
+                );
+                assert!(
+                    lp.lv
+                        .lan_events
+                        .iter()
+                        .any(|e| e.kind == 1011 && e.pos == jukebox_pos),
+                    "removing a jukebox must emit level event 1011, got {:?}",
+                    lp.lv.lan_events
+                );
 
-            // 5. Beacon setRemoved: plays block.beacon.deactivate sound.
-            let beacon_pos = [5, 64, 1];
-            let beacon_state = registry.default_state("minecraft:beacon").unwrap();
-            game.world.set(5, 64, 1, beacon_state).unwrap();
-            game.world
-                .block_entities
-                .insert((5, 64, 1), BlockEntity::Beacon(Default::default()));
-            let beacon_ref = game.block_entity(level, beacon_pos).unwrap();
-            game.start_audio_capture();
-            assert_eq!(beacon_ref.remove(game), Ok(()));
-            let sounds = std::mem::take(&mut game.server.pending_sounds);
-            game.stop_audio_capture();
-            assert!(
-                sounds
-                    .iter()
-                    .any(|s| s.event == "minecraft:block.beacon.deactivate"),
-                "removing a beacon must play block.beacon.deactivate, got {sounds:?}"
-            );
+                // 5. Beacon setRemoved: plays block.beacon.deactivate sound.
+                let beacon_pos = [5, 64, 1];
+                let beacon_state = registry.default_state("minecraft:beacon").unwrap();
+                lp.common.lv.world.set(5, 64, 1, beacon_state).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert((5, 64, 1), BlockEntity::Beacon(Default::default()));
+                let beacon_ref = game.block_entity(lp, level, beacon_pos).unwrap();
+                game.start_audio_capture();
+                assert_eq!(beacon_ref.remove(&mut game.at(lp)), Ok(()));
+                let sounds = std::mem::take(&mut game.server.pending_sounds);
+                game.stop_audio_capture();
+                assert!(
+                    sounds
+                        .iter()
+                        .any(|s| s.event == "minecraft:block.beacon.deactivate"),
+                    "removing a beacon must play block.beacon.deactivate, got {sounds:?}"
+                );
 
-            // 6. Stale, taken-out, unloaded, parked-level, and client-side refusals.
-            let refuse_key = (6, 64, 1);
-            let refuse_pos = [6, 64, 1];
-            game.world
-                .block_entities
-                .insert(refuse_key, BlockEntity::Chest(vec![None; 27]));
-            let refuse_ref = game.block_entity(level, refuse_pos).unwrap();
-            let (lease, taken) = game.world.block_entities.take(&refuse_key).unwrap();
-            assert_eq!(refuse_ref.remove(game), Err(BlockEntityError::Stale));
-            assert!(game.world.block_entities.put(lease, taken));
+                // 6. Stale, taken-out, unloaded, parked-level, and client-side refusals.
+                let refuse_key = (6, 64, 1);
+                let refuse_pos = [6, 64, 1];
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(refuse_key, BlockEntity::Chest(vec![None; 27]));
+                let refuse_ref = game.block_entity(lp, level, refuse_pos).unwrap();
+                let (lease, taken) = lp.common.lv.world.block_entities.take(&refuse_key).unwrap();
+                assert_eq!(
+                    refuse_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+                assert!(lp.common.lv.world.block_entities.put(lease, taken));
 
-            // Parked level is not writable in place -> Stale.
-            game.enter_command_level(Dim::Nether).unwrap();
-            assert_eq!(refuse_ref.remove(game), Err(BlockEntityError::Stale));
-            game.enter_command_level(Dim::Overworld).unwrap();
+                // Parked level is not writable in place -> Stale.
+                (lp.common.lv.dim() != Dim::Nether
+                    && !game.common.options.execution_role.is_client())
+                .then_some(lp.common.lv.dim())
+                .filter(|_| game.set_root_dim(lp, Dim::Nether).is_ok())
+                .expect("entered Nether");
+                assert_eq!(
+                    refuse_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+                (lp.common.lv.dim() != Dim::Overworld
+                    && !game.common.options.execution_role.is_client())
+                .then_some(lp.common.lv.dim())
+                .filter(|_| game.set_root_dim(lp, Dim::Overworld).is_ok())
+                .expect("entered Overworld");
 
-            // Unloaded chunk -> Stale.
-            game.world.chunks.remove(&(0, 0));
-            assert_eq!(refuse_ref.remove(game), Err(BlockEntityError::Stale));
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                // Unloaded chunk -> Stale.
+                lp.common.lv.world.chunks.remove(&(0, 0));
+                assert_eq!(
+                    refuse_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
 
-            // Client side -> Stale.
-            game.options.execution_role =
-                sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
-            game.options.dedicated = None;
-            assert_eq!(refuse_ref.remove(game), Err(BlockEntityError::Stale));
+                // Client side -> Stale.
+                game.options.execution_role =
+                    sunrise_gameplay_common::game::execution_role::ExecutionRole::Client;
+                game.options.dedicated = None;
+                assert_eq!(
+                    refuse_ref.remove(&mut game.at(lp)),
+                    Err(BlockEntityError::Stale)
+                );
+            });
         });
     }
 
@@ -1563,52 +1752,58 @@ mod tests {
         use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 
         with_game(|game| {
-            game.options.dedicated = Some(Vec::new());
-            game.build_registries();
-            game.set_allow_commands(true);
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            game.block_ticks
-                .add_empty_chunk(sunrise_core::position::ChunkPos::new(0, 0))
-                .unwrap();
-            let level = game.level("minecraft:overworld").unwrap();
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                game.build_registries();
+                game.set_allow_commands(true);
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                lp.common
+                    .lv
+                    .block_ticks
+                    .add_empty_chunk(sunrise_core::position::ChunkPos::new(0, 0))
+                    .unwrap();
+                let level = game.level(lp, "minecraft:overworld").unwrap();
 
-            let active_pos = [4, 64, 4];
-            let removed_pos = [8, 64, 4];
-            assert!(game.run_command("setblock 4 64 4 sculk_sensor strict"));
-            assert!(game.run_command("setblock 8 64 4 sculk_sensor strict"));
-            game.sculk_prepare();
-            game.sculk_sync_index();
+                let active_pos = [4, 64, 4];
+                let removed_pos = [8, 64, 4];
+                assert!(game.run_command(lp, "setblock 4 64 4 sculk_sensor strict"));
+                assert!(game.run_command(lp, "setblock 8 64 4 sculk_sensor strict"));
+                game.sculk_prepare(lp);
+                game.sculk_sync_index(lp);
 
-            let removed_ref = game.block_entity(level, removed_pos).unwrap();
-            assert_eq!(removed_ref.remove(game), Ok(()));
-            assert!(game.block_entity(level, removed_pos).is_none());
+                let removed_ref = game.block_entity(lp, level, removed_pos).unwrap();
+                assert_eq!(removed_ref.remove(&mut game.at(lp)), Ok(()));
+                assert!(game.block_entity(lp, level, removed_pos).is_none());
 
-            // Post a vibration equidistant from both sensors: the live one hears it,
-            // while the sensor whose block entity was removed does not.
-            game.post_block_game_event("minecraft:block_place", [6, 64, 4], None, None);
-            let live_has_vibration = matches!(
-                game.world.block_entities.get(&(4, 64, 4)),
-                Some(BlockEntity::Sculk(s)) if s.vibration.selector.current.is_some()
-            );
-            assert!(
-                live_has_vibration,
-                "live sculk sensor must still receive game events"
-            );
-            assert!(
-                game.world.block_entities.get(&(8, 64, 4)).is_none(),
-                "removed sculk sensor must stay removed and not receive game events"
-            );
-            let phase = game
-                .pack
-                .assets
-                .registry
-                .state(game.world.block(8, 64, 4))
-                .and_then(|s| s.properties.get("sculk_sensor_phase"))
-                .map(String::as_str);
-            assert_eq!(phase, Some("inactive"));
-            assert!(game.block_entity(level, active_pos).is_some());
+                // Post a vibration equidistant from both sensors: the live one hears it,
+                // while the sensor whose block entity was removed does not.
+                game.post_block_game_event(lp, "minecraft:block_place", [6, 64, 4], None, None);
+                let live_has_vibration = matches!(
+                    lp.common.lv.world.block_entities.get(&(4, 64, 4)),
+                    Some(BlockEntity::Sculk(s)) if s.vibration.selector.current.is_some()
+                );
+                assert!(
+                    live_has_vibration,
+                    "live sculk sensor must still receive game events"
+                );
+                assert!(
+                    lp.common.lv.world.block_entities.get(&(8, 64, 4)).is_none(),
+                    "removed sculk sensor must stay removed and not receive game events"
+                );
+                let phase = game
+                    .pack
+                    .assets
+                    .registry
+                    .state(lp.common.lv.world.block(8, 64, 4))
+                    .and_then(|s| s.properties.get("sculk_sensor_phase"))
+                    .map(String::as_str);
+                assert_eq!(phase, Some("inactive"));
+                assert!(game.block_entity(lp, level, active_pos).is_some());
+            });
         });
     }
 
@@ -1622,60 +1817,84 @@ mod tests {
                 use super::super::native_entity_refs::tests::with_game;
 
                 with_game(|game| {
-                    let gateway = game
-                        .pack
-                        .assets
-                        .registry
-                        .default_state("minecraft:end_gateway")
-                        .unwrap();
-                    let cases = [([4, 64, 4], Ok(())), ([8, 64, 4], Err(()))];
-                    for dim in [Dim::Nether, Dim::Overworld] {
-                        game.enter_level(dim).unwrap();
-                        let chunk = Chunk::with_layout(0, 0, game.world.layout());
-                        game.world.chunks.insert((0, 0), Arc::new(chunk));
-                        for ([x, y, z], _) in cases {
-                            game.world.set(x, y, z, gateway).unwrap();
-                            game.world
-                                .block_entities
-                                .insert((x, y, z), BlockEntity::EndGateway(Default::default()));
-                            assert!(game.gateway_enter([x, y, z]));
-                            assert!(!game.gateway_available([x, y, z]));
-                        }
-                    }
-                    let overworld = game.level("minecraft:overworld").unwrap();
-                    let nether = game.level("minecraft:the_nether").unwrap();
-
-                    // A gateway's cooldown is level-local and can be read without recreating its entity.
-                    let cooling_down = cases.map(|(pos, outer_outcome)| {
-                        let overworld_ref = game.block_entity(overworld, pos).unwrap();
-                        let nether_ref = game.block_entity(nether, pos).unwrap();
-                        let settled = game.storage_transaction_settled(|game, _| {
-                            game.with_effect_level(Dim::Nether, |game| {
-                                game.storage_transaction_settled(|game, _| nether_ref.remove(game))
-                                    .unwrap();
-                            })
+                    game.with_turn(|game, lp| {
+                        let gateway = game
+                            .pack
+                            .assets
+                            .registry
+                            .default_state("minecraft:end_gateway")
                             .unwrap();
-                            outer_outcome
+                        let cases = [([4, 64, 4], Ok(())), ([8, 64, 4], Err(()))];
+                        for dim in [Dim::Nether, Dim::Overworld] {
+                            game.set_root_dim(lp, dim).unwrap();
+                            let chunk = Chunk::with_layout(0, 0, lp.common.lv.world.layout());
+                            lp.common.lv.world.chunks.insert((0, 0), Arc::new(chunk));
+                            for ([x, y, z], _) in cases {
+                                lp.common.lv.world.set(x, y, z, gateway).unwrap();
+                                lp.common
+                                    .lv
+                                    .world
+                                    .block_entities
+                                    .insert((x, y, z), BlockEntity::EndGateway(Default::default()));
+                                assert!(game.gateway_enter(lp, [x, y, z]));
+                                assert!(!game.gateway_available(lp, [x, y, z]));
+                            }
+                        }
+                        let overworld = game.level(lp, "minecraft:overworld").unwrap();
+                        let nether = game.level(lp, "minecraft:the_nether").unwrap();
+
+                        // A gateway's cooldown is level-local and can be read without recreating its entity.
+                        let cooling_down = cases.map(|(pos, outer_outcome)| {
+                            let overworld_ref = game.block_entity(lp, overworld, pos).unwrap();
+                            let nether_ref = game.block_entity(lp, nether, pos).unwrap();
+                            let settled = game.storage_transaction_settled(lp, |game, lp, _| {
+                                crate::game::server_side::levels::LevelId::loaded(
+                                    lp,
+                                    game,
+                                    Dim::Nether,
+                                )
+                                .and_then(|id| {
+                                    game.run_in_level(lp, id, |game, lp| {
+                                        game.storage_transaction_settled(lp, |game, lp, _| {
+                                            nether_ref.remove(&mut game.at(lp))
+                                        })
+                                        .unwrap();
+                                    })
+                                    .ok()
+                                })
+                                .unwrap();
+                                outer_outcome
+                            });
+                            assert_eq!(settled, outer_outcome.map_err(TransactionError::Aborted));
+                            let nether_survives = game.block_entity(lp, nether, pos).is_some();
+                            assert_eq!(
+                                nether_survives,
+                                outer_outcome.is_err(),
+                                "the nested Nether removal merges into outer {outer_outcome:?}"
+                            );
+                            assert_eq!(game.block_entity(lp, overworld, pos), Some(overworld_ref));
+                            (
+                                !game.gateway_available(lp, pos),
+                                crate::game::server_side::levels::LevelId::loaded(
+                                    lp,
+                                    game,
+                                    Dim::Nether,
+                                )
+                                .and_then(|id| {
+                                    game.run_in_level(lp, id, |game, lp| {
+                                        !game.gateway_available(lp, pos)
+                                    })
+                                    .ok()
+                                })
+                                .unwrap(),
+                            )
                         });
-                        assert_eq!(settled, outer_outcome.map_err(TransactionError::Aborted));
-                        assert!(
-                            game.block_entity(nether, pos).is_none(),
-                            "Nether removal must survive outer {outer_outcome:?}"
+                        assert_eq!(
+                            cooling_down,
+                            [(true, false), (true, true)],
+                            "gateway cooldowns (Overworld, Nether) after outer commit and outer abort"
                         );
-                        assert_eq!(game.block_entity(overworld, pos), Some(overworld_ref));
-                        (
-                            !game.gateway_available(pos),
-                            game.with_effect_level(Dim::Nether, |game| {
-                                !game.gateway_available(pos)
-                            })
-                            .unwrap(),
-                        )
                     });
-                    assert_eq!(
-                        cooling_down,
-                        [(true, false), (true, false)],
-                        "gateway cooldowns (Overworld, Nether) after outer commit and outer abort"
-                    );
                 });
             },
         );
@@ -1743,159 +1962,183 @@ mod tests {
             sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
 
         with_game_at(root.prepared().to_path_buf(), |game| {
-            game.options.dedicated = Some(Vec::new());
-            game.world
-                .chunks
-                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let level = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
-            let chest = registry.default_state("minecraft:chest").unwrap();
-            let barrel = registry.default_state("minecraft:barrel").unwrap();
-            let air = registry.default_state("minecraft:air").unwrap();
-            let beacon = registry.default_state("minecraft:beacon").unwrap();
-            let api_air = air.try_into_api().unwrap();
-            let api_barrel = barrel.try_into_api().unwrap();
+            game.with_turn(|game, lp| {
+                game.options.dedicated = Some(Vec::new());
+                lp.common
+                    .lv
+                    .world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let level = game.level(lp, "minecraft:overworld").unwrap();
+                let registry = game.pack.assets.registry;
+                let chest = registry.default_state("minecraft:chest").unwrap();
+                let barrel = registry.default_state("minecraft:barrel").unwrap();
+                let air = registry.default_state("minecraft:air").unwrap();
+                let beacon = registry.default_state("minecraft:beacon").unwrap();
+                let api_air = air.try_into_api().unwrap();
+                let api_barrel = barrel.try_into_api().unwrap();
 
-            // 1. Transaction abort restores entity, generation, name, lock, published shapes,
-            //    and never runs deferred setRemoved effects (beacon sound).
-            let abort_key = (1, 64, 1);
-            let abort_pos = [1, 64, 1];
-            let mut mod_be = ModBlockEntity::new(
-                "be_remove_test:ticker".into(),
-                ModBlockEntityFields {
-                    nbt: compound("{kept:1}"),
-                    ..Default::default()
-                },
-            );
-            let published = PublishedShapes::new(BlockEntityShapes {
-                outline: vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
-                collision: vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
-            })
-            .unwrap();
-            mod_be.set_shapes(Some(Arc::new(published)));
-            game.world
-                .block_entities
-                .insert(abort_key, BlockEntity::Mod(Box::new(mod_be)));
-            let abort_ref = game.block_entity(level, abort_pos).unwrap();
-            game.world
-                .block_names
-                .insert(abort_key, Tag::String("KeepMe".into()));
-            assert_eq!(abort_ref.set_lock(game, Some(Compound::new())), Ok(true));
-
-            let beacon_pos = [2, 64, 1];
-            game.world.set(2, 64, 1, beacon).unwrap();
-            game.world
-                .block_entities
-                .insert((2, 64, 1), BlockEntity::Beacon(Default::default()));
-            let beacon_ref = game.block_entity(level, beacon_pos).unwrap();
-            game.start_audio_capture();
-
-            let host: &mut dyn ServerHost = game;
-            let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
-                abort_ref.remove(host).unwrap();
-                beacon_ref.remove(host).unwrap();
-                assert!(host.block_entity(level, abort_pos).is_none());
-                assert_eq!(abort_ref.remove(host), Err(BlockEntityError::Stale));
-                Err(())
-            });
-            assert_eq!(aborted, Err(TransactionError::Aborted(())));
-            assert_eq!(game.block_entity(level, abort_pos), Some(abort_ref));
-            assert_eq!(abort_ref.name(game).as_deref(), Some("KeepMe"));
-            assert!(abort_ref.lock(game).is_some());
-            assert!(matches!(
-                game.world.block_entities.get(&abort_key),
-                Some(BlockEntity::Mod(m)) if m.shapes().is_some()
-            ));
-            assert_eq!(game.block_entity(level, beacon_pos), Some(beacon_ref));
-            let sounds = std::mem::take(&mut game.server.pending_sounds);
-            game.stop_audio_capture();
-            assert!(
-                sounds.is_empty(),
-                "aborted beacon removal must not emit deactivate sound, got {sounds:?}"
-            );
-
-            // 2. Transaction commit: remove followed by set_block(air) skips preRemoveSideEffects.
-            let suppress_pos = [3, 64, 1];
-            game.world.set(3, 64, 1, chest).unwrap();
-            let mut chest_slots = vec![None; 27];
-            chest_slots[0] = Some(ItemStack::new("minecraft:emerald", 5));
-            game.world
-                .block_entities
-                .insert((3, 64, 1), BlockEntity::Chest(chest_slots));
-            let suppress_ref = game.block_entity(level, suppress_pos).unwrap();
-            game.entities.dropped.clear();
-
-            let host: &mut dyn ServerHost = game;
-            let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
-                suppress_ref.remove(host).unwrap();
+                // 1. Transaction abort restores entity, generation, name, lock, published shapes,
+                //    and never runs deferred setRemoved effects (beacon sound).
+                let abort_key = (1, 64, 1);
+                let abort_pos = [1, 64, 1];
+                let mut mod_be = ModBlockEntity::new(
+                    "be_remove_test:ticker".into(),
+                    ModBlockEntityFields {
+                        nbt: compound("{kept:1}"),
+                        ..Default::default()
+                    },
+                );
+                let published = PublishedShapes::new(BlockEntityShapes {
+                    outline: vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+                    collision: vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]],
+                })
+                .unwrap();
+                mod_be.set_shapes(Some(Arc::new(published)));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(abort_key, BlockEntity::Mod(Box::new(mod_be)));
+                let abort_ref = game.block_entity(lp, level, abort_pos).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_names
+                    .insert(abort_key, Tag::String("KeepMe".into()));
                 assert_eq!(
-                    level.set_block(host, suppress_pos, api_air, BlockUpdateFlags::NEIGHBORS),
+                    abort_ref.set_lock(&mut game.at(lp), Some(Compound::new())),
                     Ok(true)
                 );
-                Ok(())
-            });
-            assert_eq!(committed, Ok(()));
-            assert_eq!(game.world.block(3, 64, 1), air);
-            assert!(game.block_entity(level, suppress_pos).is_none());
-            assert!(
-                game.entities.dropped.is_empty(),
-                "remove followed by set_block(air) in one tx must not drop chest items"
-            );
 
-            // 3. Transaction commit: set_block(barrel) followed by barrel.remove() still replays
-            //    the first block's (chest's) preRemoveSideEffects and leaves the barrel entity gone.
-            let replay_pos = [4, 64, 1];
-            game.world.set(4, 64, 1, chest).unwrap();
-            let mut replay_slots = vec![None; 27];
-            replay_slots[0] = Some(ItemStack::new("minecraft:gold_ingot", 2));
-            game.world
-                .block_entities
-                .insert((4, 64, 1), BlockEntity::Chest(replay_slots));
-            game.entities.dropped.clear();
+                let beacon_pos = [2, 64, 1];
+                lp.common.lv.world.set(2, 64, 1, beacon).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert((2, 64, 1), BlockEntity::Beacon(Default::default()));
+                let beacon_ref = game.block_entity(lp, level, beacon_pos).unwrap();
+                game.start_audio_capture();
 
-            let host: &mut dyn ServerHost = game;
-            let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                let host: &mut dyn ServerHost = &mut game.at(lp);
+                let aborted: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    abort_ref.remove(host).unwrap();
+                    beacon_ref.remove(host).unwrap();
+                    assert!(host.block_entity(level, abort_pos).is_none());
+                    assert_eq!(abort_ref.remove(host), Err(BlockEntityError::Stale));
+                    Err(())
+                });
+                assert_eq!(aborted, Err(TransactionError::Aborted(())));
+                assert_eq!(game.block_entity(lp, level, abort_pos), Some(abort_ref));
+                assert_eq!(abort_ref.name(&game.at_ref(lp)).as_deref(), Some("KeepMe"));
+                assert!(abort_ref.lock(&game.at_ref(lp)).is_some());
+                assert!(matches!(
+                    lp.common.lv.world.block_entities.get(&abort_key),
+                    Some(BlockEntity::Mod(m)) if m.shapes().is_some()
+                ));
+                assert_eq!(game.block_entity(lp, level, beacon_pos), Some(beacon_ref));
+                let sounds = std::mem::take(&mut game.server.pending_sounds);
+                game.stop_audio_capture();
+                assert!(
+                    sounds.is_empty(),
+                    "aborted beacon removal must not emit deactivate sound, got {sounds:?}"
+                );
+
+                // 2. Transaction commit: remove followed by set_block(air) skips preRemoveSideEffects.
+                let suppress_pos = [3, 64, 1];
+                lp.common.lv.world.set(3, 64, 1, chest).unwrap();
+                let mut chest_slots = vec![None; 27];
+                chest_slots[0] = Some(ItemStack::new("minecraft:emerald", 5));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert((3, 64, 1), BlockEntity::Chest(chest_slots));
+                let suppress_ref = game.block_entity(lp, level, suppress_pos).unwrap();
+                let items_before = lp.common.lv.bodies.items.len();
+
+                let host: &mut dyn ServerHost = &mut game.at(lp);
+                let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    suppress_ref.remove(host).unwrap();
+                    assert_eq!(
+                        level.set_block(host, suppress_pos, api_air, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    Ok(())
+                });
+                assert_eq!(committed, Ok(()));
+                assert_eq!(lp.common.lv.world.block(3, 64, 1), air);
+                assert!(game.block_entity(lp, level, suppress_pos).is_none());
                 assert_eq!(
-                    level.set_block(host, replay_pos, api_barrel, BlockUpdateFlags::NEIGHBORS),
+                    lp.common.lv.bodies.items.len(),
+                    items_before,
+                    "remove followed by set_block(air) in one tx must not drop chest items"
+                );
+
+                // 3. Transaction commit: set_block(barrel) followed by barrel.remove() still replays
+                //    the first block's (chest's) preRemoveSideEffects and leaves the barrel entity gone.
+                let replay_pos = [4, 64, 1];
+                lp.common.lv.world.set(4, 64, 1, chest).unwrap();
+                let mut replay_slots = vec![None; 27];
+                replay_slots[0] = Some(ItemStack::new("minecraft:gold_ingot", 2));
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert((4, 64, 1), BlockEntity::Chest(replay_slots));
+
+                let host: &mut dyn ServerHost = &mut game.at(lp);
+                let committed: Result<(), TransactionError<()>> = host.transaction(|host, _| {
+                    assert_eq!(
+                        level.set_block(host, replay_pos, api_barrel, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    let barrel_ref = host
+                        .block_entity(level, replay_pos)
+                        .expect("set_block(barrel) must create barrel entity");
+                    barrel_ref.remove(host).unwrap();
+                    assert!(host.block_entity(level, replay_pos).is_none());
+                    Ok(())
+                });
+                assert_eq!(committed, Ok(()));
+                assert_eq!(lp.common.lv.world.block(4, 64, 1), barrel);
+                assert!(
+                    game.block_entity(lp, level, replay_pos).is_none(),
+                    "barrel block entity removed after set_block must remain removed at commit"
+                );
+                assert!(
+                    lp.common
+                        .lv
+                        .bodies
+                        .items
+                        .iter()
+                        .any(|(_, item)| &*item.stack.item == "minecraft:gold_ingot"),
+                    "first chest's preRemoveSideEffects must still replay at commit"
+                );
+
+                // 4. Self-removal inside block_entity_tick stops further loans and removes the ticker.
+                let tick_pos = [5, 64, 1];
+                let ticker_state = registry.default_state(BLOCK).unwrap();
+                let api_ticker = ticker_state.try_into_api().unwrap();
+                assert_eq!(
+                    level.set_block(
+                        &mut game.at(lp),
+                        tick_pos,
+                        api_ticker,
+                        BlockUpdateFlags::NONE
+                    ),
                     Ok(true)
                 );
-                let barrel_ref = host
-                    .block_entity(level, replay_pos)
-                    .expect("set_block(barrel) must create barrel entity");
-                barrel_ref.remove(host).unwrap();
-                assert!(host.block_entity(level, replay_pos).is_none());
-                Ok(())
+                assert!(game.block_entity(lp, level, tick_pos).is_some());
+                game.tick_block_entities_with(lp, &mut ()).unwrap();
+                assert_eq!(part.ticks.load(Ordering::Relaxed), 1);
+                assert_eq!(part.after_remove_stale.load(Ordering::Relaxed), 1);
+                assert!(game.block_entity(lp, level, tick_pos).is_none());
+                // Subsequent ticks do not invoke the removed ticker again.
+                game.tick_block_entities_with(lp, &mut ()).unwrap();
+                assert_eq!(part.ticks.load(Ordering::Relaxed), 1);
             });
-            assert_eq!(committed, Ok(()));
-            assert_eq!(game.world.block(4, 64, 1), barrel);
-            assert!(
-                game.block_entity(level, replay_pos).is_none(),
-                "barrel block entity removed after set_block must remain removed at commit"
-            );
-            assert!(
-                game.entities
-                    .dropped
-                    .iter()
-                    .any(|item| &*item.stack.item == "minecraft:gold_ingot"),
-                "first chest's preRemoveSideEffects must still replay at commit"
-            );
-
-            // 4. Self-removal inside block_entity_tick stops further loans and removes the ticker.
-            let tick_pos = [5, 64, 1];
-            let ticker_state = registry.default_state(BLOCK).unwrap();
-            let api_ticker = ticker_state.try_into_api().unwrap();
-            assert_eq!(
-                level.set_block(game, tick_pos, api_ticker, BlockUpdateFlags::NONE),
-                Ok(true)
-            );
-            assert!(game.block_entity(level, tick_pos).is_some());
-            game.tick_block_entities_with(&mut ()).unwrap();
-            assert_eq!(part.ticks.load(Ordering::Relaxed), 1);
-            assert_eq!(part.after_remove_stale.load(Ordering::Relaxed), 1);
-            assert!(game.block_entity(level, tick_pos).is_none());
-            // Subsequent ticks do not invoke the removed ticker again.
-            game.tick_block_entities_with(&mut ()).unwrap();
-            assert_eq!(part.ticks.load(Ordering::Relaxed), 1);
         });
     }
 }

@@ -34,14 +34,18 @@ impl Hooks for Native {
     }
 }
 
-pub(crate) fn reset_player(game: &mut sunrise_client_gameplay::game::ClientGame<'_>, food: i32) {
+pub(crate) fn reset_player(
+    game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+    lp: &mut sunrise_client_gameplay::game::ClientTurn,
+    food: i32,
+) {
     let mut player = PlayerMotion::new(game.motion, Vec3::new(8.0, 64.0, 8.0));
     player.client_side = true;
     player.health.food.food = food;
     player.ground.on_ground = true;
-    game.player = Some(player);
+    lp.common.pl.player.set_live(player);
     game.clear_device_keys();
-    game.using = None;
+    lp.common.pl.using = None;
     let remote = game.client.remote.as_mut().unwrap();
     remote.health = (20.0, food, 5.0);
     remote.was_sprinting = false;
@@ -51,9 +55,12 @@ pub(crate) fn reset_player(game: &mut sunrise_client_gameplay::game::ClientGame<
 #[allow(unused_imports)]
 pub(crate) use crate::game::client_side::remote_client::movement_input_tests::connect;
 
-pub(crate) fn tick(game: &mut sunrise_client_gameplay::game::ClientGame<'_>) {
-    if let Some(input) = game.tick_local_player(Vec::new(), 7, None).unwrap() {
-        game.remote_send_state(input);
+pub(crate) fn tick(
+    game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+    lp: &mut sunrise_client_gameplay::game::ClientTurn,
+) {
+    if let Some(input) = game.tick_local_player(lp, Vec::new(), 7, None).unwrap() {
+        game.remote_send_state(lp, input);
     }
 }
 
@@ -85,32 +92,37 @@ fn movement_input_passive_listener_preserves_sprint() {
     )];
     mod_platform::testing::with_mods(mods.into(), || {
         with_client_game(|game| {
-            let server = connect(game);
-            reset_player(game, 20);
-            game.insert_device_key(KeyCode::KeyW);
-            game.insert_device_key(KeyCode::ControlLeft);
-            tick(game);
-            assert!(game.player.as_ref().unwrap().sprinting);
-            game.remove_device_key(&KeyCode::ControlLeft);
-            tick(game);
-            assert!(saw_released_sprint.load(Ordering::Relaxed));
-            assert!(game.player.as_ref().unwrap().sprinting, "vanilla latch");
-            assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1);
-            assert!(game.client.remote.as_ref().unwrap().was_sprinting);
+            game.with_here(|game, lp| {
+                let server = connect(game, lp);
+                reset_player(game, lp, 20);
+                game.insert_device_key(KeyCode::KeyW);
+                game.insert_device_key(KeyCode::ControlLeft);
+                tick(game, lp);
+                assert!(lp.common.pl.player.as_ref().unwrap().sprinting);
+                game.remove_device_key(&KeyCode::ControlLeft);
+                tick(game, lp);
+                assert!(saw_released_sprint.load(Ordering::Relaxed));
+                assert!(
+                    lp.common.pl.player.as_ref().unwrap().sprinting,
+                    "vanilla latch"
+                );
+                assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1);
+                assert!(game.client.remote.as_ref().unwrap().was_sprinting);
 
-            reset_player(game, 20);
-            game.insert_device_key(KeyCode::KeyW);
-            tick(game);
-            assert!(!game.player.as_ref().unwrap().sprinting);
-            game.clear_device_keys();
-            tick(game);
-            game.insert_device_key(KeyCode::KeyW);
-            tick(game);
-            assert!(
-                game.player.as_ref().unwrap().sprinting,
-                "vanilla double tap"
-            );
-            server.shutdown();
+                reset_player(game, lp, 20);
+                game.insert_device_key(KeyCode::KeyW);
+                tick(game, lp);
+                assert!(!lp.common.pl.player.as_ref().unwrap().sprinting);
+                game.clear_device_keys();
+                tick(game, lp);
+                game.insert_device_key(KeyCode::KeyW);
+                tick(game, lp);
+                assert!(
+                    lp.common.pl.player.as_ref().unwrap().sprinting,
+                    "vanilla double tap"
+                );
+                server.shutdown();
+            });
         });
     });
 }
@@ -121,21 +133,23 @@ fn movement_input_sends_auto_jump_with_the_edited_keys() {
     let mods = vec![mod_api::ModEntry::new("movement", Box::new(Native))];
     mod_platform::testing::with_mods(mods.into(), || {
         with_client_game(|game| {
-            let server = connect(game);
-            reset_player(game, 20);
-            // Right selects the listener's edits: add forward and clear jump.
-            game.insert_device_key(KeyCode::KeyD);
-            game.insert_device_key(KeyCode::Space);
-            game.player.as_mut().unwrap().auto_jump_time = 1;
-            tick(game);
-            let player = game.player.as_ref().unwrap();
-            assert!(player.was_auto_jump);
-            assert_eq!(player.move_vector, [-1.0, 0.0]);
-            assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1 | 8 | 16);
-            tick(game);
-            assert!(!game.player.as_ref().unwrap().was_auto_jump);
-            assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1 | 8);
-            server.shutdown();
+            game.with_here(|game, lp| {
+                let server = connect(game, lp);
+                reset_player(game, lp, 20);
+                // Right selects the listener's edits: add forward and clear jump.
+                game.insert_device_key(KeyCode::KeyD);
+                game.insert_device_key(KeyCode::Space);
+                lp.common.pl.player.as_mut().unwrap().auto_jump_time = 1;
+                tick(game, lp);
+                let player = lp.common.pl.player.as_ref().unwrap();
+                assert!(player.was_auto_jump);
+                assert_eq!(player.move_vector, [-1.0, 0.0]);
+                assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1 | 8 | 16);
+                tick(game, lp);
+                assert!(!lp.common.pl.player.as_ref().unwrap().was_auto_jump);
+                assert_eq!(game.client.remote.as_ref().unwrap().last_input, 1 | 8);
+                server.shutdown();
+            });
         });
     });
 }
@@ -145,37 +159,45 @@ fn movement_input_sends_auto_jump_with_the_edited_keys() {
 fn movement_input_without_listeners_keeps_vanilla_latch_double_tap_and_controller() {
     mod_platform::testing::with_mods(Vec::new().into(), || {
         with_client_game(|game| {
-            let server = connect(game);
-            let keys = game.update_movement_input(Keys {
-                forward: true,
-                analog: Some([0.2, 0.8]),
-                ..Keys::default()
+            game.with_here(|game, lp| {
+                let server = connect(game, lp);
+                let keys = game.update_movement_input(
+                    lp,
+                    Keys {
+                        forward: true,
+                        analog: Some([0.2, 0.8]),
+                        ..Keys::default()
+                    },
+                );
+                assert_eq!(keys.direction(), [0.2, 0.8]);
+                reset_player(game, lp, 20);
+                game.insert_device_key(KeyCode::KeyW);
+                game.insert_device_key(KeyCode::ControlLeft);
+                tick(game, lp);
+                assert!(lp.common.pl.player.as_ref().unwrap().sprinting);
+                game.remove_device_key(&KeyCode::ControlLeft);
+                tick(game, lp);
+                assert!(
+                    lp.common.pl.player.as_ref().unwrap().sprinting,
+                    "vanilla latch"
+                );
+                game.clear_device_keys();
+                tick(game, lp);
+                assert!(!lp.common.pl.player.as_ref().unwrap().sprinting);
+                reset_player(game, lp, 20);
+                game.insert_device_key(KeyCode::KeyW);
+                tick(game, lp);
+                assert!(!lp.common.pl.player.as_ref().unwrap().sprinting);
+                game.clear_device_keys();
+                tick(game, lp);
+                game.insert_device_key(KeyCode::KeyW);
+                tick(game, lp);
+                assert!(
+                    lp.common.pl.player.as_ref().unwrap().sprinting,
+                    "vanilla double tap"
+                );
+                server.shutdown();
             });
-            assert_eq!(keys.direction(), [0.2, 0.8]);
-            reset_player(game, 20);
-            game.insert_device_key(KeyCode::KeyW);
-            game.insert_device_key(KeyCode::ControlLeft);
-            tick(game);
-            assert!(game.player.as_ref().unwrap().sprinting);
-            game.remove_device_key(&KeyCode::ControlLeft);
-            tick(game);
-            assert!(game.player.as_ref().unwrap().sprinting, "vanilla latch");
-            game.clear_device_keys();
-            tick(game);
-            assert!(!game.player.as_ref().unwrap().sprinting);
-            reset_player(game, 20);
-            game.insert_device_key(KeyCode::KeyW);
-            tick(game);
-            assert!(!game.player.as_ref().unwrap().sprinting);
-            game.clear_device_keys();
-            tick(game);
-            game.insert_device_key(KeyCode::KeyW);
-            tick(game);
-            assert!(
-                game.player.as_ref().unwrap().sprinting,
-                "vanilla double tap"
-            );
-            server.shutdown();
         });
     });
 }
@@ -188,24 +210,29 @@ fn movement_input_disabled_listener_keeps_vanilla_keys() {
         || {
             assert!(mod_api::__private::set_mod_enabled("movement", false));
             with_client_game(|game| {
-                let keys = game.update_movement_input(Keys {
-                    forward: true,
-                    analog: Some([0.2, 0.8]),
-                    ..Keys::default()
+                game.with_here(|game, lp| {
+                    let keys = game.update_movement_input(
+                        lp,
+                        Keys {
+                            forward: true,
+                            analog: Some([0.2, 0.8]),
+                            ..Keys::default()
+                        },
+                    );
+                    assert_eq!(keys.direction(), [0.2, 0.8]);
+                    assert!(!keys.sprint);
+                    let keys = game.update_movement_input(lp, Keys::default());
+                    assert_eq!(keys.direction(), [0.0, 0.0]);
+                    assert!(!keys.forward && !keys.sprint);
+                    assert!(mod_api::__private::set_mod_enabled("movement", true));
+                    let keys = game.update_movement_input(lp, Keys::default());
+                    assert_eq!(keys.direction(), [0.0, 1.0]);
+                    assert!(keys.forward && keys.sprint);
+                    assert!(mod_api::__private::set_mod_enabled("movement", false));
+                    let keys = game.update_movement_input(lp, Keys::default());
+                    assert_eq!(keys.direction(), [0.0, 0.0]);
+                    assert!(!keys.forward && !keys.sprint);
                 });
-                assert_eq!(keys.direction(), [0.2, 0.8]);
-                assert!(!keys.sprint);
-                let keys = game.update_movement_input(Keys::default());
-                assert_eq!(keys.direction(), [0.0, 0.0]);
-                assert!(!keys.forward && !keys.sprint);
-                assert!(mod_api::__private::set_mod_enabled("movement", true));
-                let keys = game.update_movement_input(Keys::default());
-                assert_eq!(keys.direction(), [0.0, 1.0]);
-                assert!(keys.forward && keys.sprint);
-                assert!(mod_api::__private::set_mod_enabled("movement", false));
-                let keys = game.update_movement_input(Keys::default());
-                assert_eq!(keys.direction(), [0.0, 0.0]);
-                assert!(!keys.forward && !keys.sprint);
             });
         },
     );
@@ -221,22 +248,35 @@ pub(crate) mod local_rotation_tests;
 fn the_sneak_key_counts_while_riding() {
     mod_platform::testing::with_mods(Vec::new().into(), || {
         with_client_game(|game| {
-            let server = connect(game);
-            reset_player(game, 20);
-            let boat = sunrise_gameplay_common::game::boats_common::Boat::new(
-                5,
-                "oak".into(),
-                Vec3::new(8.0, 64.0, 8.0),
-                0.0,
-            );
-            game.entities.boats.push(boat);
-            game.riding = Some(5);
-            game.client.remote.as_mut().unwrap().first_passenger = false;
-            game.insert_device_key(KeyCode::ShiftLeft);
-            tick(game);
-            assert_eq!(game.riding, Some(5));
-            assert!(game.player.as_ref().unwrap().shift_key_down);
-            server.shutdown();
+            game.with_here(|game, lp| {
+                let server = connect(game, lp);
+                use sunrise_client_gameplay::game::client_side::remote_tags::built_in_damage_types;
+                let damage_types = built_in_damage_types();
+                let remote = game.client.remote.as_mut().unwrap();
+                std::sync::Arc::make_mut(&mut remote.registries).add(damage_types);
+                game.install_remote_tags(lp);
+                crate::game::remote::tests::spawn_menu_test(game, lp);
+                game.client.remote.as_mut().unwrap().level_load.finish();
+                reset_player(game, lp, 20);
+                game.spawn_entity(lp, 5, "minecraft:oak_boat", [8.0, 64.0, 8.0], [0.0; 3]);
+                let boat_key = game
+                    .client
+                    .replicas
+                    .key_by_wire_i32(5)
+                    .expect("the boat replica spawned above");
+                let boat = sunrise_gameplay_common::game::boats_common::Boat::new(
+                    "oak".into(),
+                    Vec3::new(8.0, 64.0, 8.0),
+                    0.0,
+                );
+                lp.common.lv.bodies.boats.insert(boat_key, boat);
+                game.seat_local_on(5);
+                game.insert_device_key(KeyCode::ShiftLeft);
+                tick(game, lp);
+                assert_eq!(game.local_vehicle(), Some(5));
+                assert!(lp.common.pl.player.as_ref().unwrap().shift_key_down);
+                server.shutdown();
+            });
         });
     });
 }

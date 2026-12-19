@@ -49,7 +49,7 @@ fn resident_visitors_refuse_without_calling_a_listener_when_the_backend_is_absen
         Err(LevelReadError::Unavailable)
     );
     let objective = crate::__private::game::objective_ref(epoch, 1);
-    let player = crate::__private::game::player_ref(EntityRef::new(epoch, 1), 1);
+    let player = crate::__private::game::player_ref(epoch, crate::PlayerRecord::new(1).unwrap(), 1);
     assert_eq!(
         level.visit_raids(&NoWorld, &mut |_| panic!("no raid map")),
         Err(LevelReadError::Unavailable)
@@ -1067,6 +1067,60 @@ fn in_line_writers_schedule_ticks_at_a_priority(level: &mut dyn LevelWriteHost) 
     );
 }
 
+struct ContainerLevel {
+    entity: BlockEntityRef,
+    tag: Compound,
+}
+
+impl LevelHost for ContainerLevel {
+    fn game_time(&self) -> Option<i64> {
+        Some(4_321)
+    }
+    fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef> {
+        (pos == self.entity.position).then_some(self.entity)
+    }
+    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+        (entity == self.entity).then_some(self.tag.clone())
+    }
+    fn container_size(&self, at: BlockSide) -> Option<usize> {
+        (at.level == self.entity.level && at.pos == self.entity.position).then_some(27)
+    }
+}
+
+impl crate::LevelRandomHost for ContainerLevel {}
+impl crate::LevelTicksHost for ContainerLevel {}
+impl crate::LevelWriteHost for ContainerLevel {}
+
+#[test]
+fn a_scheduled_ticks_level_view_reads_its_game_time_and_the_block_entity_it_lends() {
+    let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+    let pos = [3, 64, -7];
+    let entity = crate::__private::game::block_entity_ref(level, pos, 9);
+    let mut tag = Compound::new();
+    tag.insert("Progress".into(), Tag::Int(41));
+    let mut level_view = ContainerLevel { entity, tag };
+
+    fn scheduled_tick(level: &mut dyn LevelWriteHost) -> Option<i64> {
+        level.game_time()
+    }
+    assert_eq!(scheduled_tick(&mut level_view), Some(4_321));
+
+    let lent = level_view
+        .block_entity(pos)
+        .expect("the tick's block entity");
+    assert_eq!(lent.level(), level);
+    let at = BlockSide {
+        level: lent.level(),
+        pos,
+        side: Some(Direction::Up),
+    };
+    assert_eq!(level_view.container_size(at), Some(27));
+    let data = level_view
+        .block_entity_data(lent)
+        .expect("the entity's own data");
+    assert_eq!(data.get(&"Progress".into()), Some(&Tag::Int(41)));
+}
+
 /// Compile-only: the level queries as a mod calls them, the reads on any host and the drop
 /// roll, which moves the level's random, on a server host.
 #[allow(dead_code)]
@@ -1145,6 +1199,7 @@ fn level_queries_take_their_hosts(
         [0.5, 65.0, 0.5],
         Some(tool),
         Some(shooter),
+        0.0,
     );
     let _: bool = level.fluid_tick(server, [0, 64, 0]);
 }
@@ -1241,8 +1296,16 @@ fn player_language_borrows_from_player_session_backend_and_defaults_to_none() {
     impl Host for EmptyHost {}
     mod_api::impl_host_areas!(EmptyHost);
 
-    let known = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(1), 7), 42);
-    let stale = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(2), 7), 42);
+    let known = crate::__private::game::player_ref(
+        WorldEpoch::new(1),
+        crate::PlayerRecord::new(7).unwrap(),
+        42,
+    );
+    let stale = crate::__private::game::player_ref(
+        WorldEpoch::new(2),
+        crate::PlayerRecord::new(7).unwrap(),
+        42,
+    );
     let host = LanguageHost {
         player: known,
         language: "ja_jp".to_owned(),

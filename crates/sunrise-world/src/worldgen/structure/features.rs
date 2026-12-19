@@ -129,7 +129,11 @@ impl FossilFeature {
                 .as_array()
                 .ok_or(DecodeError::Field(key))?
                 .iter()
-                .map(|id| template(&resources, id.as_str().unwrap_or_default()))
+                .map(|id| {
+                    id.as_str()
+                        .ok_or(DecodeError::Field(key))
+                        .and_then(|id| template(&resources, id))
+                })
                 .collect()
         };
         let (base, overlay) = (list("fossil_structures")?, list("overlay_structures")?);
@@ -148,7 +152,10 @@ impl FossilFeature {
                 &resources,
                 bindings,
             )?,
-            max_empty_corners: value["max_empty_corners_allowed"].as_i64().unwrap_or(0) as i32,
+            max_empty_corners: value["max_empty_corners_allowed"]
+                .as_i64()
+                .ok_or(DecodeError::Field("max_empty_corners_allowed"))?
+                as i32,
             resources,
         })
     }
@@ -217,7 +224,7 @@ impl FossilFeature {
         ] {
             let mut settings = PlaceSettings::new(rotation).with_processors(processors);
             settings.bounding_box = Some(bounds);
-            settings.random = Some(&mut *random);
+            settings.random = Some(random);
             place_in_world(
                 world,
                 &self.resources,

@@ -521,7 +521,7 @@ pub struct UiResources {
 #[rustfmt::skip]
 pub struct PlainTexts(
     pub(in crate::game)
-        std::cell::RefCell<std::collections::HashMap<Box<str>, sunrise_game_data::text::Text>>,
+        std::cell::RefCell<sunrise_client::fast_hash::FxHashMap<Box<str>, sunrise_game_data::text::Text>>, // LOOKUP
 );
 
 #[cfg(feature = "client")]

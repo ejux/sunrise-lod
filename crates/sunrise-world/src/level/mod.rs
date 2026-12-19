@@ -45,7 +45,7 @@
 //! ```ignore
 //! use sunrise_world::level::{self, Behaviours, LevelAccess, LevelEvent, PlaceContext, PlacementSource, Ticks, flags};
 //!
-//! struct GameLevel { chunks: Chunks, random: LegacyRandom, time: i64, events: Vec<LevelEvent> }
+//! struct GameLevel { chunks: Chunks, random: LevelRandom, time: i64, events: Vec<LevelEvent> }
 //! impl level::BlockEntityNeighbors for GameLevel {}
 //! impl LevelAccess for GameLevel {
 //!     fn block_state(&self, pos: BlockPos) -> BlockStateId { self.chunks.get(pos) }
@@ -54,7 +54,7 @@
 //!         Some(old)
 //!     }
 //!     fn is_loaded(&self, pos: BlockPos) -> bool { self.chunks.contains(pos.chunk()) }
-//!     fn random(&mut self) -> &mut LegacyRandom { &mut self.random }
+//!     fn random(&mut self) -> &mut LevelRandom { &mut self.random }
 //!     fn game_time(&self) -> i64 { self.time }
 //!     fn block_light(&self, pos: BlockPos) -> i32 { self.chunks.block_light(pos) }
 //!     fn sky_light(&self, pos: BlockPos) -> i32 { self.chunks.sky_light(pos) }
@@ -79,7 +79,7 @@
 //!
 //! // Player actions:
 //! behaviours.place_block(&mut level, &mut ticks, &PlaceContext { clicked_pos, face, hit, inside: false,
-//!     source: PlacementSource::Player { yaw, pitch, sneaking }, item: "minecraft:oak_stairs".into(),
+//!     source: PlacementSource::Player { yaw, pitch, sneaking, rotation: None }, item: "minecraft:oak_stairs".into(),
 //!     can_use_game_master_blocks: false });
 //! let state = level.block_state(pos);
 //! let block_hit = sunrise_core::geometry::BlockHit { block: pos, direction: face, location: hit, inside: false };
@@ -94,11 +94,12 @@ use crate::{
     registry::{BlockRegistry, BlockStateId},
 };
 use std::{collections::HashMap, io, path::Path, sync::Arc, sync::RwLock};
+use sunrise_core::fast_hash::{FxHashMap, FxHashSet};
 use sunrise_core::{
     LevelKey,
     geometry::{Aabb, Direction, VoxelShape},
     position::{BlockPos, ChunkPos},
-    random::LegacyRandom,
+    random::LevelRandom,
 };
 use sunrise_core::{
     connection_kind::ConnectionKind, dimension::Dimension, neighbour_update::NeighbourUpdate,
@@ -236,7 +237,7 @@ pub fn vanilla_sea_level(level: LevelKey) -> i32 {
 }
 
 #[derive(Default)]
-struct SeaLevels(HashMap<LevelKey, i32>);
+struct SeaLevels(FxHashMap<LevelKey, i32>); // LOOKUP
 
 impl SeaLevels {
     fn set(&mut self, levels: Vec<(LevelKey, i32)>) {
@@ -1108,7 +1109,7 @@ pub trait LevelAccess: BlockEntityNeighbors {
         false
     }
     /// Vanilla `level.random` (a `LegacyRandomSource`).
-    fn random(&mut self) -> &mut LegacyRandom;
+    fn random(&mut self) -> &mut LevelRandom;
     fn game_time(&self) -> i64;
     fn block_light(&self, _pos: BlockPos) -> i32 {
         0
@@ -1556,19 +1557,20 @@ pub struct Behaviours {
     pub props: Props,
     pub named: Named,
     pub tags: Tags,
-    all_tags: HashMap<String, Arc<data::BlockSet>>,
+    pub item_axes: Arc<FxHashSet<String>>,            // LOOKUP
+    all_tags: FxHashMap<String, Arc<data::BlockSet>>, // LOOKUP
     facts: Vec<StateFacts>,
     shapes: Vec<VoxelShape>,
     shape_info: Vec<data::ShapeInfo>,
     pub fluid_tags: data::FluidTags,
     fluid_definitions: HashMap<String, crate::fluid_definitions::FluidDefinition>,
     blocks: Vec<BlockData>,
-    items: HashMap<String, ItemBinding>,
-    potted_by_content: HashMap<BlockId, BlockId>,
+    items: FxHashMap<String, ItemBinding>,          // LOOKUP
+    potted_by_content: FxHashMap<BlockId, BlockId>, // LOOKUP
     liquid_blocks: FluidBlockBindings,
     /// Uncached (position- or block-entity-dependent) collision shapes.
-    dynamic: HashMap<BlockStateId, crate::dynamic_support::DynamicSupport>,
-    occlusion_cache: RwLock<HashMap<(i32, i32, u8), bool>>,
+    dynamic: FxHashMap<BlockStateId, crate::dynamic_support::DynamicSupport>, // LOOKUP
+    occlusion_cache: RwLock<FxHashMap<(i32, i32, u8), bool>>, // LOOKUP
     growth: growth::Growth,
     /// The open world's NeoForge block data maps.
     block_maps: block_maps::Slot,
@@ -1701,9 +1703,11 @@ impl Behaviours {
     pub fn is_redstone_conductor(&self, state: BlockStateId) -> bool {
         self.has_flag(state, data::state_flags::CONDUCTOR)
     }
-    /// The vanilla conductor predicate for a state alone. Shulker boxes use the live
-    /// block entity's bounds; the empty-level export only sees their closed shape.
+    /// Vanilla conductor predicate for a state alone; explicit overrides win over shulker-box and empty-level checks.
     pub fn state_redstone_conductor(&self, state: BlockStateId) -> Option<bool> {
+        if let Some(declared) = self.data(state).declared_redstone_conductor {
+            return Some(declared);
+        }
         if self.data(state).is(classes::Class::ShulkerBox)
             || self.has_flag(state, data::state_flags::CONDUCTOR_ERROR)
         {
@@ -2156,6 +2160,16 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).entity_inside(pos);
     }
+    /// Like [`Self::entity_inside`] when the block's current `state` has already been read.
+    pub fn entity_inside_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) {
+        self.sim(level, ticks).entity_inside_state(pos, state);
+    }
     /// Whether [`Self::entity_inside`] may do anything at a block of `state`:
     /// the entity-sensing blocks' classes it looks for. At any other block it
     /// only reads the state.
@@ -2477,7 +2491,7 @@ mod liquid_container_tests {
         fn is_loaded(&self, pos: BlockPos) -> bool {
             self.base.is_loaded(pos)
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             self.base.random()
         }
         fn game_time(&self) -> i64 {
@@ -2653,6 +2667,86 @@ mod liquid_container_tests {
                 .kind()
                 .same_family(FluidKind::Water)
         );
+    }
+}
+
+#[cfg(test)]
+mod entity_inside_state_tests {
+    use super::{tests::TestLevel, *};
+
+    struct SensingLevel {
+        base: TestLevel,
+        count: usize,
+    }
+
+    impl BlockEntityNeighbors for SensingLevel {}
+
+    impl LevelAccess for SensingLevel {
+        fn block_state(&self, pos: BlockPos) -> BlockStateId {
+            self.base.block_state(pos)
+        }
+        fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId> {
+            self.base.set_raw(pos, state)
+        }
+        fn is_loaded(&self, pos: BlockPos) -> bool {
+            self.base.is_loaded(pos)
+        }
+        fn random(&mut self) -> &mut LevelRandom {
+            self.base.random()
+        }
+        fn game_time(&self) -> i64 {
+            self.base.game_time()
+        }
+        fn count_entities(&self, _area: Aabb, _query: EntityQuery) -> usize {
+            self.count
+        }
+        fn emit(&mut self, event: LevelEvent) {
+            self.base.emit(event);
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn entity_inside_state_matches_entity_inside_for_sensing_blocks() {
+        let fixture = tests::fixture();
+        let b = &fixture.behaviours;
+        let state = |name| fixture.registry.default_state(name).unwrap();
+        let at = BlockPos::new(0, 64, 0);
+        let below = BlockPos::new(0, 63, 0);
+        let stone = state("minecraft:stone");
+        assert!(!b.senses_entities(stone));
+        for block in [
+            "minecraft:oak_pressure_plate",
+            "minecraft:detector_rail",
+            "minecraft:oak_button",
+            "minecraft:tripwire",
+        ] {
+            let block_state = state(block);
+            assert!(b.senses_entities(block_state), "{block}");
+            let mut dense = SensingLevel {
+                base: TestLevel::new(b),
+                count: 1,
+            };
+            let mut sparse = SensingLevel {
+                base: TestLevel::new(b),
+                count: 1,
+            };
+            for level in [&mut dense, &mut sparse] {
+                level.set_raw(below, stone);
+                level.set_raw(at, block_state);
+            }
+            let mut dense_ticks = Ticks::default();
+            let mut sparse_ticks = Ticks::default();
+            b.entity_inside(&mut dense, &mut dense_ticks, at);
+            b.entity_inside_state(&mut sparse, &mut sparse_ticks, at, block_state);
+            assert_eq!(dense.block_state(at), sparse.block_state(at), "{block}");
+            assert_eq!(dense.base.events, sparse.base.events, "{block}");
+            assert_eq!(
+                dense_ticks.has_block_tick(at, b.block(block_state)),
+                sparse_ticks.has_block_tick(at, b.block(block_state)),
+                "{block}"
+            );
+        }
     }
 }
 

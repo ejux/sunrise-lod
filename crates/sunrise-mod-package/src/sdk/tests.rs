@@ -91,6 +91,17 @@ fn a_mixins_revision_that_is_not_a_full_sha_is_refused() {
 }
 
 #[test]
+fn a_build_that_names_no_game_is_refused() {
+    let written = index(&[("surface.json", b"{}")]);
+    let mut value = json(&written);
+    value["build"]["game"] = "".into();
+    assert!(matches!(read(&value), Err(Refusal::Game(found)) if found.is_empty()));
+    // The manifest's own rule: what it refuses as `[native] game`, the index refuses too.
+    assert!(!crate::manifest::game(""));
+    assert!(crate::manifest::game(&written.build.game));
+}
+
+#[test]
 fn the_comparison_with_the_previous_sdk_is_written_and_read_back() {
     let mut written = index(&[(ENGINE, b"engine")]);
     let hash = written.surface.hash.clone();

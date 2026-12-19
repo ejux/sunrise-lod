@@ -397,6 +397,10 @@ pub(crate) fn install_registrar(
     registrar.order_tooltip_appenders();
     registrar.validate_data_maps();
     let custom_registries = registrar.validate_and_freeze_custom_registries();
+    if registrar.refused.is_empty() {
+        // A dispatch over a variant registry reads its entries now that they are frozen.
+        registrar.resolve_datapack_dispatch_variants(&custom_registries);
+    }
     if !registrar.refused.is_empty() {
         let refused = std::mem::take(&mut registrar.refused);
         super::registration_refusal::discard_data_maps(std::mem::take(&mut registrar.data_maps));

@@ -183,7 +183,6 @@ mod tests {
             },
         )
         .unwrap();
-        native_worldgen_parts::publish(parts.as_ref(), &block_state::current().unwrap(), registry);
         let root = std::env::temp_dir().join("sunrise-tree-grow-no-settings");
         let load = LoadContext::new(
             DataLoadOrigin::ServerDataLoad,
@@ -191,6 +190,14 @@ mod tests {
             [],
         );
         sunrise_world::native_worldgen_hooks::publish_context(Arc::new(load.worldgen_context([])));
+        native_worldgen_parts::publish(
+            parts.as_ref(),
+            &block_state::current().unwrap(),
+            registry,
+            Some(Arc::new(native_worldgen_parts::BlockTagTables::from_map(
+                &tags,
+            ))),
+        );
     }
 
     #[test]
@@ -205,7 +212,7 @@ mod tests {
             ));
             resolve_block_definitions(registry).unwrap();
             publish(registry, &[]);
-            mod_api::__private::worldgen_feature(|| on_tree_grow(&mut trunk, [0, 63, 0]))
+            native_worldgen_parts::in_feature(|| on_tree_grow(&mut trunk, [0, 63, 0]))
         });
         assert_eq!(answer, Some(Some(COARSE_DIRT)));
         assert_eq!(trunk.draws, 1);
@@ -232,20 +239,30 @@ mod tests {
     impl BlockPart for Listening {
         fn on_tree_grow(
             &self,
-            _: &dyn WorldgenHost,
-            _: &mut OnTreeGrowEvent<'_>,
+            host: &dyn WorldgenHost,
+            event: &mut OnTreeGrowEvent<'_>,
         ) -> Option<Option<BlockState>> {
-            listen("key")
+            listen(match host.block_in_tag(event.state.block(), "dirt") {
+                Some(true) => "key:dirt",
+                Some(false) => "key:not_dirt",
+                None => "key:none",
+            })
         }
     }
     #[mod_api::sunrise_part]
     impl BlockPart for TagListening {
         fn on_tree_grow(
             &self,
-            _: &dyn WorldgenHost,
-            _: &mut OnTreeGrowEvent<'_>,
+            host: &dyn WorldgenHost,
+            event: &mut OnTreeGrowEvent<'_>,
         ) -> Option<Option<BlockState>> {
-            listen("tag")
+            listen(
+                match host.block_in_tag(event.state.block(), "minecraft:dirt") {
+                    Some(true) => "tag:dirt",
+                    Some(false) => "tag:not_dirt",
+                    None => "tag:none",
+                },
+            )
         }
     }
     struct KeyAndTag;
@@ -275,15 +292,19 @@ mod tests {
             };
             publish(registry, &[("minecraft:dirt", &["minecraft:grass_block"])]);
             grow();
-            assert_eq!(heard(), ["key", "tag"]);
-            mod_api::__private::worldgen_feature(|| {
-                // A `/reload` drops grass from the tag while the feature runs.
+            assert_eq!(heard(), ["key:dirt", "tag:dirt"]);
+            native_worldgen_parts::in_feature(|| {
+                // A `/reload` drops grass from the tag while the feature runs; both Part dispatch and `block_in_tag` keep the pre-reload generation.
                 publish(registry, &[("minecraft:dirt", &[])]);
                 grow();
-                assert_eq!(heard(), ["key", "tag"]);
+                assert_eq!(heard(), ["key:dirt", "tag:dirt"]);
             });
             grow();
-            assert_eq!(heard(), ["key"]);
+            assert_eq!(heard(), ["key:not_dirt"]);
+            native_worldgen_parts::in_feature(|| {
+                grow();
+                assert_eq!(heard(), ["key:not_dirt"]);
+            });
         });
     }
 

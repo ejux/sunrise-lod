@@ -278,6 +278,11 @@ pub(crate) fn write_dump_png(
 }
 
 impl HudAtlas {
+    /// The UV coordinate of the atlas's white pixel sampled by solid quads (`HudBatch::fill`).
+    pub fn white_uv(&self) -> [f32; 2] {
+        let w = self.white;
+        [(w.u0 + w.u1) / 2.0, (w.v0 + w.v1) / 2.0]
+    }
     /// Builds the `HudRenderer::sprite_animations` entries from packed animations and placements.
     pub fn renderer_animations(
         &self,

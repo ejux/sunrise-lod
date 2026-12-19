@@ -1,5 +1,6 @@
 //! Immutable component codec values shared by item templates and protocol codecs.
 use sunrise_core::nbt::{Compound, JavaString, Tag, discard_tag, with_tree_stack};
+pub mod component;
 pub mod consume_effects;
 pub mod json;
 pub mod source;
@@ -167,7 +168,11 @@ pub fn normalize_map<T, K: Eq + std::hash::Hash + ?Sized>(
     const DISCARD: usize = usize::MAX - 1;
     let mut positions = None;
     {
-        let mut first = std::collections::HashMap::with_capacity(entries.len());
+        // LOOKUP
+        let mut first = sunrise_core::fast_hash::FxHashMap::with_capacity_and_hasher(
+            entries.len(),
+            Default::default(),
+        );
         for (index, entry) in entries.iter().enumerate() {
             match first.entry(key(entry)) {
                 Entry::Vacant(key) => {

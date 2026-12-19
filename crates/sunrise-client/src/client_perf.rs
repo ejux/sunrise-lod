@@ -408,7 +408,7 @@ fn gpu_perf_snapshot(r: GpuReadout) -> GpuPerfSnapshot {
             wgpu::Backend::Gl => GpuBackendKind::Gl,
             _ => GpuBackendKind::Other,
         },
-        driver: driver.trim().to_owned(),
+        driver: driver.trim().to_owned(), // java-string: GPU driver name from wgpu, not vanilla text
         own: r.own.map(pass_readings),
         pack: r.pack.map(pass_readings),
     }

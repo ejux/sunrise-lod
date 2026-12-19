@@ -108,15 +108,9 @@ impl GameLevel<'_> {
             return block_entity_for_block(self.registry, self.facts, name, nbt?);
         }
         let mut entity = self.new_block_entity(name)?;
-        // `TestBlockEntity` takes its mode from the state at construction,
-        // before any block entity data supplied by the item is loaded.
-        if let BlockEntity::TestBlock(test) = &mut entity
-            && let Some(mode) = placed
-                .properties
-                .get("mode")
-                .and_then(|mode| sunrise_level::test_block::TestBlockMode::of_serialized_name(mode))
-        {
-            test.mode = mode;
+        // `TestBlockEntity` and `StructureBlockEntity` take `mode` from the initial block state.
+        if let Some(mode) = placed.properties.get("mode") {
+            entity.take_state_mode(mode);
         }
         Some(entity)
     }

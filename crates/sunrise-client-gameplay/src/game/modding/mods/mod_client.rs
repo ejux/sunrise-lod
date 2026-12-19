@@ -35,7 +35,7 @@ impl ClientGame<'_> {
 
     pub(in crate::game) fn client_retire_disabled_instance_groups(
         &self,
-        effective: &std::collections::BTreeSet<String>,
+        effective: &std::collections::BTreeSet<String>, // LOOKUP
     ) {
         self.client
             .instance_groups
@@ -73,7 +73,7 @@ impl ClientGame<'_> {
     /// through the resource reload and then the
     /// server's data reload (`mods_reloaded`); those that add blocks, items or
     /// worldgen wait for a restart.
-    pub(in crate::game::client_side) fn switch_mods(&mut self) {
+    pub(in crate::game::client_side) fn switch_mods(&mut self, lp: &mut crate::game::ClientTurn) {
         let Some(applied) = self.common.mods.applied.clone() else {
             return;
         };
@@ -117,7 +117,7 @@ impl ClientGame<'_> {
         );
         self.common.mods.applied = Some(next);
         self.common.mods.live = Some(std::time::Instant::now());
-        self.reload_packs();
+        self.reload_packs(lp);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -617,6 +617,23 @@ mod living_type_tests {
     fn a_mod_living_type_is_its_templates_mob_with_its_own_attributes() {
         use sunrise_core::geometry::Vec3;
         use sunrise_sim::mobs::{Mob, Species, drops::death_loot_table};
+        use sunrise_sim::store::base::{DEFAULT_MAX_AIR, EntityBase};
+        mod_api::__private::resolve_entity_types(
+            mod_api::__private::entity_types::VANILLA_NAMES
+                .iter()
+                .copied()
+                .chain([
+                    "ruby:ghoul",
+                    "ruby:settler",
+                    "ruby:merchant",
+                    "ruby:hound",
+                    "ruby:tabby",
+                    "ruby:macaw",
+                    "ruby:bolt",
+                ]),
+            |_| None,
+        )
+        .unwrap();
         let (types, models) = with_living_mod_type_fixture(|root, types| {
             let models = sunrise_client_lib::mobs_render::ClientMobModels::load(root).unwrap();
             (types, models)
@@ -643,15 +660,31 @@ mod living_type_tests {
         assert!(models.texture("ruby:ghoul").is_some());
 
         let at = Vec3::new(0.5, 64.0, 0.5);
-        let (zombie, ghoul) = (
-            Mob::new(1, zombie.clone(), at, 0.0),
-            Mob::new(2, ghoul.clone(), at, 0.0),
+        let zombie_base = EntityBase::new(
+            mod_api::EntityId::new(1).unwrap(),
+            zombie.type_key,
+            [0, 0, 0, 1],
+            at,
+            DEFAULT_MAX_AIR,
         );
-        assert_eq!(ghoul.health, 40.0);
-        let saved = |m: &Mob| {
+        let ghoul_base = EntityBase::new(
+            mod_api::EntityId::new(2).unwrap(),
+            ghoul.type_key,
+            [0, 0, 0, 2],
+            at,
+            DEFAULT_MAX_AIR,
+        );
+        let (zombie, ghoul) = (Mob::new(zombie.clone(), 0.0), Mob::new(ghoul.clone(), 0.0));
+        let (zombie_synced, ghoul_synced) = (
+            sunrise_sim::mobs::MobSyncedWork::for_mob(&zombie, None),
+            sunrise_sim::mobs::MobSyncedWork::for_mob(&ghoul, None),
+        );
+        assert_eq!(ghoul_synced.health(), 40.0);
+        let saved = |m: &Mob, base: &EntityBase, synced: &sunrise_sim::mobs::MobSyncedWork| {
             sunrise_sim::entity_nbt::mob_to_nbt(
                 m,
-                [0, 0, 0, 2],
+                base,
+                synced.read(),
                 None,
                 None,
                 |_| None,
@@ -664,7 +697,10 @@ mod living_type_tests {
             };
             map.keys().map(|k| k.to_string_lossy()).collect()
         };
-        let (zombie_tag, ghoul_tag) = (saved(&zombie), saved(&ghoul));
+        let (zombie_tag, ghoul_tag) = (
+            saved(&zombie, &zombie_base, &zombie_synced),
+            saved(&ghoul, &ghoul_base, &ghoul_synced),
+        );
         let Some(sunrise_core::nbt::Tag::String(id)) = ghoul_tag.get("id") else {
             panic!("a saved mob has its id");
         };
@@ -677,10 +713,11 @@ mod living_type_tests {
         for key in ["IsBaby", "CanBreakDoors", "DrownedConversionTime"] {
             assert!(keys(&ghoul_tag).iter().any(|k| k == key), "{key}");
         }
-        let loaded = sunrise_sim::entity_nbt::mob_from_nbt(&ghoul_tag, &types, 3, None)
-            .expect("it loads back");
+        let (_, loaded, loaded_synced) =
+            sunrise_sim::entity_nbt::mob_from_nbt(&ghoul_tag, &types, 3, None)
+                .expect("it loads back");
         assert_eq!(
-            (loaded.kind.id.as_str(), loaded.health),
+            (loaded.kind.id.as_str(), loaded_synced.health()),
             ("ruby:ghoul", 40.0)
         );
         assert_eq!(

@@ -32,6 +32,10 @@ on:
         description: Create sdk-<sha> as a draft (a Dev build's, made public by promote-dev.yml)
         type: boolean
         default: false
+      without_macos:
+        description: Publish Linux and Windows legs now while macOS attaches asynchronously
+        type: boolean
+        default: false
 permissions:
   contents: read
 # `shell: bash` runs each step with `-eo pipefail`: a failing command on a pipe's left side fails the step.
@@ -268,8 +272,10 @@ jobs:
           # no binary of the release runs.
           python3 tools/ci/nightly.py verify-sums --tag "$TAG" --publishing "${key[@]}" dist
       - name: Exactly the assets a Nightly needs
+        env:
+          WITHOUT_MACOS: ${{ inputs.without_macos && 'yes' || '' }}
         run: |
-          expected=$(python3 tools/ci/nightly.py sdk-assets | sort)
+          expected=$(python3 tools/ci/nightly.py sdk-assets ${WITHOUT_MACOS:+--without-macos} | sort)
           actual=$(ls dist | sort)
           if [ "$expected" != "$actual" ]; then
             echo "::error::not releasing $TAG: the assets are not exactly $(echo $expected) (found: $(echo $actual))"
@@ -279,6 +285,7 @@ jobs:
         if: env.PUBLISH == 'true'
         env:
           DRAFT: ${{ inputs.draft && 'yes' || '' }}
+          WITHOUT_MACOS: ${{ inputs.without_macos && 'yes' || '' }}
         run: |
           set -euo pipefail
           # The sdk.json of the release this leaves, for a Dev build's signing (nightly-build.yml `sdk-index`).
@@ -296,7 +303,7 @@ jobs:
             check="$RUNNER_TEMP/draft"
             rm -rf "$check"
             if [[ -z "$DRAFT" ]] && gh release download "$TAG" --dir "$check" \
-              && [[ "$(ls "$check" | sort)" == "$(python3 tools/ci/nightly.py sdk-assets | sort)" ]] \
+              && [[ "$(ls "$check" | sort)" == "$(python3 tools/ci/nightly.py sdk-assets ${WITHOUT_MACOS:+--without-macos} | sort)" ]] \
               && python3 tools/ci/nightly.py verify-sums --tag "$TAG" --publishing "$check"; then
               gh release edit "$TAG" --draft=false --prerelease --latest=false
               echo "### Made the draft $TAG public" >> "$GITHUB_STEP_SUMMARY"

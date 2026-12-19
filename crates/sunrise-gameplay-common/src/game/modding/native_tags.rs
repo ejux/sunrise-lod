@@ -43,10 +43,20 @@ pub fn block_in_tag(items: Option<&Items>, block: BlockKey, tag: TagKey<BlockKey
     mod_api::__private::with_tag_name(tag.untyped(), |name| Some(items.block_in_tag(name?, block)))
 }
 
+pub fn block_tags(tags: &dyn LootTags, block: BlockKey) -> Option<Vec<Identifier>> {
+    let block = mod_api::__private::block_key_id(block)?;
+    tags.tags_containing("block", block)
+}
+
 pub fn fluid_in_tag(items: Option<&Items>, fluid: FluidKey, tag: TagKey<FluidKey>) -> Option<bool> {
     let items = items.filter(|items| items.tags_loaded(TagRegistry::Fluid))?;
     let fluid = mod_api::__private::fluid_id(fluid)?;
     mod_api::__private::with_tag_name(tag.untyped(), |name| Some(items.fluid_in_tag(name?, fluid)))
+}
+
+pub fn fluid_tags(tags: &dyn LootTags, fluid: FluidKey) -> Option<Vec<Identifier>> {
+    let fluid = mod_api::__private::fluid_id(fluid)?;
+    tags.tags_containing("fluid", fluid)
 }
 
 pub fn snapshot_members<K, T>(
@@ -429,6 +439,11 @@ macro_rules! impl_tags {
                 let $this = self;
                 $crate::game::native_tags::block_in_tag($items, block, tag)
             }
+            fn block_tags(&self, block: mod_api::BlockKey) -> Option<Vec<mod_api::Identifier>> {
+                let $this = self;
+                let items: Option<&sunrise_items::items::Items> = $items;
+                $crate::game::native_tags::block_tags(items?, block)
+            }
             fn fluid_in_tag(
                 &self,
                 fluid: mod_api::FluidKey,
@@ -436,6 +451,11 @@ macro_rules! impl_tags {
             ) -> Option<bool> {
                 let $this = self;
                 $crate::game::native_tags::fluid_in_tag($items, fluid, tag)
+            }
+            fn fluid_tags(&self, fluid: mod_api::FluidKey) -> Option<Vec<mod_api::Identifier>> {
+                let $this = self;
+                let items: Option<&sunrise_items::items::Items> = $items;
+                $crate::game::native_tags::fluid_tags(items?, fluid)
             }
             fn items(
                 &self,

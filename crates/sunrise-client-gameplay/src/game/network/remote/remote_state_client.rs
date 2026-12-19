@@ -91,25 +91,6 @@ impl Remote {
             });
         }
     }
-    pub(in crate::game::client_side) fn set_tracked_position(
-        &mut self,
-        id: i32,
-        position: [f64; 3],
-    ) {
-        if let Some(entity) = self.entities.get_mut(&id) {
-            entity.position = position;
-        }
-    }
-    /// The interpolation a boat or other object `id` had toward the server's
-    /// position, taken out: its target, rotation and steps to go.
-    pub(in crate::game::client_side) fn take_object_lerp(
-        &mut self,
-        id: u32,
-    ) -> Option<([f64; 3], Option<(f32, f32)>, u32)> {
-        self.lerps
-            .remove(&(id as i32))
-            .map(|l| (l.target, l.rotation, l.steps))
-    }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     pub(in crate::game::client_side) fn validate_chat(
         &mut self,

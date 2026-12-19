@@ -188,9 +188,10 @@ fn empty_transport_has_no_mutable_connection_or_ingress_budget() {
 #[test]
 fn game_bound_player_can_be_replaced_but_not_revived_after_close() {
     let connection = connection();
-    let player = |id| {
+    let player = |id: u32| {
         mod_api::__private::game::player_ref(
-            mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), id),
+            mod_api::WorldEpoch::new(1),
+            mod_api::PlayerRecord::new(u64::from(id)).unwrap(),
             id as u128,
         )
     };

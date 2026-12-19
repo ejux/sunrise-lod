@@ -73,7 +73,7 @@ use mod_api::{
     self, BlockChangedEvent, ChunkLoadEvent, ChunkUnloadEvent, ClientBlockChangedEvent,
     ClientChunkLoadEvent, ClientChunkUnloadEvent, ClientHost, ClientLevelLoadEvent,
     ClientLevelUnloadEvent, ClientReloadHost, ClientSetupContext, ClientSetupEvent,
-    ClientTickPreEvent, DebugEntry, DebugGroup, EntityRef, Heightmap, Hooks, Host, HostSide,
+    ClientTickPreEvent, DebugEntry, DebugGroup, Heightmap, Hooks, Host, HostSide,
     LevelDimension, LevelHost, LevelLoadEvent, LevelTickPostEvent, LevelUnloadEvent,
     RegisterClientCommandsEvent, RegisterDebugEntriesEvent, Registrar, RegistrationContext,
     RenderFogEvent, ServerHost, ServerStartedEvent, ServerStoppedEvent, ServerStoppingEvent,
@@ -669,7 +669,10 @@ fn tick_server_dimension(host: &mut dyn ServerHost, dim: &str) {
         .players()
         .server_players()
         .into_iter()
-        .filter_map(|p| EntityRef::from(p).position(host).map(|pos| (p, pos)))
+        .filter_map(|p| {
+            let pos = p.body(host)?.entity().position(host)?;
+            Some((p, pos))
+        })
         .collect();
     pipeline::set_player_positions(
         players

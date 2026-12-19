@@ -11,6 +11,21 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString>
 }
 
 #[test]
+fn missing_resources_error_names_the_mods_declared_game_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = sunrise_mod_package::Manifest::parse(
+        "id = 'old'\nname = 'Old'\nversion = '0.1.0'\n[native]\ngame = '26.2'\nsunrise = '0123456789abcdef0123456789abcdef01234567'\n",
+    )
+    .unwrap();
+    let package = sunrise_mod_package::Package {
+        manifest,
+        icon: None,
+    };
+    let error = run(dir.path(), &package, &[], None, None, &[]).unwrap_err();
+    assert!(error.contains("Minecraft Java Edition 26.2"), "{error}");
+}
+
+#[test]
 fn the_cache_is_the_override_else_the_platforms_cache_folder() {
     let pairs = [("SUNRISE_MOD_CACHE", "/mine"), ("HOME", "/home/a")];
     assert_eq!(

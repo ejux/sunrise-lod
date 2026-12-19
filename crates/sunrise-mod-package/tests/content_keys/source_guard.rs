@@ -51,6 +51,7 @@ const NOT_DECLARATIONS: &[(&str, &str)] = &[
     ("sunrise_assets::model::Loader", "asset reference check, not a declaration"),
     ("sunrise_assets::model::TextureSlot", "asset reference check, not a declaration"),
     ("sunrise_core::identifier::Identifier::parse_namespaced", "validates attribute modifier identifiers, not a Serde declaration"),
+    ("sunrise_core::version::VERSION_ID", "the example game version in a missing-field error, not a Serde declaration"),
 ];
 
 type Reviewed = (

@@ -27,7 +27,9 @@ pub trait Hooks {
   A Part that contributes nothing does not cause removal effects; contributions from a panicking Part are discarded.
   The event carries no dimension: the level host's `dimension()` returns `Some(DimensionKey)` for the level the block
   is removed in (comparable with `DimensionKey::OVERWORLD` or a key kept from a `Host`).
-  A ticking or menu-hook block entity can be removed through the Host; don't drop its contents separately in that callback."#]
+  A ticking or menu-hook block entity can be removed through the Host; don't drop its contents separately in that callback.
+  The level host is an `ItemIdLookup`: `stack.to_nbt(host)` and `ItemStack::from_nbt(host, tag)` encode or decode
+  a stack here without a game Host."#]
     #[hook(
         side = "server",
         dispatch = "flat",

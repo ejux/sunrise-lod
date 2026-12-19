@@ -7,7 +7,10 @@ use sunrise_gameplay_common::game::owner_link::{ControlRequest, OwnerRequest};
 use sunrise_sim::server_perf::MemoryCost;
 
 impl ClientGame<'_> {
-    pub(in crate::game) fn client_memory_inputs(&self) -> MemoryInputs {
+    pub(in crate::game) fn client_memory_inputs(
+        &self,
+        lp: &crate::game::ClientTurn,
+    ) -> MemoryInputs {
         MemoryInputs {
             render_distance: self.client.streaming.radius,
             client: self
@@ -15,12 +18,15 @@ impl ClientGame<'_> {
                 .options
                 .dedicated
                 .is_none()
-                .then(|| self.common.world.chunks.values().cloned().collect()),
+                .then(|| lp.common.lv.world.chunks.values().cloned().collect()),
         }
     }
 
-    pub(in crate::game) fn client_memory_report(&self) -> MemoryReport {
-        let inputs = self.client_memory_inputs();
+    pub(in crate::game) fn client_memory_report(
+        &self,
+        lp: &crate::game::ClientTurn,
+    ) -> MemoryReport {
+        let inputs = self.client_memory_inputs(lp);
         let renderer = self.client.renderer.0.as_ref().map(|r| r.memory_snapshot());
         let server =
             self.client.integrated.as_ref().and_then(|i| {
@@ -33,11 +39,12 @@ impl ClientGame<'_> {
 }
 
 pub(in crate::game) fn start(
+    lp: &crate::game::ClientTurn,
     game: &crate::game::ClientGame<'_>,
     cost: MemoryCost,
 ) -> Option<PendingMemory> {
     cost.measure(|| {
-        let inputs = game.client_memory_inputs();
+        let inputs = game.client_memory_inputs(lp);
         let renderer = game.client.renderer.0.as_ref().map(|r| r.memory_snapshot());
         let (job, request) = match PendingMemory::spawn(
             cost.clone(),

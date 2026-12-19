@@ -35,7 +35,7 @@ gives `None`. A goal can read its own mob's tags and the tags of other live mobs
 
 Use `entity.tags(host).is_some_and(|tags| tags.contains("mymod:marked"))` for an exact match
 without allocating. View equality compares exact UTF-16 tag membership, ignoring order and
-repeated entries. `tags.iter_utf16()` still yields tags in saved order, so use
+repeated entries. `tags.iter_utf16()` yields tags in the tag set's own traversal order (not the order they were added), so use
 `a.iter_utf16().eq(b.iter_utf16())` when the order matters. To keep the old `Vec<String>`
 equality, including replacement characters for unpaired surrogates, compare
 `a.iter_utf16().map(String::from_utf16_lossy).eq(b.iter_utf16().map(String::from_utf16_lossy))`.

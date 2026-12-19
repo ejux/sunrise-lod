@@ -31,7 +31,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
         fn is_loaded(&self, pos: BlockPos) -> bool {
             self.inner.is_loaded(pos)
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             self.inner.random()
         }
         fn game_time(&self) -> i64 {
@@ -106,6 +106,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             },
             item: "minecraft:dandelion".into(),
             can_use_game_master_blocks: false,
@@ -194,7 +195,7 @@ fn piston_settlement_keeps_a_plant_with_an_inert_support_part() {
         fn is_loaded(&self, pos: BlockPos) -> bool {
             self.level.is_loaded(pos)
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             self.level.random()
         }
         fn game_time(&self) -> i64 {

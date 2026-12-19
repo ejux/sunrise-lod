@@ -1,11 +1,11 @@
 # Placing a block from code
 
 `level.set_block(host, pos, state, flags)` writes a state without running `Block.setPlacedBy`.
-The placement operations below run on the server level in place. To change one property
+The placement operations below run on the server level the handle names. To change one property
 instead of replacing the whole state, use `level.set_block_property(host, pos, key, value, flags)`.
 It preserves the holder and the other properties. It returns `Ok(false)` if there is no
-change or the position refuses the write. This property write also works in parked server
-levels, except inside an open Host transaction (`LevelWriteError::InTransaction`).
+change or the position refuses the write. This property write works in every open server
+level, inside a Host transaction too.
 
 - `level.update_from_neighbour_shapes(host, pos, state)` is `Block.updateFromNeighbourShapes`: it returns
   the state fitted to the blocks around `pos` (a fence gets its connections, a stair its corner). Nothing
@@ -16,7 +16,7 @@ levels, except inside an open Host transaction (`LevelWriteError::InTransaction`
   the stack's data into it. `stack` is read only (`None` supplies an empty stack); it need not fit an inventory
   slot. The carrier-transfer fence check covers the origin and cells the callback writes directly,
   including companions. Neighbour updates follow the level's normal rules. If the placement would
-  summon a wither, it returns `LevelWriteError::InTransaction` inside a Host transaction.
+  summon a wither, it returns `LevelWriteError::Unsettled` while a Host transaction is open or state is unsettled.
 - `level.place_block(host, pos, state, update_neighbour_shapes)` writes `state` with a placement's
   flags (neighbours and clients told, and unless `update_neighbour_shapes` is false their shapes
   updated) and then runs `Block.setPlacedBy`, so a bed gets its head, a door its upper half and a
@@ -52,7 +52,7 @@ still gets no placer or item. Neither handle runs an item use. Nothing else of `
 no survival or obstruction check, item placement sound, placement game event or advancement.
 `place_block` and `update_from_neighbour_shapes` refuse with `LevelWriteError`:
 game event or advancement. `place_block` and `update_from_neighbour_shapes` refuse with `LevelWriteError`:
-`Stale` for a dead handle, `Unavailable` on a client or for a level that is not the one in place, and
+`Stale` for a dead handle, `Unavailable` on a client, and
 `InvalidState` for a state the world lacks.
 
 To place from a stack or saved data, write the state with `set_block`, then load the block entity data

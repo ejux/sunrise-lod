@@ -483,7 +483,7 @@ pub fn decode_component(id: &str, t: &Tag, reg: &Registries) -> Result<(), Strin
         "minecraft:custom_data" => sunrise_items::item_data::custom_data::validate(t),
         // TypedEntityData.codec: the type is the compound's id.
         "minecraft:block_entity_data" => match t {
-            Tag::Compound(c) => match c.get(&"id".into()) {
+            Tag::Compound(c) => match c.get_str("id") {
                 None => Err(format!("Expected 'id' field in {}", snbt(t))),
                 Some(Tag::String(id)) => {
                     let id = id.to_string_lossy();

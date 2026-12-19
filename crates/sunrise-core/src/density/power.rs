@@ -12,6 +12,10 @@ impl DensitySampler for PowerSampler {
         let exponent = e.child(&self.exponent)?;
         Some(e.push(export::op::POWER, [base, exponent, 0, 0, 0, 0], &[base, exponent], false))
     }
+
+    fn vertical_slice_inputs(&self) -> Option<(i32, Vec<&Arc<dyn DensitySampler>>)> {
+        Some((1, vec![&self.base, &self.exponent]))
+    }
     fn sample_value(
         &self,
         context: &mut SamplerContext,

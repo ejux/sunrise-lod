@@ -25,6 +25,9 @@ pub mod mod_list;
 pub mod packets;
 pub mod passage_sync;
 pub mod payload_negotiation;
+#[cfg(test)]
+#[path = "../../sunrise-core/src/prepared_test_root.rs"]
+pub(crate) mod prepared_test_root;
 pub mod quiet;
 pub mod registry;
 mod resolver;

@@ -692,11 +692,19 @@ pub(crate) fn run(
     jars: Option<&Path>,
     args: &[String],
 ) -> Result<(), String> {
+    let game = mod_package
+        .manifest
+        .native
+        .as_ref()
+        .map_or(sunrise_mod_package::sdk::GAME, |native| {
+            native.game.as_str()
+        });
     let resources = resources.map(PathBuf::from).ok_or_else(|| {
-        "the game needs prepared resources made from your own Minecraft: pass --resources <folder>. \
-         Make them with `sunrise-prepare --prepare --output <folder>` (it comes with the game's download; play \
-         Minecraft Java Edition 26.3 once first; sunrise-prepare --help lists the other places it reads)"
-            .to_owned()
+        format!(
+            "the game needs prepared resources made from your own Minecraft: pass --resources <folder>. \
+             Make them with `sunrise-prepare --prepare --output <folder>` (it comes with the game's download; play \
+             Minecraft Java Edition {game} once first; sunrise-prepare --help lists the other places it reads)"
+        )
     })?;
     if !resources.is_dir() {
         return Err(format!(

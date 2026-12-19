@@ -1,5 +1,27 @@
 use super::*;
 use sunrise_world::conditions::LoadConditions;
+
+#[test]
+fn a_tag_file_is_under_its_namespaces_tags_folder() {
+    assert_eq!(
+        tag_file("data/zinc/tags/worldgen/biome/hot.json"),
+        Some(("zinc", "worldgen/biome/hot"))
+    );
+    for file in [
+        "data/zinc/damage_type/tags/burn.json",
+        "data/zinc/recipe/tags/block/plate.json",
+        "data/zinc/tags/block/ores.txt",
+        "assets/zinc/tags/block/ores.json",
+    ] {
+        assert_eq!(tag_file(file), None, "{file}");
+    }
+    // A `tags` folder inside the tag's own path is part of its id.
+    assert_eq!(
+        tag_file("data/zinc/tags/item/tags/block/ores.json"),
+        Some(("zinc", "item/tags/block/ores"))
+    );
+}
+
 /// Only 26.3's canonical worldgen feature folder is admitted.
 #[test]
 fn worldgen_entry_reads_the_feature_folder() {
@@ -36,6 +58,11 @@ fn registered_conditions_select_content_root_tags_and_structure_modifiers() {
                 r#"{"neoforge:conditions":[{"type":"testmod:flag","value":true}],"values":["minecraft:stone"]}"#,
             ),
             (
+                // Not a tag, though a folder of its id is named `tags`.
+                "data/testmod/damage_type/tags/burn.json",
+                r#"{"message_id":"burn","scaling":"never","exhaustion":0.0}"#,
+            ),
+            (
                 "data/testmod/neoforge/structure_modifier/rabbits.json",
                 r#"{"neoforge:conditions":[{"type":"testmod:flag","value":true}],"type":"neoforge:add_spawns","structures":"minecraft:swamp_hut","spawners":{"type":"minecraft:rabbit","weight":3,"minCount":1,"maxCount":1}}"#,
             ),
@@ -62,6 +89,11 @@ fn registered_conditions_select_content_root_tags_and_structure_modifiers() {
             serde_json::from_slice(&fs::read(tag_file).unwrap()).unwrap();
         assert_eq!(value["values"], serde_json::json!(["minecraft:stone"]));
         assert!(value.get("neoforge:conditions").is_none());
+        let damage_type: serde_json::Value = serde_json::from_slice(
+            &fs::read(out.join("data/testmod/damage_type/tags/burn.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(damage_type["message_id"], "burn");
         let spawns = crate::mobs::spawn_selection::StructureSpawns::load(&out);
         let rabbits = spawns
             .get("minecraft:swamp_hut", "creature")

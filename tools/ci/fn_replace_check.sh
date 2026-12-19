@@ -187,9 +187,19 @@ if [ "${FNR_ROUTE:-}" = prebuilt-api ]; then
   echo "holder marker $marker found in $played"
 fi
 test ! -d "$data/native/stage/crates/sunrise-client" || { echo "the game was staged for a source build"; exit 1; }
-test "$(sha256sum "$(game_library)" | cut -d' ' -f1)" = "$game_hash"
+game_lib=$(game_library)
+test "$(sha256sum "$game_lib" | cut -d' ' -f1)" = "$game_hash"
 
 if [ -n "$resources" ]; then
+  # The pinned launcher export can omit built-in packages that the staged engine loads at startup.
+  for package in "$(dirname "$game_lib")"/../sunrise-native-mods/*/; do
+    [ -d "$package" ] || continue
+    installed="$scratch/engine/sunrise-native-mods/$(basename "$package")"
+    if [ ! -e "$installed" ]; then
+      mkdir -p "$(dirname "$installed")"
+      cp -a "$package" "$installed"
+    fi
+  done
   run=$scratch/run
   mkdir -p "$run"
   echo eula=true > "$run/eula.txt"

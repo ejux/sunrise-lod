@@ -127,8 +127,15 @@ jobs:
           fi
           skip=false
           if [ "$SCHEDULED" = true ] && [ "$DRY_RUN" = false ]; then
-            # A completed real daily run of this commit: its summary job is named `summary <full sha>`.
-            done=$(python3 tools/ci/daily_summary.py --seen "$sha")
+            # Retry `--seen` against transient API 502s, failing closed so we never file duplicate issues.
+            done=
+            for attempt in 1 2 3; do
+              if done=$(python3 tools/ci/daily_summary.py --seen "$sha"); then break; fi
+              if [ "$attempt" = 3 ]; then
+                echo "::error::daily_summary.py --seen failed after 3 attempts"; exit 1
+              fi
+              sleep $((attempt * 10))
+            done
             if [ -n "$done" ]; then
               skip=true
               echo "### $sha already has a completed daily run: $done" >> "$GITHUB_STEP_SUMMARY"
@@ -247,7 +254,7 @@ jobs:
     uses: ./.github/workflows/prebuilt-game-build.yml
     with:
       commit: ${{ needs.resolve.outputs.commit }}
-      legs: windows-macos
+      legs: ${{ vars.DECOUPLE_MACOS == 'on' && 'windows' || 'windows-macos' }}
       c_source_test: true
 
   # Every automatic vanilla parity harness on this writing run's commit of main. Never on a rollup or a pull
@@ -330,7 +337,23 @@ jobs:
     with:
       commit: ${{ needs.resolve.outputs.commit }}
       publish: true
+      without_macos: ${{ vars.DECOUPLE_MACOS == 'on' }}
     secrets: inherit
+
+  dispatch-macos-sdk:
+    needs: [resolve, sdk-publish]
+    if: ${{ !cancelled() && needs.sdk-publish.result == 'success' && needs.resolve.outputs.dry_run == 'false' && vars.DECOUPLE_MACOS == 'on' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          gh workflow run macos-attach.yml --repo "$GITHUB_REPOSITORY" --ref main -f commit="$COMMIT" -f kind=sdk-only
+          echo "### Dispatched decoupled macOS SDK attach for $COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
   # A failed publish files (or comments on) one issue, `Daily: sdk-publish did not complete`; the next success
   # closes it. The summary ran before the publish, so it cannot see it.

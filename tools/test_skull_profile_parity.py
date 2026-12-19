@@ -6,17 +6,20 @@ with each `profile` SNBT through BlockEntity.loadStatic, so
 SkullBlockEntity.loadAdditional reads it with ResolvableProfile.CODEC through
 TagValueInput.read, which keeps an error's partial value. It prints whether
 getOwnerProfile() is null, Static or Dynamic (with Dynamic's nameOrId),
-partialProfile().id() (the key of the DefaultPlayerSkin.get fallback skin) and
-the first `textures` property value of partialProfile(). The Rust example
-(skull_profile_fixture) answers with the skin Skull::new gives the head (none
-for a dropped profile) and sunrise_level::profile_lookup's skull_profile_nbt.
+partialProfile().id() (the key of the DefaultPlayerSkin.get fallback skin),
+the first `textures` property value of partialProfile(), and the decoded
+PlayerSkin.Patch fields (body, cape and elytra as `<id>|<texturePath>`, model
+as `slim`/`wide`). The Rust example (skull_profile_fixture) answers with the
+skin Skull::new gives the head (none for a dropped profile) and
+sunrise_level::profile_lookup's skull_profile_nbt.
 Compared for the list and old map forms of `properties` with and without a
 name, at 16 and 17 properties, name-only and with an id; bad list elements and
 map entries; the ExtraCodecs.PROPERTY lengths and a bad signature; invalid,
 non-string and bare names (ExtraCodecs.PLAYER_NAME); short, long, string and
 list ids (UUIDUtil.CODEC); empty and non-empty typed arrays; properties that
-are neither a list nor a map; bad PlayerSkin.Patch fields; and the shapes of
-the profile_lookup unit tests. Each profile is compared once.
+are neither a list nor a map; every PlayerSkin.Patch field readable, bad
+(string, resource id and model), and mixed so one bad field keeps the others;
+and the shapes of the profile_lookup unit tests. Each profile is compared once.
 """
 import argparse
 import json
@@ -87,9 +90,20 @@ def cases():
         out += ['{name:%s}' % name, '{name:%s,properties:{%s}}' % (name, MAP_TEXTURES),
                 '{%sname:%s,properties:[%s]}' % (ID, name, TEXTURES)]
     out += ['"T"', '"bad name!"', '""', '1', '[]']
-    # PlayerSkin.Patch's strict optional fields keep a partial value: a bad one never drops the profile.
-    out += ['{name:"T",texture:1}', '{name:"T",model:"x"}', '{id:[I;1,2,3,4],name:"T",cape:1}',
-            '{name:"T",elytra:1,properties:[%s]}' % TEXTURES]
+    # PlayerSkin.Patch's four strict optional fields keep partial values so bad fields drop alone.
+    for field in ('texture', 'cape', 'elytra'):
+        for value in ('"foo"', '"minecraft:foo/bar"', '":foo"', '"ns:path"', '"foo:"', '""',
+                      '"Not An Id!"', '"MineCraft:foo"', '"a:b:c"', '"..:foo"', '"a//b"', '1', '{}'):
+            out.append('{name:"T",%s:%s}' % (field, value))
+    for model in ('"slim"', '"wide"', '"classic"', '"SLIM"', '""', '1', '{}'):
+        out.append('{name:"T",model:%s}' % model)
+    out += ['{name:"T",texture:"t",cape:"c",elytra:"e",model:"slim"}',
+            '{name:"T",texture:"t",cape:"c",elytra:"e",model:"wide",unknown:1}',
+            '{name:"T",texture:"bad id",cape:"cap",elytra:"ely",model:"slim"}',
+            '{name:"T",texture:"t",cape:"bad id",elytra:1,model:"slim"}',
+            '{id:[I;1,2,3,4],name:"T",texture:"t",cape:"bad id",elytra:1,model:"slim"}',
+            '{name:"T",properties:[%s],elytra:1}' % TEXTURES,
+            '{texture:"t"}', '{texture:"bad id",model:"slim"}']
     # The profile_lookup unit tests' shapes (their textures value is dGV4dHVyZXM=).
     for owner in ('', ID):
         out += [profile(owner, '[{name:"x"}]'),
@@ -115,7 +129,11 @@ def main():
     (work / 'cases.jsonl').write_text(''.join(json.dumps(c) + '\n' for c in all_cases), encoding='utf-8')
     vanilla.run('VanillaSkullProfileOracle', work / 'cases.jsonl', work / 'native.txt')
     lib.cargo_example('sunrise-client', 'skull_profile_fixture', work / 'cases.jsonl', work / 'rust.txt')
-    errors = sum(line == 'error' for line in (work / 'native.txt').read_text(encoding='utf-8').split('\n'))
+    native_lines = (work / 'native.txt').read_text(encoding='utf-8').splitlines()
+    rust_lines = (work / 'rust.txt').read_text(encoding='utf-8').splitlines()
+    if not all_cases or len(native_lines) != len(all_cases) or len(rust_lines) != len(all_cases):
+        sys.exit(f'expected {len(all_cases)} lines, got native={len(native_lines)} rust={len(rust_lines)}')
+    errors = sum(line == 'error' for line in native_lines)
     if errors:
         print(f'{errors} cases fail in vanilla')
     total = lib.compare(all_cases, work / 'native.txt', work / 'rust.txt',

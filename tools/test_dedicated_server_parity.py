@@ -383,6 +383,71 @@ def run_side(label, command, directory, client):
             + ['file ' + l for l in server_files(directory)])
 
 
+CONVENTION_TAGS_PATH = ROOT / 'crates/sunrise-world/data/convention_tags.json'
+
+
+def convention_tag_sets(path=CONVENTION_TAGS_PATH):
+    """Built-in convention tag IDs per registry published by Sunrise (#7515)."""
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    result = {}
+    for entry in data['registries']:
+        registry = entry['registry']
+        if ':' not in registry:
+            registry = f'minecraft:{registry}'
+        result[registry] = {tag['id'] for tag in entry['tags']}
+    return result
+
+
+def check_convention_tags(sunrise, expected_tags=None):
+    """Verify Sunrise's non-minecraft: configuration tags match the built-in convention set exactly.
+
+    Returns (filtered_sunrise, errors) with verified `config-extra-tags` lines removed so the
+    remaining transcript (including every `minecraft:` tag hash in `config-tags`) compares
+    identically against vanilla.
+    """
+    if expected_tags is None:
+        expected_tags = convention_tag_sets()
+    synced_registries = set()
+    actual_extra = {}
+    errors = []
+    filtered = []
+    for line in sunrise:
+        if line.startswith('config-tags '):
+            parts = line.split(' ', 2)
+            if len(parts) >= 2:
+                synced_registries.add(parts[1])
+            filtered.append(line)
+        elif line.startswith('config-extra-tags '):
+            parts = line.split(' ')
+            registry = parts[1]
+            tags = set(parts[2:])
+            if registry in actual_extra:
+                errors.append(f'error: duplicate config-extra-tags line for {registry}')
+            else:
+                actual_extra[registry] = tags
+        else:
+            filtered.append(line)
+
+    if not synced_registries:
+        errors.append('error: transcript contains no config-tags rows')
+    expected_synced = {
+        reg: tags for reg, tags in expected_tags.items()
+        if reg in synced_registries and tags
+    }
+    if synced_registries and not expected_synced:
+        errors.append('error: no expected built-in convention tags matched synced config-tags registries')
+    for reg in sorted(set(actual_extra) | set(expected_synced)):
+        want = expected_synced.get(reg, set())
+        got = actual_extra.get(reg, set())
+        missing = sorted(want - got)
+        unexpected = sorted(got - want)
+        if missing:
+            errors.append(f'error: {reg} missing built-in convention tags: {", ".join(missing)}')
+        if unexpected:
+            errors.append(f'error: {reg} sent unexpected non-minecraft tags: {", ".join(unexpected)}')
+    return filtered, errors
+
+
 PROPERTIES_PORTS = {}
 
 
@@ -506,12 +571,14 @@ def main():
             raise AssertionError(f'{label} protocol client failed:\n' + '\n'.join(errors))
     client_checks = sunrise_client_joins(vanilla_server, binary, world, build, results['vanilla'])
     vanilla, sunrise = results['vanilla'], results['sunrise']
-    # The one intended difference: MinecraftServer.getServerModName is "vanilla" there, and Sunrise's server names
-    # itself "sunrise" as a modded server does (#3756). Check that, then compare the rest as vanilla's.
+    # Intended differences: server brand "sunrise" (#3756) and built-in convention tags (#7515).
     brand = 'config minecraft:custom_payload BrandPayload[brand={}]'
     errors_brand = [] if brand.format('sunrise') in sunrise else ['error: Sunrise\'s server did not send the brand "sunrise"']
     sunrise = [brand.format('vanilla') if l == brand.format('sunrise') else l for l in sunrise]
-    errors = [l for l in vanilla + sunrise if l.startswith('error')] + [l for l in client_checks if not l.endswith(': ok')] + errors_brand
+    sunrise, errors_tags = check_convention_tags(sunrise)
+    errors = ([l for l in vanilla + sunrise if l.startswith('error')]
+              + [l for l in client_checks if not l.endswith(': ok')]
+              + errors_brand + errors_tags)
     for line in client_checks:
         print(line)
     differences = []
@@ -528,8 +595,8 @@ def main():
     if differences or errors:
         notes = [line for name in ('vanilla', 'vanilla-client', 'sunrise', 'sunrise-client')
                  for line in notable_lines(build / f'{name}.log')]
-        raise AssertionError(f'{len([d for d in differences if d[:1] in "+-" and d[:3] not in ("+++", "---")])} differing lines '
-                             f'(see {build}/vanilla.txt and sunrise.txt):\n' + '\n'.join(differences[:80] + notes))
+        raise AssertionError(f'{len([d for d in differences if d[:1] in "+-" and d[:3] not in ("+++", "---")])} differing lines, {len(errors)} errors '
+                             f'(see {build}/vanilla.txt and sunrise.txt):\n' + '\n'.join(errors + differences[:80] + notes))
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],

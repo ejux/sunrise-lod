@@ -268,6 +268,7 @@ def package_format() -> int:
 # The SDK's packing legs (prebuilt-game-build.yml's matrix): each target, and the Linux server's side.
 SDK_LEGS = (("x86_64-unknown-linux-gnu", ""), ("x86_64-unknown-linux-gnu", "-server"),
             ("x86_64-pc-windows-gnu", ""), ("aarch64-apple-darwin", ""))
+SDK_CORE_LEGS = tuple(leg for leg in SDK_LEGS if leg[0] != "aarch64-apple-darwin")
 SDK_BUILD_DATA = "build-data.tar.xz"
 SDK_SURFACE = "surface.json"
 # Every asset sdk-publish requires: each leg's slices, each client target's tool, the gathered data and the API source.
@@ -275,9 +276,14 @@ SDK_ARCHIVES = (tuple(f"{kind}-{target}{side}.tar.xz" for target, side in SDK_LE
                       for kind in ("runtime", "api", "engine"))
                 + tuple(f"tool-{target}.tar.xz" for target, side in SDK_LEGS if not side)
                 + ("api-source.tar.xz", SDK_BUILD_DATA, SDK_SURFACE))
+SDK_CORE_ARCHIVES = (tuple(f"{kind}-{target}{side}.tar.xz" for target, side in SDK_CORE_LEGS
+                           for kind in ("runtime", "api", "engine"))
+                     + tuple(f"tool-{target}.tar.xz" for target, side in SDK_CORE_LEGS if not side)
+                     + ("api-source.tar.xz", SDK_BUILD_DATA, SDK_SURFACE))
 # Beside them in the release: the index and the signed sums (`sunrise_mod_package::sdk::BESIDE_ASSETS`).
 SDK_INDEX = "sdk.json"
 SDK_ASSETS = SDK_ARCHIVES + (SDK_INDEX, "SHA256SUMS", "SHA256SUMS.sig")
+SDK_CORE_ASSETS = SDK_CORE_ARCHIVES + (SDK_INDEX, "SHA256SUMS", "SHA256SUMS.sig")
 
 
 def published_releases(drafts: bool = False):
@@ -287,11 +293,14 @@ def published_releases(drafts: bool = False):
     return (release for page in pages for release in page if drafts or not release["draft"])
 
 
-def ready_sdk_shas(drafts: bool = False) -> set[str]:
+def ready_sdk_shas(drafts: bool = False, allow_without_macos: bool | None = None) -> set[str]:
     """Snapshot of the complete published `sdk-<sha>` releases (and drafts, with `drafts`); API failures fail closed."""
+    if allow_without_macos is None:
+        allow_without_macos = os.environ.get("SUNRISE_DECOUPLE_MACOS") == "on"
+    required = set(SDK_CORE_ASSETS if allow_without_macos else SDK_ASSETS)
     return {release["tag_name"].removeprefix("sdk-")
             for release in published_releases(drafts) if re.fullmatch(r"sdk-[0-9a-f]{40}", release["tag_name"])
-            and set(SDK_ASSETS) <= {asset["name"] for asset in release["assets"]}}
+            and required <= {asset["name"] for asset in release["assets"]}}
 
 
 def sdk_ready(sha: str, drafts: bool = False) -> bool:
@@ -1318,7 +1327,8 @@ def main() -> None:
     reserve.add_argument("sha")
     reserve.add_argument("tag")
     sub.add_parser("sdk-archives")
-    sub.add_parser("sdk-assets")
+    assets_cmd = sub.add_parser("sdk-assets")
+    assets_cmd.add_argument("--without-macos", action="store_true")
     index = sub.add_parser("sdk-index")
     index.add_argument("sha")
     index.add_argument("out", type=Path)
@@ -1364,7 +1374,7 @@ def main() -> None:
     elif args.cmd == "sdk-archives":
         print("\n".join(SDK_ARCHIVES))
     elif args.cmd == "sdk-assets":
-        print("\n".join(SDK_ASSETS))
+        print("\n".join(SDK_CORE_ASSETS if args.without_macos else SDK_ASSETS))
     elif args.cmd == "sdk-index":
         args.out.write_bytes(published_index(args.sha))
     elif args.cmd == "sdk-body":

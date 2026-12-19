@@ -1,6 +1,6 @@
 //! Connection epochs and main-executor barriers, independent of gameplay ownership.
 mod payload_queue;
-pub(crate) use payload_queue::PayloadTurn;
+pub use payload_queue::PayloadTurn;
 #[cfg(test)]
 pub(crate) mod test_hooks;
 #[cfg(test)]

@@ -287,12 +287,68 @@ impl FluidKind {
             _ => false,
         }
     }
-    /// Its bit in a vanilla fluid tag's mask; a mod's fluid is in none of them.
+    /// Legacy vanilla bit in a 5-bit fluid mask; mod fluids return 0.
     pub const fn mask(self) -> u8 {
         match self.vanilla_index() {
             Some(index) => 1 << index,
             None => 0,
         }
+    }
+    /// Process-local fluid registry index: vanilla's five, then each mod fluid's source and flowing.
+    pub const fn registry_index(self) -> u32 {
+        self.tick_id()
+    }
+}
+
+/// Set of fluids for a fluid tag or holder set (`HolderSet<Fluid>`), covering vanilla and mod fluids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FluidSet {
+    vanilla: u8,
+    /// Mod fluids' registry indices, sorted.
+    mods: Vec<u32>,
+}
+impl FluidSet {
+    pub fn insert(&mut self, kind: FluidKind) {
+        self.insert_index(kind.registry_index());
+    }
+    /// Adds the fluid at registry index `index` ([`FluidKind::registry_index`]).
+    pub fn insert_index(&mut self, index: u32) {
+        if index < 5 {
+            self.vanilla |= 1 << index;
+        } else if let Err(at) = self.mods.binary_search(&index) {
+            self.mods.insert(at, index);
+        }
+    }
+    /// `FluidState.is(HolderSet)` for a state of `kind`.
+    pub fn contains(&self, kind: FluidKind) -> bool {
+        match kind.vanilla_index() {
+            Some(_) => self.vanilla & kind.mask() != 0,
+            None => self.mods.binary_search(&kind.registry_index()).is_ok(),
+        }
+    }
+    /// Its members' registry indices, vanilla's first.
+    pub fn indices(&self) -> Vec<u32> {
+        (0..5)
+            .filter(|bit| self.vanilla & (1 << bit) != 0)
+            .chain(self.mods.iter().copied())
+            .collect()
+    }
+    /// Every fluid this process has registered: vanilla's and each mod fluid's two.
+    pub fn every() -> Self {
+        let mut set = Self::default();
+        for index in 0..5 + 2 * mod_fluids().len() as u32 {
+            set.insert_index(index);
+        }
+        set
+    }
+}
+impl FromIterator<FluidKind> for FluidSet {
+    fn from_iter<I: IntoIterator<Item = FluidKind>>(kinds: I) -> Self {
+        let mut set = Self::default();
+        for kind in kinds {
+            set.insert(kind);
+        }
+        set
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

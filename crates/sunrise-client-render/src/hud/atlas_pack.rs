@@ -951,8 +951,8 @@ mod tests {
         assert_eq!(&pages[a].pixels[..4], &[255, 0, 0, 255]);
         assert_eq!(&pages[b].pixels[..4], &[0, 0, 255, 255]);
         let mut batch = HudBatch::scratch([64, 64]);
-        batch.sprite(&atlas, FIRST, 0.0, 0.0);
-        batch.sprite(&atlas, SECOND, 0.0, 0.0);
+        crate::ui::nine_slice(&mut batch, &atlas, FIRST, 0.0, 0.0, 2.0, 2.0, u32::MAX);
+        crate::ui::nine_slice(&mut batch, &atlas, SECOND, 0.0, 0.0, 2.0, 2.0, u32::MAX);
         assert_eq!(
             batch.runs(),
             [

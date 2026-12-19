@@ -376,6 +376,7 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
     pub fn key(&self, name: &str) -> Option<Key> {
         self.data.catalog.id(name).map(|id| self.key_by_id(id))
     }
+    /// Borrow the catalog key for a named attribute.
     pub fn key_ref(&self, name: &str) -> Option<&Key> {
         self.data
             .catalog

@@ -47,12 +47,29 @@ fn tr(key: &str) -> Text {
     Text::translate(key, &[])
 }
 
-/// False only in a game built without the `sunrise-extras` feature (docs/forking.md), which says
-/// so once at startup: the Options screen then has vanilla's Telemetry Data slot instead of
-/// Sunrise Settings and Mods, and Credits & Attribution names the official build.
-pub static SUNRISE_EXTRAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-fn sunrise_extras() -> bool {
-    SUNRISE_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+/// Whether this game is built with the `sunrise-extras` feature, fixed when it is compiled (docs/forking.md).
+pub const fn sunrise_extras() -> bool {
+    cfg!(feature = "sunrise-extras")
+}
+/// A Sunrise environment switch's value, read only in a build with `sunrise-extras` (docs/forking.md).
+#[cfg(feature = "sunrise-extras")]
+pub fn extras_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+/// See the other `extras_env`: none, in a game built without `sunrise-extras`.
+#[cfg(not(feature = "sunrise-extras"))]
+pub fn extras_env(_: &str) -> Option<String> {
+    None
+}
+/// [`extras_env`] as the system gives it, for a switch that names a file.
+#[cfg(feature = "sunrise-extras")]
+pub fn extras_env_os(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name)
+}
+/// See the other `extras_env_os`: none, in a game built without `sunrise-extras`.
+#[cfg(not(feature = "sunrise-extras"))]
+pub fn extras_env_os(_: &str) -> Option<std::ffi::OsString> {
+    None
 }
 /// `text` cut into lines of at most `width` characters, at spaces where it has them.
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1294,6 +1311,49 @@ fn key_conflicts(
     conflicts
 }
 
+/// The native mapping's chosen key, reset state and shared Controls/Config presentation.
+fn mod_key_presentation(
+    s: &Settings,
+    owner: &str,
+    mapping: &crate::mod_list::KeyMapping,
+    selected: bool,
+) -> (String, u32, bool, Text) {
+    let (key, modifiers) = s.mods.binding(
+        owner,
+        &mapping.id,
+        (mapping.key.as_str(), mapping.modifiers),
+    );
+    let at_default = key == mapping.key && modifiers == mapping.modifiers;
+    let mut label = binding_text(&key, modifiers);
+    if !key_conflicts(
+        s,
+        owner,
+        &mapping.id,
+        &key,
+        modifiers,
+        mapping.context,
+        at_default,
+    )
+    .is_empty()
+    {
+        label = Text::literal("[ ")
+            .append(label.with_color(text::WHITE))
+            .append(" ]")
+            .with_color(text::YELLOW);
+    }
+    if selected {
+        label = Text::literal("> ")
+            .append(label.with_style(&Style {
+                color: Some(text::WHITE),
+                underlined: Some(true),
+                ..Style::default()
+            }))
+            .append(" <")
+            .with_color(text::YELLOW);
+    }
+    (key, modifiers, at_default, label)
+}
+
 /// The caption of a key row: a vanilla mapping's name is its own translation key, and
 /// Sunrise's own keys ([`crate::extras::KEYS`]) have theirs.
 fn key_caption(name: &str) -> &str {
@@ -1385,6 +1445,30 @@ pub enum Page {
 }
 
 impl Page {
+    /// Whether this page is the mod platform's (Mods and a mod's own pages), which every build has.
+    pub fn is_mod_platform(self) -> bool {
+        matches!(self, Page::Mods | Page::NativeMod(_))
+    }
+    /// Whether vanilla's Options has this page; without `sunrise-extras` only these and the mod platform's open.
+    pub fn is_vanilla(self) -> bool {
+        matches!(
+            self,
+            Page::Main
+                | Page::Video
+                | Page::Sound
+                | Page::Controls
+                | Page::KeyBinds
+                | Page::Mouse
+                | Page::Chat
+                | Page::Accessibility
+                | Page::Language
+                | Page::Font
+                | Page::Packs
+                | Page::Credits
+                | Page::Skin
+                | Page::Online
+        )
+    }
     /// Vanilla screen identity reported on `ScreenView.id` for this Options page.
     ///
     /// Actual vanilla Options subscreens have distinct identities so `screen_opening`,
@@ -2505,6 +2589,26 @@ impl OptionsUi {
         let Some(page) = &m.native else {
             return rows;
         };
+        if !page.mappings.is_empty() {
+            rows.push(Row::Heading("controls.keybinds.title".into()));
+        }
+        let mut last_mapping_category = "";
+        for (k, mapping) in page.mappings.iter().enumerate() {
+            let category = mapping.category.as_str();
+            if !category.is_empty() && category != last_mapping_category {
+                last_mapping_category = category;
+                rows.push(Row::Heading(category.to_owned()));
+            }
+            let (_, _, at_default, binding) =
+                mod_key_presentation(s, &m.id, mapping, self.selected_mod_key == Some((i, k)));
+            let label = Text::translate("options.generic_value", &[tr(&mapping.label), binding]);
+            let bind = button(0.0, 0.0, 150.0, label, Act::ModKey(i, k));
+            let reset = button(0.0, 0.0, 75.0, tr("controls.reset"), Act::ResetModKey(i, k));
+            rows.push(Row::Buttons(
+                bind,
+                Some(if at_default { inactive(reset) } else { reset }),
+            ));
+        }
         let mut category: Option<&str> = None;
         for (j, setting) in page.settings.iter().enumerate() {
             if let Some(visibility) = &setting.visible_when {
@@ -3336,7 +3440,7 @@ impl OptionsUi {
                         Act::ResetKeys => {
                             s.keys.reset_all();
                             s.mods.keys.clear();
-                            for (name, _) in crate::extras::KEYS {
+                            for (name, _) in crate::extras::keys() {
                                 s.extras.reset_key(name);
                             }
                             events.push(Event::Changed);
@@ -3838,7 +3942,6 @@ impl OptionsUi {
                 if let Some(code) = self.language_choice.take()
                     && code != s.language
                 {
-                    s.language = code.clone();
                     events.push(Event::Language(code));
                 }
             }
@@ -4507,7 +4610,7 @@ impl OptionsUi {
                         Act::ResetKeys => {
                             s.keys.reset_all();
                             s.mods.keys.clear();
-                            for (name, _) in crate::extras::KEYS {
+                            for (name, _) in crate::extras::keys() {
                                 s.extras.reset_key(name);
                             }
                             events.push(Event::Changed);
@@ -6069,6 +6172,302 @@ mod tests {
     }
 
     #[test]
+    fn native_mod_config_keybind_controls_do_not_overlap_and_reset_from_their_center() {
+        use crate::mod_list::{Installed, KeyMapping, NativePage};
+        let atlas = atlas();
+        let mut settings = Settings::default();
+        settings.mods.installed.push(Installed {
+            id: "sample".into(),
+            title: "Sample".into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage {
+                mappings: vec![KeyMapping {
+                    id: "zoom".into(),
+                    label: "key.zoom".into(),
+                    key: "key.keyboard.z".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        });
+        settings
+            .mods
+            .set_binding("sample", "zoom", "key.keyboard.x", 0);
+        let mut ui = OptionsUi::default();
+        ui.show(Page::NativeMod(0));
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let bind = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let reset = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ResetModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(bind.x + bind.w <= reset.x);
+
+        let center_x = reset.x + reset.w / 2.0;
+        let center_y = reset.y + reset.h / 2.0;
+        let events = ui.click(
+            &mut settings,
+            &atlas,
+            center_x,
+            center_y,
+            (480.0, 270.0),
+            [960, 540],
+            false,
+            false,
+        );
+        assert_eq!(events, [Event::ButtonClick, Event::Changed]);
+        assert_eq!(
+            settings
+                .mods
+                .binding("sample", "zoom", ("key.keyboard.z", 0)),
+            ("key.keyboard.z".into(), 0)
+        );
+    }
+
+    #[test]
+    fn native_mod_key_presentation_marks_conflicts_and_capture_consistently() {
+        use crate::mod_list::{Installed, KeyConflictContext, KeyMapping, NativePage};
+        let mut settings = Settings::default();
+        settings.mods.installed.push(Installed {
+            id: "sample".into(),
+            title: "Sample".into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage {
+                mappings: vec![KeyMapping {
+                    id: "zoom".into(),
+                    label: "key.zoom".into(),
+                    key: "key.keyboard.x".into(),
+                    context: KeyConflictContext::Universal,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        });
+        let mapping = settings.mods.installed[0].native.as_ref().unwrap().mappings[0].clone();
+        let (_, _, _, conflict) = mod_key_presentation(&settings, "sample", &mapping, false);
+        assert!(
+            !conflict.plain().starts_with("[ "),
+            "default pairs do not conflict"
+        );
+        settings
+            .mods
+            .set_binding("sample", "zoom", "key.keyboard.w", 0);
+        let (_, _, _, conflict) = mod_key_presentation(&settings, "sample", &mapping, false);
+        assert!(conflict.plain().starts_with("[ "));
+        let (_, _, _, capturing) = mod_key_presentation(&settings, "sample", &mapping, true);
+        assert!(capturing.plain().starts_with("> "));
+
+        settings
+            .mods
+            .set_binding("sample", "zoom", "key.keyboard.f24", 0);
+        let (_, _, _, clear) = mod_key_presentation(&settings, "sample", &mapping, false);
+        assert!(!clear.plain().starts_with("[ "));
+    }
+
+    #[test]
+    fn native_mod_config_keybind_can_rebind_reset_and_unbind_with_conflict_tooltip() {
+        use crate::mod_list::{Installed, KeyConflictContext, KeyMapping, NativePage};
+        use winit::keyboard::KeyCode;
+
+        let atlas = atlas();
+        let mut settings = Settings::default();
+        for (id, context) in [
+            ("sample", KeyConflictContext::Universal),
+            ("other", KeyConflictContext::Universal),
+        ] {
+            settings.mods.installed.push(Installed {
+                id: id.into(),
+                title: id.into(),
+                description: String::new(),
+                problem: None,
+                dev: false,
+                native: Some(NativePage {
+                    mappings: vec![KeyMapping {
+                        id: "zoom".into(),
+                        label: "key.zoom".into(),
+                        key: if id == "sample" {
+                            "key.keyboard.z".into()
+                        } else {
+                            "key.keyboard.x".into()
+                        },
+                        context,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            });
+        }
+        let mut ui = OptionsUi::default();
+        ui.show(Page::NativeMod(0));
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let bind = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(
+            tooltip_text(&settings, bind).is_none(),
+            "default key has no conflict"
+        );
+
+        // The vanilla forward key conflicts with the universal native mapping.
+        settings
+            .mods
+            .set_binding("sample", "zoom", "key.keyboard.w", 0);
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let bind = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(tooltip_text(&settings, bind).is_some());
+
+        // A second mod's binding also appears as a conflict tooltip.
+        settings
+            .mods
+            .set_binding("sample", "zoom", "key.keyboard.f24", 0);
+        settings
+            .mods
+            .set_binding("other", "zoom", "key.keyboard.f24", 0);
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let bind = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(tooltip_text(&settings, bind).is_some());
+
+        let x = bind.x + bind.w / 2.0;
+        let y = bind.y + bind.h / 2.0;
+        ui.click(
+            &mut settings,
+            &atlas,
+            x,
+            y,
+            (480.0, 270.0),
+            [960, 540],
+            false,
+            false,
+        );
+        ui.key(&mut settings, &atlas, KeyCode::KeyQ, None);
+        assert_eq!(
+            settings
+                .mods
+                .binding("sample", "zoom", ("key.keyboard.z", 0))
+                .0,
+            "key.keyboard.q"
+        );
+
+        // Reset restores the registered default from its own hit target.
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let reset = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ResetModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        ui.click(
+            &mut settings,
+            &atlas,
+            reset.x + reset.w / 2.0,
+            reset.y + reset.h / 2.0,
+            (480.0, 270.0),
+            [960, 540],
+            false,
+            false,
+        );
+        assert_eq!(
+            settings
+                .mods
+                .binding("sample", "zoom", ("key.keyboard.z", 0))
+                .0,
+            "key.keyboard.z"
+        );
+
+        let (widgets, ..) = ui.layout(&settings, 480.0, 270.0);
+        let bind = widgets
+            .iter()
+            .find(|widget| {
+                matches!(
+                    widget.kind,
+                    WKind::Button {
+                        act: Act::ModKey(0, 0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        ui.click(
+            &mut settings,
+            &atlas,
+            bind.x + bind.w / 2.0,
+            bind.y + bind.h / 2.0,
+            (480.0, 270.0),
+            [960, 540],
+            false,
+            false,
+        );
+        ui.key(&mut settings, &atlas, KeyCode::Escape, None);
+        assert_eq!(
+            settings
+                .mods
+                .binding("sample", "zoom", ("key.keyboard.z", 0))
+                .0,
+            "key.keyboard.unknown"
+        );
+    }
+
+    #[test]
     fn each_options_renderer_emits_one_phase_pair_around_contents() {
         use crate::screen_draw::RenderPhase::{Background, Foreground};
         let atlas = atlas();
@@ -6973,6 +7372,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sunrise-extras")]
     #[test]
     fn gameplay_on_sunrise_settings_edits_shared_settings_and_returns() {
         let atlas = atlas();
@@ -7400,7 +7800,7 @@ mod tests {
 
     /// `LanguageSelectionList.Entry.keyPressed`: the selection key picks the
     /// row's language and finishes the screen in one press (`onDone`), so the
-    /// page is gone after Enter and the language is already applied.
+    /// page is gone after Enter and the language is requested, left to the publisher to apply.
     #[test]
     fn the_selection_key_picks_a_language_and_finishes_the_page() {
         use winit::keyboard::KeyCode;
@@ -7435,7 +7835,10 @@ mod tests {
             ui.focus = Some(FocusId::Lang(code.clone()));
             ui.focus_from_keyboard = true;
             let events = ui.key(&mut s, &atlas, key, None);
-            assert_eq!(s.language, code, "{key:?} applies the row's language");
+            assert_ne!(
+                s.language, code,
+                "{key:?} leaves the setting to the publisher"
+            );
             assert!(events.contains(&Event::Language(code.clone())), "{key:?}");
             assert_eq!(ui.page(), Page::Main, "{key:?} finishes the language page");
         }
@@ -7517,9 +7920,77 @@ mod tests {
         }
     }
 
+    /// Without `sunrise-extras` Options keeps Mods and greys Telemetry Data, and `Page::Added` is an extra.
+    #[cfg(not(feature = "sunrise-extras"))]
+    #[test]
+    fn a_build_without_extras_keeps_the_mods_button_and_has_no_sunrise_settings() {
+        let s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::Main);
+        let (widgets, _, _, _) = ui.layout(&s, 480.0, 240.0);
+        let pushes: Vec<Page> = widgets
+            .iter()
+            .filter_map(|w| match &w.kind {
+                WKind::Button {
+                    act: Act::Push(page),
+                    ..
+                } => Some(*page),
+                _ => None,
+            })
+            .collect();
+        assert!(pushes.contains(&Page::Mods), "{pushes:?}");
+        assert!(!pushes.contains(&Page::Sunrise), "{pushes:?}");
+        let telemetry = tr("options.telemetry").plain();
+        assert!(widgets.iter().any(|w| matches!(&w.kind,
+            WKind::Button { label, active: false, .. } if label.plain() == telemetry)));
+        assert!(Page::Mods.is_mod_platform() && Page::NativeMod(0).is_mod_platform());
+        assert!(!Page::Added(0).is_mod_platform());
+    }
+
+    /// Without `sunrise-extras` Key Binds lists no Sunrise key, and no reset binds the shader pack toggle.
+    #[cfg(not(feature = "sunrise-extras"))]
+    #[test]
+    fn a_build_without_extras_lists_and_binds_no_sunrise_key() {
+        let atlas = atlas();
+        let mut s = Settings::default();
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.unknown");
+        let mut ui = OptionsUi::default();
+        ui.show(Page::KeyBinds);
+        let size = (480.0, 240.0);
+        let (widgets, _, _, _) = ui.layout(&s, size.0, size.1);
+        let category = tr(crate::extras::KEY_CATEGORY).plain();
+        assert!(!widgets.iter().any(|w| match &w.kind {
+            WKind::Button {
+                act: Act::Key(name) | Act::ResetKey(name),
+                ..
+            } => crate::extras::KEYS.iter().any(|(key, _)| key == name),
+            WKind::Text { text, .. } => text.plain() == category,
+            _ => false,
+        }));
+        let reset = widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    &w.kind,
+                    WKind::Button {
+                        act: Act::ResetKeys,
+                        ..
+                    }
+                )
+            })
+            .expect("Reset Keys");
+        let (x, y) = (reset.x + 1.0, reset.y + reset.h / 2.0);
+        ui.click(&mut s, &atlas, x, y, size, [480, 240], false, false);
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.unknown");
+        s.extras.shader_pack_key = "key.keyboard.y".into();
+        assert!(s.extras.reset_key(crate::extras::SHADER_PACK_KEY));
+        assert_eq!(s.extras.shader_pack_key, "key.keyboard.unknown");
+    }
+
     /// Sunrise's own keys are listed on Key Binds under their own category after vanilla's
     /// (#5866): a row's button captures the next key into the same setting the Extras page
     /// sets, and its reset button puts the default back.
+    #[cfg(feature = "sunrise-extras")]
     #[test]
     fn sunrise_keys_are_rebound_and_reset_from_key_binds() {
         let atlas = atlas();
@@ -7788,7 +8259,13 @@ mod tests {
             MouseButton::Back,
             MouseButton::Forward,
         ] {
-            for name in [SHADER_PACK_KEY, "key.jump"] {
+            // The shader pack key is an extra: a build without them binds only vanilla's keys.
+            let names: &[&str] = if sunrise_extras() {
+                &[SHADER_PACK_KEY, "key.jump"]
+            } else {
+                &["key.jump"]
+            };
+            for &name in names {
                 let mut ui = OptionsUi::default();
                 let mut s = Settings::default();
                 ui.selected_key = Some(name);
@@ -7799,7 +8276,10 @@ mod tests {
                     SHADER_PACK_KEY => assert_eq!(s.extras.shader_pack_key, value),
                     _ => assert_eq!(s.keys.get(name), value),
                 }
-                assert_eq!(Extras::parse(&s.extras.serialize()), s.extras);
+                // A build without extras never writes their file, so only an extras build reads it back.
+                if sunrise_extras() {
+                    assert_eq!(Extras::parse(&s.extras.serialize()), s.extras);
+                }
                 if name != "key.jump" {
                     assert_eq!(s.keys, Settings::default().keys);
                 }
@@ -7941,7 +8421,7 @@ mod tests {
         let events = ui.back(&mut s);
         assert!(events.contains(&Event::Language("de_de".into())));
         assert!(events.contains(&Event::Close));
-        assert_eq!(s.language, "de_de");
+        assert_eq!(s.language, "en_us", "the publisher commits the setting");
     }
 
     /// Every setting a player reaches, from the Options screen through every button that opens
@@ -8092,6 +8572,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sunrise-extras")]
     #[test]
     fn sunrise_settings_hang_off_options_and_reach_every_sunrise_page() {
         let s = Settings::default();

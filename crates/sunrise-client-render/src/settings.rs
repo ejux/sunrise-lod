@@ -233,7 +233,7 @@ impl Default for Settings {
             render_overrides_active: true,
             startup_api: Default::default(),
             video_modes: Vec::new(),
-            extras: Default::default(),
+            extras: crate::extras::Extras::for_build(),
             mods: Default::default(),
             shader_packs: Vec::new(),
             shader_options: None,
@@ -277,10 +277,13 @@ impl Settings {
             .map_or(-1, |i| i as i32)
     }
     pub fn load(path: &Path) -> Self {
-        let (extras_text, keep_extras) = path
+        // Without `sunrise-extras` the Extras' files give only No AI and Agent Control, and stay as they are.
+        let own = path
             .parent()
-            .map_or((String::new(), false), crate::extras::Extras::read_text);
-        let graphics_text = path.parent().and_then(|dir| {
+            .filter(|_| crate::options_ui::sunrise_extras());
+        let (extras_text, keep_extras) =
+            own.map_or((String::new(), false), crate::extras::Extras::read_text);
+        let graphics_text = own.and_then(|dir| {
             sunrise_hooks::settings::engine::read(&dir.join(crate::graphics::FILE))
                 .ok()
                 .flatten()
@@ -298,8 +301,7 @@ impl Settings {
                 .map(|read| read.text),
             None => None,
         });
-        let sunrise = path
-            .parent()
+        let sunrise = own
             .map(|dir| {
                 crate::graphics::Graphics::load_text(
                     dir,
@@ -308,7 +310,18 @@ impl Settings {
             })
             .unwrap_or_default();
         crate::mipmap::set_dither_cutouts(sunrise.dither_cutout_mips);
-        let extras = crate::extras::Extras::from_text(&extras_text, keep_extras);
+        let extras = match own {
+            Some(_) => crate::extras::Extras::from_text(&extras_text, keep_extras),
+            None if !crate::options_ui::sunrise_extras() => {
+                path.parent()
+                    .map_or_else(crate::extras::Extras::vanilla, |dir| {
+                        crate::extras::Extras::vanilla_with_agent_lines(
+                            &crate::extras::Extras::read_text(dir).0,
+                        )
+                    })
+            }
+            None => crate::extras::Extras::default(),
+        };
         // The enabled mods are the game folder's, shared by its players (`--player-dir`).
         let mods = path
             .parent()
@@ -334,6 +347,15 @@ impl Settings {
                 ..Self::default()
             },
         };
+        // Without `sunrise-extras` the backend is options.txt's, as in vanilla.
+        if !crate::options_ui::sunrise_extras() {
+            settings.sunrise.api = match settings.file.name("preferredGraphicsBackend").as_str() {
+                "opengl" => crate::graphics::GraphicsApi::OpenGl,
+                "vulkan" => crate::graphics::GraphicsApi::Vulkan,
+                _ => crate::graphics::GraphicsApi::Auto,
+            };
+            settings.sunrise_saved.api = settings.sunrise.api;
+        }
         settings.render_distance_saved = settings.render_distance;
         settings.render_distance_edited = false;
         settings.render_overrides_active = true;
@@ -655,8 +677,18 @@ impl Settings {
         self.render_distance_saved = value;
         self.render_distance_edited = true;
     }
+    /// `--render-distance` and `--radius`: past vanilla's 32 only in a build with `sunrise-extras`.
+    pub fn override_render_distance(&mut self, distance: i32) {
+        self.render_distance = if crate::options_ui::sunrise_extras() {
+            distance
+        } else {
+            distance.min(crate::options_ui::VANILLA_MAX_RENDER_DISTANCE)
+        };
+    }
     /// Pure state update for the startup effective-mod gate (no process-global side effects).
     pub fn gate_render_overrides(&mut self, active: bool) {
+        // Without `sunrise-extras` no renderer override applies, even with a renderer-controls mod.
+        let active = active && crate::options_ui::sunrise_extras();
         self.render_overrides_active = active;
         if active {
             self.sunrise = self.sunrise_saved.clone();
@@ -683,7 +715,17 @@ impl Settings {
         if let Err(e) = fs::write(path, self.serialize()) {
             log::warn!("Sunrise: options.txt is not saved: {e}");
         }
+        // Every build writes the mod list; only a build with `sunrise-extras` writes the Extras' files.
         if let Some(dir) = path.parent() {
+            let shared = crate::logging::shared_dir(dir);
+            if let Err(e) = self.mods.save(&shared) {
+                log::warn!("Sunrise: {} is not saved: {e}", crate::mod_list::FILE);
+            }
+        }
+        if let Some(dir) = path
+            .parent()
+            .filter(|_| crate::options_ui::sunrise_extras())
+        {
             if self.render_overrides_active {
                 self.sunrise.save(dir);
             } else {
@@ -692,14 +734,14 @@ impl Settings {
                 preserved.save(dir);
             }
             self.extras.save(dir);
+        }
+        // Every build saves the stores with files of their own.
+        if let Some(dir) = path.parent() {
             for (file, e) in sunrise_hooks::settings::engine::save_own(
                 dir,
                 &[crate::extras::FILE, crate::graphics::FILE],
             ) {
                 log::warn!("Sunrise: {file} is not saved: {e}");
-            }
-            if let Err(e) = self.mods.save(&crate::logging::shared_dir(dir)) {
-                log::warn!("Sunrise: {} is not saved: {e}", crate::mod_list::FILE);
             }
         }
     }
@@ -899,6 +941,24 @@ impl Settings {
         }
     }
 
+    pub fn gui_frame_for(&self, target: [u32; 2]) -> sunrise_client_input::window::GuiFrame {
+        self.gui_frame_with_insets(target, None)
+    }
+
+    pub fn gui_frame_with_insets(
+        &self,
+        target: [u32; 2],
+        insets: Option<sunrise_hooks::Insets>,
+    ) -> sunrise_client_input::window::GuiFrame {
+        let inputs = self.gui_scale_inputs();
+        sunrise_client_input::window::GuiFrame::from_insets(
+            target,
+            inputs.requested,
+            inputs.unicode,
+            insets.map(sunrise_hooks::Insets::edges),
+        )
+    }
+
     pub fn sim_settings(&self) -> SimSettings {
         SimSettings {
             render_distance: self.render_distance,
@@ -937,6 +997,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_render_distance_option_passes_32_only_with_extras() {
+        let mut s = Settings::default();
+        s.override_render_distance(64);
+        let cap = if crate::options_ui::sunrise_extras() {
+            64
+        } else {
+            32
+        };
+        assert_eq!(s.render_distance, cap);
+        s.override_render_distance(12);
+        assert_eq!(s.render_distance, 12);
+    }
     #[test]
     fn the_narrator_reads_its_status_and_the_voice_under_master() {
         let s = Settings::parse("narrator:2\nsoundCategory_master:0.5\nsoundCategory_voice:0.5\n");
@@ -1130,6 +1203,7 @@ mod tests {
             .set("maxAnisotropyBit", crate::options_file::V::Int(0));
         assert_eq!(s.texture_atlas_settings(), (0, 2, 4));
     }
+    #[cfg(feature = "sunrise-extras")]
     #[test]
     fn cold_start_on_off_on_preserves_saved_settings_and_respects_explicit_vanilla_edits() {
         use crate::graphics::{GraphicsApi, LeafCullingMode};

@@ -185,7 +185,31 @@ pub const MIN_SECTIONS: usize = 1600;
 /// frames without one draw flat only where `for_vanilla` says.
 /// `SUNRISE_FLAT_DRAWS=1` draws every frame flat, `0` none.
 pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
-    std::env::var("SUNRISE_FLAT_DRAWS").as_deref() != Ok("0") && supported(adapter, device)
+    switch() != Some(false) && supported(adapter, device)
+}
+
+/// `SUNRISE_FLAT_DRAWS` (`1` or `0`), which a build without `sunrise-extras` doesn't read.
+pub(crate) fn switch() -> Option<bool> {
+    match crate::options_ui::extras_env("SUNRISE_FLAT_DRAWS").as_deref() {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// The fewest listed sections a frame without a pack's terrain draws flat at (Metal's per-section path drops cutout leaves).
+pub(crate) fn min_sections(info: &wgpu::AdapterInfo) -> usize {
+    if is_broken_intel_vulkan(info)
+        || is_adreno_dx12(info)
+        || info.backend == wgpu::Backend::Metal
+        || switch() == Some(true)
+    {
+        0
+    } else if for_vanilla(info) {
+        MIN_SECTIONS
+    } else {
+        usize::MAX
+    }
 }
 
 /// Whether frames without a shader pack's terrain draw flat: where the backend
@@ -193,7 +217,7 @@ pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
 /// driver, on Qualcomm's Adreno under DirectX 12, or with `SUNRISE_FLAT_DRAWS=1`.
 /// Elsewhere per-section draws stay.
 pub(crate) fn for_vanilla(info: &wgpu::AdapterInfo) -> bool {
-    std::env::var("SUNRISE_FLAT_DRAWS").as_deref() == Ok("1")
+    switch() == Some(true)
         || info.backend == wgpu::Backend::Metal
         || is_broken_intel_vulkan(info)
         || is_adreno_dx12(info)

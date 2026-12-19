@@ -58,10 +58,10 @@ pub trait LevelBlocksBackend {
     /// replaces the block's rule, so a block whose Part answers is never `NoVerticalLook`.
     ///
     /// Returns `Ok(None)` for vanilla's `null`, a part's `Some(None)`, an unknown block
-    /// or item key, an unloaded or out-of-bounds destination, or a non-finite hit or
-    /// player rotation. `context.source` selects between player (`BlockPlaceContext`)
-    /// and directional (`DirectionalPlaceContext`) placement rules. `None` in
-    /// `context.item` means an empty hand.
+    /// or item key, an unloaded or out-of-bounds destination, or a non-finite hit,
+    /// player rotation or `rotation` override. `context.source` selects between player
+    /// (`BlockPlaceContext`) and directional (`DirectionalPlaceContext`) placement rules.
+    /// `None` in `context.item` means an empty hand.
     #[game_method(native_level_state_for_placement)]
     fn level_state_for_placement(
         &self,
@@ -200,7 +200,6 @@ pub trait LevelBlocksBackendMut {
     /// Set property `key` to `value` on the block at `pos` through `Level.setBlock`,
     /// using the supplied update flags. Preserves the block entity. Returns `Ok(false)`
     /// for a missing property or value, an unchanged state or a refused position.
-    /// A parked level cannot be written while a Host transaction is open.
     fn level_set_block_property(
         &mut self,
         level: LevelRef,
@@ -213,10 +212,9 @@ pub trait LevelBlocksBackendMut {
     /// Drop one item as `DefaultDispenseItemBehavior.execute` does. Use the
     /// returned remainder in the dispenser's answer; the caller plays the answer's
     /// event and smoke. The detached stack keeps its actual count until one item
-    /// is dropped; placement limits apply only to the final slot write. An enclosing
-    /// transaction defers the drop in the dispenser's level until commit.
+    /// is dropped; placement limits apply only to the final slot write.
     /// A missing or mismatched dispenser returns `InvalidDispenser`.
-    /// A parked level cannot be used while a Host transaction is open.
+    /// Irrevocable: runs at once; refused with `Unsettled` while an open transaction holds state it could touch.
     #[forward_api_inputs]
     #[forward_api_output]
     fn level_dispense_default(
@@ -230,11 +228,9 @@ pub trait LevelBlocksBackendMut {
     /// `DefaultDispenseItemBehavior.consumeWithRemainder`: one item of `stack` is used.
     /// If it was the last, the slot gets `remainder`; otherwise the remainder goes
     /// into the dispenser or out its front with a click and smoke. Returns the detached
-    /// active-slot remainder immediately; inside a transaction, insertion into another
-    /// slot is provisional and slot notices, overflow drops, click and smoke are published
-    /// in the source level only when the enclosing transaction commits at the root.
+    /// active-slot remainder.
     /// A missing or mismatched dispenser returns `InvalidDispenser`.
-    /// A parked level cannot be used while a Host transaction is open.
+    /// Irrevocable: runs at once; refused with `Unsettled` while an open transaction holds state it could touch.
     #[forward_api_inputs]
     #[forward_api_output]
     fn level_dispense_with_remainder(
@@ -290,7 +286,7 @@ pub trait LevelBlocksBackendMut {
     /// game event or advancement. A carrier-transfer fence can refuse a direct placement write
     /// (the origin, a companion or a callback write) with `Ok(false)`; neighbour updates follow
     /// the level's normal rules. A completed wither pattern in an open Host transaction returns
-    /// `LevelWriteError::InTransaction`.
+    /// `LevelWriteError::Unsettled`.
     fn level_place_block(
         &mut self,
         level: LevelRef,
@@ -323,17 +319,15 @@ pub trait LevelBlocksBackendMut {
     /// with the same block-entity rules as [`LevelRef::set_block`].
     fn level_remove_block(&mut self, level: LevelRef, pos: [i32; 3], moved: bool) -> bool;
     /// Side: server.
-    /// Destroy a block in the level in place (`Level.destroyBlock(pos, drop, breaker, maxUpdates)`),
+    /// Destroy a block (`Level.destroyBlock(pos, drop, breaker, maxUpdates)`),
     /// optionally dropping resources with `tool` (None is an empty hand) and `breaker` as the
     /// loot's `this` entity and the `minecraft:block_destroy` game event's source. With `collect`,
     /// return the dropped stacks without spawning their item entities; otherwise return an empty
     /// list after spawning them. The one level drop path runs loot, block-drop hooks and
     /// experience once, in vanilla's random order. `drop` false suppresses resources entirely.
     /// `Ok(None)` means nothing broke: air, a refused write, a stale or foreign `breaker`, a
-    /// stale handle, a client, an unloaded/out-of-height position, or a parked level. In a
-    /// transaction in the block's level, loot is prepared against the old block, the new state
-    /// is immediately readable, and spawning and break effects are deferred to commit. Another
-    /// level's transaction alone does not defer the operation.
+    /// stale handle, a client, or an unloaded/out-of-height position.
+    /// Inside a Host transaction the destruction is tentative and its drops and effects wait for commit.
     fn level_destroy_block(
         &mut self,
         level: LevelRef,
@@ -391,9 +385,22 @@ pub trait LevelBlocksBackendMut {
     /// Side: both.
     /// Apply bone meal to the block at `pos` as a dispenser does (`BoneMealItem.growCrop`, then
     /// `growWaterPlant`), with no player and no item: the mods' `bonemeal` hook first, level event
-    /// 1505 when something grew. True when something grew; false for a refused write, a stale or
-    /// parked handle, a client, and a block that did not grow.
+    /// 1505 when something grew. True when something grew; false for a refused write, a stale
+    /// handle, a client, and a block that did not grow.
+    /// Irrevocable: runs at once; returns false while an open transaction holds state it could touch.
     fn level_bone_meal(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server. One brush stroke (`BrushableBlockEntity::brush`): latches the first hit `face` (until reset), extends the reset deadline even on cooldown, and returns `true` only on the 10th stroke (false on cooldown, refusal, or unavailable host).
+    #[read_stack]
+    #[decline_unavailable]
+    fn level_brush_block(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        face: Direction,
+        player: Option<PlayerRef>,
+        tool: Option<&ItemStack>,
+    ) -> bool;
+
     /// Side: server.
     /// Set or clear the mod-published connection group at `pos` (any `u64`, including `0`; `None`
     /// clears). Connected-texture rules with `"connect_group": true` join two neighbours only when

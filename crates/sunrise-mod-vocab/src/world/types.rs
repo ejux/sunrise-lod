@@ -48,7 +48,7 @@ pub struct IntGameRuleKey(pub(crate) u32);
 pub struct FluidKey(pub(crate) u32);
 
 impl FluidKey {
-    /// Whether this fluid is in `tag` (`FluidState.is(TagKey)`), over `tags`'s current
+    /// Whether this fluid is in `tag` (`FluidState::is(TagKey)`), over `tags`'s current
     /// authoritative snapshot. An unknown tag is `Some(false)`; unavailable tags or mappings
     /// return `None`.
     pub fn is_in_tag(self, tags: &dyn Tags, tag: TagKey<FluidKey>) -> Option<bool> {
@@ -189,7 +189,7 @@ impl FluidState {
     pub fn is_source(self) -> bool {
         self.source
     }
-    /// Whether this state's fluid is in `tag` (`FluidState.is(TagKey)`), delegating through
+    /// Whether this state's fluid is in `tag` (`FluidState::is(TagKey)`), delegating through
     /// `self.fluid`. An unknown tag is `Some(false)`; unavailable tags or mappings return
     /// `None`.
     pub fn is_in_tag(self, tags: &dyn Tags, tag: TagKey<FluidKey>) -> Option<bool> {
@@ -920,12 +920,14 @@ impl crate::NoBackend for ResistanceCellsError {
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
 pub enum ExplosionDestroyError {
-    /// A stale level, or one not in place; a stale source or one in another level; a client.
+    /// A stale level; a stale source or one in another level; a client.
     Unavailable,
     /// A centre or radius that isn't finite.
     InvalidBlast,
     /// A host without a game.
     NoGame,
+    /// An open transaction holds state the blast could touch; nothing was destroyed.
+    Unsettled,
 }
 
 impl crate::NoBackend for ExplosionDestroyError {
@@ -1466,7 +1468,7 @@ pub enum ClipFluid {
     SourceOnly,
     /// `ANY`: stop at every non-empty fluid (`!FluidState.isEmpty`), including waterlogged blocks.
     Any,
-    /// `WATER`: stop at fluids in the `minecraft:water` fluid tag (`FluidState.is(FluidTags.WATER)`), including tagged mod fluids and waterlogged blocks.
+    /// `WATER`: stop at fluids in the `minecraft:water` fluid tag (`FluidState::is(FluidTags.WATER)`), including tagged mod fluids and waterlogged blocks.
     Water,
 }
 
@@ -1999,6 +2001,15 @@ pub trait LevelHost {
     ) -> Result<crate::AttachmentBatch, crate::PartStateError> {
         Err(crate::PartStateError::Stale)
     }
+    /// Validates `entity` against this level's identity and live block-entity generation without snapshotting attachments.
+    // hidden: typed BlockEntityPartState write holder validation.
+    #[doc(hidden)]
+    fn block_entity_part_holder(
+        &self,
+        _entity: crate::BlockEntityRef,
+    ) -> Result<crate::Holder, crate::PartStateError> {
+        Err(crate::PartStateError::Stale)
+    }
     /// Read this level's copy of a block entity's saved data without identity or position
     /// metadata. This never loads chunks or opens loot containers. A mod holder
     /// without declared inventory slots exposes saved `Items` as mod-owned NBT
@@ -2119,6 +2130,10 @@ pub trait LevelHost {
     fn dimension(&self) -> Option<DimensionKey> {
         None
     }
+    /// Shared server game time (`Level.getGameTime`), or `None` in callbacks whose level view has no world time (friction and hit hooks).
+    fn game_time(&self) -> Option<i64> {
+        None
+    }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
@@ -2200,9 +2215,8 @@ pub trait LevelRandomHost: LevelHost {
     }
     /// Lend the level's live random stream to `draw` for this call by using
     /// [`RandomDraw::run`]. A host that cannot lend the stream declines by not running it,
-    /// as the default implementation does. Draws advance the live stream directly and are
-    /// not rolled back on panic/unwind or transaction abort, matching vanilla
-    /// `Level.getRandom()`.
+    /// as the default implementation does. Draws advance the live stream of the level the host
+    /// writes; a transaction abort restores that stream to where it stood before its first draw.
     ///
     /// Listeners request a draw with `host.with_random(|rng| rng.next_int_bound(bound))`.
     fn lend_random(&mut self, _draw: RandomDraw<'_>) {}
@@ -2222,7 +2236,7 @@ pub trait LevelRandomHost: LevelHost {
 /// fangs, a wither skull, a thrown trident or a wind charge, the igniter or owner of an
 /// explosion, and a pufferfish stinging a mob inside its own tick. A guest that is not in place
 /// is lent from its hub record, for its reads only (no random, no sound); the integrated owner
-/// displaced by another player's turn is not lent. Other damage lends none: damage with no
+/// suspended by another player's turn is not lent. Other damage lends none: damage with no
 /// causing entity (environment, fall, fire, drowning) and the sites that do not lend theirs (a
 /// thrown potion's or an effect cloud's owner, among others). When the victim caused its own
 /// hit (a player's own TNT hurting that player), the source names the victim and nothing else is

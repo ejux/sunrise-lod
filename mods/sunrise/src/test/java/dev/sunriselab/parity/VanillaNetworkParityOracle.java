@@ -531,7 +531,7 @@ public final class VanillaNetworkParityOracle {
     static JsonObject recordBundles(ProtocolInfo<ClientGamePacketListener> play, File gameDir) throws Exception {
         Packet<?> delimiter = delimiterOf(play);
         JsonObject root = new JsonObject();
-        root.addProperty("game_version", "26.3");
+        root.addProperty("game_version", net.minecraft.SharedConstants.getCurrentVersion().id());
         root.addProperty("bundle_size_limit", net.minecraft.network.protocol.BundlerInfo.BUNDLE_SIZE_LIMIT);
 
         // 1. Step-by-step PacketBundlePacker on genpvp's [delimiter, ping(-26), player_rotation(0, false, 0, false), delimiter]
@@ -970,7 +970,7 @@ public final class VanillaNetworkParityOracle {
 
     static JsonObject recordPostEffects(ProtocolInfo<ClientGamePacketListener> play, File gameDir) throws Exception {
         JsonObject root = new JsonObject();
-        root.addProperty("game_version", "26.3");
+        root.addProperty("game_version", net.minecraft.SharedConstants.getCurrentVersion().id());
 
         // 1. Wire format in both Configuration and Play protocols
         {
@@ -1206,7 +1206,7 @@ public final class VanillaNetworkParityOracle {
      */
     static JsonObject recordSentInput(File gameDir) throws Exception {
         JsonObject root = new JsonObject();
-        root.addProperty("game_version", "26.3");
+        root.addProperty("game_version", net.minecraft.SharedConstants.getCurrentVersion().id());
         Holder<net.minecraft.world.level.dimension.DimensionType> overworldType =
             ParityData.access.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD);
         Holder<net.minecraft.world.level.dimension.DimensionType> netherType =
@@ -1265,7 +1265,7 @@ public final class VanillaNetworkParityOracle {
 
     static JsonObject recordEntityData(ProtocolInfo<ClientGamePacketListener> play, File gameDir) throws Exception {
         JsonObject root = new JsonObject();
-        root.addProperty("game_version", "26.3");
+        root.addProperty("game_version", net.minecraft.SharedConstants.getCurrentVersion().id());
 
         // Synchronized minecraft:painting_variant registry entries in wire order
         var paintingReg = ParityData.access.lookupOrThrow(Registries.PAINTING_VARIANT);

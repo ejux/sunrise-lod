@@ -26,9 +26,6 @@ pub trait BlockEntitiesBackend {
     /// Side: both.
     /// The block entity's position.
     fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]>;
-    /// Side: both.
-    /// The block entity's level.
-    fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef>;
     /// Side: server.
     /// The block entities of the named open server level, active or parked, whose positions lie
     /// in the box from `min` (inclusive) to `max` (exclusive) on each axis and within the level's
@@ -193,10 +190,7 @@ pub trait BlockEntitiesBackendMut {
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, BlockEntityError>;
-    /// Side: server.
-    /// `BlockEntity.setChanged`: mark the chunk and notify comparators immediately, even
-    /// inside a transaction and for equal contents. Aborting storage does not undo an issued
-    /// notification. Returns Stale for an invalidated handle or a level not writable here.
+    /// Side: server. `BlockEntity.setChanged`: notifies comparators and observers (deferred to root commit inside a transaction and dropped on abort); Stale if invalidated.
     fn block_entity_set_changed(
         &mut self,
         entity: BlockEntityRef,

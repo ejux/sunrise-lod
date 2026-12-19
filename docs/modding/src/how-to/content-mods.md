@@ -387,6 +387,15 @@ uses the template's top face and the declared `light` or `state_light` (the temp
 `dynamic_light` cell's (sunrise-org/sunrise#5518: a declared shape doesn't change the top face yet). Unset keeps
 the template's rule. In code, `BlockProperties::spawn_rule` takes the same rules as `SpawnRule`.
 
+`redstone_conductor` answers `BlockBehaviour.Properties.isRedstoneConductor` for the block: `false` makes every
+state of it pass no redstone through it, so a repeater or wire powering a machine cell activates that cell without
+relaying power through that one block to a wire or component on another face; `true` makes every state conduct. The
+answer is written once at load into `block-behaviours.json` (read by redstone and `is_redstone_conductor`, winning
+even over shulker-box templates) and into the spawn tables' own copy of the fact (`mob-data.json`); no hook runs per
+query. When unset, redstone and `is_redstone_conductor` follow vanilla's rule over a declared collision shape (a full
+cube conducts), else the template's answer, while the spawn tables keep the template's answer. In code,
+`BlockProperties::redstone_conductor` takes the same flag.
+
 `destroy_overlay: false` hides the breaking crack (`destroy_stage_0` to `9`) on the block, for one broken by use
 (a feast or a cake taken apart bite by bite). It is read once at load into the block's facts, and only the overlay
 is skipped: the mining progress, the server's progress and the destroy-progress packets other players see stay
@@ -674,6 +683,17 @@ Shapes that depend on the querying entity are not published: a part answers them
   repair. They are dropped when the block entity is removed or its block changes. The key they
   are kept under is the engine's: `replace_data` and `merge_data` leave them alone, and a
   payload that carries it has it ignored.
+
+##### Shapes built from other shapes
+
+A mod that derives geometry instead of listing boxes has `VoxelShape` itself: `VoxelShape::join`
+combines two shapes with a `ShapeOp` (`OR`, `AND`, `ONLY_FIRST`, `ONLY_SECOND`, `XOR` — vanilla's
+`Shapes.join`), `join_unoptimized` with `optimize` does the same for a batch of shapes (vanilla's
+`Shapes.joinUnoptimized` and `VoxelShape.optimize`), `rotate` turns a shape about the block's centre
+with a `ShapeRotation` (vanilla's `Shapes.rotate` and `OctahedralGroup`), and `clip` reports where a
+ray first enters a shape (`VoxelShape.clip`). Clipping to a box is a `join` with
+`ShapeOp::AND`. A shape is grid work: build each state's once, when the block is declared or
+its state changes, and publish or answer with the result; never per query.
 
 ##### Shapes that depend on the querying entity
 
@@ -1228,12 +1248,21 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
 - `Record { fields }` is a nested object with the same field rules as the entry's own (a nested
   `RecordCodecBuilder`);
 - `Dispatch { key, variants }` is an object whose `key` field (usually `type`) names one of the
-  `DatapackVariant`s the schema lists, with that variant's fields beside it (`Codec.dispatch`). The id reads as
+  variants, with that variant's fields beside it (`Codec.dispatch`). The id reads as
   vanilla's `byNameCodec` reads one (`growing` is `minecraft:growing`), and an id no variant declares fails the
-  entry. `variant_id` names the variant, and `get` reads its fields. Only the declaring mod lists variants; there
-  is no way for another mod to add one;
-- Four vanilla codec kinds, decoded by the engine at load (and re-decoded on clients for synced registries) into
-  small `Copy` handles you copy out of `level.datapack_read` and evaluate afterwards:
+  entry. `variant_id` names the variant, and `get` reads its fields. `variants` is a
+  `DatapackVariants`: `Declared(list)` is the declaring mod's own variants, and
+  `Registry(key)` takes them from a custom registry of `DatapackVariantSchema` entries, so a
+  dependent mod adds a serializer the declaring mod never named (NeoForge's dispatch over a
+  `Registry<MapCodec<? extends T>>`, as vanilla's `BLOCK_PREDICATE_TYPE` is). Registration reads that
+  registry once custom registries freeze, so the installed schema, the snapshot a client receives
+  and every decode hold the variants themselves; a variant's id is its registry entry's id, and its
+  fields are the entry's. A dispatch over a registry is required: it has no default (the variants it
+  could default to are unknown when the schema is validated), so declare the field
+  `DatapackField::optional` to let an entry leave it out;
+- Five vanilla codec kinds, decoded by the engine at load (the first four re-decode on clients for synced
+  registries, while `TextComponent` crosses the snapshot decoded), read from the entry `level.datapack_read` hands
+  your callback:
   - `IntProvider { min, max }` (`IntProviders.codec(min, max)`): `as_int_provider()` gives an `IntProviderValue`,
     evaluated with `value.sample(host, random)`;
   - `BlockStateProvider` (`BlockStateProvider.CODEC`): `as_block_state_provider()` gives a
@@ -1242,14 +1271,49 @@ entry's record schema. Its scalar kinds are `Bool`, `Int { min, max }`, `Float {
     with `value.test(host, level, pos)`;
   - `HolderSet { registry }` (`RegistryCodecs.homogeneousList`, `minecraft:block` only; any other registry is
     refused at registration): `as_holder_set()` gives a `HolderSetValue`, queried with `value.contains(host, block)`.
-  Handles carry the load's generation number: after `/reload` (or a client snapshot swap), evaluating an older
-  handle returns `Err(DatapackValueError::Stale)` instead of panicking.
+  Those four are engine objects, so they cross as small `Copy` handles that carry the load's generation number:
+  after `/reload` (or a client snapshot swap), evaluating an older handle returns `Err(DatapackValueError::Stale)`
+  instead of panicking.
+  - `TextComponent` (`ComponentSerialization.CODEC`): `as_text_component()` gives the `Text` itself, decoded
+    when the entry loaded — a display name written `{"translate": "upgrade.example.energy"}`, a plain string, or a
+    list of components, with its style, `extra` and content kinds (`text`, `translate`, `keybind`, `score`,
+    `selector`, `nbt`, `object`). It is the API's own `Text`, so nothing about it is load-bound and no client
+    re-decodes it: a snapshot carries the component, and a component the codec refuses fails the entry as
+    `DatapackDecodeError::InvalidVanillaValue` at its field's path.
+
+A dispatch over a variant registry is how a serializer another mod writes joins one. The library mod declares the
+registry and publishes the key and the type, the declaring mod names the key, and any mod registers a variant with
+`register_entry`:
+
+```rust,ignore
+// In library mod `chem`: one serializer per variant of the chemical files.
+pub const CHEMICAL_SERIALIZERS: mod_api::RegistryKey<mod_api::DatapackVariantSchema> =
+    mod_api::RegistryKey::new("chem:chemical_serializers");
+
+// In the base mod's Hooks::register, beside `declare_registry(CHEMICAL_SERIALIZERS, ..)` and its own entries:
+r.declare_datapack_registry("chemical", DatapackRegistrySync::Required, vec![
+    DatapackField::required("chemical", DatapackFieldKind::Dispatch {
+        key: "type".into(),
+        variants: DatapackVariants::Registry(CHEMICAL_SERIALIZERS),
+    }),
+]).expect("valid chemical registry declaration");
+
+// In any dependent mod's Hooks::register: `data/<ns>/chem/chemical/slurry.json` now names `addon:slurry`.
+r.register_entry(CHEMICAL_SERIALIZERS, "addon:slurry", mod_api::DatapackVariantSchema::new(vec![
+    DatapackField::required("thickness", DatapackFieldKind::Int { min: 0, max: 100 }),
+]));
+```
+
+A key no mod declared as a `DatapackVariantSchema` registry in this startup fails installation, naming the mod and
+the registry; cycles, nesting past the Wire depth limit, excessive materialized expansion, and registries with no
+entries are refused the same way. Peers must resolve the same variant sets and order for synced datapack registries.
 
 Each field, at any depth, is required (`DatapackField::required`), given a default (`with_default`) or optional with
 no default (`DatapackField::optional`, `optionalFieldOf`), which reads as `None` when left out. An optional kind
 stands only for a whole field, never inside a list, a map or another optional. Defaults are checked against their
 kinds at every depth, and an id or reference default is normalised wherever it sits (`stone` is `minecraft:stone`,
 map keys included).
+
 A list has no per-list count limit unless its `max_len` sets one. Local loading does not impose network byte or
 collection limits; the declared schema and the JSON parser's nesting limit still apply. Read nested values with `as_list`, `as_map`, `get` and the scalar accessors (`as_int`, `as_text`...):
 

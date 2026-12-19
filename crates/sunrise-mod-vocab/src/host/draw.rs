@@ -152,6 +152,8 @@ pub trait DrawContext {
     /// the order drawn. Draw it from a client screen callback such as
     /// one installed with [`crate::MenuScreen::with_draw`].
     ///
+    /// `scene.lines` and `scene.boxes` draw in scene coordinates (depth-tested against blocks/entities/particles, or over the scene with `always_on_top`), clipped to `rect`.
+    ///
     /// The scene may live too: entities standing in it (`scene.entities`, the
     /// descriptions [`entity`](Self::entity) takes, prepared and drawn by the same
     /// path, sorted with the blocks) and particles (the blocks' own animate ticks,
@@ -666,8 +668,12 @@ pub trait BlockEntityDrawContext {
     /// children. A mob's model is built in the model's own frame (+y down,
     /// its front towards -z, its feet 24 texels down): in `render_living_pre`,
     /// `draw.scale([1.0, -1.0, -1.0])` then `draw.translate([0.0, -1.501,
-    /// 0.0])` first, as `LivingEntityRenderer` does. False for an unknown
-    /// sprite. API @API:model_layers@.
+    /// 0.0])` first, as `LivingEntityRenderer` does. Each face shades by its
+    /// polygon's `normal` turned by the pose (`ModelPart::compile`,
+    /// `PoseStack.Pose::transformNormal`), not by its winding: a pose that has only
+    /// seen rigid turns or uniform scales keeps the normal's length, whereas any
+    /// nonuniform scale marks the normal pose untrusted and normalizes even if later
+    /// scales cancel. False for an unknown sprite. API @API:model_layers@.
     fn model_part(&mut self, part: &ModelPart, sprite: &str, tint: u32) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_model_part")
     }

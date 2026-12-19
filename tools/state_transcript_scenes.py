@@ -1,6 +1,7 @@
 """Command-harness scenes for the overworld state transcript."""
 
 import json
+import struct
 
 from tools.state_digest_scene import AREA, SYNC, Y, entity_cluster_commands, item
 
@@ -17,10 +18,12 @@ def cmd(command):
     return {'op': 'cmd', 'cmd': '/' + command}
 
 
-def baseline():
+def baseline(name):
+    if name not in SCENES:
+        raise ValueError(f"unknown scene {name!r}")
     x0, z0, x1, z1 = AREA
     chunks = [[x, z] for z in range(z0 >> 4, (z1 >> 4) + 1) for x in range(x0 >> 4, (x1 >> 4) + 1)]
-    return [
+    ops = [
         cmd('difficulty peaceful'),
         cmd('gamerule spawn_mobs false'),
         cmd('gamerule spawn_wandering_traders false'),
@@ -41,6 +44,10 @@ def baseline():
          'rand_value': 19390496, 'player_seed': 24681357},
         {'op': 'state_transcript', 'on': True},
     ]
+
+    motion = ','.join(struct.pack('>d', component).hex()
+                      for component in (0.0, -0.0784000015258789, 0.0))
+    return ops, {'motion': motion, 'ground': '1', 'fire': '-20'}
 
 
 def base_commands():
@@ -71,9 +78,8 @@ def riding_commands():
 
 
 def scene_ops(name):
-    if name not in SCENES:
-        raise ValueError(f'unknown scene {name!r}')
-    yield from baseline()
+    setup, _ = baseline(name)
+    yield from setup
     yield {'op': 'cmd', 'cmd': BASELINE_PROBE}
     commands = base_commands() if name == 'base' else riding_commands()
     yield from map(cmd, commands)

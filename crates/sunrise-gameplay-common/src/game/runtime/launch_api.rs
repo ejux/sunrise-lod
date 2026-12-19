@@ -33,7 +33,7 @@ pub const OPTIONS: &[LaunchOption] = &[
     option(
         "--resources",
         Some("DIR"),
-        "The prepared resources (sunrise-prepare's output). Default: `resources` beside the executable, else `.local/sunrise-client/26.3`.",
+        "The prepared resources (sunrise-prepare's output). Default: `resources` beside the executable, else `.local/sunrise-client/<version>`.",
     ),
     option(
         "--game-dir",

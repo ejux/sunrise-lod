@@ -792,6 +792,18 @@ For a fallible, transactional group of GUI primitives [on a canvas](gui-paint.md
 pass `Some(rect)` to `canvas.scope`. That scissor uses the child scope's pose at entry; later
 pose changes do not move it.
 
+## The End portal's starfield
+
+`GuiCanvas::end_portal([x, y, w, h])` inside `DrawContext::draw_gui` fills the rectangle with the starfield of
+vanilla 26.3's `RenderPipelines.END_PORTAL`, which `WinScreen` fills the End poem's background with: `end_sky.png`
+under the 15 layers of `end_portal.png`, moving with the world's game time. The stars are projected from the
+screen, so they stay still as the rectangle, pose or scissor moves. It takes no colour and replaces what is under
+it; the pose and scissor apply as for `fill`.
+
+```rust,ignore
+draw.draw_gui(&mut |canvas| canvas.end_portal([0.0, 0.0, 200.0, 100.0]))?;
+```
+
 ## Hover and pointer grab
 
 A mod screen hears every pointer move through `screen_mouse_moved_pre` (vanilla's

@@ -509,7 +509,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
     use sunrise_core::{
         geometry::{Direction, Vec3},
         position::BlockPos,
-        random::LegacyRandom,
+        random::{LegacyRandom, LevelRandom},
     };
     use sunrise_mod_package::content::{Block, Item};
     use sunrise_world::{
@@ -565,7 +565,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
     struct Level {
         air: BlockStateId,
         blocks: HashMap<BlockPos, BlockStateId>,
-        random: LegacyRandom,
+        random: LevelRandom,
         asked: RefCell<Vec<String>>,
         client: bool,
     }
@@ -580,7 +580,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         fn is_loaded(&self, _: BlockPos) -> bool {
             true
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             &mut self.random
         }
         fn game_time(&self) -> i64 {
@@ -606,7 +606,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         let mut level = Level {
             air: facts.air,
             blocks: HashMap::new(),
-            random: LegacyRandom::new(1),
+            random: LevelRandom::for_level(LegacyRandom::new(1)),
             asked: RefCell::default(),
             client,
         };
@@ -623,6 +623,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
                     yaw: 0.0,
                     pitch: 0.0,
                     sneaking: false,
+                    rotation: None,
                 },
                 item: (*name).into(),
                 can_use_game_master_blocks: false,
@@ -798,7 +799,6 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
         tabs: vec![&tab],
-        names: BTreeMap::new(),
     };
     let mut doc: J = serde_json::from_str(
         r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
@@ -3078,7 +3078,7 @@ fn shapes_reject_unknown_or_missing_template_values() {
 fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     use std::collections::HashMap;
     use sunrise_core::position::BlockPos;
-    use sunrise_core::random::LegacyRandom;
+    use sunrise_core::random::{LegacyRandom, LevelRandom};
     use sunrise_world::level::{Behaviours, LevelAccess, Ticks};
 
     let Some(base) = prepared() else {
@@ -3150,7 +3150,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     struct Level {
         blocks: HashMap<BlockPos, BlockStateId>,
         air: BlockStateId,
-        random: LegacyRandom,
+        random: LevelRandom,
     }
     impl sunrise_world::level::BlockEntityNeighbors for Level {}
     impl LevelAccess for Level {
@@ -3163,7 +3163,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
         fn is_loaded(&self, _pos: BlockPos) -> bool {
             true
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             &mut self.random
         }
         fn game_time(&self) -> i64 {
@@ -3174,7 +3174,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     let mut level = Level {
         blocks: HashMap::new(),
         air,
-        random: LegacyRandom::new(1),
+        random: LevelRandom::for_level(LegacyRandom::new(1)),
     };
     let mut ticks = Ticks::new(0);
     ticks
@@ -3314,7 +3314,7 @@ fn an_old_chunks_saved_village_comes_back_with_its_pieces() {
     let Some(Tag::Compound(saved)) = original.save() else {
         panic!("the village saves");
     };
-    let Some(Tag::List(children)) = saved.get(&"Children".into()).cloned() else {
+    let Some(Tag::List(children)) = saved.get_str("Children").cloned() else {
         panic!("Children");
     };
     let bounds = original
@@ -6417,6 +6417,14 @@ fn only_assets_and_data_switch_live() {
             "{file}"
         );
     }
+    let non_tag = folder_mod(
+        &scratch.join("nontag"),
+        &[
+            ("sunrise-mod.toml", &manifest("nontag", "")),
+            ("data/nontag/tags/worldgen/biome/note", "plain"),
+        ],
+    );
+    assert_eq!(live_switch(&non_tag.content), Ok(()));
     fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -7225,18 +7233,22 @@ fn declared_solid_reaches_the_behaviour_table() {
     fs::remove_dir_all(base.parent().unwrap()).unwrap();
 }
 
-/// The conductor bit follows the declared collision shape alone (#7154): set for the full cube,
-/// however it is built, and cleared for anything less or more; the other bits stay.
+/// Conductor bit precedence: explicit `redstone_conductor`, else full-cube collision shape, else template flags.
 #[test]
 fn a_declared_shape_decides_the_conductor_bit() {
     let boxed = |min: Vec3, max: Vec3| VoxelShape::from_box(Aabb::new(min, max)).unwrap();
     let flags = 64 | 1;
     assert_eq!(
-        with_conductor_bit(flags, &VoxelShape::block()).unwrap(),
+        with_conductor_bit(flags, None, Some(&VoxelShape::block())).unwrap(),
         flags | 4
     );
     assert_eq!(
-        with_conductor_bit(flags, &boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0))).unwrap(),
+        with_conductor_bit(
+            flags,
+            None,
+            Some(&boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0)))
+        )
+        .unwrap(),
         flags | 4
     );
     // Two slabs that make up a cube conduct.
@@ -7246,17 +7258,46 @@ fn a_declared_shape_decides_the_conductor_bit() {
             ShapeOp::OR,
         )
         .unwrap();
-    assert_eq!(with_conductor_bit(flags, &halves).unwrap(), flags | 4);
+    assert_eq!(
+        with_conductor_bit(flags, None, Some(&halves)).unwrap(),
+        flags | 4
+    );
     // A pipe, a slab, an empty shape and a box a block and a half tall do not.
     let pipe = boxed(Vec3::new(0.25, 0.0, 0.25), Vec3::new(0.75, 1.0, 0.75));
     for shape in [
-        pipe,
+        pipe.clone(),
         boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0)),
         VoxelShape::empty(),
         boxed(Vec3::ZERO, Vec3::new(1.0, 1.5, 1.0)),
     ] {
-        assert_eq!(with_conductor_bit(flags | 4, &shape).unwrap(), flags);
+        assert_eq!(
+            with_conductor_bit(flags | 4, None, Some(&shape)).unwrap(),
+            flags
+        );
     }
+    // A block's answer wins over the shape it declares, and a state with neither keeps its bit.
+    let full = VoxelShape::block();
+    assert_eq!(
+        with_conductor_bit(flags | 4, Some(false), Some(&full)).unwrap(),
+        flags
+    );
+    assert_eq!(
+        with_conductor_bit(flags, Some(true), Some(&pipe)).unwrap(),
+        flags | 4
+    );
+    assert_eq!(
+        with_conductor_bit(flags | 4 | (1 << 20), Some(false), None).unwrap(),
+        flags
+    );
+    assert_eq!(
+        with_conductor_bit(flags | (1 << 20), Some(true), None).unwrap(),
+        flags | 4
+    );
+    assert_eq!(with_conductor_bit(flags, None, None).unwrap(), flags);
+    assert_eq!(
+        with_conductor_bit(flags | 4 | (1 << 20), None, None).unwrap(),
+        flags | 4 | (1 << 20)
+    );
 }
 
 #[test]
@@ -7788,6 +7829,136 @@ fn spawn_rule_sets_the_valid_spawn_flags_of_every_declared_state() {
             let flags = doc["states"][state][1].as_u64().unwrap() as u32;
             assert_eq!(flags & all, *expected, "{properties}: {flags}");
             assert_eq!(flags & !all, template_flags & !all, "{properties}");
+        }
+        fs::remove_dir_all(base.parent().unwrap()).unwrap();
+    }
+}
+
+/// Mod items leave creative search `lines` empty so the active asset stack names them.
+#[test]
+fn creative_search_leaves_mod_item_names_to_the_language_consumer() {
+    let (base, _) = block_base("plan-search-lines", &[]);
+    let m = folder_mod(
+        &base.parent().unwrap().join("example"),
+        &[
+            ("sunrise-mod.toml", &manifest("example", "")),
+            (
+                "data/example/sunrise/item/ruby.json",
+                r#"{"template":"minecraft:test"}"#,
+            ),
+            (
+                "assets/example/lang/en_us.json",
+                r#"{"item.example.ruby":"Mod Ruby"}"#,
+            ),
+        ],
+    );
+    let mods = [m];
+    let plan = Plan::new(&base, &mods).unwrap();
+    let mut doc: J = serde_json::from_str(
+        r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
+    )
+    .unwrap();
+    plan.creative_tabs(&mut doc).unwrap();
+    let doc = serde_json::to_value(doc).unwrap();
+    assert_eq!(
+        doc["tabs"][0]["search_metadata"],
+        serde_json::json!([{
+            "stack": r#"{count:1,id:"example:ruby"}"#,
+            "lines": [],
+            "ungrouped": true,
+        }])
+    );
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
+}
+
+/// `redstone_conductor` rewrites both state tables, clears `CONDUCTOR_ERROR`, and marks the block row for overrides.
+#[test]
+fn redstone_conductor_reaches_the_bits_of_every_declared_state() {
+    use crate::mobs::data::REDSTONE_CONDUCTOR;
+    // (properties, shapes, behaviour template, behaviour flags, mob template, mob flags, declared block override).
+    let cases = [
+        (
+            r#""redstone_conductor":false"#,
+            "null",
+            4 | 1 | (1 << 20),
+            1,
+            64 | 1,
+            1,
+            Some(false),
+        ),
+        (
+            r#""redstone_conductor":true"#,
+            "null",
+            1 << 20,
+            4,
+            0,
+            64,
+            Some(true),
+        ),
+        // A declared full cube would answer yes on its own; the declared answer wins.
+        (
+            r#""redstone_conductor":false"#,
+            r#"{"default":[[0,0,0,1,1,1]]}"#,
+            4,
+            1,
+            64,
+            0,
+            Some(false),
+        ),
+        (
+            r#""light":15"#,
+            "null",
+            4 | 1 | (1 << 20),
+            4 | 1 | (1 << 20),
+            64 | 1,
+            REDSTONE_CONDUCTOR as u32 | 1,
+            None,
+        ),
+    ];
+    for (
+        i,
+        (properties, shapes, behaviour_template, behaviour, mob_template, mob, block_override),
+    ) in cases.iter().enumerate()
+    {
+        let declaration = format!(
+            r#"{{"template":"minecraft:test","item":false,"properties":{{{properties}}},"shapes":{shapes}}}"#
+        );
+        let (base, mods) = block_base(&format!("redstone-conductor-{i}"), &[&declaration]);
+        let plan = Plan::new(&base, &mods).unwrap();
+        for (table, row, expected) in [
+            (
+                "block-behaviours.json",
+                format!(
+                    r#"["minecraft:test",{behaviour_template},0,0,false,{{"id":"minecraft:test"}}]"#
+                ),
+                behaviour,
+            ),
+            (
+                "mob-data.json",
+                format!(r#"["OPEN",{mob_template},1.0]"#),
+                mob,
+            ),
+        ] {
+            let mut doc: J = serde_json::from_str(&format!(
+                r#"{{"blocks":[{{"name":"minecraft:test","class":["ShulkerBoxBlock","Block"],"interfaces":[],"fields":{{}}}}],"items":{{}},"states":[{row},{row}]}}"#
+            ))
+            .unwrap();
+            plan.json(table, &mut doc).unwrap();
+            let doc = serde_json::to_value(doc).unwrap();
+            for state in [2, 3] {
+                assert_eq!(
+                    doc["states"][state][1].as_u64().unwrap() as u32,
+                    *expected,
+                    "{table} {properties}"
+                );
+            }
+            if table == "block-behaviours.json" {
+                assert_eq!(
+                    doc["blocks"][1]["declared_redstone_conductor"].as_bool(),
+                    *block_override,
+                    "{properties}"
+                );
+            }
         }
         fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }

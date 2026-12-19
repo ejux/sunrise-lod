@@ -114,7 +114,8 @@ Cancel a slot with `gui_layer_pre`, or install a custom body in `register_gui_la
 ```rust,ignore
 event.layers.replace_layer("minecraft:player_health", Box::new(|host, draw| {
     let Some(player) = host.local_player() else { return };
-    let Some(living) = host.living(player.entity()) else { return };
+    let Some(body) = player.body(host) else { return };
+    let Some(living) = host.living(body.entity()) else { return };
     let Some(health) = living.health(host) else { return };
     let [w, h] = draw.size();
     draw.fill([w / 2.0 - 91.0, h - 39.0, health, 4.0], 0xFFE0_4040);

@@ -185,6 +185,16 @@ impl UnspawnedMob {
         self.inner.set_custom_name(name)
     }
 
+    /// Toggles the mob's AI (`Mob.setNoAi`, saved as `NoAI`).
+    pub fn set_no_ai(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_no_ai(on)
+    }
+
+    /// Sets permanent invulnerability (`Entity.setPermanentlyInvulnerable`, saved as `Invulnerable`).
+    pub fn set_invulnerable(&mut self, invulnerable: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_invulnerable(invulnerable)
+    }
+
     /// Move the child within the action's dimension.
     pub fn set_position(&mut self, position: [f64; 3]) -> Result<(), UnspawnedMobError> {
         self.inner.set_position(position)
@@ -320,6 +330,16 @@ impl<'a> PendingChildEditor<'a> {
     /// before changing the mob's name.
     pub fn set_custom_name(&mut self, name: Option<Text>) -> Result<(), UnspawnedMobError> {
         self.inner.set_custom_name(name)
+    }
+
+    /// Toggles the mob's AI (`Mob.setNoAi`, saved as `NoAI`).
+    pub fn set_no_ai(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_no_ai(on)
+    }
+
+    /// Sets permanent invulnerability (`Entity.setPermanentlyInvulnerable`, saved as `Invulnerable`).
+    pub fn set_invulnerable(&mut self, invulnerable: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_invulnerable(invulnerable)
     }
 
     /// Move the child within the action's dimension.

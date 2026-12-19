@@ -1,0 +1,311 @@
+name: macOS attach
+run-name: macos attach ${{ inputs.release_tag || inputs.commit }}
+# Decoupled macOS build + attach on free GitHub macos-15 runners so Linux/Windows releases never wait on macOS.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA to build macOS for
+        type: string
+        required: true
+      release_tag:
+        description: Existing game release tag to attach macOS to (empty for SDK-only)
+        type: string
+        default: ''
+      kind:
+        description: Channel of the release (dev, nightly, or sdk-only)
+        type: choice
+        options: [dev, nightly, sdk-only]
+        default: dev
+      version:
+        description: SUNRISE_VERSION baked into the game binaries
+        type: string
+        default: ''
+      nightly:
+        description: SUNRISE_NIGHTLY shown by the game
+        type: string
+        default: ''
+      date:
+        description: Release date YYYY-MM-DD (for SHA256SUMS.v2.sig)
+        type: string
+        default: ''
+      short:
+        description: 7-char short SHA (for SHA256SUMS.v2.sig)
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: macos-attach-${{ inputs.commit }}-${{ inputs.release_tag || 'sdk' }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  # Extract exporters from the already-published Linux archive in a tiny job so build-game-macos needs only contents: read.
+  fetch-exporters:
+    if: inputs.release_tag != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Extract exporters from the published Linux archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linux-pkg" exporters
+          gh release download "$TAG" --pattern sunrise-linux-x86_64.tar.gz -D "$RUNNER_TEMP/linux-pkg"
+          tar xzf "$RUNNER_TEMP/linux-pkg/sunrise-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/linux-pkg"
+          cp -a "$RUNNER_TEMP/linux-pkg/sunrise-linux-x86_64/exporters/." exporters/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-exporters
+          path: exporters
+          if-no-files-found: error
+          retention-days: 1
+
+  build-game-macos:
+    needs: fetch-exporters
+    if: inputs.release_tag != '' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 100
+    env:
+      TARGET: aarch64-apple-darwin
+      SUNRISE_VERSION: ${{ inputs.version }}
+      SUNRISE_NIGHTLY: ${{ inputs.nightly }}
+      BIN: target/aarch64-apple-darwin/release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+          clean: true
+      - name: Workflow-owned tools
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tools/ci/rust-version
+      - name: The pinned Rust (tools/ci/rust-version)
+        id: rust
+        run: echo "version=$(cat "$GITHUB_WORKSPACE/.workflow-tools/tools/ci/rust-version")" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          targets: aarch64-apple-darwin
+          components: rustfmt
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-attach-game
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build official game and tools for macOS arm64
+        run: |
+          cargo build --release --locked --timings --target "$TARGET" \
+            -p sunrise-official --bin sunrise-official -p sunrise-client-lib --bin sunrise-ctl \
+            -p sunrise-prepare --bin sunrise-prepare \
+            -p sunrise-server --bin sunrise-server -p sunrise-port-pack --bin sunrise-port-pack
+          cp -f "$BIN/sunrise-official" "$BIN/sunrise-client"
+      - name: Verify macOS binaries
+        run: |
+          set -euo pipefail
+          for binary in sunrise-client sunrise-ctl sunrise-prepare sunrise-server sunrise-port-pack; do
+            actual=$(lipo -archs "$BIN/$binary")
+            [[ "$actual" == arm64 ]] || { echo "::error::$binary is $actual, expected arm64"; exit 1; }
+            others=$(otool -L "$BIN/$binary" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/)' || true)
+            [[ -z "$others" ]] || { echo "::error::$binary links $others"; exit 1; }
+          done
+          otool -P "$BIN/sunrise-client" | grep -q 'NSMicrophoneUsageDescription' \
+            || { echo "::error::sunrise-client is missing embedded NSMicrophoneUsageDescription"; exit 1; }
+          "$BIN/sunrise-client" --help | grep -q -- '--resources'
+          "$BIN/sunrise-ctl" --help > /dev/null
+          "$BIN/sunrise-prepare" --help | grep -q -- '--minecraft-dir'
+          for binary in sunrise-prepare sunrise-server sunrise-port-pack; do
+            out=$("$BIN/$binary" --version | tr -d '\r')
+            [[ "$out" == "$binary $SUNRISE_VERSION" ]] || { echo "::error::expected $binary $SUNRISE_VERSION, got $out"; exit 1; }
+          done
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-exporters
+          path: exporters
+      - name: Package sunrise-macos-arm64.zip
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- package "$BIN/sunrise-client" dist/sunrise-macos-arm64
+          cd dist
+          rm -f sunrise-macos-arm64.zip
+          ditto -c -k --norsrc --noextattr --noqtn --keepParent sunrise-macos-arm64 sunrise-macos-arm64.zip
+          if unzip -Z1 sunrise-macos-arm64.zip | grep -E '(^|/)(\._|__MACOSX/)'; then
+            echo "::error::macOS metadata files in sunrise-macos-arm64.zip"; exit 1
+          fi
+          ls -lh sunrise-macos-arm64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sunrise-macos-arm64.zip
+          path: dist/sunrise-macos-arm64.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  build-sdk-macos:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/prebuilt-game-build.yml
+    with:
+      commit: ${{ inputs.commit }}
+      legs: macos
+      dev: ${{ inputs.kind == 'dev' }}
+
+  attach-sdk:
+    needs: build-sdk-macos
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build-sdk-macos.result == 'success' && needs.build-sdk-macos.outputs.needed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ inputs.commit }}
+      TAG: sdk-${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          ref: ${{ inputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          path: workflow-tools
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      - name: The commit is on main
+        run: |
+          git fetch -q --no-tags --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main"
+          git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main \
+            || { echo "::error::$COMMIT is not on main"; exit 1; }
+      - name: The pinned Rust
+        id: rust
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sdk-publish
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-leg-macos
+          path: macleg
+      - name: Merge macOS SDK archives into existing sdk-<sha> and re-sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_NEXT: ${{ secrets.RELEASE_SIGNING_KEY_NEXT }}
+        run: |
+          set -euo pipefail
+          mkdir -p existing dist
+          gh release download "$TAG" -D existing
+          cmp existing/surface.json macleg/surface.json || { echo "::error::macOS surface.json differs from $TAG"; exit 1; }
+          cmp existing/build-data.tar.xz macleg/build-data.tar.xz || { echo "::error::macOS build-data.tar.xz differs from $TAG"; exit 1; }
+          for f in existing/*; do
+            name=$(basename "$f")
+            case "$name" in sdk.json|SHA256SUMS|SHA256SUMS.sig) continue ;; esac
+            cp "$f" "dist/$name"
+          done
+          for f in macleg/*aarch64-apple-darwin*.tar.xz; do
+            cp "$f" dist/
+          done
+          previous=$(python3 workflow-tools/tools/ci/nightly.py sdk-previous "$COMMIT" previous-surface.json || true)
+          prev_args=()
+          if [[ -n "$previous" ]] && [[ -s previous-surface.json ]] && ! (
+            [[ -f tools/ci/surface-schema-3-reset.json ]] &&
+            jq -e '.schema == 2' previous-surface.json >/dev/null &&
+            jq -e '.schema == 3' dist/surface.json >/dev/null
+          ); then
+            mkdir -p base
+            if git cat-file -e "$previous:crates/sunrise-mod-vocab/changes" 2>/dev/null; then
+              git archive "$previous" crates/sunrise-mod-vocab/changes | tar -x -C base
+            fi
+            cargo run --locked -q -p sunrise-stage -- surface-diff \
+              previous-surface.json dist/surface.json --notes crates/sunrise-mod-vocab/changes \
+              --base-notes base/crates/sunrise-mod-vocab/changes --api-notes-only --json surface-diff.json || true
+            [[ -s surface-diff.json ]] && prev_args=(--previous "$previous" surface-diff.json)
+          fi
+          python3 tools/prebuilt_game.py index dist "${prev_args[@]}"
+          bash workflow-tools/tools/ci/sign_release.sh "$TAG" dist/*
+          python3 workflow-tools/tools/ci/nightly.py verify-sums --tag "$TAG" --publishing dist
+          expected=$(python3 workflow-tools/tools/ci/nightly.py sdk-assets | sort)
+          actual=$(ls dist | sort)
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::unexpected asset set for $TAG (expected: $(echo $expected); found: $(echo $actual))"
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber \
+            dist/*aarch64-apple-darwin*.tar.xz dist/sdk.json dist/SHA256SUMS dist/SHA256SUMS.sig
+          echo "### Attached macOS SDK to $TAG and re-signed" >> "$GITHUB_STEP_SUMMARY"
+
+  attach-game:
+    needs: [build-game-macos, build-sdk-macos, attach-sdk]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.release_tag != '' && needs.build-game-macos.result == 'success' && (needs.attach-sdk.result == 'success' || needs.attach-sdk.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ inputs.commit }}
+      TAG: ${{ inputs.release_tag }}
+      KIND: ${{ inputs.kind }}
+      DATE: ${{ inputs.date }}
+      SHORT: ${{ inputs.short }}
+      SIGN_FOR: ${{ inputs.kind }}
+      ALSO_FOR: ${{ format('{0}-{1}-{2}', inputs.kind, inputs.date, inputs.short) }}
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+      RELEASE_SIGNING_KEY_NEXT: ${{ secrets.RELEASE_SIGNING_KEY_NEXT }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: sunrise-macos-arm64.zip
+          path: dist
+      - name: Merge macOS game archive + updated sdk.json into release and re-sign
+        run: |
+          set -euo pipefail
+          mkdir -p existing
+          gh release download "$TAG" -D existing
+          for f in existing/*; do
+            name=$(basename "$f")
+            case "$name" in SHA256SUMS|SHA256SUMS.sig|SHA256SUMS.v2.sig|smoke-test.json|sunrise-macos-arm64.zip|sdk.json) continue ;; esac
+            cp "$f" "dist/$name"
+          done
+          gh release download "sdk-$COMMIT" --pattern sdk.json -D dist
+          bash tools/ci/sign_release.sh "$SIGN_FOR" dist/sunrise-linux-x86_64.tar.gz dist/sunrise-windows-x64.zip \
+            dist/sdk.json dist/sunrise-macos-arm64.zip dist/sunrise-server-linux-x86_64.tar.gz \
+            dist/sunrise-source.tar.gz dist/sunrise-release.json
+          python3 tools/ci/nightly.py verify-sums --tag "$SIGN_FOR" --publishing dist
+          python3 tools/ci/nightly.py verify-sums --tag "$ALSO_FOR" --signature SHA256SUMS.v2.sig --publishing dist
+          mac_arg="dist/sunrise-macos-arm64.zip"
+          sdk_arg="dist/sdk.json"
+          if [[ "$KIND" == nightly ]]; then
+            mac_arg="dist/sunrise-macos-arm64.zip#Game files the launcher installs (Nightly): macOS on Apple silicon (sunrise-macos-arm64.zip)"
+            sdk_arg="dist/sdk.json#The mod SDK of this build (sdk.json; its files are the release sdk-$COMMIT)"
+          fi
+          gh release upload "$TAG" --clobber \
+            "$mac_arg" "$sdk_arg" dist/SHA256SUMS dist/SHA256SUMS.sig dist/SHA256SUMS.v2.sig
+          echo "### Attached macOS game archive + updated sdk.json to $TAG and re-signed" >> "$GITHUB_STEP_SUMMARY"

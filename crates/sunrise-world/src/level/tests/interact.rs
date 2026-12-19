@@ -71,6 +71,7 @@ fn a_cactus_flower_follows_a_shulker_boxs_live_support_shape() {
                 yaw: 0.0,
                 pitch: 0.0,
                 sneaking: false,
+                rotation: None,
             },
             item: "minecraft:cactus_flower".into(),
             can_use_game_master_blocks: false,

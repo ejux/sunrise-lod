@@ -23,8 +23,8 @@ pub(super) struct BlockBehavior {
     pub(super) support: Arc<BlockSupportRegistry<'static>>,
     pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
     pub(super) survival: BlockSurvivalRegistry<'static>,
-    pub(super) double_plants: BTreeSet<String>,
-    pub(super) mossy_carpets: BTreeSet<String>,
+    pub(super) double_plants: BTreeSet<String>, // LOOKUP
+    pub(super) mossy_carpets: BTreeSet<String>, // LOOKUP
 }
 fn resource(message: impl Into<String>) -> GeneratorError {
     GeneratorError::Resource(message.into())
@@ -118,8 +118,8 @@ impl BlockBehavior {
     pub(super) fn load(
         dir: &Path,
         registry: &'static BlockRegistry,
-        tags: &BTreeMap<String, Vec<String>>,
-        fluid_tags: &BTreeMap<String, Vec<String>>,
+        tags: &BTreeMap<String, Vec<String>>,       // LOOKUP
+        fluid_tags: &BTreeMap<String, Vec<String>>, // LOOKUP
     ) -> Result<Option<Self>, GeneratorError> {
         if !dir.join("block-properties.nbt").exists() {
             return Ok(None);
@@ -157,7 +157,9 @@ impl BlockBehavior {
             .ok_or_else(|| resource("survival rules"))?
             .iter()
             .map(|(name, value)| {
-                let text = value.as_str().unwrap_or_default();
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| resource(format!("survival rule {name} is not a string")))?;
                 rule(text)
                     .map(|rule| (name.clone(), rule))
                     .ok_or_else(|| resource(format!("unknown survival rule {text}")))

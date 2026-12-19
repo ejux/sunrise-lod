@@ -80,30 +80,16 @@ pub fn live_holders(
 #[derive(Default)]
 pub struct Names {
     map: HashMap<String, String>,
-    item_names: HashMap<String, serde_json::Value>,
+    item_names: crate::fast_hash::FxHashMap<String, serde_json::Value>, // LOOKUP
     /// The block registry, which says whether an item is a block's (`Item.Properties.useBlockDescriptionPrefix`).
     blocks: Option<&'static sunrise_world::registry::BlockRegistry>,
 }
 impl Names {
     pub fn load(root: &sunrise_assets::resource_source::ResourceSource) -> Self {
-        let read = |namespace: &str| {
-            root.read(&format!("assets/{namespace}/lang/en_us.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
-                .unwrap_or_default()
-        };
-        let mut map = read("minecraft");
-        // Content mods' names (docs/modpacks.md); none in a vanilla root.
-        for namespace in root
-            .namespaces("assets")
-            .into_iter()
-            .filter(|ns| ns != "minecraft")
-        {
-            map.extend(read(&namespace));
-        }
         Self {
-            map,
-            item_names: HashMap::new(),
+            // Share Language::english pack-order and lenient reader rules instead of duplicating them.
+            map: sunrise_game_data::lang::Language::english(&[root]),
+            item_names: crate::fast_hash::FxHashMap::default(),
             blocks: None,
         }
     }
@@ -112,15 +98,16 @@ impl Names {
     /// guessed from the language.
     pub fn with_item_names(
         mut self,
+        // LOOKUP
         prototypes: &std::collections::BTreeMap<
             String,
-            std::collections::BTreeMap<String, serde_json::Value>,
+            std::collections::BTreeMap<String, serde_json::Value>, // LOOKUP
         >,
         blocks: &'static sunrise_world::registry::BlockRegistry,
     ) -> Self {
         self.blocks = Some(blocks);
         self.item_names = prototypes
-            .iter()
+            .iter() // ORDER-FREE: sorted keys, collected into a lookup map
             .filter_map(|(id, components)| {
                 Some((id.clone(), components.get("minecraft:item_name")?.clone()))
             })
@@ -167,5 +154,49 @@ impl Names {
     }
     pub fn get(&self, key: &str) -> Option<&str> {
         self.map.get(key).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Names;
+    use std::collections::BTreeMap;
+    use sunrise_assets::resource_source::{Resource, ResourceSource};
+
+    /// The names come from `Language` over the root, so a pack's `en_us` entry beats the mod's
+    /// (the root is the overlay `packs::resources` builds, the pack's copy winning), and a value
+    /// only the loader's lenient reader accepts is still read.
+    #[test]
+    fn a_pack_over_a_mods_english_wins_in_item_names() {
+        let path = "assets/ruby/lang/en_us.json";
+        let sheet = |text: &'static str| {
+            ResourceSource::indexed(BTreeMap::from([(
+                path.to_owned(),
+                Resource::bytes(text.as_bytes().to_vec()),
+            )]))
+        };
+        let overlay = ResourceSource::indexed_with_layers(
+            BTreeMap::from([(
+                path.to_owned(),
+                Resource::bytes(br#"{"item.ruby.gem":"Pack Gem","item.ruby.count":1.5}"#.to_vec()),
+            )]),
+            BTreeMap::from([(
+                path.to_owned(),
+                vec![
+                    Resource::file(
+                        sheet(r#"{"item.ruby.gem":"Mod Gem","item.ruby.count":"Mod Count"}"#),
+                        path.to_owned(),
+                    ),
+                    Resource::file(
+                        sheet(r#"{"item.ruby.gem":"Pack Gem","item.ruby.count":1.5}"#),
+                        path.to_owned(),
+                    ),
+                ],
+            )]),
+            None,
+        );
+        let names = Names::load(&overlay);
+        assert_eq!(names.item("ruby:gem"), "Pack Gem");
+        assert_eq!(names.get("item.ruby.count"), Some("1.5"));
     }
 }

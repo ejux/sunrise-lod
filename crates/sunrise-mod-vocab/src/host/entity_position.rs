@@ -172,7 +172,13 @@ pub trait EntityPositionBackendMut {
     /// another level (armor stands, falling blocks, ender pearls, wind charges,
     /// entities Sunrise doesn't simulate). A fake player stays where it is, and
     /// so does an entity whose travel a mod cancels (`entity_travel_to_dimension`);
-    /// the call is still true. Nothing builds ground at the destination.
+    /// the call is still true. Nothing builds ground at the destination. An entity of a parked
+    /// level (one [`LevelRef::visit_entities_in_parked`] or [`LevelRef::entity_by_uuid`] found)
+    /// moves from that level, put in place for the move as `/execute in` does, into the level
+    /// in place or another one, with its data and UUID (`Entity.teleportCrossDimension`).
+    /// A Host transaction admits the call for a level in place and a parked one alike, and the
+    /// move is written at once: an abort does not move the entity back, and one that changed
+    /// level stays in the level it arrived in.
     fn entity_teleport_to_level(
         &mut self,
         entity: EntityRef,

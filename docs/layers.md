@@ -99,17 +99,15 @@ lets it take `sunrise-client-lib` until the types it needs move down, and only e
 What makes vanilla nicer to change, port and run, with no Sunrise branding and no address of its own. It is the
 public API that mods, desktop-class ports and the Sunrise layer build on.
 
-- **Belongs:** the mod API and mod formats, the native mod host, shader pack formats beyond vanilla
-  (OptiFine, Polytone, `shaders/`), HDR, controllers, the HUD widget
+- **Belongs:** the mod API and mod formats, the native mod host, resource pack formats beyond vanilla
+  (OptiFine, Polytone), controllers, the HUD widget
   framework, UI pages and the settings system, agent control (`sunrise-ctl`, MCP),
   modpack porting, the design tokens of non-vanilla screens.
 - **Exposes what vanilla already uses.** FOV changes, potion effects, the player's state, screens, rendering
   hooks and so on become public API with stable types (arismoko/horizon#1608's patterns). Then a mod, a port or a
   Sunrise feature builds on them instead of editing or copying engine code.
-- **Examples:** `sunrise-shaders`, `sunrise-optifine` (`cem/`), `sunrise-polytone`,
-  `sunrise-hdr`, `sunrise-dualsense`, `sunrise-mods`, `sunrise-mcp`,
-  `sunrise-theme`. Still in engine crates today: `game/mod_api_host.rs`, `game/native_*.rs`, `shader_ui.rs`,
-  `hdr_calibration.rs`.
+- **Examples:** `sunrise-optifine` (`cem/`), `sunrise-polytone`, `sunrise-dualsense`, `sunrise-mods`,
+  `sunrise-mcp`, `sunrise-theme`. Still in engine crates today: `game/mod_api_host.rs`, `game/native_*.rs`.
 - **Never:** a built-in address (every address comes from the player, a file or a setting), anything that names
   a Sunrise crate, uploads to playsunrise.net.
 - **Network:** allowed, but never to a built-in address.
@@ -137,13 +135,15 @@ exposes. Ports to consoles and handhelds need them, and other projects can build
 Sunrise's own extras and its product, and every built-in address of an outside service vanilla doesn't contact.
 
 - **Belongs:** Sunrise's extras (zoom, Mouse Tweaks, sorting, smooth chat, the
-  music page, auto-reconnect...), Play with Friends and its relay, Discord, the "I'm playing" ping,
+  music page, auto-reconnect...), shader packs (`shaders/`) and HDR, which change the picture like
+  TAA and FXAA ([forking.md](forking.md)), Play with Friends and its relay, Discord, the "I'm playing" ping,
   telemetry and benchmark uploads, releases and updates, the hosting supervisor, the launcher.
 - **Examples:** `sunrise-addresses`, `sunrise-friends`, `sunrise-relay`, `sunrise-telemetry`,
   `sunrise-perf-share`, `sunrise-perf-overlay`, `sunrise-release-sign`, `sunrise-server`,
   `sunrise-heartbeat`, `sunrise-official`, `sunrise-discord`, `sunrise-reconnect`, `extras/mods/*`, `https://github.com/sunrise-org/sunrise-launcher`. Still in
   engine crates today:
-  `game/extras.rs` and `game/extras/`, `extras_ui.rs`, `chat_options.rs`.
+  `game/extras.rs` and `game/extras/`, `extras_ui.rs`, `chat_options.rs`, `sunrise-shaders`, `sunrise-hdr`,
+  `shader_ui.rs`, `hdr_calibration.rs`.
 - **Rules:**
   - It uses the platform's public API only, never the engine.
   - Until it moves, every Sunrise feature in the game sits behind the `sunrise-extras` feature
@@ -177,13 +177,14 @@ lookups; the platform owns profiling, resource access and Parts authoring. See t
 
 | I add... | Layer | Where |
 |---|---|---|
-| A vanilla behaviour, block, mob, packet, command or screen | engine | the crate that owns the area ([CLAUDE.md](../CLAUDE.md) crate table) |
+| A vanilla behaviour, block, mob, packet, command or screen | engine | the crate that owns the area ([agent-code-map.md](agent-code-map.md#crates)) |
 | A speed-up that keeps vanilla's results | engine | next to the code it speeds up |
 | A call to a Mojang or Microsoft service vanilla makes | engine | `auth.rs`, `realms/`, `skins.rs`, `sunrise-server-files` |
 | A place mods, ports or Sunrise can hook into | engine + platform | an extension point in the engine crate, naming no type from above; its public face in the platform |
 | A mod hook or host interface | engine + platform | `sunrise-mod-vocab` owns the engine vocabulary and dispatch; `sunrise-mod-api` re-exports it for mods and links the native mod to the platform |
 | A mod package format | platform | `sunrise-mod-package` |
-| A shader or resource pack format vanilla doesn't read | platform | `sunrise-shaders`, `sunrise-optifine`, `sunrise-polytone`, or a new platform crate |
+| A resource pack format vanilla doesn't read | platform | `sunrise-optifine`, `sunrise-polytone`, or a new platform crate |
+| A shader pack format, or HDR | Sunrise extra (`sunrise-extras`, [forking.md](forking.md)) | `sunrise-shaders`, `sunrise-hdr` |
 | Controller support: a device, bindings, glyphs, pad menus | Sunrise built-in extra | `extras/mods/controllers/`, on the public client mod API ([Controllers](#controllers-and-ui-pages)) |
 | Splitscreen | official native mod (planned) | removed from the engine and launcher; the mod will use the existing mod API and native patch route |
 | A render pipeline capability vanilla's path doesn't use but a higher layer can't add without rebuilding the pipeline (the compositor) | engine | `gfx.rs` and `gfx/`, doing nothing on vanilla's path |
@@ -203,8 +204,8 @@ also goes behind `sunrise-extras`. That keeps each later move a pure file move.
 
 The target, after the split. It is not built yet: nothing moves before the split below is done.
 
-**What a build of this repository gives.** A complete game: vanilla play, the platform (mods, shader packs,
-HDR, the dedicated server) and no Sunrise layer. That means no extras (including built-in extras under `extras/`), telemetry or Discord,
+**What a build of this repository gives.** A complete game: vanilla play, the platform (mods, the dedicated
+server) and no Sunrise layer. That means no extras (including built-in extras under `extras/`), telemetry or Discord,
 no built-in outside address, and no launcher. Forks and builds from source get exactly
 that. sunrise-plain becomes a plain build of this repository.
 

@@ -175,20 +175,15 @@ impl OptionsUi {
                     ("sunrise.pages.open.mods", Some(Page::Mods)),
                     ("options.credits_and_attribution", Some(Page::Credits)),
                 ];
-                // sunrise-extras: without it, vanilla's last row instead of Sunrise Settings and
-                // Mods: Telemetry Data (greyed: nothing is sent) and Credits & Attribution.
+                // Without sunrise-extras, vanilla's greyed Telemetry Data stands for Sunrise Settings; Mods stays.
                 let plain;
                 let entries: &[_] = if sunrise_extras() {
                     &entries
                 } else {
-                    plain = [
-                        &entries[..entries.len() - 3],
-                        &[
-                            ("options.telemetry", None),
-                            ("options.credits_and_attribution", Some(Page::Credits)),
-                        ],
-                    ]
-                    .concat();
+                    plain = entries.map(|entry| match entry.1 {
+                        Some(Page::Sunrise) => ("options.telemetry", None),
+                        _ => entry,
+                    });
                     &plain
                 };
                 let rows = entries.len().div_ceil(2) as f32;
@@ -396,7 +391,7 @@ impl OptionsUi {
                 }
                 // Sunrise's own keys, under a category of their own after vanilla's: the same
                 // bindings the Gameplay page sets.
-                let sunrise: Vec<_> = crate::extras::KEYS
+                let sunrise: Vec<_> = crate::extras::keys()
                     .iter()
                     .filter(|(_, caption)| {
                         query.is_empty() || lang::get(caption).to_lowercase().contains(&query)
@@ -439,7 +434,7 @@ impl OptionsUi {
                     let change_x = reset_x - 5.0 - 75.0;
                     out.push(button(change_x, y, 75.0, message, Act::Key(name)));
                     let reset = button(reset_x, y, 50.0, tr("controls.reset"), Act::ResetKey(name));
-                    let default = crate::extras::Extras::default();
+                    let default = crate::extras::Extras::for_build();
                     out.push(if default.key(name) == s.extras.key(name) {
                         inactive(reset)
                     } else {
@@ -473,39 +468,12 @@ impl OptionsUi {
                             y += 20.0;
                             rows.end(&mut out, y);
                         }
-                        let (key, modifiers) = s.mods.binding(
-                            &m.id,
-                            &mapping.id,
-                            (mapping.key.as_str(), mapping.modifiers),
-                        );
-                        let at_default = key == mapping.key && modifiers == mapping.modifiers;
-                        let mut message = binding_text(&key, modifiers);
-                        if !key_conflicts(
+                        let (_, _, at_default, message) = mod_key_presentation(
                             s,
                             &m.id,
-                            &mapping.id,
-                            &key,
-                            modifiers,
-                            mapping.context,
-                            at_default,
-                        )
-                        .is_empty()
-                        {
-                            message = Text::literal("[ ")
-                                .append(message.with_color(text::WHITE))
-                                .append(" ]")
-                                .with_color(text::YELLOW);
-                        }
-                        if self.selected_mod_key == Some((i, k)) {
-                            message = Text::literal("> ")
-                                .append(message.with_style(&Style {
-                                    color: Some(text::WHITE),
-                                    underlined: Some(true),
-                                    ..Style::default()
-                                }))
-                                .append(" <")
-                                .with_color(text::YELLOW);
-                        }
+                            mapping,
+                            self.selected_mod_key == Some((i, k)),
+                        );
                         rows.begin(&out, y);
                         out.push(Widget {
                             x: row_left + 2.0,

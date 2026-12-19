@@ -39,7 +39,7 @@ class NightlyRoutingTests(unittest.TestCase):
         expressions["exporters"] = yaml.safe_load(EXPORTERS.read_text())["jobs"]["exporters"]["runs-on"][3:-2]
         smoke = game["linux-smoke"]
         smoke_if = smoke["if"][3:-2]
-        rows = game["build"]["strategy"]["matrix"]["include"]
+        rows = json.loads(game["plan"]["steps"][0]["env"]["ALL"])
         self.assertEqual({row["name"] for row in rows}, RUNNERS.keys())
         linux = next(row for row in rows if row["name"] == "linux")
         download = next(step for step in smoke["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
@@ -103,10 +103,11 @@ console.log(JSON.stringify(eval(state.expression)));
 """
         prebuilt = yaml.safe_load((ROOT / ".github/workflows/prebuilt-game-build.yml").read_text())
         legs = json.loads(prebuilt["jobs"]["fresh"]["steps"][1]["env"]["ALL"])
-        game = yaml.safe_load(GAME.read_text())["jobs"]["build"]
-        builds = {"game": (game, game["strategy"]["matrix"]["include"]), "sdk": (prebuilt["jobs"]["build"], legs)}
+        game_jobs = yaml.safe_load(GAME.read_text())["jobs"]
+        game_rows = json.loads(game_jobs["plan"]["steps"][0]["env"]["ALL"])
+        builds = {"game": (game_jobs["build"], game_rows), "sdk": (prebuilt["jobs"]["build"], legs)}
         switches = [None, "off", "on", "true"]
-        platforms = ["DEV_ON_DYNA_LINUX", "DEV_ON_DYNA_WINDOWS", "DEV_ON_DYNA_MACOS"]
+        platforms = ["CUSTOM_RUNNER_LINUX", "CUSTOM_RUNNER_WINDOWS", "CUSTOM_RUNNER_MACOS"]
 
         def runs_on(job, row, variables, dev):
             state = {"expression": job["runs-on"][3:-2], "matrix": row, "vars": variables, "inputs": {"dev": dev}}
@@ -119,23 +120,26 @@ console.log(JSON.stringify(eval(state.expression)));
             for row in rows:
                 with self.subTest(build=what, platform=platform, value=value, dev=dev, leg=row["name"]):
                     variables = {} if value is None else {platform: value}
-                    expected = "dyna-large" if dev and value == "on" and row["dyna"] == platform else row["os"]
+                    expected = "sunrise-large" if value == "on" and row["dyna"] == platform else row["os"]
                     self.assertEqual(runs_on(job, row, variables, dev), expected)
 
     @needs_runner_shell
     def test_any_missing_leg_holds_the_build(self):
         decide = next(step["run"] for step in yaml.safe_load(GAME.read_text())["jobs"]["legs"]["steps"] if "run" in step)
         legs = ("linux", "windows", "macos")
-        for absent in [None, *legs]:
-            with self.subTest(absent=absent), tempfile.TemporaryDirectory() as folder:
-                for leg in legs:
-                    if leg != absent:
-                        os.makedirs(f"{folder}/legs/leg-{leg}")
-                output = Path(folder, "output")
-                ran = subprocess.run([BASH, "-c", decide], cwd=folder, capture_output=True, text=True,
-                                     env={**os.environ, "GITHUB_OUTPUT": str(output)})
-                self.assertEqual(ran.returncode == 0, absent is None, ran.stdout)
-                self.assertEqual(output.exists() and output.read_text() == "complete=true\n", absent is None)
+        for include_macos in ("true", "false"):
+            required = legs if include_macos == "true" else ("linux", "windows")
+            for absent in [None, *legs]:
+                with self.subTest(include_macos=include_macos, absent=absent), tempfile.TemporaryDirectory() as folder:
+                    for leg in legs:
+                        if leg != absent:
+                            os.makedirs(f"{folder}/legs/leg-{leg}")
+                    output = Path(folder, "output")
+                    ran = subprocess.run([BASH, "-c", decide], cwd=folder, capture_output=True, text=True,
+                                         env={**os.environ, "GITHUB_OUTPUT": str(output), "INCLUDE_MACOS": include_macos})
+                    ok = absent is None or absent not in required
+                    self.assertEqual(ran.returncode == 0, ok, ran.stdout)
+                    self.assertEqual(output.exists() and output.read_text() == "complete=true\n", ok)
 
     def test_build_timings_are_a_report_and_never_a_signed_or_released_asset(self):
         game = yaml.safe_load(GAME.read_text())

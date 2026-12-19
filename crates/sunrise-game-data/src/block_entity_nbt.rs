@@ -8,10 +8,11 @@
 //! vault data, sculk cursors, sign and banner components, profiles) are carried as
 //! loaded. The common `BaseContainerBlockEntity` fields (`CustomName`, `lock`) and the
 //! `RandomizableContainer` loot table fields are handled for every container type.
+//! It reads a live save: a lectern's `Page` and a beacon's `Levels` stay as the tag has them.
 //!
 //! [`overlay`] merges a block entity Sunrise models (and re-encodes from its own,
 //! partial state) with the NBT it was loaded from, so fields Sunrise does not model
-//! survive and only what the game changed is replaced.
+//! survive and only what the game changed is replaced; it reads that NBT as vanilla loads it.
 use sunrise_core::nbt::{Compound, Tag};
 
 /// The unsigned-byte slot addressed by a saved `Items` row, if it names one.
@@ -222,7 +223,7 @@ pub fn component(tag: &Tag) -> Option<Tag> {
         Tag::String(_) | Tag::List(_) => Some(tag.clone()),
         Tag::Compound(c) => {
             if c.len() == 1
-                && let Some(t @ Tag::String(_)) = c.get(&"text".into())
+                && let Some(t @ Tag::String(_)) = c.get_str("text")
             {
                 return Some(t.clone());
             }
@@ -420,9 +421,7 @@ pub fn is_known_type(id: &str) -> bool {
     TYPES.iter().chain(&NEWEST).any(|k| *k == id) || crate::block_entity_types::declared(id)
 }
 
-/// The block entity as vanilla would save it after loading `tag` (a full block
-/// entity compound with `id`, `x`, `y`, `z`); None for an unknown type or a tag
-/// without a position.
+/// `tag`, a live block entity's save with `id`, `x`, `y`, `z`, as vanilla writes it; else None.
 pub fn canonical(tag: &Tag) -> Option<Tag> {
     canonical_with_stack(tag, &stack, None).map(Tag::Compound)
 }
@@ -434,6 +433,25 @@ pub fn canonical_with_stack(
     tag: &Tag,
     stack: &dyn Fn(&Tag) -> Option<Tag>,
     live_items: Option<Tag>,
+) -> Option<Compound> {
+    saved_fields(tag, stack, live_items, Origin::Live)
+}
+
+/// Where the tag [`saved_fields`] reads comes from.
+#[derive(Clone, Copy)]
+enum Origin {
+    /// A live block entity's save, whose `Page` and `Levels` are kept as they are.
+    Live,
+    /// Disk: vanilla loads it into a new block entity, which is then saved.
+    Disk,
+}
+
+/// [`canonical_with_stack`] of a tag from `origin`.
+fn saved_fields(
+    tag: &Tag,
+    stack: &dyn Fn(&Tag) -> Option<Tag>,
+    live_items: Option<Tag>,
+    origin: Origin,
 ) -> Option<Compound> {
     let id = id(tag)?;
     let (x, y, z) = (int(tag.get("x"))?, int(tag.get("y"))?, int(tag.get("z"))?);
@@ -531,7 +549,7 @@ pub fn canonical_with_stack(
                 && let Some(ticks) = tag
                     .get("ticks_since_song_started")
                     .and_then(|t| long(Some(t)))
-                && let Some(Tag::Compound(c)) = f.out.get(&"RecordItem".into())
+                && let Some(Tag::Compound(c)) = f.out.get_str("RecordItem")
                 && is_record(c)
             {
                 f.put("ticks_since_song_started", Tag::Long(ticks));
@@ -556,7 +574,7 @@ pub fn canonical_with_stack(
             f.keep_compound("SpawnData");
             let potentials = match tag.get("SpawnPotentials") {
                 Some(t @ Tag::List(_)) => t.clone(),
-                _ => match f.out.get(&"SpawnData".into()) {
+                _ => match f.out.get_str("SpawnData") {
                     Some(data) => Tag::List(vec![Tag::compound([
                         ("data", data.clone()),
                         ("weight", Tag::Int(1)),
@@ -605,7 +623,11 @@ pub fn canonical_with_stack(
                     f.put(key, string(&effect));
                 }
             }
-            f.int("Levels", 0);
+            // Never loaded: the next eligible 80-tick update with beam sections sets `Levels`.
+            match origin {
+                Origin::Live => f.int("Levels", 0),
+                Origin::Disk => f.put("Levels", Tag::Int(0)),
+            }
             f.component("CustomName");
             f.lock();
         }
@@ -668,7 +690,16 @@ pub fn canonical_with_stack(
         }
         "minecraft:lectern" => {
             if f.item("Book") {
-                f.int("Page", 0);
+                match origin {
+                    // `setBook` sets page 0 even for a book with no pages, and saves it.
+                    Origin::Live => f.int("Page", 0),
+                    Origin::Disk => {
+                        // `loadAdditional`: `Mth.clamp(Page, 0, getPageCount(book) - 1)`.
+                        let pages = f.out.get(&"Book".into()).map_or(0, book_pages);
+                        let page = int(tag.get("Page")).unwrap_or(0).max(0).min(pages - 1);
+                        f.put("Page", Tag::Int(page));
+                    }
+                }
             }
         }
         "minecraft:jigsaw" => {
@@ -843,15 +874,29 @@ fn listener() -> Compound {
     .into_iter()
     .collect()
 }
+/// `LecternBlockEntity.getPageCount`: written content's pages, else writable content's, else 0.
+fn book_pages(book: &Tag) -> i32 {
+    let components = book.get("components");
+    let content = [
+        "minecraft:written_book_content",
+        "minecraft:writable_book_content",
+    ]
+    .into_iter()
+    .find_map(|key| components?.get(key));
+    match content.and_then(|content| content.get("pages")) {
+        Some(Tag::List(pages)) => pages.len() as i32,
+        _ => 0,
+    }
+}
 /// Whether a stack plays a song (`JukeboxSong.fromStack`): a music disc or an item
 /// with the `jukebox_playable` component.
 fn is_record(item: &Compound) -> bool {
-    let id = match item.get(&"id".into()) {
+    let id = match item.get_str("id") {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => return false,
     };
     id.starts_with("minecraft:music_disc_")
-        || matches!(item.get(&"components".into()), Some(Tag::Compound(c)) if c.contains_key(&"minecraft:jukebox_playable".into()))
+        || matches!(item.get_str("components"), Some(Tag::Compound(c)) if c.contains_key(&"minecraft:jukebox_playable".into()))
 }
 
 /// Three-way merge of a block entity: `original` is the NBT it was loaded from,
@@ -863,9 +908,9 @@ fn is_record(item: &Compound) -> bool {
 /// A slotless mod's `Items` field is payload, not inventory: the current value
 /// (or its absence) is authoritative, including the order of any list it holds.
 /// An unchanged number field is saved as vanilla saves the loaded block entity
-/// ([`canonical`]): in its field's type, through vanilla's conversion.
+/// (`original` loaded as from disk): in its field's type, through vanilla's conversion.
 pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: bool) -> Tag {
-    let saved = canonical_with_stack(original, &stack, None);
+    let saved = saved_fields(original, &stack, None, Origin::Disk);
     merge(original, loaded, current, items_are_payload, saved.as_ref())
 }
 
@@ -1307,7 +1352,7 @@ mod pot_template_tests {
             let Tag::Compound(root) = &mut tag else {
                 unreachable!()
             };
-            let Some(Tag::Compound(sides)) = root.get_mut(&"sherds".into()) else {
+            let Some(Tag::Compound(sides)) = root.get_str_mut("sherds") else {
                 unreachable!()
             };
             sides.insert("front".into(), parse(front));

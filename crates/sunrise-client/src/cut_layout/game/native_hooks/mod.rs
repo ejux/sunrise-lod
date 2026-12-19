@@ -93,8 +93,6 @@ pub(crate) mod entity_interact_specific;
 
 pub(crate) mod entity_inside;
 
-pub(crate) mod customize_boss_event_progress;
-
 pub(crate) mod component_hover;
 
 pub(crate) mod client_visual_text;

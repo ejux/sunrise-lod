@@ -102,6 +102,7 @@ impl TryIntoEngine<()> for mod_api::BlockProperties {
                 mod_api::SpawnRule::Never => engine::SpawnRule::Never,
                 mod_api::SpawnRule::OcelotOrParrot => engine::SpawnRule::OcelotOrParrot,
             }),
+            redstone_conductor: self.redstone_conductor,
             vegetation: self.vegetation,
         })
     }
@@ -255,8 +256,8 @@ fn component_patch(
     owner: &str,
     patch: &[(String, Option<mod_api::Tag>)],
 ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new(); // LOOKUP
+    let mut result = std::collections::BTreeMap::new(); // LOOKUP
     for (id, value) in patch {
         if id.starts_with('!') {
             return Err(format!(
@@ -689,6 +690,7 @@ mod tests {
                 occludes: Some(false),
                 destroy_overlay: Some(false),
                 dynamic_light: Some(true),
+                redstone_conductor: Some(false),
                 ..Default::default()
             };
             draft.state_properties =
@@ -719,6 +721,7 @@ mod tests {
                 occludes: Some(false),
                 destroy_overlay: Some(false),
                 dynamic_light: Some(true),
+                redstone_conductor: Some(false),
                 ..Default::default()
             }
         );

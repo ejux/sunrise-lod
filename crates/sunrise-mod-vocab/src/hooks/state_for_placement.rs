@@ -17,10 +17,13 @@ pub trait Hooks {
     /// Refuse with `Some(None)`: the block goes nowhere and the stack is kept,
     /// as vanilla's `null`. Left empty, the block's own placement runs. `context` is
     /// vanilla's `BlockPlaceContext` (the clicked face, the clicked position,
-    /// `source` distinguishing `PlacementSource::Player { yaw, pitch, sneaking }`
+    /// `source` distinguishing `PlacementSource::Player { yaw, pitch, sneaking, rotation }`
     /// from a non-player `PlacementSource::Directional { direction }`, whether the
     /// clicked block is being replaced, and the item key in hand, not an item stack
-    /// or its components). For a directional source, whether the clicked block is
+    /// or its components). `rotation` overrides `getRotation` alone, for a fake player
+    /// whose placement rotation differs from its yaw (`PlaneDirectionalPlaceContext`),
+    /// while the horizontal and nearest-looking directions still follow `yaw` and `pitch`.
+    /// For a directional source, whether the clicked block is
     /// replaced is the game's answer from the clicked block, as
     /// `DirectionalPlaceContext.replacingClickedOnBlock()` is, and a block whose own
     /// rule reads the placer's vertical look (pointed dripstone) has no vanilla answer:
@@ -49,10 +52,12 @@ pub trait Hooks {
 `BlockPart::state_for_placement` is vanilla's `Block.getStateForPlacement` for
 player and dispenser placement, including client prediction for a player.
 `event.context.source` distinguishes a player placement
-(`PlacementSource::Player { yaw, pitch, sneaking }`) from a non-player
+(`PlacementSource::Player { yaw, pitch, sneaking, rotation }`) from a non-player
 `DirectionalPlaceContext` (`PlacementSource::Directional { direction }`, such as
 a dispenser placing a shulker box). A directional context's `replace_clicked` is
-read from the clicked block. Where vanilla's directional context throws, as for a
+read from the clicked block. `rotation` overrides `getRotation` alone, for a fake
+player's placement rotation (`PlaneDirectionalPlaceContext.getRotation`). Where
+vanilla's directional context throws, as for a
 pointed dripstone's vertical look, ordinary placement refuses: answer for your block
 to place it anyway.
 Code with a `Host` (either side) can also call `LevelRef::state_for_placement` to ask
@@ -74,7 +79,7 @@ before returning it: `setPlacedBy` does not recheck its companion cell.
         receiver = "read",
         dispatch = "flat",
         side = "both",
-        version = 4,
+        version = 5,
         contract = "replace",
         out = "answer",
         scope = "block",

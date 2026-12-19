@@ -36,67 +36,68 @@ on:
         type: boolean
         default: true
       dev:
-        description: A Dev release's build (nightly-build.yml kind dev), whose legs BLACKSMITH_DEV and BLACKSMITH_DEV_MACOS may move and DEV_ON_DYNA_LINUX, DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS cross-build on Dyna's runners
+        description: A Dev release's build (nightly-build.yml kind dev)
         type: boolean
         default: false
+      include_macos:
+        description: Build macOS synchronously in this run (false decouples macOS onto macos-attach.yml)
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+      checks: ${{ steps.legs.outputs.checks }}
+    steps:
+      - id: legs
+        env:
+          INCLUDE_MACOS: ${{ inputs.include_macos }}
+          CROSS_WINDOWS: ${{ vars.CUSTOM_RUNNER_WINDOWS || '' }}
+          CROSS_MACOS: ${{ vars.CUSTOM_RUNNER_MACOS || '' }}
+          ALL: >-
+            [{"name": "linux", "dyna": "CUSTOM_RUNNER_LINUX", "os": "ubuntu-22.04",
+              "dir": "sunrise-linux-x86_64", "asset": "sunrise-linux-x86_64.tar.gz",
+              "cross_target": "x86_64-unknown-linux-gnu",
+              "server_dir": "sunrise-server-linux-x86_64", "server_asset": "sunrise-server-linux-x86_64.tar.gz"},
+            {"name": "windows", "dyna": "CUSTOM_RUNNER_WINDOWS", "os": "windows-latest",
+              "dir": "sunrise-windows-x64", "asset": "sunrise-windows-x64.zip",
+              "exe": ".exe", "pe_arch": "x64", "cross_target": "x86_64-pc-windows-msvc",
+              "rustflags": "-C target-feature=+crt-static"},
+            {"name": "macos", "dyna": "CUSTOM_RUNNER_MACOS", "mac": true, "os": "macos-15",
+              "target": "aarch64-apple-darwin", "dir": "sunrise-macos-arm64",
+              "asset": "sunrise-macos-arm64.zip", "cross_target": "aarch64-apple-darwin"}]
+        run: |
+          if [ "$INCLUDE_MACOS" = "true" ]; then
+            pick='.'
+          else
+            pick='map(select(.mac != true))'
+          fi
+          echo "matrix=$(jq -c "{include: $pick}" <<< "$ALL")" >> "$GITHUB_OUTPUT"
+          echo "checks=$(jq -c --arg windows "$CROSS_WINDOWS" --arg macos "$CROSS_MACOS" \
+            "{include: $pick | map(select((.dyna == \"CUSTOM_RUNNER_WINDOWS\" and \$windows == \"on\") or (.dyna == \"CUSTOM_RUNNER_MACOS\" and \$macos == \"on\")))}" \
+            <<< "$ALL")" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     name: build ${{ matrix.name }}
-    # Every leg is required: the three platforms Sunrise ships, the SDK's. The legs job below decides from each
-    # leg's marker, so callers wait on it instead.
+    # Every selected leg is required; the legs job below decides from each leg's marker.
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: linux
-            dyna: DEV_ON_DYNA_LINUX
-            os: ubuntu-22.04
-            dir: sunrise-linux-x86_64
-            asset: sunrise-linux-x86_64.tar.gz
-            cross_target: x86_64-unknown-linux-gnu
-            # The server build too: packaging/server/install.sh installs it on Linux.
-            server_dir: sunrise-server-linux-x86_64
-            server_asset: sunrise-server-linux-x86_64.tar.gz
-          - name: windows
-            dyna: DEV_ON_DYNA_WINDOWS
-            os: windows-latest
-            dir: sunrise-windows-x64
-            asset: sunrise-windows-x64.zip
-            exe: .exe
-            pe_arch: x64
-            cross_target: x86_64-pc-windows-msvc
-            # The C runtime linked in, so the game runs without the Visual C++ redistributable.
-            rustflags: -C target-feature=+crt-static
-          - name: macos
-            dyna: DEV_ON_DYNA_MACOS
-            mac: true
-            os: macos-15
-            target: aarch64-apple-darwin
-            dir: sunrise-macos-arm64
-            asset: sunrise-macos-arm64.zip
-            cross_target: aarch64-apple-darwin
-    # Build on GitHub-hosted runners (or dyna-large if a DEV_ON_DYNA_* switch is explicitly set on a Dev build).
-    runs-on: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' || matrix.os }}
-    # The fork's cold client + headless builds need both feature variants; keep upstream's limits unchanged.
-    # GitHub's macOS runner builds Sunrise's game cold: 60 minutes ran out mid-build (nightly dry run
-    # 43813225420), and a timed-out job counts as cancelled, which continue-on-error does not cover, so the
-    # whole build stopped before signing.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Route to sunrise-large when CUSTOM_RUNNER_* is 'on', otherwise GitHub-hosted runners.
+    runs-on: ${{ vars[matrix.dyna] == 'on' && 'sunrise-large' || matrix.os }}
     timeout-minutes: ${{ github.repository == 'sunrise-org/sunrise' && (matrix.mac && 100 || 60) || (matrix.mac && 60 || 40) }}
     env:
-      # `on` when this Dev leg is cross-built on Dyna's runner, empty otherwise.
-      CROSS: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'on' || '' }}
-      # The target cargo builds for: a cross leg's, or on a hosted runner macOS's alone (the others build for the host).
-      TARGET: ${{ inputs.dev && vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target }}
+      CROSS: ${{ vars[matrix.dyna] == 'on' && 'on' || '' }}
+      TARGET: ${{ vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target }}
       RUSTFLAGS: ${{ matrix.rustflags }}
-      # The release's version, built in (sunrise_core::release): --version, user agents and crash reports
-      # say it. No version-bump commits.
       SUNRISE_VERSION: ${{ inputs.version }}
-      # A nightly's date and commit ("2026-10-28 0c02067"), which the game shows; empty for a release.
       SUNRISE_NIGHTLY: ${{ inputs.nightly }}
-      # Where cargo puts the programs: target/release, or target/<target>/release for another target.
-      BIN: ${{ (inputs.dev && vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target) && format('target/{0}/release', inputs.dev && vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target) || 'target/release' }}
+      BIN: ${{ (vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target) && format('target/{0}/release', vars[matrix.dyna] == 'on' && matrix.cross_target || matrix.target) || 'target/release' }}
     defaults:
       run:
         shell: bash
@@ -125,13 +126,16 @@ jobs:
             tools/ci/rust-version
             tools/ci/with_xvfb.py
       - name: Build in the runner's persistent target
-        # Dyna's runner points CARGO_TARGET_DIR at its persistent build folder; the steps below read target/.
+        # Use a per-leg target dir under SUNRISE_TARGET_ROOT so concurrent legs never contend on Cargo's lock.
         if: env.CROSS == 'on'
         run: |
-          mkdir -p "${CARGO_TARGET_DIR:?}"
+          target_dir="${SUNRISE_TARGET_ROOT:+$SUNRISE_TARGET_ROOT/game-${{ matrix.name }}}"
+          target_dir="${target_dir:-${CARGO_TARGET_DIR:?}}"
+          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
+          mkdir -p "$target_dir"
           if [ ! -e target ] && [ ! -L target ]; then
-            ln -s "$CARGO_TARGET_DIR" target
-          elif [ ! target -ef "$CARGO_TARGET_DIR" ]; then
+            ln -s "$target_dir" target
+          elif [ ! target -ef "$target_dir" ]; then
             echo '::error::Existing target path does not point to CARGO_TARGET_DIR; refusing to replace it.'
             exit 1
           fi
@@ -329,7 +333,10 @@ jobs:
           rm -f "${{ matrix.asset }}"
           case "${{ matrix.asset }}" in
             *.tar.gz) tar czf "${{ matrix.asset }}" "${{ matrix.dir }}" ;;
-            *) if [[ "${{ matrix.name }}" == windows ]]; then 7z a -tzip "${{ matrix.asset }}" "${{ matrix.dir }}" > /dev/null
+            *) if [[ "${{ matrix.name }}" == windows ]]; then
+                 if command -v 7z > /dev/null; then 7z a -tzip "${{ matrix.asset }}" "${{ matrix.dir }}" > /dev/null
+                 elif command -v zip > /dev/null; then zip -qr "${{ matrix.asset }}" "${{ matrix.dir }}"
+                 else python3 -m zipfile -c "${{ matrix.asset }}" "${{ matrix.dir }}"; fi
                elif [[ "$CROSS" == on ]]; then
                  # Cross-built macOS: no ditto here, and zip -X adds no extra attributes, so no `._` files either.
                  zip -qr -X "${{ matrix.asset }}" "${{ matrix.dir }}"
@@ -357,13 +364,13 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
           retention-days: 3
-      - name: The server build (the game without sound or controllers, as sunrise-engine)
+      - name: The server build (the game without sound or controllers, with the extras, as sunrise-engine)
         if: matrix.server_asset
         run: |
           set -euo pipefail
           # After the client is packaged: target/release/sunrise-client is rebuilt without the audio and
           # controllers features, so it needs neither libasound nor libudev (minimal server images lack them).
-          cargo build --release --locked --timings ${TARGET:+--target "$TARGET"} -p sunrise-game --no-default-features --bin sunrise-client
+          cargo build --release --locked --timings ${TARGET:+--target "$TARGET"} -p sunrise-game --no-default-features --features sunrise-extras --bin sunrise-client
           cargo run --locked -p xtask -- package-server "$BIN/sunrise-client" "dist/${{ matrix.server_dir }}"
           folder="dist/${{ matrix.server_dir }}"
           python3 tools/check_imports.py --server "$folder/sunrise-engine" "$folder/sunrise-server" "$folder/sunrise-prepare"
@@ -416,20 +423,16 @@ jobs:
   # the release as a leg that did not build does.
   cross-check:
     name: ${{ matrix.name }} programs start on ${{ matrix.os }}
-    needs: build
-    if: ${{ !cancelled() && inputs.dev && (vars.DEV_ON_DYNA_MACOS == 'on' || vars.DEV_ON_DYNA_WINDOWS == 'on') }}
+    needs: [plan, build]
+    if: ${{ !cancelled() && fromJSON(needs.plan.outputs.checks).include[0] }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {name: macos, dyna: DEV_ON_DYNA_MACOS, os: macos-15, dir: sunrise-macos-arm64, asset: sunrise-macos-arm64.zip}
-          - {name: windows, dyna: DEV_ON_DYNA_WINDOWS, os: windows-latest, dir: sunrise-windows-x64, asset: sunrise-windows-x64.zip, exe: .exe}
+      matrix: ${{ fromJSON(needs.plan.outputs.checks) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       SUNRISE_VERSION: ${{ inputs.version }}
-      # `on` when this leg was cross-built; a leg built on its own platform checked itself.
-      CROSS: ${{ vars[matrix.dyna] == 'on' && 'on' || '' }}
+      CROSS: on
     defaults:
       run:
         shell: bash
@@ -455,9 +458,7 @@ jobs:
           bin=$BIN
           "$bin/sunrise-client${{ matrix.exe }}" --help | grep -q -- '--resources'
           "$bin/sunrise-ctl${{ matrix.exe }}" --help > /dev/null
-          "$bin/sunrise-perf${{ matrix.exe }}" --help | grep -q -- 'sunrise-perf summary'
           "$bin/sunrise-prepare${{ matrix.exe }}" --help | grep -q -- '--minecraft-dir'
-          # The version is the release's.
           for binary in sunrise-prepare sunrise-server sunrise-port-pack; do
             out=$("$bin/$binary${{ matrix.exe }}" --version | tr -d '\r')
             echo "$out"
@@ -471,7 +472,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@v8
-        # No marker at all (every leg failed) is the next step's to report.
         continue-on-error: true
         with:
           pattern: leg-*
@@ -480,10 +480,13 @@ jobs:
         id: decide
         env:
           CHECKS: ${{ needs.cross-check.result }}
+          INCLUDE_MACOS: ${{ inputs.include_macos }}
         run: |
           if [[ "$CHECKS" == failure || "$CHECKS" == cancelled ]]; then echo "::error::the cross-built legs' programs did not start on their platforms"; exit 1; fi
+          required=(linux windows)
+          [[ "${INCLUDE_MACOS:-true}" == true ]] && required+=(macos)
           missing=()
-          for leg in linux windows macos; do [[ -d "legs/leg-$leg" ]] || missing+=("$leg"); done
+          for leg in "${required[@]}"; do [[ -d "legs/leg-$leg" ]] || missing+=("$leg"); done
           if (( ${#missing[@]} )); then echo "::error::required legs did not build: ${missing[*]}"; exit 1; fi
           echo complete=true >> "$GITHUB_OUTPUT"
       # The caller reads this artifact, not a workflow output: a reusable workflow that ends failed or cancelled (a

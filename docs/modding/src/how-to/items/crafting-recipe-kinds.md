@@ -39,6 +39,12 @@ Callbacks must be pure and deterministic. Counts must be 1 through 99.
 Invalid result keys or counts refuse the result. Invalid remainder keys, counts
 or vector lengths use default item remainders.
 
+`assemble` and `remaining_items` can carry a stack's item NBT: `LoopContext` is an
+`ItemIdLookup`, so `stack.to_nbt(context)` and `ItemStack::from_nbt(context, compound)`
+encode and decode it without a `Host`. A recipe that stores an ingredient in its result's
+`minecraft:custom_data`, or that keeps a container item's contents, uses these instead of
+copying the item NBT format.
+
 ## Frozen tag reads and default remainders
 
 All three callbacks read the same resource generation's authoritative item tags.

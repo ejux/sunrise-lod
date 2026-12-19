@@ -500,6 +500,8 @@ pub enum Refusal {
     PackageFormat(u64),
     /// The pinned horizon-mixins revision is not a full commit sha.
     MixinsRev(String),
+    /// The build names no game version.
+    Game(String),
     /// A route asks for an asset kind this reader does not know.
     Kind { route: String, kind: String },
     /// An asset names a codec this reader does not know.
@@ -567,6 +569,10 @@ impl fmt::Display for Refusal {
             Self::MixinsRev(rev) => write!(
                 f,
                 "{INDEX}'s mixins revision {rev:?} is not a full commit sha (40 lowercase hex digits)"
+            ),
+            Self::Game(game) => write!(
+                f,
+                "{INDEX}'s build names no game version (build.game is {game:?})"
             ),
             Self::Kind { route, kind } => write!(
                 f,
@@ -820,6 +826,9 @@ impl Index {
         }
         if expected_format.is_some_and(|expected| expected != written.package_format) {
             return Err(Refusal::PackageFormat(written.package_format));
+        }
+        if !crate::manifest::game(&written.build.game) {
+            return Err(Refusal::Game(written.build.game));
         }
         if !crate::manifest::revision(&written.mixins.rev) {
             return Err(Refusal::MixinsRev(written.mixins.rev));

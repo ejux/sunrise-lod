@@ -36,7 +36,7 @@ pub fn nightly_version() -> Option<String> {
     NIGHTLY.map(|n| {
         format!(
             "{}-{}",
-            kind(RELEASE).to_ascii_lowercase(),
+            kind(RELEASE).to_ascii_lowercase(), // java-string: launcher build label, ASCII-only
             n.replace(' ', "-")
         )
     })

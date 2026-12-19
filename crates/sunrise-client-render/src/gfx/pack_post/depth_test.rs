@@ -144,7 +144,7 @@ impl Gpu {
             terrain,
             (
                 Default::default(),
-                |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+                |_: &mut wgpu::CommandEncoder, _: WorldBoundaryContext<'_>| false,
             ),
         )
     }
@@ -158,7 +158,7 @@ impl Gpu {
         terrain: &mut TerrainDraw<'_>,
         (boundaries, boundary): (
             WorldBoundaries,
-            impl FnMut(&mut wgpu::CommandEncoder, WorldBoundary<'_>) -> bool,
+            impl FnMut(&mut wgpu::CommandEncoder, WorldBoundaryContext<'_>) -> bool,
         ),
     ) -> Vec<[u8; 4]> {
         let screen = self.texture(T::Rgba8Unorm);

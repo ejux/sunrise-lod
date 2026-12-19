@@ -1064,15 +1064,20 @@ impl ItemStack {
         self.components = (!patch.is_empty()).then(|| Arc::new(Components::from(patch)));
         Ok(())
     }
-    /// Decode the item NBT escape using this host's load-resolved item ids.
-    /// Unknown ids, zero counts and invalid damage return None. Raw damage uses the same
-    /// codec as [Self::set]. Effective maxima remain the game's write-boundary responsibility.
-    pub fn from_nbt(host: &dyn crate::Host, value: &Compound) -> Option<Self> {
+    /// Decode the item NBT escape using this context's load-resolved item ids.
+    /// `lookup` is any [`ItemIdLookup`](crate::ItemIdLookup): a host, or the loop or level
+    /// context a hook lends. Unknown ids, zero counts and invalid damage return None. Raw
+    /// damage uses the same codec as [Self::set]. Effective maxima remain the game's
+    /// write-boundary responsibility.
+    pub fn from_nbt(
+        lookup: &(impl crate::ItemIdLookup + ?Sized),
+        value: &Compound,
+    ) -> Option<Self> {
         let Tag::String(id) = value.get(&JavaString::from("id"))? else {
             return None;
         };
         let id = crate::Identifier::parse(&id.to_string_lossy()).ok()?;
-        let item = host.item_key(&id)?;
+        let item = lookup.item_key_of(&id)?;
         let count = match value.get(&JavaString::from("count")) {
             None => 1,
             Some(value) => u32::try_from(match value {
@@ -1092,11 +1097,13 @@ impl ItemStack {
         }
         Some(stack)
     }
-    /// Encode the item NBT escape using this host's canonical id, never a process-local key.
-    /// Returns None when id metadata is unavailable. Only components present on the
-    /// stack are written; effective defaults and maxima belong to the items host area.
-    pub fn to_nbt(&self, host: &dyn crate::Host) -> Option<Compound> {
-        let id = self.item.id(host)?;
+    /// Encode the item NBT escape using this context's canonical id, never a process-local key.
+    /// `lookup` is any [`ItemIdLookup`](crate::ItemIdLookup): a host, or the loop or level
+    /// context a hook lends. Returns None when id metadata is unavailable. Only components
+    /// present on the stack are written; effective defaults and maxima belong to the items
+    /// host area.
+    pub fn to_nbt(&self, lookup: &(impl crate::ItemIdLookup + ?Sized)) -> Option<Compound> {
+        let id = lookup.item_id_of(self.item)?;
         let mut value = Compound::new();
         value.insert(JavaString::from("id"), Tag::String(id.into()));
         value.insert(JavaString::from("count"), unsigned_tag(self.count()));

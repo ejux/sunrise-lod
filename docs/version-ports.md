@@ -40,6 +40,7 @@ to players. Players still prepare their own copy from their official launcher (`
   | --- | --- | --- |
   | `crates/sunrise-core/src/version.rs` | `gen_version_consts.py` | the client jar's `version.json` |
   | `crates/sunrise-protocol/src/ids.rs` | `generate_packet_ids.py` | `packets.json` report |
+  | `crates/sunrise-world/src/component_value/component.rs` | `generate_component_ids.py` | `registries.json` report (`minecraft:data_component_type`) |
   | `crates/sunrise-client/src/lan/tracking.rs` | `generate_entity_tracking.py` | decompiled `EntityTypes` |
   | `crates/sunrise-client/src/lan/command_suggestions.rs` | `generate_command_suggestions.py` | `VanillaCommandSuggestionsExporter` |
   | `crates/sunrise-client/src/lan/command_order.rs` | `generate_lan_command_order.py` | vanilla's command tree |

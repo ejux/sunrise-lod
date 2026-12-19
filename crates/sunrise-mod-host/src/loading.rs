@@ -136,10 +136,14 @@ fn record_in_level_mods(manifest: &Manifest) -> bool {
     !(manifest.builtin && manifest.side == Side::Client)
 }
 
+/// Without `sunrise-extras` no opt-in carries over (docs/forking.md).
+#[cfg(not(feature = "sunrise-extras"))]
+fn carry_legacy_builtin_opt_ins(_: &Path, _: &[BuiltInMod], _: &mut mod_list::ModList) {}
 /// Carry over an existing player's explicit opt-in from any built-in mod's
 /// `legacy_enabled_from` entries when `sunrise-mods.txt` has no explicit preference
 /// for that mod yet, persisting the preference once. Fresh installs and explicit
 /// `mod.<id>:false` lines stay off.
+#[cfg(feature = "sunrise-extras")]
 fn carry_legacy_builtin_opt_ins(
     game_dir: &Path,
     builtins: &[BuiltInMod],
@@ -612,19 +616,44 @@ mod tests {
         assert_eq!(auto_required, BTreeSet::from(["sunrise_lib".to_owned()]));
     }
 
+    struct Dummy;
+    impl mod_api::Hooks for Dummy {
+        fn subscribed(&self) -> &'static [Option<mod_api::HookId>] {
+            &[]
+        }
+    }
+    fn empty_hooks() -> Box<dyn mod_api::Hooks> {
+        Box::new(Dummy)
+    }
+    const LEGACY_PROBE: &str = "id='sunrise_probe'\nname='Probe'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\nlegacy_enabled_from=[{file='sunrise-extras.txt',key='flagA'},{file='sunrise-extras.txt',key='flagB'}]\n";
+
+    /// Without `sunrise-extras` no opt-in carries over and `sunrise-mods.txt` is not written.
+    #[cfg(not(feature = "sunrise-extras"))]
+    #[test]
+    fn a_build_without_extras_carries_no_legacy_opt_in() {
+        let builtins = [BuiltInMod {
+            manifest_toml: LEGACY_PROBE,
+            hooks: empty_hooks,
+        }];
+        let dir = std::env::temp_dir().join(format!(
+            "sunrise-legacy-builtin-optin-plain-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sunrise-extras.txt"), "flagA:true\n").unwrap();
+        let mut opted = mod_list::ModList::default();
+        carry_legacy_builtin_opt_ins(&dir, &builtins, &mut opted);
+        assert!(!opted.enabled.contains("sunrise_probe"));
+        assert!(!dir.join(mod_list::FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "sunrise-extras")]
     #[test]
     fn carry_legacy_builtin_opt_ins_respects_fresh_install_explicit_disable_and_persists_once() {
-        struct Dummy;
-        impl mod_api::Hooks for Dummy {
-            fn subscribed(&self) -> &'static [Option<mod_api::HookId>] {
-                &[]
-            }
-        }
-        fn empty_hooks() -> Box<dyn mod_api::Hooks> {
-            Box::new(Dummy)
-        }
         let builtins = [BuiltInMod {
-            manifest_toml: "id='sunrise_probe'\nname='Probe'\nversion='0.1.0'\nside='client'\nbuiltin=true\ndefault_enabled=false\nlegacy_enabled_from=[{file='sunrise-extras.txt',key='flagA'},{file='sunrise-extras.txt',key='flagB'}]\n",
+            manifest_toml: LEGACY_PROBE,
             hooks: empty_hooks,
         }];
         let dir = std::env::temp_dir().join(format!(

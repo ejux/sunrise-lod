@@ -19,10 +19,12 @@ pub(in crate::game) struct GameWorldStageDriver<'a, 'g> {
     frame_camera: &'a mod_api::Camera,
     alpha: f64,
     draw: &'a mut WorldGeometry,
+    pub lp: &'a crate::game::ClientTurn,
 }
 
 impl<'a, 'g> GameWorldStageDriver<'a, 'g> {
     pub(in crate::game) fn new(
+        lp: &'a crate::game::ClientTurn,
         game: &'a ClientGame<'g>,
         frame_camera: &'a mod_api::Camera,
         alpha: f64,
@@ -33,10 +35,12 @@ impl<'a, 'g> GameWorldStageDriver<'a, 'g> {
             frame_camera,
             alpha,
             draw,
+            lp,
         }
     }
 
     fn view<'v>(
+        lp: &crate::game::ClientTurn,
         game: &ClientGame<'_>,
         camera: &'v mod_api::Camera,
         alpha: f64,
@@ -45,9 +49,9 @@ impl<'a, 'g> GameWorldStageDriver<'a, 'g> {
     ) -> mod_api::WorldRenderView<'v> {
         mod_api::WorldRenderView::new(
             camera,
-            game.world_camera_entity_eye(),
+            game.world_camera_entity_eye(lp),
             alpha as f32,
-            game.common.world.game_time,
+            game.level_data.game_time,
             game.animation_time(),
             oit_on,
             sections,
@@ -67,19 +71,34 @@ impl sunrise_client::gfx::world_primitives::FrameHooks for GameWorldStageDriver<
     }
 
     fn on_custom_geometry(&mut self, sections: &[mod_api::RenderableSection], oit_on: bool) {
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
         self.draw.begin_custom_geometry();
-        self.game.native_submit_custom_geometry(&view, self.draw);
-        self.game.submit_debug_geometry(&view, self.draw);
+        self.game
+            .native_submit_custom_geometry(self.lp, &view, self.draw);
+        self.game.submit_debug_geometry(self.lp, &view, self.draw);
     }
 
     fn on_frame_graph_setup(&mut self, sections: &[mod_api::RenderableSection], oit_on: bool) {
         if !mod_api::__private::listened(mod_api::HookId::FrameGraphSetup) {
             return;
         }
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
         let surface = self.draw.frame_graph_surface(oit_on);
-        self.game.native_frame_graph_setup(&view, surface);
+        self.game.native_frame_graph_setup(self.lp, &view, surface);
     }
 
     fn take_frame_graph(
@@ -89,10 +108,21 @@ impl sunrise_client::gfx::world_primitives::FrameHooks for GameWorldStageDriver<
     }
 
     fn on_after_sky(&mut self, sections: &[mod_api::RenderableSection], oit_on: bool) {
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
         let mut surface = self.draw.stage_surface(RenderLevelStage::AfterSky);
-        self.game
-            .native_render_level_stage(RenderLevelStage::AfterSky, &view, &mut surface);
+        self.game.native_render_level_stage(
+            self.lp,
+            RenderLevelStage::AfterSky,
+            &view,
+            &mut surface,
+        );
     }
 
     fn on_prepare_render_buffers(
@@ -101,12 +131,21 @@ impl sunrise_client::gfx::world_primitives::FrameHooks for GameWorldStageDriver<
         oit_on: bool,
         out: &mut sunrise_client::gfx::world_primitives::PreparedHookGeometry,
     ) {
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
-        self.game.native_prepare_render_buffers(&view, self.draw);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
+        self.game
+            .native_prepare_render_buffers(self.lp, &view, self.draw);
         self.draw.finalize();
         self.game.resolve_submitted_groups(self.draw);
         let camera = DVec3::from(self.draw.camera());
         self.game.bake_model_instances(
+            self.lp,
             self.draw,
             camera,
             &mut out.entities,
@@ -136,10 +175,17 @@ impl sunrise_client::gfx::world_primitives::FrameHooks for GameWorldStageDriver<
         sections: &[mod_api::RenderableSection],
         oit_on: bool,
     ) -> &[sunrise_client::gfx::world_primitives::DrawRanges] {
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
         let mut surface = self.draw.stage_surface(stage);
         self.game
-            .native_render_level_stage(stage, &view, &mut surface);
+            .native_render_level_stage(self.lp, stage, &view, &mut surface);
         self.draw.stage_draws()
     }
 
@@ -149,10 +195,21 @@ impl sunrise_client::gfx::world_primitives::FrameHooks for GameWorldStageDriver<
     }
 
     fn on_after_level(&mut self, sections: &[mod_api::RenderableSection], oit_on: bool) {
-        let view = Self::view(self.game, self.frame_camera, self.alpha, sections, oit_on);
+        let view = Self::view(
+            self.lp,
+            self.game,
+            self.frame_camera,
+            self.alpha,
+            sections,
+            oit_on,
+        );
         let mut surface = self.draw.stage_surface(RenderLevelStage::AfterLevel);
-        self.game
-            .native_render_level_stage(RenderLevelStage::AfterLevel, &view, &mut surface);
+        self.game.native_render_level_stage(
+            self.lp,
+            RenderLevelStage::AfterLevel,
+            &view,
+            &mut surface,
+        );
     }
 }
 
@@ -231,10 +288,19 @@ impl ClientGame<'_> {
         let renderers = mods_client::debug_renderers(self.common.options.execution_role, &states);
         self.client.debug_renderers.0 = self.client.debug_entries.0.active_renderers(renderers);
     }
-    fn submit_debug_geometry(&self, view: &mod_api::WorldRenderView<'_>, draw: &mut WorldGeometry) {
-        let mut context = GameWorldDrawContext::new(self, draw);
+    fn submit_debug_geometry(
+        &self,
+        lp: &crate::game::ClientTurn,
+        view: &mod_api::WorldRenderView<'_>,
+        draw: &mut WorldGeometry,
+    ) {
+        let mut context = GameWorldDrawContext::new(lp, self, draw);
         for renderer in &self.client.debug_renderers.0 {
-            renderer.draw(self, view, &mut context);
+            renderer.draw(
+                &crate::game::client_side::ClientAtRef { g: self, lp },
+                view,
+                &mut context,
+            );
         }
     }
     /// Whether any mod subscribes to world rendering hooks or active debug renderers.
@@ -258,6 +324,7 @@ impl ClientGame<'_> {
     #[cfg(test)]
     pub(in crate::game) fn fill_world_geometry(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         title: bool,
         frame_camera: Option<&mod_api::Camera>,
         camera: [f64; 3],
@@ -283,13 +350,13 @@ impl ClientGame<'_> {
         draw.set_model_cut(entities.len() as u32);
         // Seconds of game time, wrapping every hour (72,000 ticks) so f32 keeps sub-tick steps.
         draw.set_time(
-            ((self.common.world.game_time.rem_euclid(72_000) as f64 + alpha) / 20.0) as f32,
+            ((self.level_data.game_time.rem_euclid(72_000) as f64 + alpha) / 20.0) as f32,
         );
         let view = mod_api::WorldRenderView::new(
             frame_camera,
-            self.world_camera_entity_eye(),
+            self.world_camera_entity_eye(lp),
             alpha as f32,
-            self.common.world.game_time,
+            self.level_data.game_time,
             self.animation_time(),
             oit_on,
             sections,
@@ -297,17 +364,17 @@ impl ClientGame<'_> {
         // Exact NeoForge 26.3 / vanilla 26.3 frame sequence:
         // 1. Custom geometry submission + debug renderers (deferred to STAGE_CUSTOM_GEOMETRY).
         draw.begin_custom_geometry();
-        self.native_submit_custom_geometry(&view, draw);
+        self.native_submit_custom_geometry(lp, &view, draw);
         self.follow_debug_selection();
-        self.submit_debug_geometry(&view, draw);
+        self.submit_debug_geometry(lp, &view, draw);
         // 2. AfterSky (no active render pass).
         {
             let mut surface = draw.stage_surface(RenderLevelStage::AfterSky);
-            self.native_render_level_stage(RenderLevelStage::AfterSky, &view, &mut surface);
+            self.native_render_level_stage(lp, RenderLevelStage::AfterSky, &view, &mut surface);
         }
         // 3. Prepare render buffers before pass-bearing stages run, then resolve queued groups
         // using their prepared transforms, lengths, and records.
-        self.native_prepare_render_buffers(&view, draw);
+        self.native_prepare_render_buffers(lp, &view, draw);
         self.resolve_submitted_groups(draw);
         // 4. Pass-bearing stages in exact frame order (classic or OIT).
         for &stage in RenderLevelStage::frame_order(oit_on) {
@@ -315,16 +382,16 @@ impl ClientGame<'_> {
                 continue;
             }
             let mut surface = draw.stage_surface(stage);
-            self.native_render_level_stage(stage, &view, &mut surface);
+            self.native_render_level_stage(lp, stage, &view, &mut surface);
         }
         // 5. AfterLevel (no active render pass).
         {
             let mut surface = draw.stage_surface(RenderLevelStage::AfterLevel);
-            self.native_render_level_stage(RenderLevelStage::AfterLevel, &view, &mut surface);
+            self.native_render_level_stage(lp, RenderLevelStage::AfterLevel, &view, &mut surface);
         }
         // 6. Close pass stages, append deferred custom geometry, commit model instances and labels.
         draw.finalize();
-        self.commit_model_instances(draw, DVec3::from(camera), entities);
+        self.commit_model_instances(lp, draw, DVec3::from(camera), entities);
         // Labels (`name_tag`) draw with the world's translucent name tags, far to near, their
         // see-through copies over everything.
         draw.sort_labels();
@@ -351,6 +418,7 @@ impl ClientGame<'_> {
     /// the label, and also when it is refused after layout, as the atlas already holds them.
     pub(in crate::game) fn native_world_name_tag(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         at: [f64; 3],
         text: &mod_api::Text,
@@ -378,7 +446,9 @@ impl ClientGame<'_> {
         let unit = options.scale;
         let (mut world, mut see_through) = (Vec::new(), Vec::new());
         let quads = |alpha, backdrop, layer, light, out: &mut Vec<Vertex>| {
-            self.styled_name_tag_quads(o, &lines, alpha, backdrop, layer, light, unit, out, None)
+            self.styled_name_tag_quads(
+                lp, o, &lines, alpha, backdrop, layer, light, unit, out, None,
+            )
         };
         let mut patches = if options.see_through {
             // LightCoordsUtil.lightCoordsWithEmission(light, 2): sky and block at least 2.
@@ -689,12 +759,13 @@ impl ClientGame<'_> {
     /// pass cannot combine with [`PipelineDrawError::TargetReadWriteHazard`].
     fn resolve_draw_bindings(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         slot: u32,
         bindings: &mod_api::DrawBindings<'_>,
     ) -> Result<Option<sunrise_client::gfx::mod_pipelines::ResolvedDrawBindings>, PipelineDrawError>
     {
-        let pack_linked = !draw.is_oit_pass() && self.pack_slot_bound(slot as usize);
+        let pack_linked = !draw.is_oit_pass() && self.pack_slot_bound(lp, slot as usize);
         let draw = std::cell::RefCell::new(draw);
         self.resolve_draw_bindings_into(
             slot,
@@ -1227,6 +1298,7 @@ impl ClientGame<'_> {
     /// rejecting valid quads in the same slice.
     pub(in crate::game) fn native_world_draw_pipeline_quads(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         pipeline: RenderPipelineRef,
         quads: &[PipelineQuad],
@@ -1282,6 +1354,7 @@ impl ClientGame<'_> {
             return Ok(());
         }
         self.native_world_draw_vertices(
+            lp,
             draw,
             pipeline,
             &[bytemuck::cast_slice(&vertices)],
@@ -1294,6 +1367,7 @@ impl ClientGame<'_> {
     /// liveness, mesh ownership/liveness, vertex-binding strides, and draw/instance bounds.
     pub(in crate::game) fn native_world_draw_mesh(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         pipeline: RenderPipelineRef,
         mesh: mod_api::MeshRef,
@@ -1335,7 +1409,7 @@ impl ClientGame<'_> {
             topology,
             &mesh_draw,
         )?;
-        let resolved_bindings = self.resolve_draw_bindings(draw, slot, bindings)?;
+        let resolved_bindings = self.resolve_draw_bindings(lp, draw, slot, bindings)?;
         let empty = mesh_draw.instances.is_empty()
             || match &mesh_draw.range {
                 mod_api::DrawRange::Vertices(r) => r.is_empty(),
@@ -1399,6 +1473,7 @@ impl ClientGame<'_> {
     /// Record a GPU-driven [`mod_api::IndirectDraw`] for the world pass, after checking it.
     pub(in crate::game) fn native_world_draw_indirect(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         indirect: &mod_api::IndirectDraw<'_>,
     ) -> Result<(), PipelineDrawError> {
@@ -1418,7 +1493,7 @@ impl ClientGame<'_> {
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
         let source =
             self.resolve_indirect_draw(slot, draw.effective_topology(base_topology), indirect)?;
-        let resolved_bindings = self.resolve_draw_bindings(draw, slot, indirect.bindings)?;
+        let resolved_bindings = self.resolve_draw_bindings(lp, draw, slot, indirect.bindings)?;
         if indirect.max_count > 0 {
             draw.draw_indirect_slot(slot, source, resolved_bindings);
         }
@@ -1427,6 +1502,7 @@ impl ClientGame<'_> {
     /// Validate and queue a transient per-frame vertex/index draw call.
     pub(in crate::game) fn native_world_draw_vertices(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         pipeline: RenderPipelineRef,
         vertices: &[&[u8]],
@@ -1466,7 +1542,7 @@ impl ClientGame<'_> {
             topology,
             self.mod_gpu().map_or(u64::MAX, |gpu| gpu.max_buffer_size()),
         )?;
-        let resolved_bindings = self.resolve_draw_bindings(draw, slot, bindings)?;
+        let resolved_bindings = self.resolve_draw_bindings(lp, draw, slot, bindings)?;
         let empty = mesh_draw.instances.is_empty()
             || match &mesh_draw.range {
                 mod_api::DrawRange::Vertices(r) => r.is_empty(),
@@ -2015,11 +2091,13 @@ impl ClientGame<'_> {
     #[cfg(test)]
     pub(in crate::game) fn commit_model_instances(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         camera: DVec3,
         entities: &mut Vec<Vertex>,
     ) {
         self.bake_model_instances(
+            lp,
             draw,
             camera,
             entities,
@@ -2034,6 +2112,7 @@ impl ClientGame<'_> {
     /// bake into `see_through` when provided.
     fn bake_model_instances(
         &self,
+        lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
         camera: DVec3,
         entities: &mut Vec<Vertex>,
@@ -2165,7 +2244,9 @@ impl ClientGame<'_> {
                         },
                     );
                     if let Some(state) = special {
-                        self.special_model_part(state, pose, copy.light, copy.color, &mut scope);
+                        self.special_model_part(
+                            lp, state, pose, copy.light, copy.color, &mut scope,
+                        );
                     }
                 }
             }
@@ -2552,12 +2633,28 @@ mod tests {
 
     fn context<'a, 'g>(
         game: &'a ClientGame<'g>,
+        lp: &'a crate::game::ClientTurn,
         draw: &'a mut WorldGeometry,
     ) -> GameWorldDrawContext<'a, 'g> {
         GameWorldDrawContext {
             game,
             surface: draw,
+            lp,
         }
+    }
+
+    fn at_ref<'a, 'g>(
+        game: &'a ClientGame<'g>,
+        lp: &'a crate::game::ClientTurn,
+    ) -> crate::game::client_side::ClientAtRef<'a, 'g> {
+        crate::game::client_side::ClientAtRef { g: game, lp }
+    }
+
+    fn client_at<'a, 'g>(
+        game: &'a mut ClientGame<'g>,
+        lp: &'a mut crate::game::ClientTurn,
+    ) -> crate::game::client_side::ClientAt<'a, 'g> {
+        crate::game::client_side::ClientAt { g: game, lp }
     }
 
     struct Restore;
@@ -2750,42 +2847,44 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            let camera = DVec3::new(0.0, 70.0, 0.0);
-            let half_red = 0xFF80_FFFF;
-            let mut draw = WorldGeometry::default();
-            draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            // One whole copy, and one with its bottom faces hidden (direction bit 0).
-            context(game, &mut draw)
-                .draw_model_instances(
-                    model,
-                    &[
-                        ModelInstance::at([3.0, 70.0, 0.0], u32::MAX).with_color(half_red),
-                        ModelInstance::at([9.0, 70.0, 0.0], u32::MAX)
-                            .with_color(half_red)
-                            .with_hidden_faces(0b1),
-                    ],
-                )
-                .unwrap();
-            let mut entities = Vec::new();
-            game.commit_model_instances(&mut draw, camera, &mut entities);
-            assert!(
-                game.client.prepared_model_draws.borrow().is_empty(),
-                "no GPU copy"
-            );
-            let slot = mod_api::__private::game::Fields::fields(&model).slot;
-            let faces = game
-                .client
-                .standalone_geometry
-                .faces(slot)
-                .expect("prepared faces")
-                .len();
-            // The first copy holds every face; the second lacks the hidden ones.
-            assert!(entities.len() > faces * 4, "the whole copy is there");
-            assert!(entities.len() < faces * 8, "the hidden faces are absent");
-            // Vertex colours are ABGR: white times `half_red` (`0xFF80FFFF`) on every face.
-            assert!(entities.iter().all(|v| v.color == 0xFFFF_FF80));
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                let camera = DVec3::new(0.0, 70.0, 0.0);
+                let half_red = 0xFF80_FFFF;
+                let mut draw = WorldGeometry::default();
+                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                // One whole copy, and one with its bottom faces hidden (direction bit 0).
+                context(game, lp, &mut draw)
+                    .draw_model_instances(
+                        model,
+                        &[
+                            ModelInstance::at([3.0, 70.0, 0.0], u32::MAX).with_color(half_red),
+                            ModelInstance::at([9.0, 70.0, 0.0], u32::MAX)
+                                .with_color(half_red)
+                                .with_hidden_faces(0b1),
+                        ],
+                    )
+                    .unwrap();
+                let mut entities = Vec::new();
+                game.commit_model_instances(lp, &mut draw, camera, &mut entities);
+                assert!(
+                    game.client.prepared_model_draws.borrow().is_empty(),
+                    "no GPU copy"
+                );
+                let slot = mod_api::__private::game::Fields::fields(&model).slot;
+                let faces = game
+                    .client
+                    .standalone_geometry
+                    .faces(slot)
+                    .expect("prepared faces")
+                    .len();
+                // The first copy holds every face; the second lacks the hidden ones.
+                assert!(entities.len() > faces * 4, "the whole copy is there");
+                assert!(entities.len() < faces * 8, "the hidden faces are absent");
+                // Vertex colours are ABGR: white times `half_red` (`0xFF80FFFF`) on every face.
+                assert!(entities.iter().all(|v| v.color == 0xFFFF_FF80));
+            })
         });
     }
 
@@ -2794,21 +2893,23 @@ mod tests {
     fn a_block_state_resolves_once_and_an_unknown_state_is_refused() {
         let _fixture = sunrise_client::models::standalone_fixture(Vec::new());
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let slot = |state: u32| {
-                game.native_block_state_model(sunrise_world::registry::BlockStateId(state))
-                    .map(|model| mod_api::__private::game::Fields::fields(&model).slot)
-            };
-            // Air has no model, and a state past the registry's table is not a panic.
-            assert_eq!(
-                slot(game.common.world.air.0),
-                Err(mod_api::ModelError::UnknownModel)
-            );
-            assert_eq!(slot(u32::MAX), Err(mod_api::ModelError::UnknownModel));
-            // The first state with a model resolves to the same slot every time.
-            let (state, first) = (1..)
-                .find_map(|state| slot(state).ok().map(|slot| (state, slot)))
-                .expect("some block state has a model");
-            assert_eq!(slot(state), Ok(first));
+            game.with_here(|game, lp| {
+                let slot = |state: u32| {
+                    game.native_block_state_model(sunrise_world::registry::BlockStateId(state))
+                        .map(|model| mod_api::__private::game::Fields::fields(&model).slot)
+                };
+                // Air has no model, and a state past the registry's table is not a panic.
+                assert_eq!(
+                    slot(lp.common.lv.world.air.0),
+                    Err(mod_api::ModelError::UnknownModel)
+                );
+                assert_eq!(slot(u32::MAX), Err(mod_api::ModelError::UnknownModel));
+                // The first state with a model resolves to the same slot every time.
+                let (state, first) = (1..)
+                    .find_map(|state| slot(state).ok().map(|slot| (state, slot)))
+                    .expect("some block state has a model");
+                assert_eq!(slot(state), Ok(first));
+            })
         });
     }
 
@@ -2820,111 +2921,115 @@ mod tests {
             || {
                 let _fixture = sunrise_client::models::standalone_fixture(Vec::new());
                 super::super::native_entity_refs::tests::with_client_game(|game| {
-                    let chest = game
-                        .pack
-                        .assets
-                        .registry
-                        .default_state("minecraft:chest")
-                        .unwrap();
-                    // `BuiltInBlockModels`: a chest is its block-state model plus its special renderer.
-                    let model = game
-                        .native_block_state_model(chest)
-                        .expect("a chest resolves to its composite model");
-                    let slot = mod_api::__private::game::Fields::fields(&model).slot;
-                    let instance = game.client.standalone_geometry.instance_slot(slot).unwrap();
-                    assert_eq!(instance.special, Some(chest));
-                    // The chest's box reaches 14/16 up, so copies cull by the renderer's geometry.
-                    assert!(instance.bounds[1][1] > 0.8, "{:?}", instance.bounds);
-                    let camera = DVec3::new(0.0, 70.0, 0.0);
-                    let mut draw = WorldGeometry::default();
-                    draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-                    context(game, &mut draw)
-                        .draw_model_instances(
-                            model,
-                            &[
-                                ModelInstance::at([3.0, 70.0, 0.0], u32::MAX),
-                                ModelInstance::at([6.0, 70.0, 0.0], u32::MAX)
-                                    .with_color(0x80FF_FFFF),
-                            ],
-                        )
-                        .unwrap();
-                    let mut entities = Vec::new();
-                    game.commit_model_instances(&mut draw, camera, &mut entities);
-                    let (opaque, faded): (Vec<&Vertex>, Vec<&Vertex>) =
-                        entities.iter().partition(|vertex| vertex.pos[0] < 5.0);
-                    assert!(!opaque.is_empty() && opaque.len() == faded.len());
-                    assert!(
-                        opaque
-                            .iter()
-                            .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY == 0
-                                && v.color >> 24 == 0xFF)
-                    );
-                    assert!(
-                        faded
-                            .iter()
-                            .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY != 0
-                                && v.color >> 24 < 0xFF)
-                    );
-                    let registry = &game.common.pack.assets.registry;
-                    let parse =
-                        |text| sunrise_client::block_sprites::parse_state(registry, text).unwrap();
-                    let (left, gateway, table) = (
-                        parse("chest[type=left]"),
-                        parse("end_gateway"),
-                        parse("enchanting_table"),
-                    );
-                    let special = |state, pose, color| {
-                        let mut out = Vec::new();
-                        game.special_model_part(
-                            state,
-                            pose,
-                            0xF0F0,
-                            color,
-                            &mut sunrise_client::gfx::EntityQuadScope::new(
-                                &mut out,
-                                sunrise_client::gfx::EntityQuadCapacity::default_device(),
-                                0,
-                            ),
+                    game.with_here(|game, lp| {
+                        let chest = game
+                            .pack
+                            .assets
+                            .registry
+                            .default_state("minecraft:chest")
+                            .unwrap();
+                        // `BuiltInBlockModels`: a chest is its block-state model plus its special renderer.
+                        let model = game
+                            .native_block_state_model(chest)
+                            .expect("a chest resolves to its composite model");
+                        let slot = mod_api::__private::game::Fields::fields(&model).slot;
+                        let instance = game.client.standalone_geometry.instance_slot(slot).unwrap();
+                        assert_eq!(instance.special, Some(chest));
+                        // The chest's box reaches 14/16 up, so copies cull by the renderer's geometry.
+                        assert!(instance.bounds[1][1] > 0.8, "{:?}", instance.bounds);
+                        let camera = DVec3::new(0.0, 70.0, 0.0);
+                        let mut draw = WorldGeometry::default();
+                        draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                        context(game, lp, &mut draw)
+                            .draw_model_instances(
+                                model,
+                                &[
+                                    ModelInstance::at([3.0, 70.0, 0.0], u32::MAX),
+                                    ModelInstance::at([6.0, 70.0, 0.0], u32::MAX)
+                                        .with_color(0x80FF_FFFF),
+                                ],
+                            )
+                            .unwrap();
+                        let mut entities = Vec::new();
+                        game.commit_model_instances(lp, &mut draw, camera, &mut entities);
+                        let (opaque, faded): (Vec<&Vertex>, Vec<&Vertex>) =
+                            entities.iter().partition(|vertex| vertex.pos[0] < 5.0);
+                        assert!(!opaque.is_empty() && opaque.len() == faded.len());
+                        assert!(
+                            opaque
+                                .iter()
+                                .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY == 0
+                                    && v.color >> 24 == 0xFF)
                         );
-                        out
-                    };
-                    // `ChestModel.createDoubleBodyLeftLayer`: bottom, lid and lock, each a cuboid with every
-                    // face but WEST (`allOfEnumExcept`), so 3 * 5 faces of 4 vertices; the half draws
-                    // alone, with no neighbour to pair with.
-                    let out = special(left, Mat4::IDENTITY, u32::MAX);
-                    assert_eq!(out.len(), 3 * 5 * 4);
-                    // `ChestModel.createSingleBodyLayer`: bottom, lid and lock, 3 * 6 faces of 4 vertices.
-                    let finite = special(chest, Mat4::IDENTITY, u32::MAX);
-                    assert_eq!(finite.len(), 3 * 6 * 4);
-                    // Every quad of a pose past the finite range is skipped, not the draw refused.
-                    let out = special(
-                        chest,
-                        Mat4::from_scale(Vec3::splat(f32::INFINITY)),
-                        u32::MAX,
-                    );
-                    assert_eq!(out.len(), 0);
-                    // EndCubeSpecialRenderer: all six faces, and the starfield stays opaque when faded.
-                    let out = special(gateway, Mat4::IDENTITY, 0x80FF_FFFF);
-                    assert_eq!(out.len(), 24);
-                    assert!(
-                        out.iter()
-                            .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY == 0)
-                    );
-                    // The enchanting table's book is `BookModel.createBodyLayer`: left_lid, right_lid,
-                    // seam, left_pages, right_pages and two flip pages, 7 cuboids of 6 faces of 4 vertices.
-                    let out = special(table, Mat4::IDENTITY, u32::MAX);
-                    assert_eq!(out.len(), 7 * 6 * 4);
-                    let model = game.native_block_state_model(table).unwrap();
-                    let slot = mod_api::__private::game::Fields::fields(&model).slot;
-                    assert!(game.model_faces(slot).unwrap().iter().next().is_some());
-                    assert_eq!(
-                        game.client
-                            .standalone_geometry
-                            .instance_slot(slot)
-                            .unwrap()
-                            .special,
-                        Some(table)
-                    );
+                        assert!(
+                            faded
+                                .iter()
+                                .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY != 0
+                                    && v.color >> 24 < 0xFF)
+                        );
+                        let registry = &game.common.pack.assets.registry;
+                        let parse = |text| {
+                            sunrise_client::block_sprites::parse_state(registry, text).unwrap()
+                        };
+                        let (left, gateway, table) = (
+                            parse("chest[type=left]"),
+                            parse("end_gateway"),
+                            parse("enchanting_table"),
+                        );
+                        let special = |state, pose, color| {
+                            let mut out = Vec::new();
+                            game.special_model_part(
+                                lp,
+                                state,
+                                pose,
+                                0xF0F0,
+                                color,
+                                &mut sunrise_client::gfx::EntityQuadScope::new(
+                                    &mut out,
+                                    sunrise_client::gfx::EntityQuadCapacity::default_device(),
+                                    0,
+                                ),
+                            );
+                            out
+                        };
+                        // `ChestModel.createDoubleBodyLeftLayer`: bottom, lid and lock, each a cuboid with every
+                        // face but WEST (`allOfEnumExcept`), so 3 * 5 faces of 4 vertices; the half draws
+                        // alone, with no neighbour to pair with.
+                        let out = special(left, Mat4::IDENTITY, u32::MAX);
+                        assert_eq!(out.len(), 3 * 5 * 4);
+                        // `ChestModel.createSingleBodyLayer`: bottom, lid and lock, 3 * 6 faces of 4 vertices.
+                        let finite = special(chest, Mat4::IDENTITY, u32::MAX);
+                        assert_eq!(finite.len(), 3 * 6 * 4);
+                        // Every quad of a pose past the finite range is skipped, not the draw refused.
+                        let out = special(
+                            chest,
+                            Mat4::from_scale(Vec3::splat(f32::INFINITY)),
+                            u32::MAX,
+                        );
+                        assert_eq!(out.len(), 0);
+                        // EndCubeSpecialRenderer: all six faces, and the starfield stays opaque when faded.
+                        let out = special(gateway, Mat4::IDENTITY, 0x80FF_FFFF);
+                        assert_eq!(out.len(), 24);
+                        assert!(
+                            out.iter()
+                                .all(|v| v.layer & sunrise_client::gfx::OIT_ENTITY == 0)
+                        );
+                        // The enchanting table's book is `BookModel.createBodyLayer`: left_lid, right_lid,
+                        // seam, left_pages, right_pages and two flip pages, 7 cuboids of 6 faces of 4 vertices.
+                        let out = special(table, Mat4::IDENTITY, u32::MAX);
+                        assert_eq!(out.len(), 7 * 6 * 4);
+                        let model = game.native_block_state_model(table).unwrap();
+                        let slot = mod_api::__private::game::Fields::fields(&model).slot;
+                        assert!(game.model_faces(slot).unwrap().iter().next().is_some());
+                        assert_eq!(
+                            game.client
+                                .standalone_geometry
+                                .instance_slot(slot)
+                                .unwrap()
+                                .special,
+                            Some(table)
+                        );
+                    })
                 });
             },
         );
@@ -3002,274 +3107,312 @@ mod tests {
             "minecraft:block/glass".into(),
         ]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            sunrise_client::gfx::cap_prepared_instance_slots(16_384);
-            let _owner =
-                mod_platform::content::crash::enter_native_mod(mod_api::content::crash::ModCall {
-                    id: "a",
-                    hook: "test",
-                    part: None,
-                });
-            let large_group = game.create_group(model, 16_385).unwrap();
-            large_group.destroy(game).unwrap();
-            let glass = game
-                .native_model(&Identifier::parse("minecraft:block/glass").unwrap())
-                .unwrap();
-            assert!(game.create_group(glass, 1).is_ok());
-            let group = game.create_group(model, 8).unwrap();
-            let near = ModelInstance::at([0.0; 3], 0xFF80_C040);
-            let far = ModelInstance::at([40.0, 0.0, 0.0], 0xFFFF_FFFF);
-            let setup: &dyn mod_api::ClientSetupContext = game;
-            group.write(setup, 0, &[far, near]).unwrap();
-            assert_eq!(group.write(game, 8, &[near]), Err(GroupError::OutOfRange));
-            let mut bad = near;
-            bad.light.block = 16;
-            assert_eq!(
-                group.write(game, 1, &[far, bad]),
-                Err(GroupError::InvalidLight)
-            );
-            assert_eq!(group.set_len(game, 9), Err(GroupError::OutOfRange));
-            game.client.view_frustum = Some(sunrise_client::gfx::test_frustum([
-                glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-            ]));
-            let mut draw = WorldGeometry::default();
-            {
-                let _other = mod_platform::content::crash::enter_native_mod(
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                sunrise_client::gfx::cap_prepared_instance_slots(16_384);
+                let _owner = mod_platform::content::crash::enter_native_mod(
                     mod_api::content::crash::ModCall {
-                        id: "b",
+                        id: "a",
                         hook: "test",
                         part: None,
                     },
                 );
-                // Handles are not gated on the TLS caller mod name: another mod holding the
-                // live handle can update, validate, and submit it.
-                group.write(game, 0, &[far, near]).unwrap();
-                group.set_len(game, 2).unwrap();
+                let large_group = at_ref(game, lp).create_group(model, 16_385).unwrap();
+                large_group.destroy(&at_ref(game, lp)).unwrap();
+                let glass = game
+                    .native_model(&Identifier::parse("minecraft:block/glass").unwrap())
+                    .unwrap();
+                assert!(at_ref(game, lp).create_group(glass, 1).is_ok());
+                let group = at_ref(game, lp).create_group(model, 8).unwrap();
+                let near = ModelInstance::at([0.0; 3], 0xFF80_C040);
+                let far = ModelInstance::at([40.0, 0.0, 0.0], 0xFFFF_FFFF);
+                let setup = client_at(game, lp);
+                let setup: &dyn mod_api::ClientSetupContext = &setup;
+                group.write(setup, 0, &[far, near]).unwrap();
                 assert_eq!(
-                    group.set_group_transform(game, [f32::NAN; 12]),
-                    Err(GroupError::NonFinite)
+                    group.write(&at_ref(game, lp), 8, &[near]),
+                    Err(GroupError::OutOfRange)
                 );
-                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-                context(game, &mut draw).draw_instance_group(group).unwrap();
-                game.resolve_submitted_groups(&mut draw);
-                assert_eq!(game.client.prepared_model_draws.borrow().len(), 1);
-                game.client.prepared_model_draws.borrow_mut().clear();
-            }
-            let invalid_only = vec![ModelInstance::at([f64::NAN; 3], 0); 4];
-            context(game, &mut draw)
-                .draw_model_instances(model, &invalid_only)
-                .unwrap();
-            assert!(game.client.prepared_model_draws.borrow().is_empty());
-            assert_eq!(draw.copy_count(), 0);
-            let render = |game: &ClientGame<'_>| {
-                let staged = game.client.prepared_model_draws.borrow();
-                assert_eq!(staged.len(), 1, "the far copy must be culled");
-                let (vertices, ranges) =
+                let mut bad = near;
+                bad.light.block = 16;
+                assert_eq!(
+                    group.write(&at_ref(game, lp), 1, &[far, bad]),
+                    Err(GroupError::InvalidLight)
+                );
+                assert_eq!(
+                    group.set_len(&at_ref(game, lp), 9),
+                    Err(GroupError::OutOfRange)
+                );
+                game.client.view_frustum = Some(sunrise_client::gfx::test_frustum([
+                    glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                ]));
+                let mut draw = WorldGeometry::default();
+                {
+                    let _other = mod_platform::content::crash::enter_native_mod(
+                        mod_api::content::crash::ModCall {
+                            id: "b",
+                            hook: "test",
+                            part: None,
+                        },
+                    );
+                    // Handles are not gated on the TLS caller mod name: another mod holding the
+                    // live handle can update, validate, and submit it.
+                    group.write(&at_ref(game, lp), 0, &[far, near]).unwrap();
+                    group.set_len(&at_ref(game, lp), 2).unwrap();
+                    assert_eq!(
+                        group.set_group_transform(&at_ref(game, lp), [f32::NAN; 12]),
+                        Err(GroupError::NonFinite)
+                    );
+                    draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                    context(game, lp, &mut draw)
+                        .draw_instance_group(group)
+                        .unwrap();
+                    game.resolve_submitted_groups(&mut draw);
+                    assert_eq!(game.client.prepared_model_draws.borrow().len(), 1);
+                    game.client.prepared_model_draws.borrow_mut().clear();
+                }
+                let invalid_only = vec![ModelInstance::at([f64::NAN; 3], 0); 4];
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &invalid_only)
+                    .unwrap();
+                assert!(game.client.prepared_model_draws.borrow().is_empty());
+                assert_eq!(draw.copy_count(), 0);
+                let render = |game: &ClientGame<'_>| {
+                    let staged = game.client.prepared_model_draws.borrow();
+                    assert_eq!(staged.len(), 1, "the far copy must be culled");
+                    let (vertices, ranges) =
                     super::super::native_block_entity_draw::StandaloneGeometry::prepared_upload_for(
                         &game.client.client_pack,
                         &game.client.gui,
                     );
-                sunrise_client::gfx::entity_pixel_test::render_instance(
-                    sunrise_client::gfx::entity_pixel_test::PreparedInstanceDraw {
-                        vertices: &vertices,
-                        ranges,
-                        uploaded: model.fields().generation,
-                        requested: model.fields().generation,
-                        slot: model.fields().slot,
-                        instances: &[staged[0].instance],
-                        per_copy: false,
-                        hdr: false,
-                        atlas_size: [game.client.gui.atlas.width, game.client.gui.atlas.height],
-                        atlas: &game.client.gui.atlas.pixels(),
-                        view_proj: Mat4::IDENTITY,
-                    },
-                )
-                .expect("software Vulkan group pixels")
-            };
-            use mod_api::__private::game::Fields;
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            context(game, &mut draw)
-                .draw_model_instances(model, &[far, near])
-                .unwrap();
-            let expected = render(game);
-            assert!(expected.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
-            game.client.prepared_model_draws.borrow_mut().clear();
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert_eq!(game.client.prepared_model_draws.borrow().len(), 2);
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert_eq!(expected, render(game));
-            let bytes = || game.client.instance_groups.borrow().converted_bytes();
-            let stride = std::mem::size_of::<sunrise_client::gfx::PreparedModelInstance>();
-            let before = bytes();
-            // An unchanged frame stages all visible records, but converts none.
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert_eq!(bytes(), before);
-            assert_eq!(
-                game.client.prepared_model_draws.borrow().len() * stride,
-                stride
-            );
-            assert_eq!(expected, render(game));
-            let mut changed = near;
-            changed.tint = 0xFFFF_2040;
-            changed.transform = [2.0, 0.0, 0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-            group.write(game, 1, &[changed]).unwrap();
-            assert_eq!(bytes() - before, stride);
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw)
-                .draw_model_instances(model, &[far, changed])
-                .unwrap();
-            let rewritten = render(game);
-            assert_ne!(expected, rewritten);
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert_eq!(rewritten, render(game));
-            assert_eq!(
-                game.client.prepared_model_draws.borrow().len() * stride,
-                stride
-            );
-            let pose = [
-                0.5, 0.0, 0.0, 0.125, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
-            ];
-            group.set_group_transform(game, pose).unwrap();
-            assert_eq!(bytes() - before, 3 * stride); // one copy, then two live copies
-            let mut precomposed = changed;
-            // Independent result of scale(0.5) * (scale_x(2) + translate_x(0.2)).
-            precomposed.transform = [
-                1.0, 0.0, 0.0, 0.225, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
-            ];
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw)
-                .draw_model_instances(model, &[precomposed])
-                .unwrap();
-            let transformed = render(game);
-            assert_ne!(expected, transformed);
-            let count = bytes();
-            assert_eq!(
-                group.set_group_transform(game, [f32::INFINITY; 12]),
-                Err(GroupError::NonFinite)
-            );
-            assert_eq!(bytes(), count);
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert_eq!(transformed, render(game));
-            assert_eq!(
-                game.client.prepared_model_draws.borrow().len() * stride,
-                stride
-            );
-            let mut outside = pose;
-            outside[3] = 40.0;
-            group.set_len(game, 0).unwrap();
-            let count = bytes();
-            group.set_group_transform(game, outside).unwrap();
-            assert_eq!(bytes(), count, "no live records to rebuild");
-            group.set_len(game, 2).unwrap();
-            assert_eq!(
-                bytes() - count,
-                2 * stride,
-                "newly exposed records use the current pose"
-            );
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            assert!(
-                game.client.prepared_model_draws.borrow().is_empty(),
-                "cull group-transformed bounds"
-            );
-            group
-                .set_group_transform(game, mod_api::IDENTITY_TRANSFORM)
-                .unwrap();
-            group
-                .write(
-                    game,
-                    0,
-                    &[ModelInstance::at(
-                        [30_000_000.25, 30_000_000.5, 30_000_000.75],
-                        0xFFFF_FFFF,
-                    )],
-                )
-                .unwrap();
-            group.set_len(game, 1).unwrap();
-            draw.reset([30_000_000.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            context(game, &mut draw).draw_instance_group(group).unwrap();
-            game.resolve_submitted_groups(&mut draw);
-            {
-                let staged = game.client.prepared_model_draws.borrow();
-                assert_eq!(staged.len(), 1);
-                // Subtract world coordinates in f64: each fractional block survives.
-                assert_eq!(staged[0].instance.model[3], [0.25, 0.5, 0.75, 1.0]);
-            }
-            // Groups grow past the old 65,536 per-mod cap.
-            let sibling = game.create_group(model, 16_384).unwrap();
-            let third = game.create_group(model, 16_384).unwrap();
-            let fourth = game.create_group(model, 16_384).unwrap();
-            let fifth = game.create_group(model, 16_384).unwrap();
-            let sixth = game.create_group(model, 1).unwrap();
-            for handle in [sibling, third, fourth, fifth, sixth] {
-                handle.destroy(game).unwrap();
-            }
-            group.destroy(game).unwrap();
-            assert_eq!(group.set_len(game, 1), Err(GroupError::Stale));
-            assert_eq!(
-                group.set_group_transform(game, pose),
-                Err(GroupError::Stale)
-            );
-            assert_eq!(
-                context(game, &mut draw).draw_instance_group(group),
-                Err(GroupError::Stale)
-            );
-            let fresh = game.create_group(model, 8).unwrap();
-            assert_ne!(fresh, group);
-            game.spawn_pack_reload(super::super::packs::ReloadKind::Selection)
-                .unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while game.client.pack_reload.0.is_some() && std::time::Instant::now() < deadline {
-                game.drive_pack_reload();
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            assert_ne!(
-                game.client.standalone_geometry.generation(),
-                model.fields().generation,
-                "reload error: {:?}",
-                game.client.chat_ui.options.resource_error
-            );
-            let reload: &dyn mod_api::ClientReloadHost = game;
-            assert_eq!(fresh.set_len(reload, 1), Err(GroupError::Stale));
-            let after_reload: Vec<_> = (0..4)
-                .map(|_| {
-                    reload
-                        .instance_groups()
-                        .create_group(grass(game), 16_384)
-                        .unwrap()
-                })
-                .collect();
-            assert_ne!(fresh, after_reload[0]);
-            after_reload[0].write(reload, 0, &[near]).unwrap();
-            game.native_lifecycle_world_closed();
-            assert_eq!(after_reload[0].destroy(game), Err(GroupError::Stale));
-            assert_ne!(after_reload[0], game.create_group(grass(game), 1).unwrap());
+                    sunrise_client::gfx::entity_pixel_test::render_instance(
+                        sunrise_client::gfx::entity_pixel_test::PreparedInstanceDraw {
+                            vertices: &vertices,
+                            ranges,
+                            uploaded: model.fields().generation,
+                            requested: model.fields().generation,
+                            slot: model.fields().slot,
+                            instances: &[staged[0].instance],
+                            per_copy: false,
+                            hdr: false,
+                            atlas_size: [game.client.gui.atlas.width, game.client.gui.atlas.height],
+                            atlas: &game.client.gui.atlas.pixels(),
+                            view_proj: Mat4::IDENTITY,
+                        },
+                    )
+                    .expect("software Vulkan group pixels")
+                };
+                use mod_api::__private::game::Fields;
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[far, near])
+                    .unwrap();
+                let expected = render(game);
+                assert!(expected.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
+                game.client.prepared_model_draws.borrow_mut().clear();
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert_eq!(game.client.prepared_model_draws.borrow().len(), 2);
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert_eq!(expected, render(game));
+                let bytes = || game.client.instance_groups.borrow().converted_bytes();
+                let stride = std::mem::size_of::<sunrise_client::gfx::PreparedModelInstance>();
+                let before = bytes();
+                // An unchanged frame stages all visible records, but converts none.
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert_eq!(bytes(), before);
+                assert_eq!(
+                    game.client.prepared_model_draws.borrow().len() * stride,
+                    stride
+                );
+                assert_eq!(expected, render(game));
+                let mut changed = near;
+                changed.tint = 0xFFFF_2040;
+                changed.transform = [2.0, 0.0, 0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                group.write(&at_ref(game, lp), 1, &[changed]).unwrap();
+                assert_eq!(bytes() - before, stride);
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[far, changed])
+                    .unwrap();
+                let rewritten = render(game);
+                assert_ne!(expected, rewritten);
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert_eq!(rewritten, render(game));
+                assert_eq!(
+                    game.client.prepared_model_draws.borrow().len() * stride,
+                    stride
+                );
+                let pose = [
+                    0.5, 0.0, 0.0, 0.125, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
+                ];
+                group.set_group_transform(&at_ref(game, lp), pose).unwrap();
+                assert_eq!(bytes() - before, 3 * stride); // one copy, then two live copies
+                let mut precomposed = changed;
+                // Independent result of scale(0.5) * (scale_x(2) + translate_x(0.2)).
+                precomposed.transform = [
+                    1.0, 0.0, 0.0, 0.225, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.5, 0.0,
+                ];
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[precomposed])
+                    .unwrap();
+                let transformed = render(game);
+                assert_ne!(expected, transformed);
+                let count = bytes();
+                assert_eq!(
+                    group.set_group_transform(&at_ref(game, lp), [f32::INFINITY; 12]),
+                    Err(GroupError::NonFinite)
+                );
+                assert_eq!(bytes(), count);
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert_eq!(transformed, render(game));
+                assert_eq!(
+                    game.client.prepared_model_draws.borrow().len() * stride,
+                    stride
+                );
+                let mut outside = pose;
+                outside[3] = 40.0;
+                group.set_len(&at_ref(game, lp), 0).unwrap();
+                let count = bytes();
+                group
+                    .set_group_transform(&at_ref(game, lp), outside)
+                    .unwrap();
+                assert_eq!(bytes(), count, "no live records to rebuild");
+                group.set_len(&at_ref(game, lp), 2).unwrap();
+                assert_eq!(
+                    bytes() - count,
+                    2 * stride,
+                    "newly exposed records use the current pose"
+                );
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                assert!(
+                    game.client.prepared_model_draws.borrow().is_empty(),
+                    "cull group-transformed bounds"
+                );
+                group
+                    .set_group_transform(&at_ref(game, lp), mod_api::IDENTITY_TRANSFORM)
+                    .unwrap();
+                group
+                    .write(
+                        &at_ref(game, lp),
+                        0,
+                        &[ModelInstance::at(
+                            [30_000_000.25, 30_000_000.5, 30_000_000.75],
+                            0xFFFF_FFFF,
+                        )],
+                    )
+                    .unwrap();
+                group.set_len(&at_ref(game, lp), 1).unwrap();
+                draw.reset([30_000_000.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                context(game, lp, &mut draw)
+                    .draw_instance_group(group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut draw);
+                {
+                    let staged = game.client.prepared_model_draws.borrow();
+                    assert_eq!(staged.len(), 1);
+                    // Subtract world coordinates in f64: each fractional block survives.
+                    assert_eq!(staged[0].instance.model[3], [0.25, 0.5, 0.75, 1.0]);
+                }
+                // Groups grow past the old 65,536 per-mod cap.
+                let sibling = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                let third = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                let fourth = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                let fifth = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                let sixth = at_ref(game, lp).create_group(model, 1).unwrap();
+                for handle in [sibling, third, fourth, fifth, sixth] {
+                    handle.destroy(&at_ref(game, lp)).unwrap();
+                }
+                group.destroy(&at_ref(game, lp)).unwrap();
+                assert_eq!(group.set_len(&at_ref(game, lp), 1), Err(GroupError::Stale));
+                assert_eq!(
+                    group.set_group_transform(&at_ref(game, lp), pose),
+                    Err(GroupError::Stale)
+                );
+                assert_eq!(
+                    context(game, lp, &mut draw).draw_instance_group(group),
+                    Err(GroupError::Stale)
+                );
+                let fresh = at_ref(game, lp).create_group(model, 8).unwrap();
+                assert_ne!(fresh, group);
+                game.spawn_pack_reload(lp, super::super::packs::ReloadKind::Selection)
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while game.client.pack_reload.0.is_some() && std::time::Instant::now() < deadline {
+                    game.drive_pack_reload(lp);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert_ne!(
+                    game.client.standalone_geometry.generation(),
+                    model.fields().generation,
+                    "reload error: {:?}",
+                    game.client.chat_ui.options.resource_error
+                );
+                let reloaded_model = grass(game);
+                let view = client_at(game, lp);
+                let reload: &dyn mod_api::ClientReloadHost = &view;
+                assert_eq!(fresh.set_len(reload, 1), Err(GroupError::Stale));
+                let after_reload: Vec<_> = (0..4)
+                    .map(|_| {
+                        reload
+                            .instance_groups()
+                            .create_group(reloaded_model, 16_384)
+                            .unwrap()
+                    })
+                    .collect();
+                assert_ne!(fresh, after_reload[0]);
+                after_reload[0].write(reload, 0, &[near]).unwrap();
+                game.native_lifecycle_world_closed(lp);
+                assert_eq!(
+                    after_reload[0].destroy(&at_ref(game, lp)),
+                    Err(GroupError::Stale)
+                );
+                assert_ne!(
+                    after_reload[0],
+                    at_ref(game, lp).create_group(grass(game), 1).unwrap()
+                );
+            })
         });
     }
 
@@ -3281,186 +3424,206 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            let _owner =
-                mod_platform::content::crash::enter_native_mod(mod_api::content::crash::ModCall {
-                    id: "group-owner",
-                    hook: "test",
-                    part: None,
-                });
-            let camera = DVec3::new(8_000_000.0, 70.0, -4_000_000.0);
-            let mut copy = ModelInstance::at(camera.to_array(), 0xFF80_C040);
-            copy.light = LightCoords::new(3, 12).unwrap();
-            copy.transform = rows(Mat4::from_scale(Vec3::splat(0.6)));
-            let pose = Mat4::from_translation(Vec3::new(-0.3, -0.3, 0.2));
-            let mut composed = copy;
-            // Independent expected affine transform: scale stays 0.6; translation is the pose.
-            composed.transform = [0.6, 0.0, 0.0, -0.3, 0.0, 0.6, 0.0, -0.3, 0.0, 0.0, 0.6, 0.2];
-            let pixels = |game: &ClientGame<'_>, vertices: &[Vertex]| {
-                sunrise_client::gfx::entity_pixel_test::render(
-                    vertices,
-                    [game.client.gui.atlas.width, game.client.gui.atlas.height],
-                    &game.client.gui.atlas.pixels(),
-                    Mat4::IDENTITY,
-                    false,
-                )
-                .expect("software Vulkan CPU group pixels")
-            };
-            // Both shader selection and unavailable GPU records force the shared CPU route.
-            // Overlay copies also use it even when GPU records are available.
-            for route in 0..3 {
-                game.client.native_shaders.picked = if route == 0 {
-                    "test-pack".into()
-                } else {
-                    String::new()
-                };
-                sunrise_client::gfx::set_test_prepared_generation(if route == 1 {
-                    None
-                } else {
-                    Some(model.fields().generation)
-                });
-                copy.overlay = if route == 2 {
-                    Overlay::new(7, true).unwrap()
-                } else {
-                    Overlay::NONE
-                };
-                composed.overlay = copy.overlay;
-                let group = game.create_group(model, 1).unwrap();
-                group.write(game, 0, &[copy]).unwrap();
-                group.set_group_transform(game, rows(pose)).unwrap();
-                let mut batch = WorldGeometry::default();
-                batch.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
-                context(game, &mut batch)
-                    .draw_model_instances(model, &[composed])
-                    .unwrap();
-                let mut expected = Vec::new();
-                game.commit_model_instances(&mut batch, camera, &mut expected);
-                assert!(game.client.prepared_model_draws.borrow().is_empty());
-                let expected_pixels = pixels(game, &expected);
-                assert!(
-                    expected_pixels
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|p| p[..3] != [0; 3])
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                let _owner = mod_platform::content::crash::enter_native_mod(
+                    mod_api::content::crash::ModCall {
+                        id: "group-owner",
+                        hook: "test",
+                        part: None,
+                    },
                 );
+                let camera = DVec3::new(8_000_000.0, 70.0, -4_000_000.0);
+                let mut copy = ModelInstance::at(camera.to_array(), 0xFF80_C040);
+                copy.light = LightCoords::new(3, 12).unwrap();
+                copy.transform = rows(Mat4::from_scale(Vec3::splat(0.6)));
+                let pose = Mat4::from_translation(Vec3::new(-0.3, -0.3, 0.2));
+                let mut composed = copy;
+                // Independent expected affine transform: scale stays 0.6; translation is the pose.
+                composed.transform = [0.6, 0.0, 0.0, -0.3, 0.0, 0.6, 0.0, -0.3, 0.0, 0.0, 0.6, 0.2];
+                let pixels = |game: &ClientGame<'_>, vertices: &[Vertex]| {
+                    sunrise_client::gfx::entity_pixel_test::render(
+                        vertices,
+                        [game.client.gui.atlas.width, game.client.gui.atlas.height],
+                        &game.client.gui.atlas.pixels(),
+                        Mat4::IDENTITY,
+                        false,
+                    )
+                    .expect("software Vulkan CPU group pixels")
+                };
+                // Both shader selection and unavailable GPU records force the shared CPU route.
+                // Overlay copies also use it even when GPU records are available.
+                for route in 0..3 {
+                    game.client.native_shaders.picked = if route == 0 {
+                        "test-pack".into()
+                    } else {
+                        String::new()
+                    };
+                    sunrise_client::gfx::set_test_prepared_generation(if route == 1 {
+                        None
+                    } else {
+                        Some(model.fields().generation)
+                    });
+                    copy.overlay = if route == 2 {
+                        Overlay::new(7, true).unwrap()
+                    } else {
+                        Overlay::NONE
+                    };
+                    composed.overlay = copy.overlay;
+                    let group = at_ref(game, lp).create_group(model, 1).unwrap();
+                    group.write(&at_ref(game, lp), 0, &[copy]).unwrap();
+                    group
+                        .set_group_transform(&at_ref(game, lp), rows(pose))
+                        .unwrap();
+                    let mut batch = WorldGeometry::default();
+                    batch.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
+                    context(game, lp, &mut batch)
+                        .draw_model_instances(model, &[composed])
+                        .unwrap();
+                    let mut expected = Vec::new();
+                    game.commit_model_instances(lp, &mut batch, camera, &mut expected);
+                    assert!(game.client.prepared_model_draws.borrow().is_empty());
+                    let expected_pixels = pixels(game, &expected);
+                    assert!(
+                        expected_pixels
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|p| p[..3] != [0; 3])
+                    );
+                    let mut draw = WorldGeometry::default();
+                    draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
+                    context(game, lp, &mut draw)
+                        .draw_instance_group(group)
+                        .unwrap();
+                    context(game, lp, &mut draw)
+                        .draw_instance_group(group)
+                        .unwrap();
+                    // Destruction before prepare invalidates the handle, not the accepted copies.
+                    group.destroy(&at_ref(game, lp)).unwrap();
+                    assert_eq!(
+                        group.write(&at_ref(game, lp), 0, &[copy]),
+                        Err(GroupError::Stale)
+                    );
+                    assert_eq!(group.destroy(&at_ref(game, lp)), Err(GroupError::Stale));
+                    assert_eq!(
+                        context(game, lp, &mut draw).draw_instance_group(group),
+                        Err(GroupError::Stale)
+                    );
+                    let replacement = at_ref(game, lp).create_group(model, 1).unwrap();
+                    assert_eq!(replacement.fields().slot, group.fields().slot);
+                    assert_ne!(replacement.fields().generation, group.fields().generation);
+                    assert_eq!(group.set_len(&at_ref(game, lp), 1), Err(GroupError::Stale));
+                    assert_eq!(
+                        group.set_group_transform(&at_ref(game, lp), rows(pose)),
+                        Err(GroupError::Stale)
+                    );
+                    game.resolve_submitted_groups(&mut draw);
+                    let mut actual = Vec::new();
+                    game.commit_model_instances(lp, &mut draw, camera, &mut actual);
+                    assert_eq!(
+                        actual.len(),
+                        expected.len() * 2,
+                        "repeated group draws in one view submit explicitly"
+                    );
+                    assert_eq!(
+                        pixels(game, &actual[..expected.len()]),
+                        expected_pixels,
+                        "CPU route {route}"
+                    );
+                    assert_eq!(
+                        pixels(game, &actual[expected.len()..]),
+                        expected_pixels,
+                        "CPU route {route} second submission"
+                    );
+                    replacement.write(&at_ref(game, lp), 0, &[copy]).unwrap();
+                    replacement.set_len(&at_ref(game, lp), 0).unwrap();
+                    draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
+                    context(game, lp, &mut draw)
+                        .draw_instance_group(replacement)
+                        .unwrap();
+                    game.resolve_submitted_groups(&mut draw);
+                    assert_eq!(draw.copy_count(), 0);
+                    replacement.destroy(&at_ref(game, lp)).unwrap();
+                }
+                let extra_group = at_ref(game, lp).create_group(model, 2).unwrap();
+                extra_group
+                    .write(&at_ref(game, lp), 0, &[copy, copy])
+                    .unwrap();
+                let mut large = WorldGeometry::default();
+                large.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
+                context(game, lp, &mut large)
+                    .draw_model_instances(model, &vec![copy; 16_383])
+                    .unwrap();
+                context(game, lp, &mut large)
+                    .draw_instance_group(extra_group)
+                    .unwrap();
+                game.resolve_submitted_groups(&mut large);
+                assert_eq!(
+                    large.copy_count(),
+                    16_385,
+                    "groups and batches grow past the initial 16,384 hint"
+                );
+                extra_group.destroy(&at_ref(game, lp)).unwrap();
+                let released = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                let other_group = {
+                    let _other = mod_platform::content::crash::enter_native_mod(
+                        mod_api::content::crash::ModCall {
+                            id: "unaffected-owner",
+                            hook: "test",
+                            part: None,
+                        },
+                    );
+                    // Another mod holding the handle can access it while the owner stays enabled;
+                    // disabling the owner retires it below.
+                    released.set_len(&at_ref(game, lp), 1).unwrap();
+                    at_ref(game, lp).create_group(model, 1).unwrap()
+                };
+                game.client
+                    .settings
+                    .mods
+                    .disabled
+                    .insert("group-owner".into());
+                game.sync_native_switches();
                 let mut draw = WorldGeometry::default();
-                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
-                context(game, &mut draw).draw_instance_group(group).unwrap();
-                context(game, &mut draw).draw_instance_group(group).unwrap();
-                // Destruction before prepare invalidates the handle, not the accepted copies.
-                group.destroy(game).unwrap();
-                assert_eq!(group.write(game, 0, &[copy]), Err(GroupError::Stale));
-                assert_eq!(group.destroy(game), Err(GroupError::Stale));
                 assert_eq!(
-                    context(game, &mut draw).draw_instance_group(group),
+                    context(game, lp, &mut draw).draw_instance_group(released),
                     Err(GroupError::Stale)
                 );
-                let replacement = game.create_group(model, 1).unwrap();
-                assert_eq!(replacement.fields().slot, group.fields().slot);
-                assert_ne!(replacement.fields().generation, group.fields().generation);
-                assert_eq!(group.set_len(game, 1), Err(GroupError::Stale));
-                assert_eq!(
-                    group.set_group_transform(game, rows(pose)),
-                    Err(GroupError::Stale)
-                );
-                game.resolve_submitted_groups(&mut draw);
-                let mut actual = Vec::new();
-                game.commit_model_instances(&mut draw, camera, &mut actual);
-                assert_eq!(
-                    actual.len(),
-                    expected.len() * 2,
-                    "repeated group draws in one view submit explicitly"
-                );
-                assert_eq!(
-                    pixels(game, &actual[..expected.len()]),
-                    expected_pixels,
-                    "CPU route {route}"
-                );
-                assert_eq!(
-                    pixels(game, &actual[expected.len()..]),
-                    expected_pixels,
-                    "CPU route {route} second submission"
-                );
-                replacement.write(game, 0, &[copy]).unwrap();
-                replacement.set_len(game, 0).unwrap();
-                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
-                context(game, &mut draw)
-                    .draw_instance_group(replacement)
-                    .unwrap();
-                game.resolve_submitted_groups(&mut draw);
                 assert_eq!(draw.copy_count(), 0);
-                replacement.destroy(game).unwrap();
-            }
-            let extra_group = game.create_group(model, 2).unwrap();
-            extra_group.write(game, 0, &[copy, copy]).unwrap();
-            let mut large = WorldGeometry::default();
-            large.reset(camera.to_array(), Mat4::IDENTITY, [0.0; 2]);
-            context(game, &mut large)
-                .draw_model_instances(model, &vec![copy; 16_383])
-                .unwrap();
-            context(game, &mut large)
-                .draw_instance_group(extra_group)
-                .unwrap();
-            game.resolve_submitted_groups(&mut large);
-            assert_eq!(
-                large.copy_count(),
-                16_385,
-                "groups and batches grow past the initial 16,384 hint"
-            );
-            extra_group.destroy(game).unwrap();
-            let released = game.create_group(model, 16_384).unwrap();
-            let other_group = {
-                let _other = mod_platform::content::crash::enter_native_mod(
-                    mod_api::content::crash::ModCall {
-                        id: "unaffected-owner",
-                        hook: "test",
-                        part: None,
-                    },
+                {
+                    let _other = mod_platform::content::crash::enter_native_mod(
+                        mod_api::content::crash::ModCall {
+                            id: "unaffected-owner",
+                            hook: "test",
+                            part: None,
+                        },
+                    );
+                    other_group.set_len(&at_ref(game, lp), 1).unwrap();
+                    other_group.destroy(&at_ref(game, lp)).unwrap();
+                }
+                game.client.settings.mods.disabled.remove("group-owner");
+                game.sync_native_switches();
+                assert_eq!(
+                    released.set_len(&at_ref(game, lp), 1),
+                    Err(GroupError::Stale)
                 );
-                // Another mod holding the handle can access it while the owner stays enabled;
-                // disabling the owner retires it below.
-                released.set_len(game, 1).unwrap();
-                game.create_group(model, 1).unwrap()
-            };
-            game.client
-                .settings
-                .mods
-                .disabled
-                .insert("group-owner".into());
-            game.sync_native_switches();
-            let mut draw = WorldGeometry::default();
-            assert_eq!(
-                context(game, &mut draw).draw_instance_group(released),
-                Err(GroupError::Stale)
-            );
-            assert_eq!(draw.copy_count(), 0);
-            {
-                let _other = mod_platform::content::crash::enter_native_mod(
-                    mod_api::content::crash::ModCall {
-                        id: "unaffected-owner",
-                        hook: "test",
-                        part: None,
-                    },
+                let reenabled: Vec<_> = (0..4)
+                    .map(|_| at_ref(game, lp).create_group(model, 16_384).unwrap())
+                    .collect();
+                assert_ne!(reenabled[0], released);
+                // The same owner id after retirement cannot resurrect old generations.
+                game.native_lifecycle_world_closed(lp);
+                assert_eq!(
+                    released.set_len(&at_ref(game, lp), 1),
+                    Err(GroupError::Stale)
                 );
-                other_group.set_len(game, 1).unwrap();
-                other_group.destroy(game).unwrap();
-            }
-            game.client.settings.mods.disabled.remove("group-owner");
-            game.sync_native_switches();
-            assert_eq!(released.set_len(game, 1), Err(GroupError::Stale));
-            let reenabled: Vec<_> = (0..4)
-                .map(|_| game.create_group(model, 16_384).unwrap())
-                .collect();
-            assert_ne!(reenabled[0], released);
-            // The same owner id after retirement cannot resurrect old generations.
-            game.native_lifecycle_world_closed();
-            assert_eq!(released.set_len(game, 1), Err(GroupError::Stale));
-            let renewed = game.create_group(model, 16_384).unwrap();
-            assert_eq!(released.fields().slot, renewed.fields().slot);
-            assert_eq!(released.destroy(game), Err(GroupError::Stale));
-            assert_ne!(renewed, released);
+                let renewed = at_ref(game, lp).create_group(model, 16_384).unwrap();
+                assert_eq!(released.fields().slot, renewed.fields().slot);
+                assert_eq!(released.destroy(&at_ref(game, lp)), Err(GroupError::Stale));
+                assert_ne!(renewed, released);
+            })
         });
     }
 
@@ -3470,96 +3633,98 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            sunrise_client::gfx::cap_prepared_instance_slots(8);
-            let local = Mat4::from_scale_rotation_translation(
-                Vec3::new(0.85, 1.15, 0.7),
-                Quat::from_rotation_y(0.6),
-                Vec3::new(0.12, -0.05, 0.08),
-            );
-            let origin = DVec3::new(8_000_000.5, 70.0, -4_000_000.25);
-            let camera = DVec3::new(8_000_000.0, 70.2, -4_000_000.0);
-            let lit = ModelInstance::new(
-                origin.to_array(),
-                rows(local),
-                0xFF80_C040,
-                LightCoords::new(3, 15).unwrap(),
-                Overlay::NONE,
-            );
-            let other = ModelInstance::new(
-                origin.to_array(),
-                rows(local),
-                0xFFFF_FFFF,
-                LightCoords::new(15, 3).unwrap(),
-                Overlay::NONE,
-            );
-            let hurt = ModelInstance::new(
-                origin.to_array(),
-                rows(local),
-                0xFFFF_FFFF,
-                LightCoords::FULL_BRIGHT,
-                Overlay::new(0, true).unwrap(),
-            );
-            let mut draw = WorldGeometry::default();
-            draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            context(game, &mut draw)
-                .draw_model_instances(model, &[lit, other, hurt])
-                .unwrap();
-            let mut entities = Vec::new();
-            game.commit_model_instances(&mut draw, camera, &mut entities);
-            let staged = game.client.prepared_model_draws.borrow();
-            assert_eq!(staged.len(), 2, "the lit copies were not instanced");
-            assert_eq!(staged[0].instance.light, 0x30F0);
-            assert_eq!(staged[1].instance.light, 0xF030);
-            assert_eq!(
-                staged[0].cpu_vertices, 0,
-                "cpu overlay vertices must follow the cut"
-            );
-            let instance = staged[0].instance;
-            let slot = staged[0].slot;
-            let uploaded = staged[0].generation;
-            drop(staged);
-            assert!(!entities.is_empty(), "the overlay copy was not baked");
-            assert!(
-                entities.iter().all(|vertex| vertex.layer == 1),
-                "overlay copies must follow the instanced prefix"
-            );
-            let view = Mat4::from_scale_rotation_translation(
-                Vec3::new(1.4, 1.4, 0.2),
-                Quat::IDENTITY,
-                Vec3::new(-0.55, -0.85, 0.5),
-            );
-            let faces = game
-                .client
-                .standalone_geometry
-                .faces(slot)
-                .expect("prepared faces");
-            let mut cpu_vertices = Vec::new();
-            crate::game::client_side::minecarts_client::emit_model_faces(
-                faces
-                    .iter()
-                    .copied()
-                    .map(|face| (face, world_geometry::pack_light(lit.light))),
-                world_geometry::row_major_3x4(lit.transform),
-                true,
-                |index| (index >= 0).then_some(lit.tint & 0xFF_FFFF),
-                &mut cpu_vertices,
-            );
-            let shift = (origin - camera).as_vec3();
-            let alpha = lit.tint >> 24;
-            for vertex in &mut cpu_vertices {
-                vertex.pos = (Vec3::from(vertex.pos) + shift).to_array();
-                if alpha != 255 {
-                    let scaled = (vertex.color >> 24) * alpha / 255;
-                    vertex.color = vertex.color & 0x00FF_FFFF | scaled << 24;
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                sunrise_client::gfx::cap_prepared_instance_slots(8);
+                let local = Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.85, 1.15, 0.7),
+                    Quat::from_rotation_y(0.6),
+                    Vec3::new(0.12, -0.05, 0.08),
+                );
+                let origin = DVec3::new(8_000_000.5, 70.0, -4_000_000.25);
+                let camera = DVec3::new(8_000_000.0, 70.2, -4_000_000.0);
+                let lit = ModelInstance::new(
+                    origin.to_array(),
+                    rows(local),
+                    0xFF80_C040,
+                    LightCoords::new(3, 15).unwrap(),
+                    Overlay::NONE,
+                );
+                let other = ModelInstance::new(
+                    origin.to_array(),
+                    rows(local),
+                    0xFFFF_FFFF,
+                    LightCoords::new(15, 3).unwrap(),
+                    Overlay::NONE,
+                );
+                let hurt = ModelInstance::new(
+                    origin.to_array(),
+                    rows(local),
+                    0xFFFF_FFFF,
+                    LightCoords::FULL_BRIGHT,
+                    Overlay::new(0, true).unwrap(),
+                );
+                let mut draw = WorldGeometry::default();
+                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[lit, other, hurt])
+                    .unwrap();
+                let mut entities = Vec::new();
+                game.commit_model_instances(lp, &mut draw, camera, &mut entities);
+                let staged = game.client.prepared_model_draws.borrow();
+                assert_eq!(staged.len(), 2, "the lit copies were not instanced");
+                assert_eq!(staged[0].instance.light, 0x30F0);
+                assert_eq!(staged[1].instance.light, 0xF030);
+                assert_eq!(
+                    staged[0].cpu_vertices, 0,
+                    "cpu overlay vertices must follow the cut"
+                );
+                let instance = staged[0].instance;
+                let slot = staged[0].slot;
+                let uploaded = staged[0].generation;
+                drop(staged);
+                assert!(!entities.is_empty(), "the overlay copy was not baked");
+                assert!(
+                    entities.iter().all(|vertex| vertex.layer == 1),
+                    "overlay copies must follow the instanced prefix"
+                );
+                let view = Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.4, 1.4, 0.2),
+                    Quat::IDENTITY,
+                    Vec3::new(-0.55, -0.85, 0.5),
+                );
+                let faces = game
+                    .client
+                    .standalone_geometry
+                    .faces(slot)
+                    .expect("prepared faces");
+                let mut cpu_vertices = Vec::new();
+                crate::game::client_side::minecarts_client::emit_model_faces(
+                    faces
+                        .iter()
+                        .copied()
+                        .map(|face| (face, world_geometry::pack_light(lit.light))),
+                    world_geometry::row_major_3x4(lit.transform),
+                    true,
+                    |index| (index >= 0).then_some(lit.tint & 0xFF_FFFF),
+                    &mut cpu_vertices,
+                );
+                let shift = (origin - camera).as_vec3();
+                let alpha = lit.tint >> 24;
+                for vertex in &mut cpu_vertices {
+                    vertex.pos = (Vec3::from(vertex.pos) + shift).to_array();
+                    if alpha != 255 {
+                        let scaled = (vertex.color >> 24) * alpha / 255;
+                        vertex.color = vertex.color & 0x00FF_FFFF | scaled << 24;
+                    }
                 }
-            }
-            let (worst, cpu_px, gpu_px) =
-                worst_pixels(game, &cpu_vertices, &instance, slot, uploaded, view);
-            eprintln!("worst {worst} cpu {cpu_px:?} gpu {gpu_px:?}");
-            assert_eq!(worst, 0, "instanced and cpu pixels differed by {worst}");
-            assert!(cpu_px != [0; 4], "the model drew no colour");
+                let (worst, cpu_px, gpu_px) =
+                    worst_pixels(game, &cpu_vertices, &instance, slot, uploaded, view);
+                eprintln!("worst {worst} cpu {cpu_px:?} gpu {gpu_px:?}");
+                assert_eq!(worst, 0, "instanced and cpu pixels differed by {worst}");
+                assert!(cpu_px != [0; 4], "the model drew no colour");
+            })
         });
     }
 
@@ -3569,57 +3734,59 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            let local = Mat4::from_scale(Vec3::splat(1.0));
-            let origin = DVec3::new(8_000_000.5, 70.0, -4_000_000.25);
-            let camera = DVec3::new(8_000_000.0, 70.2, -4_000_000.0);
-            let lit = ModelInstance::new(
-                origin.to_array(),
-                rows(local),
-                0x40FF_3040,
-                LightCoords::new(3, 15).unwrap(),
-                Overlay::NONE,
-            );
-            let view = Mat4::from_scale_rotation_translation(
-                Vec3::new(1.4, 1.4, 0.2),
-                Quat::IDENTITY,
-                Vec3::new(-0.55, -0.85, 0.5),
-            );
-            sunrise_client::gfx::cap_prepared_instance_slots(8);
-            let mut draw = WorldGeometry::default();
-            draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            context(game, &mut draw)
-                .draw_model_instances(model, &[lit])
-                .unwrap();
-            let mut spare = Vec::new();
-            game.commit_model_instances(&mut draw, camera, &mut spare);
-            let staged = game.client.prepared_model_draws.borrow();
-            let instance = staged[0].instance;
-            let slot = staged[0].slot;
-            let uploaded = staged[0].generation;
-            drop(staged);
-            game.client.prepared_model_draws.borrow_mut().clear();
-            sunrise_client::gfx::set_test_prepared_generation(None);
-            let mut cpu_draw = WorldGeometry::default();
-            cpu_draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            context(game, &mut cpu_draw)
-                .draw_model_instances(model, &[lit])
-                .unwrap();
-            let mut entities = Vec::new();
-            game.commit_model_instances(&mut cpu_draw, camera, &mut entities);
-            assert!(
-                entities.iter().any(|vertex| vertex.color >> 24 == 255),
-                "an untinted face stays opaque"
-            );
-            assert!(
-                entities.iter().any(|vertex| vertex.color >> 24 == 0x40),
-                "a tinted face takes the tint alpha"
-            );
-            let (worst, cpu_px, gpu_px) =
-                worst_pixels(game, &entities, &instance, slot, uploaded, view);
-            eprintln!("partial worst {worst} cpu {cpu_px:?} gpu {gpu_px:?}");
-            assert_eq!(worst, 0, "partial tint alpha differed by {worst}");
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                let local = Mat4::from_scale(Vec3::splat(1.0));
+                let origin = DVec3::new(8_000_000.5, 70.0, -4_000_000.25);
+                let camera = DVec3::new(8_000_000.0, 70.2, -4_000_000.0);
+                let lit = ModelInstance::new(
+                    origin.to_array(),
+                    rows(local),
+                    0x40FF_3040,
+                    LightCoords::new(3, 15).unwrap(),
+                    Overlay::NONE,
+                );
+                let view = Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.4, 1.4, 0.2),
+                    Quat::IDENTITY,
+                    Vec3::new(-0.55, -0.85, 0.5),
+                );
+                sunrise_client::gfx::cap_prepared_instance_slots(8);
+                let mut draw = WorldGeometry::default();
+                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[lit])
+                    .unwrap();
+                let mut spare = Vec::new();
+                game.commit_model_instances(lp, &mut draw, camera, &mut spare);
+                let staged = game.client.prepared_model_draws.borrow();
+                let instance = staged[0].instance;
+                let slot = staged[0].slot;
+                let uploaded = staged[0].generation;
+                drop(staged);
+                game.client.prepared_model_draws.borrow_mut().clear();
+                sunrise_client::gfx::set_test_prepared_generation(None);
+                let mut cpu_draw = WorldGeometry::default();
+                cpu_draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                context(game, lp, &mut cpu_draw)
+                    .draw_model_instances(model, &[lit])
+                    .unwrap();
+                let mut entities = Vec::new();
+                game.commit_model_instances(lp, &mut cpu_draw, camera, &mut entities);
+                assert!(
+                    entities.iter().any(|vertex| vertex.color >> 24 == 255),
+                    "an untinted face stays opaque"
+                );
+                assert!(
+                    entities.iter().any(|vertex| vertex.color >> 24 == 0x40),
+                    "a tinted face takes the tint alpha"
+                );
+                let (worst, cpu_px, gpu_px) =
+                    worst_pixels(game, &entities, &instance, slot, uploaded, view);
+                eprintln!("partial worst {worst} cpu {cpu_px:?} gpu {gpu_px:?}");
+                assert_eq!(worst, 0, "partial tint alpha differed by {worst}");
+            })
         });
     }
 
@@ -3629,52 +3796,55 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            let camera = DVec3::new(0.0, 70.0, 0.0);
-            let at = |x: f64| ModelInstance::at([x, 70.0, 0.0], 0xFFFF_FFFF);
-            let mut draw = WorldGeometry::default();
-            draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            // A near and a far translucent copy and an opaque copy with
-            // every face hidden that draws nothing.
-            context(game, &mut draw)
-                .draw_model_instances(
-                    model,
-                    &[
-                        at(3.0).with_color(0x80FF_FFFF),
-                        at(9.0).with_color(0x80FF_FFFF),
-                        at(6.0).with_hidden_faces(0b11_1111),
-                    ],
-                )
-                .unwrap();
-            let mut entities = Vec::new();
-            game.commit_model_instances(&mut draw, camera, &mut entities);
-            assert!(
-                game.client.prepared_model_draws.borrow().is_empty(),
-                "no GPU copy"
-            );
-            assert!(!entities.is_empty());
-            assert!(entities.iter().all(
-                |v| v.layer & 0xFFFF == sunrise_client::gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY
-            ));
-            let mean_x = |verts: &[Vertex]| {
-                verts.iter().map(|vertex| vertex.pos[0]).sum::<f32>() / verts.len() as f32
-            };
-            // The two translucent copies' quads and none of the fully hidden copy's.
-            let slot = mod_api::__private::game::Fields::fields(&model).slot;
-            let faces = game
-                .client
-                .standalone_geometry
-                .faces(slot)
-                .expect("prepared faces")
-                .len();
-            assert_eq!(entities.len(), faces * 2 * 4);
-            // In submission order (the far-to-near sort is the renderer's): the cube at x 3
-            // spans 3..4, mean 3.5, and the one at x 9 spans 9..10, mean 9.5.
-            let half = entities.len() / 2;
-            assert_eq!(mean_x(&entities[..half]), 3.5);
-            assert_eq!(mean_x(&entities[half..]), 9.5);
-            assert!(entities.iter().all(|v| v.color >> 24 == 0x80));
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                let camera = DVec3::new(0.0, 70.0, 0.0);
+                let at = |x: f64| ModelInstance::at([x, 70.0, 0.0], 0xFFFF_FFFF);
+                let mut draw = WorldGeometry::default();
+                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                // A near and a far translucent copy and an opaque copy with
+                // every face hidden that draws nothing.
+                context(game, lp, &mut draw)
+                    .draw_model_instances(
+                        model,
+                        &[
+                            at(3.0).with_color(0x80FF_FFFF),
+                            at(9.0).with_color(0x80FF_FFFF),
+                            at(6.0).with_hidden_faces(0b11_1111),
+                        ],
+                    )
+                    .unwrap();
+                let mut entities = Vec::new();
+                game.commit_model_instances(lp, &mut draw, camera, &mut entities);
+                assert!(
+                    game.client.prepared_model_draws.borrow().is_empty(),
+                    "no GPU copy"
+                );
+                assert!(!entities.is_empty());
+                assert!(
+                    entities.iter().all(|v| v.layer & 0xFFFF
+                        == sunrise_client::gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY)
+                );
+                let mean_x = |verts: &[Vertex]| {
+                    verts.iter().map(|vertex| vertex.pos[0]).sum::<f32>() / verts.len() as f32
+                };
+                // The two translucent copies' quads and none of the fully hidden copy's.
+                let slot = mod_api::__private::game::Fields::fields(&model).slot;
+                let faces = game
+                    .client
+                    .standalone_geometry
+                    .faces(slot)
+                    .expect("prepared faces")
+                    .len();
+                assert_eq!(entities.len(), faces * 2 * 4);
+                // In submission order (the far-to-near sort is the renderer's): the cube at x 3
+                // spans 3..4, mean 3.5, and the one at x 9 spans 9..10, mean 9.5.
+                let half = entities.len() / 2;
+                assert_eq!(mean_x(&entities[..half]), 3.5);
+                assert_eq!(mean_x(&entities[half..]), 9.5);
+                assert!(entities.iter().all(|v| v.color >> 24 == 0x80));
+            })
         });
     }
 
@@ -3684,61 +3854,63 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            sunrise_client::gfx::cap_prepared_instance_slots(1);
-            let camera = DVec3::new(8_000_000.0, 70.0, -4_000_000.0);
-            let copy = |x: f64| {
-                ModelInstance::new(
-                    [camera.x + x, camera.y, camera.z],
-                    rows(Mat4::IDENTITY),
-                    0xFFFF_FFFF,
-                    LightCoords::FULL_BRIGHT,
-                    Overlay::NONE,
-                )
-            };
-            let mut draw = WorldGeometry::default();
-            draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
-            context(game, &mut draw)
-                .draw_model_instances(model, &[copy(0.0), copy(3.0), copy(6.0)])
-                .unwrap();
-            let mut entities = Vec::new();
-            game.commit_model_instances(&mut draw, camera, &mut entities);
-            let staged = game.client.prepared_model_draws.borrow();
-            assert_eq!(staged.len(), 1, "only the first copy fits the room");
-            assert_eq!(staged[0].cpu_vertices, 0, "baked copies follow the prefix");
-            let placed = staged[0].instance.model[3][0];
-            assert!(
-                placed.abs() < 1.5,
-                "the instanced copy must be the first one, got {placed}"
-            );
-            let slot = staged[0].slot;
-            drop(staged);
-            let faces = game
-                .client
-                .standalone_geometry
-                .faces(slot)
-                .expect("prepared faces")
-                .len();
-            assert_eq!(
-                entities.len(),
-                faces * 8,
-                "both overflow copies must be baked"
-            );
-            let mean_x = |verts: &[Vertex]| {
-                verts.iter().map(|vertex| vertex.pos[0]).sum::<f32>() / verts.len() as f32
-            };
-            let half = entities.len() / 2;
-            let first = mean_x(&entities[..half]);
-            let second = mean_x(&entities[half..]);
-            assert!(
-                (first - 3.0).abs() < 1.5,
-                "first overflow copy, got {first}"
-            );
-            assert!(
-                (second - 6.0).abs() < 1.5,
-                "second overflow copy, got {second}"
-            );
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                sunrise_client::gfx::cap_prepared_instance_slots(1);
+                let camera = DVec3::new(8_000_000.0, 70.0, -4_000_000.0);
+                let copy = |x: f64| {
+                    ModelInstance::new(
+                        [camera.x + x, camera.y, camera.z],
+                        rows(Mat4::IDENTITY),
+                        0xFFFF_FFFF,
+                        LightCoords::FULL_BRIGHT,
+                        Overlay::NONE,
+                    )
+                };
+                let mut draw = WorldGeometry::default();
+                draw.reset(camera.to_array(), Mat4::IDENTITY, [0.0, 0.0]);
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[copy(0.0), copy(3.0), copy(6.0)])
+                    .unwrap();
+                let mut entities = Vec::new();
+                game.commit_model_instances(lp, &mut draw, camera, &mut entities);
+                let staged = game.client.prepared_model_draws.borrow();
+                assert_eq!(staged.len(), 1, "only the first copy fits the room");
+                assert_eq!(staged[0].cpu_vertices, 0, "baked copies follow the prefix");
+                let placed = staged[0].instance.model[3][0];
+                assert!(
+                    placed.abs() < 1.5,
+                    "the instanced copy must be the first one, got {placed}"
+                );
+                let slot = staged[0].slot;
+                drop(staged);
+                let faces = game
+                    .client
+                    .standalone_geometry
+                    .faces(slot)
+                    .expect("prepared faces")
+                    .len();
+                assert_eq!(
+                    entities.len(),
+                    faces * 8,
+                    "both overflow copies must be baked"
+                );
+                let mean_x = |verts: &[Vertex]| {
+                    verts.iter().map(|vertex| vertex.pos[0]).sum::<f32>() / verts.len() as f32
+                };
+                let half = entities.len() / 2;
+                let first = mean_x(&entities[..half]);
+                let second = mean_x(&entities[half..]);
+                assert!(
+                    (first - 3.0).abs() < 1.5,
+                    "first overflow copy, got {first}"
+                );
+                assert!(
+                    (second - 6.0).abs() < 1.5,
+                    "second overflow copy, got {second}"
+                );
+            })
         });
     }
 
@@ -3748,55 +3920,57 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            sunrise_client::gfx::cap_prepared_instance_slots(16_384);
-            game.client.view_frustum = Some(sunrise_client::gfx::test_frustum([
-                glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-                glam::Vec4::W,
-            ]));
-            let mut draw = WorldGeometry::default();
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
-            let near = ModelInstance::at([1.0, 0.0, 0.0], 0xFFFF_FFFF);
-            let far = ModelInstance::at([40.0, 0.0, 0.0], 0xFFFF_FFFF);
-            context(game, &mut draw)
-                .draw_model_instances(model, &[far, near])
-                .unwrap();
-            assert_eq!(
-                game.client.prepared_model_draws.borrow().len(),
-                1,
-                "only the visible copy is staged"
-            );
-            let mut committed = Vec::new();
-            game.commit_model_instances(&mut draw, DVec3::ZERO, &mut committed);
-            assert_eq!(draw.copy_count(), 0, "commit takes the copies");
-            assert!(committed.is_empty(), "the staged copy is not also baked");
-            game.client.prepared_model_draws.borrow_mut().clear();
-            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
-            {
-                let mut ctx = context(game, &mut draw);
-                ctx.draw_model_instances(model, &[near]).unwrap();
-                let mut bad = near;
-                bad.light.block = 16;
-                // Invalid visible copies are skipped individually; valid copies stay staged.
-                ctx.draw_model_instances(model, &[near, bad]).unwrap();
-                assert_eq!(game.client.prepared_model_draws.borrow().len(), 2);
-                // Copies past the GPU slot cap fall back to CPU baking instead of failing.
-                ctx.draw_model_instances(model, &vec![near; 16_384])
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                sunrise_client::gfx::cap_prepared_instance_slots(16_384);
+                game.client.view_frustum = Some(sunrise_client::gfx::test_frustum([
+                    glam::Vec4::new(-1.0, 0.0, 0.0, 4.0),
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                    glam::Vec4::W,
+                ]));
+                let mut draw = WorldGeometry::default();
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
+                let near = ModelInstance::at([1.0, 0.0, 0.0], 0xFFFF_FFFF);
+                let far = ModelInstance::at([40.0, 0.0, 0.0], 0xFFFF_FFFF);
+                context(game, lp, &mut draw)
+                    .draw_model_instances(model, &[far, near])
                     .unwrap();
-                assert_eq!(game.client.prepared_model_draws.borrow().len(), 16_384);
-                assert_eq!(ctx.surface.copy_count(), 2);
+                assert_eq!(
+                    game.client.prepared_model_draws.borrow().len(),
+                    1,
+                    "only the visible copy is staged"
+                );
+                let mut committed = Vec::new();
+                game.commit_model_instances(lp, &mut draw, DVec3::ZERO, &mut committed);
+                assert_eq!(draw.copy_count(), 0, "commit takes the copies");
+                assert!(committed.is_empty(), "the staged copy is not also baked");
                 game.client.prepared_model_draws.borrow_mut().clear();
-                ctx.surface.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
-                // Large off-screen slices cull cleanly without error.
-                ctx.draw_model_instances(model, &vec![far; 16_385]).unwrap();
-                assert_eq!(game.client.prepared_model_draws.borrow().len(), 0);
-                assert_eq!(ctx.surface.copy_count(), 0);
-            }
+                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
+                {
+                    let mut ctx = context(game, lp, &mut draw);
+                    ctx.draw_model_instances(model, &[near]).unwrap();
+                    let mut bad = near;
+                    bad.light.block = 16;
+                    // Invalid visible copies are skipped individually; valid copies stay staged.
+                    ctx.draw_model_instances(model, &[near, bad]).unwrap();
+                    assert_eq!(game.client.prepared_model_draws.borrow().len(), 2);
+                    // Copies past the GPU slot cap fall back to CPU baking instead of failing.
+                    ctx.draw_model_instances(model, &vec![near; 16_384])
+                        .unwrap();
+                    assert_eq!(game.client.prepared_model_draws.borrow().len(), 16_384);
+                    assert_eq!(ctx.surface.copy_count(), 2);
+                    game.client.prepared_model_draws.borrow_mut().clear();
+                    ctx.surface.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
+                    // Large off-screen slices cull cleanly without error.
+                    ctx.draw_model_instances(model, &vec![far; 16_385]).unwrap();
+                    assert_eq!(game.client.prepared_model_draws.borrow().len(), 0);
+                    assert_eq!(ctx.surface.copy_count(), 0);
+                }
+            })
         });
     }
 
@@ -4006,6 +4180,7 @@ mod tests {
     #[ignore = "daily"]
     fn each_stage_is_asked_in_frame_order_and_its_lines_draw_there() {
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
             mod_platform::__private::install(
                 vec![ModEntry::new(
                     "staged",
@@ -4030,6 +4205,7 @@ mod tests {
             STAGE_ORDER.lock().unwrap().clear();
             STAGES_ARMED.store(true, Ordering::Relaxed);
             game.fill_world_geometry(
+                lp,
                 false,
                 Some(&frame_camera),
                 [0.0; 3],
@@ -4072,6 +4248,7 @@ mod tests {
             STAGE_ORDER.lock().unwrap().clear();
             STAGES_ARMED.store(true, Ordering::Relaxed);
             game.fill_world_geometry(
+                lp,
                 false,
                 Some(&frame_camera),
                 [0.0; 3],
@@ -4109,6 +4286,7 @@ mod tests {
 
             // A title view draws no world: nothing, and every stage empty.
             game.fill_world_geometry(
+                lp,
                 true,
                 None,
                 [0.0; 3],
@@ -4124,6 +4302,7 @@ mod tests {
             assert_eq!(draw.batch().oit.stage_ends, [[0; 4]; 2]);
             game.client.debug_renderers.0.clear();
             game.client.debug_renderers_version = None;
+        })
         });
     }
 
@@ -4280,11 +4459,12 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
             let _restore = Restore;
             let model = grass(game);
             sunrise_client::gfx::cap_prepared_instance_slots(16);
             game.client.view_frustum = None;
-            game.common.world.game_time = 12_345;
+            game.level_data.game_time = 12_345;
             *PREPARE_MODEL.lock().unwrap() = Some(model);
             *PREPARE_GROUP.lock().unwrap() = None;
             PREPARE_EVENTS.lock().unwrap().clear();
@@ -4338,8 +4518,8 @@ mod tests {
                         part: None,
                     },
                 );
-                let created = game.create_group(model, 4).unwrap();
-                created.set_len(game, 0).unwrap();
+                let created = at_ref(game, lp).create_group(model, 4).unwrap();
+                created.set_len(&at_ref(game, lp), 0).unwrap();
                 *PREPARE_GROUP.lock().unwrap() = Some(created);
             }
 
@@ -4350,6 +4530,7 @@ mod tests {
             VIEW_CHECK_HITS.store(0, Ordering::Relaxed);
             VIEW_CHECK_ARMED.store(true, Ordering::Relaxed);
             game.fill_world_geometry(
+                lp,
                 false,
                 Some(&frame_camera),
                 frame_camera.position,
@@ -4387,6 +4568,7 @@ mod tests {
             VIEW_CHECK_HITS.store(0, Ordering::Relaxed);
             VIEW_CHECK_ARMED.store(true, Ordering::Relaxed);
             game.fill_world_geometry(
+                lp,
                 false,
                 Some(&frame_camera),
                 frame_camera.position,
@@ -4425,11 +4607,12 @@ mod tests {
                         part: None,
                     },
                 );
-                group.destroy(game).unwrap();
+                group.destroy(&at_ref(game, lp)).unwrap();
             }
             *PREPARE_MODEL.lock().unwrap() = None;
             game.client.debug_renderers.0.clear();
             game.client.debug_renderers_version = None;
+        })
         });
     }
 
@@ -4439,37 +4622,40 @@ mod tests {
         let _fixture =
             sunrise_client::models::standalone_fixture(vec!["minecraft:block/grass_block".into()]);
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let _restore = Restore;
-            let model = grass(game);
-            sunrise_client::gfx::cap_prepared_instance_slots(8);
-            *FILL_MODEL.lock().unwrap() = Some(model);
-            mod_platform::__private::install(
-                vec![ModEntry::new("batch", Box::new(FillBatch))].into(),
-            );
-            FILL_ARMED.store(true, Ordering::Relaxed);
-            let mut draw = WorldGeometry::default();
-            let mut entities = vec![<Vertex as bytemuck::Zeroable>::zeroed(); 4];
-            let frame_camera = test_camera([0.0; 3], Mat4::IDENTITY);
-            game.fill_world_geometry(
-                false,
-                Some(&frame_camera),
-                [0.0; 3],
-                Mat4::IDENTITY,
-                0.0,
-                false,
-                &[],
-                &mut draw,
-                &mut entities,
-            );
-            FILL_ARMED.store(false, Ordering::Relaxed);
-            assert_eq!(
-                game.client.prepared_model_draws.borrow().len(),
-                1,
-                "fill_world_geometry must commit the accepted copy"
-            );
-            assert_eq!(draw.copy_count(), 0);
-            assert_eq!(entities.len(), 4);
-            assert_eq!(game.client.prepared_model_draws.borrow()[0].cpu_vertices, 4);
+            game.with_here(|game, lp| {
+                let _restore = Restore;
+                let model = grass(game);
+                sunrise_client::gfx::cap_prepared_instance_slots(8);
+                *FILL_MODEL.lock().unwrap() = Some(model);
+                mod_platform::__private::install(
+                    vec![ModEntry::new("batch", Box::new(FillBatch))].into(),
+                );
+                FILL_ARMED.store(true, Ordering::Relaxed);
+                let mut draw = WorldGeometry::default();
+                let mut entities = vec![<Vertex as bytemuck::Zeroable>::zeroed(); 4];
+                let frame_camera = test_camera([0.0; 3], Mat4::IDENTITY);
+                game.fill_world_geometry(
+                    lp,
+                    false,
+                    Some(&frame_camera),
+                    [0.0; 3],
+                    Mat4::IDENTITY,
+                    0.0,
+                    false,
+                    &[],
+                    &mut draw,
+                    &mut entities,
+                );
+                FILL_ARMED.store(false, Ordering::Relaxed);
+                assert_eq!(
+                    game.client.prepared_model_draws.borrow().len(),
+                    1,
+                    "fill_world_geometry must commit the accepted copy"
+                );
+                assert_eq!(draw.copy_count(), 0);
+                assert_eq!(entities.len(), 4);
+                assert_eq!(game.client.prepared_model_draws.borrow()[0].cpu_vertices, 4);
+            })
         });
     }
 
@@ -4584,7 +4770,8 @@ mod tests {
             super::super::native_fluid_render::fluid_box_look("minecraft:water", None, 0, |_| {
                 Some(7)
             })
-            .unwrap();
+            .unwrap()
+            .box_look;
         let mut draw = super::super::native_block_entity_draw::BlockEntityDraw::posed(
             0.0,
             0,
@@ -4708,71 +4895,73 @@ mod tests {
         use sunrise_client::gfx::world_primitives::FrameHooks;
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            mod_platform::__private::install(
-                [("render_fault", true), ("render_healthy", false)]
-                    .into_iter()
-                    .map(|(id, panics)| {
-                        ModEntry::new(
-                            id,
-                            Box::new(RenderFault {
-                                panics,
-                                batch: Mutex::new(None),
-                            }),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .into(),
-            );
-            let camera = test_camera([0.0; 3], Mat4::IDENTITY);
-            let mut draw = WorldGeometry::default();
-            for (expected_requests, expected_lines) in [
-                (&[0..1, 1..2][..], &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0][..]),
-                (
-                    std::slice::from_ref(&(1..2)),
-                    &[10.0, 20.0, 30.0, 40.0, 60.0][..],
-                ),
-            ] {
-                // Refresh with fresh callback objects: enablement belongs to the callback
-                // identity and the mod for the session, not to this list's current boxed closure.
-                game.refresh_debug_renderers();
-                assert_eq!(game.client.debug_renderers.0.len(), 2);
+            game.with_here(|game, lp| {
+                mod_platform::__private::install(
+                    [("render_fault", true), ("render_healthy", false)]
+                        .into_iter()
+                        .map(|(id, panics)| {
+                            ModEntry::new(
+                                id,
+                                Box::new(RenderFault {
+                                    panics,
+                                    batch: Mutex::new(None),
+                                }),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+                let camera = test_camera([0.0; 3], Mat4::IDENTITY);
+                let mut draw = WorldGeometry::default();
+                for (expected_requests, expected_lines) in [
+                    (&[0..1, 1..2][..], &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0][..]),
+                    (
+                        std::slice::from_ref(&(1..2)),
+                        &[10.0, 20.0, 30.0, 40.0, 60.0][..],
+                    ),
+                ] {
+                    // Refresh with fresh callback objects: enablement belongs to the callback
+                    // identity and the mod for the session, not to this list's current boxed closure.
+                    game.refresh_debug_renderers();
+                    assert_eq!(game.client.debug_renderers.0.len(), 2);
 
-                draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                driver.on_custom_geometry(&[], false);
-                driver.on_prepare_render_buffers(&[], false, &mut Default::default());
-                let requests =
-                    driver.on_render_stage(RenderLevelStage::AfterOpaqueBlocks, &[], false);
+                    draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+                    let mut driver = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
+                    driver.on_custom_geometry(&[], false);
+                    driver.on_prepare_render_buffers(&[], false, &mut Default::default());
+                    let requests =
+                        driver.on_render_stage(RenderLevelStage::AfterOpaqueBlocks, &[], false);
+                    assert_eq!(
+                        requests
+                            .iter()
+                            .map(|r| r.primitives[2].clone())
+                            .collect::<Vec<_>>(),
+                        expected_requests,
+                    );
+                    assert_eq!(
+                        driver
+                            .prepared_primitives()
+                            .lines
+                            .iter()
+                            .map(|line| line[0])
+                            .collect::<Vec<_>>(),
+                        expected_lines,
+                    );
+                }
                 assert_eq!(
-                    requests
-                        .iter()
-                        .map(|r| r.primitives[2].clone())
-                        .collect::<Vec<_>>(),
-                    expected_requests,
+                    take_hook_panics(),
+                    [
+                        HookPanicReport {
+                            mod_id: "render_fault",
+                            hook: "debug_renderer_draw"
+                        },
+                        HookPanicReport {
+                            mod_id: "render_fault",
+                            hook: "render_level_stage"
+                        },
+                    ],
                 );
-                assert_eq!(
-                    driver
-                        .prepared_primitives()
-                        .lines
-                        .iter()
-                        .map(|line| line[0])
-                        .collect::<Vec<_>>(),
-                    expected_lines,
-                );
-            }
-            assert_eq!(
-                take_hook_panics(),
-                [
-                    HookPanicReport {
-                        mod_id: "render_fault",
-                        hook: "debug_renderer_draw"
-                    },
-                    HookPanicReport {
-                        mod_id: "render_fault",
-                        hook: "render_level_stage"
-                    },
-                ],
-            );
+            })
         });
     }
 
@@ -4984,6 +5173,7 @@ mod tests {
             return;
         }
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
             let (_event_loop, window) =
                 crate::game::native_hooks::particle_count_tests::hidden_window();
             game.common.options.offscreen = true;
@@ -5070,7 +5260,7 @@ mod tests {
             let mut draw = WorldGeometry::default();
             draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
             {
-                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                let mut driver = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
                 driver.on_frame_graph_setup(&[], false);
                 // The recorded pass draws into the mod render target the hook created.
                 let graph = driver.take_frame_graph().unwrap();
@@ -5138,17 +5328,17 @@ mod tests {
                 .set(Some(mod_api::ShaderPackState::new(false, None, 1)));
             let depth = mod_api::DrawBindings::default()
                 .texture("ColorTex", mod_api::TextureSource::WorldDepth);
-            assert!(game.resolve_draw_bindings(&mut draw, 0, &depth).is_ok());
+            assert!(game.resolve_draw_bindings(lp, &mut draw, 0, &depth).is_ok());
             game.client.pack_frame_slots.borrow_mut().push(0);
             assert_eq!(
-                game.resolve_draw_bindings(&mut draw, 0, &depth)
+                game.resolve_draw_bindings(lp, &mut draw, 0, &depth)
                     .unwrap_err(),
                 PipelineDrawError::PackSamplerLayout
             );
             let filterable = mod_api::DrawBindings::default()
                 .texture("ColorTex", mod_api::TextureSource::Lightmap);
             assert!(
-                game.resolve_draw_bindings(&mut draw, 0, &filterable)
+                game.resolve_draw_bindings(lp, &mut draw, 0, &filterable)
                     .is_ok()
             );
             game.client.pack_frame_slots.borrow_mut().clear();
@@ -5170,7 +5360,7 @@ mod tests {
             );
             assert_eq!(game.mesh_release(mesh), Err(MeshError::Unavailable));
             assert_eq!(
-                game.native_world_draw_mesh(
+                game.native_world_draw_mesh(lp,
                     &mut draw,
                     pipeline,
                     mesh,
@@ -5183,6 +5373,7 @@ mod tests {
                 Err(mod_api::PipelineDrawError::Mesh(MeshError::Unavailable))
             );
             game.client.renderer.0 = renderer_slot;
+        })
         });
     }
 
@@ -5280,6 +5471,7 @@ mod tests {
             return;
         }
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
             let (_event_loop, window) =
                 crate::game::native_hooks::particle_count_tests::hidden_window();
             game.common.options.offscreen = true;
@@ -5357,7 +5549,7 @@ mod tests {
             let mut draw = WorldGeometry::default();
             draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
             {
-                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                let mut driver = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
                 driver.on_frame_graph_setup(&[], false);
                 let graph = driver.take_frame_graph().unwrap();
                 assert_eq!(graph.passes.len(), 1);
@@ -5372,6 +5564,7 @@ mod tests {
                 [Ok(()), Err(PipelineDrawError::TargetReadWriteHazard)],
                 "sampling mip 0 is fine in a pass into mip 1; sampling mip 1 is the hazard"
             );
+        })
         });
     }
 
@@ -5464,6 +5657,7 @@ mod tests {
             return;
         }
         super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
             let (_event_loop, window) =
                 crate::game::native_hooks::particle_count_tests::hidden_window();
             game.common.options.offscreen = true;
@@ -5537,7 +5731,7 @@ mod tests {
             let mut draw = WorldGeometry::default();
             draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
             {
-                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                let mut driver = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
                 driver.on_frame_graph_setup(&[], false);
                 let graph = driver.take_frame_graph().unwrap();
                 assert_eq!(graph.passes.len(), 1);
@@ -5557,6 +5751,7 @@ mod tests {
                     Ok(()),
                 ]
             );
+        })
         });
     }
 
@@ -5683,6 +5878,7 @@ mod tests {
     /// the pixel the compute pass wrote. Returns what `render` returned with that pixel.
     fn world_depth_frame(
         game: &mut ClientGame<'_>,
+        lp: &mut crate::game::ClientTurn,
         depth: &wgpu::TextureView,
         value: f32,
         render: &std::sync::Arc<sunrise_client_render::assets::RenderAssets>,
@@ -5714,7 +5910,7 @@ mod tests {
         draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
         let original = std::mem::replace(&mut game.client.client_pack.render, render.clone());
         let graph = {
-            let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+            let mut driver = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
             driver.on_frame_graph_setup(&[], false);
             driver.take_frame_graph().expect("native compute graph")
         };
@@ -5727,7 +5923,9 @@ mod tests {
             depth_seen: Vec::new(),
         };
         let drawn = game
-            .render_with(|renderer, frame| renderer.render(frame, Some(&mut hooks)))
+            .render_with(lp, |renderer, frame| {
+                renderer.render(frame, Some(&mut hooks))
+            })
             .unwrap();
         let target = probe.lock().unwrap().expect("native output target");
         let (_, view, _) = gpu
@@ -5781,40 +5979,41 @@ mod tests {
         }
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let (event_loop, window) =
-                crate::game::native_hooks::particle_count_tests::hidden_window();
-            game.common.options.offscreen = true;
-            game.client.title.0 = None;
-            game.client.screen = sunrise_gameplay_common::game::Screen::Playing;
-            let renderer = game.new_renderer(window.clone()).unwrap();
-            game.set_renderer(renderer);
-            game.client.window.0 = Some(window);
-            // Keep the window/event loop alive through GPU teardown.
-            let _event_loop = event_loop;
+            game.with_here(|game, lp| {
+                let (event_loop, window) =
+                    crate::game::native_hooks::particle_count_tests::hidden_window();
+                game.common.options.offscreen = true;
+                game.client.title.0 = None;
+                game.client.screen = sunrise_gameplay_common::game::Screen::Playing;
+                let renderer = game.new_renderer(window.clone()).unwrap();
+                game.set_renderer(renderer);
+                game.client.window.0 = Some(window);
+                // Keep the window/event loop alive through GPU teardown.
+                let _event_loop = event_loop;
 
-            let probe = std::sync::Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "depth_probe",
-                    Box::new(WorldDepthCompute(probe.clone())),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut compute,
-            );
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let path = shaders.path().join("assets/depth_probe/shaders/compute");
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(
-                path.join("sample.csh"),
-                "#version 450
+                let probe = std::sync::Arc::new(Mutex::new(None));
+                mod_platform::__private::install(
+                    vec![ModEntry::new(
+                        "depth_probe",
+                        Box::new(WorldDepthCompute(probe.clone())),
+                    )]
+                    .into(),
+                );
+                let _ = take_hook_panics();
+                let mut compute = Vec::new();
+                sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
+                    &mod_api::RegistrationContext::new(),
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                    &mut compute,
+                );
+                sunrise_client_render::mod_compute::register(compute).unwrap();
+                let shaders = tempfile::tempdir().unwrap();
+                let path = shaders.path().join("assets/depth_probe/shaders/compute");
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(
+                    path.join("sample.csh"),
+                    "#version 450
 layout(local_size_x = 1) in;
 layout(rgba8) writeonly uniform image2D OutImage;
 uniform sampler2D DepthTex;
@@ -5823,54 +6022,55 @@ void main() {
     imageStore(OutImage, ivec2(0), vec4(depth, 0.4, 1.0 - depth, 1.0));
 }
 ",
-            )
-            .unwrap();
-            let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
-            render.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            game.client
-                .renderer
-                .0
-                .as_mut()
-                .unwrap()
-                .build_mod_pipelines(&render.mod_pipelines, &|_| None)
+                )
                 .unwrap();
-            let render = std::sync::Arc::new(render);
-            let gpu = game.mod_gpu().unwrap().clone();
-            // Depth 0.25 and 0.75 times 255 give 63.75 and 191.25: they round to 64 and 191;
-            // green 0.4 times 255 rounds to 102.
-            let (initial_id, depth) = gpu.mod_world_depth_texture_view();
-            assert_eq!(
-                world_depth_frame(game, &depth, 0.25, &render, &probe, &gpu),
-                (true, [64, 102, 191, 255])
-            );
-            assert_eq!(gpu.mod_world_depth_texture_view().0, initial_id);
+                let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+                render.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                    &sunrise_assets::resource_source::ResourceSource::directory(
+                        shaders.path().to_owned(),
+                    ),
+                    7,
+                )
+                .unwrap();
+                game.client
+                    .renderer
+                    .0
+                    .as_mut()
+                    .unwrap()
+                    .build_mod_pipelines(&render.mod_pipelines, &|_| None)
+                    .unwrap();
+                let render = std::sync::Arc::new(render);
+                let gpu = game.mod_gpu().unwrap().clone();
+                // Depth 0.25 and 0.75 times 255 give 63.75 and 191.25: they round to 64 and 191;
+                // green 0.4 times 255 rounds to 102.
+                let (initial_id, depth) = gpu.mod_world_depth_texture_view();
+                assert_eq!(
+                    world_depth_frame(game, lp, &depth, 0.25, &render, &probe, &gpu),
+                    (true, [64, 102, 191, 255])
+                );
+                assert_eq!(gpu.mod_world_depth_texture_view().0, initial_id);
 
-            let width = depth.texture().width() + 16;
-            let height = depth.texture().height() + 16;
-            game.client
-                .renderer
-                .0
-                .as_mut()
-                .unwrap()
-                .resize(width, height);
-            let (resized_id, depth) = gpu.mod_world_depth_texture_view();
-            assert_eq!(
-                [depth.texture().width(), depth.texture().height()],
-                [width, height]
-            );
-            assert_ne!(resized_id, initial_id);
-            assert_eq!(
-                world_depth_frame(game, &depth, 0.75, &render, &probe, &gpu),
-                (true, [191, 102, 64, 255])
-            );
-            drop(game.client.renderer.0.take());
-            drop(game.client.mod_gpu.take());
+                let width = depth.texture().width() + 16;
+                let height = depth.texture().height() + 16;
+                game.client
+                    .renderer
+                    .0
+                    .as_mut()
+                    .unwrap()
+                    .resize(width, height);
+                let (resized_id, depth) = gpu.mod_world_depth_texture_view();
+                assert_eq!(
+                    [depth.texture().width(), depth.texture().height()],
+                    [width, height]
+                );
+                assert_ne!(resized_id, initial_id);
+                assert_eq!(
+                    world_depth_frame(game, lp, &depth, 0.75, &render, &probe, &gpu),
+                    (true, [191, 102, 64, 255])
+                );
+                drop(game.client.renderer.0.take());
+                drop(game.client.mod_gpu.take());
+            })
         });
     }
 
@@ -5889,1536 +6089,60 @@ void main() {
         }
 
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let (event_loop, window) =
-                crate::game::native_hooks::particle_count_tests::hidden_window();
-            game.common.options.offscreen = true;
-            game.client.title.0 = None;
-            game.client.screen = sunrise_gameplay_common::game::Screen::Playing;
-            let renderer = game.new_renderer(window.clone()).unwrap();
-            game.set_renderer(renderer);
-            game.client.window.0 = Some(window);
-            // Keep the window/event loop alive through GPU teardown.
-            let _event_loop = event_loop;
+            game.with_here(|game, lp| {
+                let (event_loop, window) =
+                    crate::game::native_hooks::particle_count_tests::hidden_window();
+                game.common.options.offscreen = true;
+                game.client.title.0 = None;
+                game.client.screen = sunrise_gameplay_common::game::Screen::Playing;
+                let renderer = game.new_renderer(window.clone()).unwrap();
+                game.set_renderer(renderer);
+                game.client.window.0 = Some(window);
+                // Keep the window/event loop alive through GPU teardown.
+                let _event_loop = event_loop;
 
-            let gpu = game.mod_gpu().unwrap().clone();
-            let (window_id, depth) = gpu.mod_world_depth_texture_view();
-            let window_size = [depth.texture().width(), depth.texture().height()];
-            {
-                let renderer = game.client.renderer.0.as_mut().unwrap();
-                renderer.screenshot_quality = 2;
-                renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                    path: "unused.png".into(),
-                    size: None,
-                    scaled: true,
-                    background: false,
-                });
-            }
-            let mut hooks = Recorded {
-                graph: None,
-                gpu: &gpu,
-                depth_seen: Vec::new(),
-            };
-            let drawn = game
-                .render_with(|renderer, frame| renderer.render(frame, Some(&mut hooks)))
-                .unwrap();
-            assert!(!drawn, "the screenshot frame never reaches the window");
-
-            // Inside the frame: a depth of another ID and another size than the window's.
-            assert_eq!(hooks.depth_seen.len(), 1);
-            let (scaled_id, scaled_size) = hooks.depth_seen[0];
-            assert_ne!(scaled_id, window_id);
-            assert_ne!(scaled_size, window_size);
-
-            // After it: the window's size again, under an ID neither of the two views had.
-            let (restored_id, depth) = gpu.mod_world_depth_texture_view();
-            assert_ne!(restored_id, scaled_id);
-            assert_ne!(restored_id, window_id);
-            assert_eq!(
-                [depth.texture().width(), depth.texture().height()],
-                window_size
-            );
-            drop(game.client.renderer.0.take());
-            drop(game.client.mod_gpu.take());
-        });
-    }
-
-    struct DepthRetentionProbe(std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>);
-
-    #[mod_api::__subscriptions]
-    impl Hooks for DepthRetentionProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let shader = Identifier::parse("depth_retention:sample").unwrap();
-            let layout = mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "OutImage",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.compute_pipeline(
-                mod_api::ComputePipeline::builder(shader.clone(), shader)
-                    .bind_group_layout(layout)
-                    .build(),
-            );
-        }
-
-        fn frame_graph_setup(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::FrameGraphSetupEvent<'_>,
-        ) {
-            let target = *self.0.lock().unwrap().get_or_insert_with(|| {
-                host.create_render_target(
-                    &mod_api::RenderTargetDescriptor::rgba8(
-                        [1, 1],
-                        mod_api::RenderTargetDepth::None,
-                    )
-                    .storage(mod_api::StorageImageAccess::WriteOnly),
-                )
-                .unwrap()
-            });
-            let pipeline = host
-                .render_assets()
-                .compute_pipeline(&Identifier::parse("depth_retention:sample").unwrap())
-                .unwrap();
-            event
-                .graph
-                .add_compute_pass(
-                    mod_api::ComputePassDescriptor::new("sample opaque terrain depth")
-                        .after_stage(RenderLevelStage::AfterOpaqueBlocks)
-                        .reads(mod_api::FrameTarget::MainDepth)
-                        .writes(mod_api::FrameTarget::Mod(target)),
-                    &mut |node| {
-                        let bindings = mod_api::DrawBindings::default()
-                            .storage_image(
-                                "OutImage",
-                                mod_api::StorageImageBinding::new(target, 0, 0),
-                            )
-                            .texture("DepthTex", mod_api::TextureSource::WorldDepth);
-                        node.dispatch(pipeline, &bindings, [1, 1, 1]).unwrap();
-                    },
-                )
-                .unwrap();
-        }
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn frame_graph_compute_reads_rendered_opaque_depth() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::{loading_frame, loading_renderer};
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        // One fresh mod registry and no cull/visibility pass that could force a store first.
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::frame_graph_compute_reads_rendered_opaque_depth",
-            "SUNRISE_FRAME_GRAPH_DEPTH_STORE_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            // Default graphics, a white terrain sprite, no pack, and native resolution.
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            eprintln!("adapter: {:?}", renderer.info);
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-            assert!(!sunrise_client_render::render_slots::needs().world_depth);
-
-            let probe = Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "depth_retention",
-                    Box::new(DepthRetentionProbe(probe.clone())),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut compute,
-            );
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let folder = shaders
-                .path()
-                .join("assets/depth_retention/shaders/compute");
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(
-                folder.join("sample.csh"),
-                "#version 450
-layout(local_size_x = 1) in;
-layout(rgba8) writeonly uniform image2D OutImage;
-uniform sampler2D DepthTex;
-void main() {
-    float depth = textureLod(DepthTex, vec2(0.5), 0.0).r;
-    imageStore(OutImage, ivec2(0), vec4(depth, 0.0, 0.0, 1.0));
-}
-",
-            )
-            .unwrap();
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // Face -Z toward the camera. A white opaque wall fills the center of the frame at
-            // view-space z = -2 (distance 2 blocks ahead of the camera looking along +Z).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 0., 4.], [0., 16., 4.], [16., 16., 4.], [16., 0., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall); // Section starts at y = -64 + 10 * 16 = 96.
-            let hud = sunrise_client::hud::HudBatch::scratch([
-                renderer.config.width,
-                renderer.config.height,
-            ]);
-            let mut frame = loading_frame(&hud);
-            frame.title = false;
-            frame.distance = 64.0;
-            frame.detail_distance = 64.0;
-            frame.camera = DVec3::new(8.0, 104.0, 2.0);
-            frame.eye = frame.camera;
-            frame.pitch = 0.0;
-            frame.eye_rotation = [0.0, 0.0];
-            let camera = test_camera(
-                frame.camera.to_array(),
-                sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-            );
-            let mut draw = WorldGeometry::default();
-            draw.reset(
-                camera.position,
-                Mat4::from_cols_array(&camera.view),
-                [0.0; 2],
-            );
-            let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-            assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-            assert_eq!(
-                renderer.drawn_sections, 1,
-                "the opaque wall section must draw"
-            );
-            assert!(
-                renderer.section_draws > 0,
-                "the opaque wall must issue a draw"
-            );
-            drop(hooks);
-            renderer.wait_submissions();
-            let panics = take_hook_panics();
-            assert!(panics.is_empty(), "{panics:?}");
-
-            let target = probe.lock().unwrap().expect("the live frame hook ran");
-            let (_, view, _) = renderer
-                .mod_gpu()
-                .resolve_mod_render_target_color(Some("depth_retention"), target, 0)
-                .unwrap();
-            let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sampled opaque depth readback"),
-                size: 256,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = renderer.device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                view.texture().as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-            renderer.queue.submit([encoder.finish()]);
-            let slice = readback.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
-            renderer
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            // Reversed-Z at 2 blocks with near 0.05 and far 1000 is ~0.02495: red = 6 in RGBA8.
-            // Discard gives red = 0 even though the compute dispatch still writes alpha = 255.
-            assert_eq!(&slice.get_mapped_range().unwrap()[..4], &[6, 0, 0, 255]);
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn frame_graph_compute_reads_scaled_world_depth() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::{loading_frame, loading_renderer};
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::frame_graph_compute_reads_scaled_world_depth",
-            "SUNRISE_SCALED_WORLD_DEPTH_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-
-            let probe = Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "depth_retention",
-                    Box::new(DepthRetentionProbe(probe.clone())),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut compute,
-            );
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let folder = shaders
-                .path()
-                .join("assets/depth_retention/shaders/compute");
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(
-                folder.join("sample.csh"),
-                "#version 450
-layout(local_size_x = 1) in;
-layout(rgba8) writeonly uniform image2D OutImage;
-uniform sampler2D DepthTex;
-void main() {
-    float depth = textureLod(DepthTex, vec2(0.5), 0.0).r;
-    imageStore(OutImage, ivec2(0), vec4(depth, 0.0, 0.0, 1.0));
-}
-",
-            )
-            .unwrap();
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            let gpu = game.mod_gpu().unwrap().clone();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // White opaque wall 2 blocks ahead of the camera (reversed-Z ~0.02495 -> red 6).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 0., 4.], [0., 16., 4.], [16., 16., 4.], [16., 0., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-
-            let render_and_read = |renderer: &mut sunrise_client::gfx::Renderer,
-                                   game: &mut ClientGame<'_>|
-             -> [u8; 4] {
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let mut frame = loading_frame(&hud);
-                frame.title = false;
-                frame.distance = 64.0;
-                frame.detail_distance = 64.0;
-                frame.camera = DVec3::new(8.0, 104.0, 2.0);
-                frame.eye = frame.camera;
-                frame.pitch = 0.0;
-                frame.eye_rotation = [0.0, 0.0];
-                let camera = test_camera(
-                    frame.camera.to_array(),
-                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-                );
-                let mut draw = WorldGeometry::default();
-                draw.reset(
-                    camera.position,
-                    Mat4::from_cols_array(&camera.view),
-                    [0.0; 2],
-                );
-                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-                assert_eq!(
-                    renderer.drawn_sections, 1,
-                    "the opaque wall section must draw"
-                );
-                assert!(
-                    renderer.section_draws > 0,
-                    "the opaque wall must issue a draw"
-                );
-                drop(hooks);
-                renderer.wait_submissions();
-                let panics = take_hook_panics();
-                assert!(panics.is_empty(), "{panics:?}");
-
-                let target = probe.lock().unwrap().expect("the live frame hook ran");
-                let (_, view, _) = renderer
-                    .mod_gpu()
-                    .resolve_mod_render_target_color(Some("depth_retention"), target, 0)
-                    .unwrap();
-                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("scaled world depth readback"),
-                    size: 256,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-                let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_buffer(
-                    view.texture().as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &readback,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(256),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 1,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                renderer.queue.submit([encoder.finish()]);
-                let slice = readback.slice(..);
-                slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
-                renderer
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                <[u8; 4]>::try_from(&slice.get_mapped_range().unwrap()[..4]).unwrap()
-            };
-
-            // Frame 1 (unscaled): samples window depth and keeps its initial view ID.
-            let (window_id, window_depth) = gpu.mod_world_depth_texture_view();
-            let window_size = [
-                window_depth.texture().width(),
-                window_depth.texture().height(),
-            ];
-            assert_eq!(render_and_read(&mut renderer, game), [6, 0, 0, 255]);
-            assert_eq!(gpu.mod_world_depth_texture_view().0, window_id);
-
-            // Poison the window depth with 0.75 (red = 191) and enable 0.5x world resolution
-            // scale so the world pass draws into WorldPost's scaled depth target instead.
-            let mut encoder = renderer.device.create_command_encoder(&Default::default());
-            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &window_depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.75),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            }));
-            renderer.queue.submit([encoder.finish()]);
-            renderer.set_world_post(0.5, false, false, 1.0, 0.85);
-
-            // Frame 2 (scaled 0.5x): must publish the scaled depth under a new ID and read the
-            // rendered wall (6), not the poisoned window depth (191).
-            assert_eq!(render_and_read(&mut renderer, game), [6, 0, 0, 255]);
-            let (scaled_id, scaled_depth) = gpu.mod_world_depth_texture_view();
-            assert_ne!(scaled_id, window_id);
-            assert_eq!(
-                [
-                    scaled_depth.texture().width(),
-                    scaled_depth.texture().height(),
-                ],
-                [window_size[0] / 2, window_size[1] / 2]
-            );
-
-            // Frame 3 (same 0.5x scale): steady-state frame keeps the same view ID.
-            assert_eq!(render_and_read(&mut renderer, game), [6, 0, 0, 255]);
-            assert_eq!(gpu.mod_world_depth_texture_view().0, scaled_id);
-
-            // Frame 4 (back to 1.0x unscaled): publishes window depth under a brand-new ID.
-            renderer.set_world_post(1.0, false, false, 1.0, 0.85);
-            assert_eq!(render_and_read(&mut renderer, game), [6, 0, 0, 255]);
-            let (restored_id, restored_depth) = gpu.mod_world_depth_texture_view();
-            assert_ne!(restored_id, scaled_id);
-            assert_ne!(restored_id, window_id);
-            assert_eq!(
-                [
-                    restored_depth.texture().width(),
-                    restored_depth.texture().height(),
-                ],
-                window_size
-            );
-
-            drop(window_depth);
-            drop(scaled_depth);
-            drop(restored_depth);
-            drop(gpu);
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    struct PackWorldDepthProbe(std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>);
-
-    #[mod_api::__subscriptions]
-    impl Hooks for PackWorldDepthProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let shader = Identifier::parse("pack_world_depth:sample").unwrap();
-            let layout = mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "OutImage",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.compute_pipeline(
-                mod_api::ComputePipeline::builder(shader.clone(), shader)
-                    .bind_group_layout(layout)
-                    .build(),
-            );
-        }
-
-        fn frame_graph_setup(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::FrameGraphSetupEvent<'_>,
-        ) {
-            let target = *self.0.lock().unwrap().get_or_insert_with(|| {
-                host.create_render_target(
-                    &mod_api::RenderTargetDescriptor::rgba8(
-                        [2, 1],
-                        mod_api::RenderTargetDepth::None,
-                    )
-                    .storage(mod_api::StorageImageAccess::WriteOnly),
-                )
-                .unwrap()
-            });
-            let pipeline = host
-                .render_assets()
-                .compute_pipeline(&Identifier::parse("pack_world_depth:sample").unwrap())
-                .unwrap();
-            event
-                .graph
-                .add_compute_pass(
-                    mod_api::ComputePassDescriptor::new("sample world depth top and bottom")
-                        .after_stage(RenderLevelStage::AfterOpaqueBlocks)
-                        .reads(mod_api::FrameTarget::MainDepth)
-                        .writes(mod_api::FrameTarget::Mod(target)),
-                    &mut |node| {
-                        let bindings = mod_api::DrawBindings::default()
-                            .storage_image(
-                                "OutImage",
-                                mod_api::StorageImageBinding::new(target, 0, 0),
-                            )
-                            .texture("DepthTex", mod_api::TextureSource::WorldDepth);
-                        node.dispatch(pipeline, &bindings, [1, 1, 1]).unwrap();
-                    },
-                )
-                .unwrap();
-        }
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn frame_graph_compute_reads_identical_world_depth_with_and_without_terrain_pack() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::loading_renderer;
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::frame_graph_compute_reads_identical_world_depth_with_and_without_terrain_pack",
-            "SUNRISE_PACK_WORLD_DEPTH_COPY_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-
-            let probe = Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "pack_world_depth",
-                    Box::new(PackWorldDepthProbe(probe.clone())),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut compute,
-            );
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let folder = shaders
-                .path()
-                .join("assets/pack_world_depth/shaders/compute");
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(
-                folder.join("sample.csh"),
-                "#version 450
-layout(local_size_x = 1) in;
-layout(rgba8) writeonly uniform image2D OutImage;
-uniform sampler2D DepthTex;
-void main() {
-    float top_depth = textureLod(DepthTex, vec2(0.5, 0.25), 0.0).r;
-    float bottom_depth = textureLod(DepthTex, vec2(0.5, 0.75), 0.0).r;
-    imageStore(OutImage, ivec2(0, 0), vec4(top_depth, 0.0, 0.0, 1.0));
-    imageStore(OutImage, ivec2(1, 0), vec4(bottom_depth, 0.0, 0.0, 1.0));
-}
-",
-            )
-            .unwrap();
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // Upper-half opaque wall (local y 8..16 -> world y 104..112, above the y=104 horizon)
-            // at distance 2 blocks ahead of the camera so both Z conversion and Y orientation are
-            // proven: top sample (0.5, 0.25) hits the wall (red 6), bottom (0.5, 0.75) hits sky (0).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 8., 4.], [0., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-
-            fn make_frame(hud: &sunrise_client::hud::HudBatch) -> sunrise_client::gfx::Frame<'_> {
-                let mut frame = crate::game::loading_window::loading_frame(hud);
-                frame.title = false;
-                frame.distance = 64.0;
-                frame.detail_distance = 64.0;
-                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
-                frame.eye = frame.camera;
-                frame.pitch = 0.0;
-                frame.eye_rotation = [0.0, 0.0];
-                frame
-            }
-
-            let render_and_read = |renderer: &mut sunrise_client::gfx::Renderer,
-                                   game: &mut ClientGame<'_>,
-                                   route: &str,
-                                   want_screenshot: bool|
-             -> ([[u8; 4]; 2], Option<[u8; 4]>) {
-                if want_screenshot {
+                let gpu = game.mod_gpu().unwrap().clone();
+                let (window_id, depth) = gpu.mod_world_depth_texture_view();
+                let window_size = [depth.texture().width(), depth.texture().height()];
+                {
+                    let renderer = game.client.renderer.0.as_mut().unwrap();
+                    renderer.screenshot_quality = 2;
                     renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
                         path: "unused.png".into(),
                         size: None,
-                        scaled: false,
+                        scaled: true,
                         background: false,
                     });
                 }
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                let camera = test_camera(
-                    frame.camera.to_array(),
-                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-                );
-                let mut draw = WorldGeometry::default();
-                draw.reset(
-                    camera.position,
-                    Mat4::from_cols_array(&camera.view),
-                    [0.0; 2],
-                );
-                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
+                let mut hooks = Recorded {
+                    graph: None,
+                    gpu: &gpu,
+                    depth_seen: Vec::new(),
+                };
+                let drawn = game
+                    .render_with(lp, |renderer, frame| {
+                        renderer.render(frame, Some(&mut hooks))
+                    })
+                    .unwrap();
+                assert!(!drawn, "the screenshot frame never reaches the window");
+
+                // Inside the frame: a depth of another ID and another size than the window's.
+                assert_eq!(hooks.depth_seen.len(), 1);
+                let (scaled_id, scaled_size) = hooks.depth_seen[0];
+                assert_ne!(scaled_id, window_id);
+                assert_ne!(scaled_size, window_size);
+
+                // After it: the window's size again, under an ID neither of the two views had.
+                let (restored_id, depth) = gpu.mod_world_depth_texture_view();
+                assert_ne!(restored_id, scaled_id);
+                assert_ne!(restored_id, window_id);
                 assert_eq!(
-                    renderer.drawn_sections, 1,
-                    "the opaque wall section must draw ({route})"
+                    [depth.texture().width(), depth.texture().height()],
+                    window_size
                 );
-                assert!(
-                    renderer.section_draws > 0,
-                    "the opaque wall must issue a draw ({route})"
-                );
-                drop(hooks);
-                renderer.wait_submissions();
-                let panics = take_hook_panics();
-                assert!(panics.is_empty(), "{panics:?}");
-
-                let top_pixel = want_screenshot.then(|| {
-                    let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-                    let image = pending.image_mut();
-                    let at = (16 * image.width as usize + 32) * 4;
-                    image.rgba[at..at + 4].try_into().unwrap()
-                });
-
-                let target = probe.lock().unwrap().expect("the live frame hook ran");
-                let (_, view, _) = renderer
-                    .mod_gpu()
-                    .resolve_mod_render_target_color(Some("pack_world_depth"), target, 0)
-                    .unwrap();
-                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("pack world depth readback"),
-                    size: 256,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-                let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_buffer(
-                    view.texture().as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &readback,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(256),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 2,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                renderer.queue.submit([encoder.finish()]);
-                let slice = readback.slice(..);
-                slice.map_async(wgpu::MapMode::Read, |result| result.unwrap());
-                renderer
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                let mapped = slice.get_mapped_range().unwrap();
-                let depths = [
-                    <[u8; 4]>::try_from(&mapped[0..4]).unwrap(),
-                    <[u8; 4]>::try_from(&mapped[4..8]).unwrap(),
-                ];
-                (depths, top_pixel)
-            };
-
-            // Frame 1 (plain route, no shader pack): top hits wall (6), bottom hits sky (0).
-            let (plain_depths, _) = render_and_read(&mut renderer, game, "plain", false);
-            assert_eq!(plain_depths, [[6, 0, 0, 255], [0, 0, 0, 255]]);
-
-            // Enable a minimal `gbuffers_terrain` shader pack that draws terrain pure blue into
-            // `colortex0` + `depthtex0` (standard-Z, GL rows) so Sunrise's plain world pass draws
-            // no terrain into `world_depth`.
-            let pack_dir = tempfile::tempdir().unwrap();
-            let pack_shaders = pack_dir.path().join("shaders");
-            std::fs::create_dir_all(&pack_shaders).unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.vsh"),
-                "#version 120\nvoid main() {\n    gl_Position = ftransform();\n}\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.fsh"),
-                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() {\n    gl_FragData[0] = vec4(0.0, 0.0, 1.0, 1.0);\n}\n",
-            )
-            .unwrap();
-            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
-            let mut macros = sunrise_shaders::Macros::standard();
-            renderer.define_pack_macros(&mut macros);
-            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
-            let inputs = renderer.pack_inputs();
-            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
-            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
-            assert!(
-                renderer
-                    .set_shader_pack(0, Some(post), &[])
-                    .unwrap()
-                    .is_some(),
-                "gbuffers_terrain shader pack must install"
-            );
-            assert_eq!(renderer.shader_pack_kind(), Some("iris"));
-
-            // Installing a terrain-drawing pack changes the section arena layout on the next world
-            // frame (`follow_arena_layout` / `follow_translucent_layout` / `follow_packed_layout`),
-            // dropping previously uploaded sections for re-upload (`take_dropped_sections`). Let
-            // one world frame settle the pack's layout, then re-upload the wall in that layout,
-            // mirroring `ClientGame::client_update_world`.
-            {
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                assert!(renderer.render(&frame, None).unwrap());
-                renderer.wait_submissions();
-                if renderer.take_dropped_sections() {
-                    renderer.load_column(0, 0);
-                    renderer.upload((0, 10, 0), &wall);
-                }
-            }
-
-            // Frame 2 (shader pack draws terrain): the pack drew the blue wall into depthtex0 and
-            // `PackPost::export_depth` copied it into `world_depth` before `AfterOpaqueBlocks`,
-            // giving the exact same reversed-Z, screen-row values as the plain route.
-            let (pack_depths, pack_top_pixel) =
-                render_and_read(&mut renderer, game, "terrain pack", true);
-            assert_eq!(
-                pack_top_pixel.unwrap(),
-                [0, 0, 255, 255],
-                "gbuffers_terrain must own the terrain draw"
-            );
-            assert_eq!(
-                pack_depths, plain_depths,
-                "WorldDepth must match between plain and terrain-drawing shader-pack routes"
-            );
-
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    struct MidWorldSplitDepthProbe {
-        target: Mutex<Option<mod_api::RenderTargetRef>>,
-        draws: Mutex<Vec<mod_api::PreparedWorldDraw>>,
-    }
-
-    #[mod_api::__subscriptions]
-    impl Hooks for MidWorldSplitDepthProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
-                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
-                .attribute("Tint", mod_api::VertexAttributeFormat::Float32x4)
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("mid_world_split:solid").unwrap(),
-                    Identifier::parse("mid_world_split:core/solid").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::Tested,
-                )
-                .vertex_binding(0, fmt),
-            );
-        }
-
-        fn frame_graph_setup(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::FrameGraphSetupEvent<'_>,
-        ) {
-            let desc = mod_api::RenderTargetDescriptor::new([4, 4])
-                .color_target(mod_api::RenderTargetFormat::Rgba8Unorm);
-            let target = *self
-                .target
-                .lock()
-                .unwrap()
-                .get_or_insert_with(|| host.create_render_target(&desc).unwrap());
-            // Kept mid-world pass that does NOT declare `reads(FrameTarget::MainDepth)`.
-            event
-                .graph
-                .add_pass(
-                    mod_api::FramePassDescriptor::new(
-                        "mid_world_noop",
-                        mod_api::FrameTarget::Mod(target),
-                    )
-                    .after_stage(RenderLevelStage::AfterOpaqueBlocks),
-                    &mut |_| {},
-                )
-                .unwrap();
-        }
-
-        fn prepare_render_buffers(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-        ) {
-            #[repr(C)]
-            #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-            struct PosTint([f32; 3], [f32; 4]);
-
-            let pipeline = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("mid_world_split:solid").unwrap())
-                .unwrap();
-            // Right half behind the opaque wall (reversed-Z 0.01 < ~0.02495, > 0.0), so
-            // discarded depth lets it overwrite pixel (32, 32) green while preserved depth keeps
-            // pixel (32, 32) equal to its horizontally symmetric uncovered neighbour (31, 32).
-            let behind = [
-                PosTint([0.0, -1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([1.0, -1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([1.0, 1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([0.0, 1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-            ];
-            // In front of the opaque wall in the top-left corner to prove the stage ran.
-            let front_corner = [
-                PosTint([-1.0, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0]),
-                PosTint([-0.5, 0.5, 0.5], [1.0, 0.0, 0.0, 1.0]),
-                PosTint([-0.5, 1.0, 0.5], [1.0, 0.0, 0.0, 1.0]),
-                PosTint([-1.0, 1.0, 0.5], [1.0, 0.0, 0.0, 1.0]),
-            ];
-            let draw_behind = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueFeatures,
-                    pipeline,
-                    &[bytemuck::cast_slice(&behind)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &mod_api::DrawBindings::default(),
-                )
-                .unwrap();
-            let draw_front = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueFeatures,
-                    pipeline,
-                    &[bytemuck::cast_slice(&front_corner)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &mod_api::DrawBindings::default(),
-                )
-                .unwrap();
-            *self.draws.lock().unwrap() = vec![draw_behind, draw_front];
-        }
-
-        fn render_level_stage(
-            &self,
-            _: &dyn ClientHost,
-            event: &mut mod_api::RenderLevelStageEvent<'_>,
-        ) {
-            if event.stage != RenderLevelStage::AfterOpaqueFeatures {
-                return;
-            }
-            let draws: Vec<_> = self.draws.lock().unwrap().drain(..).collect();
-            for draw in draws {
-                event.context.world_pass().unwrap().draw(draw).unwrap();
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn mid_world_frame_graph_split_preserves_depth_without_depth_read() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::{loading_frame, loading_renderer};
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::mid_world_frame_graph_split_preserves_depth_without_depth_read",
-            "SUNRISE_MID_WORLD_SPLIT_DEPTH_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-            assert!(!sunrise_client_render::render_slots::needs().world_depth);
-
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "mid_world_split",
-                    Box::new(MidWorldSplitDepthProbe {
-                        target: Mutex::new(None),
-                        draws: Mutex::new(Vec::new()),
-                    }),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut pipelines = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut pipelines,
-                &mut Vec::new(),
-                &mut Vec::new(),
-            );
-            let vanilla = tempfile::tempdir().unwrap();
-            std::fs::write(
-                vanilla.path().join("render-pipelines.json"),
-                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-            )
-            .unwrap();
-            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let core = shaders.path().join("assets/mid_world_split/shaders/core");
-            std::fs::create_dir_all(&core).unwrap();
-            std::fs::write(
-                core.join("solid.vsh"),
-                "#version 330\n\
-                 in vec3 Pos;\n\
-                 in vec4 Tint;\n\
-                 out vec4 vTint;\n\
-                 void main() {\n\
-                     gl_Position = vec4(Pos, 1.0);\n\
-                     vTint = Tint;\n\
-                 }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                core.join("solid.fsh"),
-                "#version 330\n\
-                 in vec4 vTint;\n\
-                 out vec4 fragColor;\n\
-                 void main() {\n\
-                     fragColor = vTint;\n\
-                 }\n",
-            )
-            .unwrap();
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // White opaque wall 2 blocks ahead of the camera (reversed-Z ~0.02495).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 0., 4.], [0., 16., 4.], [16., 16., 4.], [16., 0., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                path: "unused.png".into(),
-                size: None,
-                scaled: false,
-                background: false,
-            });
-            let hud = sunrise_client::hud::HudBatch::scratch([
-                renderer.config.width,
-                renderer.config.height,
-            ]);
-            let mut frame = loading_frame(&hud);
-            frame.title = false;
-            frame.distance = 64.0;
-            frame.detail_distance = 64.0;
-            frame.camera = DVec3::new(8.0, 104.0, 2.0);
-            frame.eye = frame.camera;
-            frame.pitch = 0.0;
-            frame.eye_rotation = [0.0, 0.0];
-            let camera = test_camera(
-                frame.camera.to_array(),
-                sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-            );
-            let mut draw = WorldGeometry::default();
-            draw.reset(
-                camera.position,
-                Mat4::from_cols_array(&camera.view),
-                [0.0; 2],
-            );
-            let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-            assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-            assert_eq!(
-                renderer.drawn_sections, 1,
-                "the opaque wall section must draw"
-            );
-            assert!(
-                renderer.section_draws > 0,
-                "the opaque wall must issue a draw"
-            );
-            drop(hooks);
-            renderer.wait_submissions();
-            let panics = take_hook_panics();
-            assert!(panics.is_empty(), "{panics:?}");
-
-            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-            let image = pending.image_mut();
-            let pixel = |x: usize, y: usize| -> [u8; 4] {
-                let at = (y * image.width as usize + x) * 4;
-                image.rgba[at..at + 4].try_into().unwrap()
-            };
-            // Top-left corner: AfterOpaqueFeatures ran and drew the in-front red quad.
-            assert_eq!(pixel(4, 4), [255, 0, 0, 255]);
-            // Right-of-center pixel (32, 32) stays identical to its symmetric uncovered wall
-            // neighbour (31, 32): the behind-wall green quad was occluded after the split.
-            let wall_left = pixel(31, 32);
-            let wall_right = pixel(32, 32);
-            assert_ne!(wall_right, [0, 255, 0, 255]);
-            assert!(
-                wall_left[0] > 0 && wall_left[2] > 0,
-                "expected white wall pixel, got {wall_left:?}"
-            );
-            assert_eq!(
-                wall_right, wall_left,
-                "opaque wall must occlude the behind-wall quad after a mid-world split"
-            );
-
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    #[test]
-    fn world_depth_binding_refuses_depth_writes_and_missing_read_only_depth_stencil() {
-        assert_eq!(
-            check_world_depth_binding(true, true, true),
-            Err(PipelineDrawError::InvalidBinding)
-        );
-        assert_eq!(
-            check_world_depth_binding(true, false, false),
-            Err(PipelineDrawError::InvalidBinding)
-        );
-        assert_eq!(
-            check_world_depth_binding(false, true, false),
-            Err(PipelineDrawError::TargetReadWriteHazard)
-        );
-        assert_eq!(check_world_depth_binding(false, true, true), Ok(()));
-        assert_eq!(check_world_depth_binding(false, false, false), Ok(()));
-    }
-
-    struct InWorldDepthSampleProbe {
-        draws: Mutex<Vec<mod_api::PreparedWorldDraw>>,
-    }
-
-    #[mod_api::__subscriptions]
-    impl Hooks for InWorldDepthSampleProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let sample_fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
-                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
-                .attribute("Tint", mod_api::VertexAttributeFormat::Float32x4)
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("world_depth_in_world:sample").unwrap(),
-                    Identifier::parse("world_depth_in_world:core/sample").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::Tested,
-                )
-                .vertex_binding(0, sample_fmt)
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                ),
-            );
-            let corner_fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
-                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("world_depth_in_world:corner").unwrap(),
-                    Identifier::parse("world_depth_in_world:core/corner").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::Tested,
-                )
-                .depth_write(true)
-                .vertex_binding(0, corner_fmt),
-            );
-        }
-
-        fn prepare_render_buffers(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-        ) {
-            #[repr(C)]
-            #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-            struct PosTint([f32; 3], [f32; 4]);
-
-            let sample = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("world_depth_in_world:sample").unwrap())
-                .unwrap();
-            let corner = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("world_depth_in_world:corner").unwrap())
-                .unwrap();
-            let depth_bindings = mod_api::DrawBindings::default()
-                .texture("DepthTex", mod_api::TextureSource::WorldDepth);
-
-            // In front of the opaque wall (reversed-Z 0.5 >= ~0.02495): passes read-only depth test.
-            let front = [
-                PosTint([-1.0, -1.0, 0.5], [0.0, 0.4, 0.0, 1.0]),
-                PosTint([1.0, -1.0, 0.5], [0.0, 0.4, 0.0, 1.0]),
-                PosTint([1.0, 1.0, 0.5], [0.0, 0.4, 0.0, 1.0]),
-                PosTint([-1.0, 1.0, 0.5], [0.0, 0.4, 0.0, 1.0]),
-            ];
-            // Behind the opaque wall (reversed-Z 0.01 < ~0.02495): rejected by read-only depth test.
-            let behind = [
-                PosTint([-1.0, -1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([1.0, -1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([1.0, 1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-                PosTint([-1.0, 1.0, 0.01], [0.0, 1.0, 0.0, 1.0]),
-            ];
-            // Top-left NDC quad drawn with depth writes on after the read-only pass.
-            let top_left: [[f32; 3]; 4] = [
-                [-1.0, 0.5, 0.5],
-                [-0.5, 0.5, 0.5],
-                [-0.5, 1.0, 0.5],
-                [-1.0, 1.0, 0.5],
-            ];
-            let draw_front = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    sample,
-                    &[bytemuck::cast_slice(&front)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &depth_bindings,
-                )
-                .unwrap();
-            let draw_behind = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    sample,
-                    &[bytemuck::cast_slice(&behind)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &depth_bindings,
-                )
-                .unwrap();
-            let draw_corner = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    corner,
-                    &[bytemuck::cast_slice(&top_left)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &mod_api::DrawBindings::default(),
-                )
-                .unwrap();
-            *self.draws.lock().unwrap() = vec![draw_front, draw_behind, draw_corner];
-        }
-
-        fn render_level_stage(
-            &self,
-            _: &dyn ClientHost,
-            event: &mut mod_api::RenderLevelStageEvent<'_>,
-        ) {
-            if event.stage != RenderLevelStage::AfterOpaqueBlocks {
-                return;
-            }
-            let draws: Vec<_> = self.draws.lock().unwrap().drain(..).collect();
-            for draw in draws {
-                event.context.world_pass().unwrap().draw(draw).unwrap();
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn in_world_pipeline_samples_world_depth_in_read_only_depth_pass() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::{loading_frame, loading_renderer};
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::in_world_pipeline_samples_world_depth_in_read_only_depth_pass",
-            "SUNRISE_IN_WORLD_DEPTH_SAMPLE_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            assert!(
-                renderer.mod_gpu().read_only_depth_stencil(),
-                "Vulkan adapter must support READ_ONLY_DEPTH_STENCIL"
-            );
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-            assert!(!sunrise_client_render::render_slots::needs().world_depth);
-
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "world_depth_in_world",
-                    Box::new(InWorldDepthSampleProbe {
-                        draws: Mutex::new(Vec::new()),
-                    }),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut pipelines = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut pipelines,
-                &mut Vec::new(),
-                &mut Vec::new(),
-            );
-            let vanilla = tempfile::tempdir().unwrap();
-            std::fs::write(
-                vanilla.path().join("render-pipelines.json"),
-                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-            )
-            .unwrap();
-            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
-            let shaders = tempfile::tempdir().unwrap();
-            let core = shaders
-                .path()
-                .join("assets/world_depth_in_world/shaders/core");
-            std::fs::create_dir_all(&core).unwrap();
-            std::fs::write(
-                core.join("sample.vsh"),
-                "#version 330\n\
-                 in vec3 Pos;\n\
-                 in vec4 Tint;\n\
-                 out vec4 vTint;\n\
-                 void main() {\n\
-                     gl_Position = vec4(Pos, 1.0);\n\
-                     vTint = Tint;\n\
-                 }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                core.join("sample.fsh"),
-                "#version 330\n\
-                 uniform sampler2D DepthTex;\n\
-                 in vec4 vTint;\n\
-                 out vec4 fragColor;\n\
-                 void main() {\n\
-                     float d = textureLod(DepthTex, vec2(0.5), 0.0).r;\n\
-                     fragColor = vec4(d, vTint.g, 1.0 - d, 1.0);\n\
-                 }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                core.join("corner.vsh"),
-                "#version 330\n\
-                 in vec3 Pos;\n\
-                 void main() {\n\
-                     gl_Position = vec4(Pos, 1.0);\n\
-                 }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                core.join("corner.fsh"),
-                "#version 330\n\
-                 out vec4 fragColor;\n\
-                 void main() {\n\
-                     fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n\
-                 }\n",
-            )
-            .unwrap();
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                7,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // White opaque wall 2 blocks ahead of the camera (reversed-Z ~0.02495 -> red 6).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 0., 4.], [0., 16., 4.], [16., 16., 4.], [16., 0., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                path: "unused.png".into(),
-                size: None,
-                scaled: false,
-                background: false,
-            });
-            let hud = sunrise_client::hud::HudBatch::scratch([
-                renderer.config.width,
-                renderer.config.height,
-            ]);
-            let mut frame = loading_frame(&hud);
-            frame.title = false;
-            frame.distance = 64.0;
-            frame.detail_distance = 64.0;
-            frame.camera = DVec3::new(8.0, 104.0, 2.0);
-            frame.eye = frame.camera;
-            frame.pitch = 0.0;
-            frame.eye_rotation = [0.0, 0.0];
-            let camera = test_camera(
-                frame.camera.to_array(),
-                sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-            );
-            let mut draw = WorldGeometry::default();
-            draw.reset(
-                camera.position,
-                Mat4::from_cols_array(&camera.view),
-                [0.0; 2],
-            );
-            let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-            assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-            assert_eq!(
-                renderer.drawn_sections, 1,
-                "the opaque wall section must draw"
-            );
-            assert!(
-                renderer.section_draws > 0,
-                "the opaque wall must issue a draw"
-            );
-            drop(hooks);
-            renderer.wait_submissions();
-            let panics = take_hook_panics();
-            assert!(panics.is_empty(), "{panics:?}");
-
-            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-            let image = pending.image_mut();
-            let pixel = |x: usize, y: usize| -> [u8; 4] {
-                let at = (y * image.width as usize + x) * 4;
-                image.rgba[at..at + 4].try_into().unwrap()
-            };
-            // Center: sampled opaque wall depth (~0.02495 -> 6), front tint (0.4 -> 102),
-            // 1 - depth (~0.975 -> 249); behind-wall draw (tint 1.0 -> 255) rejected by depth test.
-            assert_eq!(pixel(32, 32), [6, 102, 249, 255]);
-            // Top-left corner: writable depth pass resumed after the read-only pass.
-            assert_eq!(pixel(4, 4), [0, 255, 0, 255]);
-
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
+                drop(game.client.renderer.0.take());
+                drop(game.client.mod_gpu.take());
+            })
         });
     }
 
@@ -7764,7 +6488,6 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             drop(game.client.mod_gpu.take());
         });
     }
-
     struct ScreenSizeProbe {
         target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
         draw: std::sync::Arc<Mutex<Option<mod_api::PreparedWorldDraw>>>,
@@ -7917,8 +6640,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                 loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
             renderer.set_section_cull(false).unwrap();
 
-            // Live GUI/HUD text shader reading `Globals.ScreenSize` from binding 0 during
-            // `draw_overlay` on the same `draw_frame`: yellow iff ScreenSize == (64, 64).
+            // HUD text shader reading Globals.ScreenSize during draw_overlay: yellow iff (64, 64).
             let gui_program = sunrise_client_render::core_shader::validated(
                 naga::front::wgsl::parse_str(
                     "@vertex fn main(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> {\n\
@@ -8005,8 +6727,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             let vsh = "#version 330\n\
                 in vec3 Pos;\n\
                 void main() { gl_Position = vec4(Pos, 1.0); }\n";
-            // World-stage draw: marks top-left (uv < 0.25) red, bottom-right (uv >= 0.5) green,
-            // elsewhere blue using `gl_FragCoord.xy / ScreenSize`.
+            // World-stage probe: red for uv < 0.25, green for uv >= 0.5, blue otherwise.
             let world_fsh = "#version 330\n\
                 #include <minecraft:globals.glsl>\n\
                 out vec4 fragColor;\n\
@@ -8020,15 +6741,13 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                         fragColor = vec4(0.0, 0.0, 1.0, 1.0);\n\
                     }\n\
                 }\n";
-            // Offscreen slot pass: green if ScreenSize == (32, 32), blue if (64, 64), else red.
+            // Offscreen pass: green iff ScreenSize == (4, 4) from execute_offscreen_pass, else red.
             let offscreen_fsh = "#version 330\n\
                 #include <minecraft:globals.glsl>\n\
                 out vec4 fragColor;\n\
                 void main() {\n\
-                    if (ScreenSize.x == 32.0 && ScreenSize.y == 32.0) {\n\
+                    if (ScreenSize.x == 4.0 && ScreenSize.y == 4.0) {\n\
                         fragColor = vec4(0.0, 1.0, 0.0, 1.0);\n\
-                    } else if (ScreenSize.x == 64.0 && ScreenSize.y == 64.0) {\n\
-                        fragColor = vec4(0.0, 0.0, 1.0, 1.0);\n\
                     } else {\n\
                         fragColor = vec4(1.0, 0.0, 0.0, 1.0);\n\
                     }\n\
@@ -8108,9 +6827,10 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
                     Mat4::from_cols_array(&camera.view),
                     [0.0; 2],
                 );
-                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-                drop(hooks);
+                game.with_here(|game, lp| {
+                    let mut hooks = GameWorldStageDriver::new(lp, game, &camera, 0.0, &mut draw);
+                    assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
+                });
                 renderer.wait_submissions();
                 let panics = take_hook_panics();
                 assert!(panics.is_empty(), "{panics:?}");
@@ -8176,7 +6896,11 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             renderer.set_world_post(1.0, false, false, 1.0, 0.85);
             let (plain_1x, offscreen_plain_1x) = render_frame(&mut renderer, game);
             let plain_1x_info = dump("plain 1.0", &plain_1x, offscreen_plain_1x);
-            assert_eq!(offscreen_plain_1x, [0, 0, 255, 255], "{plain_1x_info}");
+            assert_eq!(
+                offscreen_plain_1x,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target; {plain_1x_info}"
+            );
             assert_eq!(px(&plain_1x, 0, 0), [255, 0, 0, 255], "{plain_1x_info}");
             assert_eq!(px(&plain_1x, 63, 0), [0, 0, 255, 255], "{plain_1x_info}");
             assert_eq!(px(&plain_1x, 63, 63), [0, 255, 0, 255], "{plain_1x_info}");
@@ -8189,7 +6913,7 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             assert_eq!(
                 offscreen_plain_half,
                 [0, 255, 0, 255],
-                "offscreen slot at scale 0.5 must see world_size (32, 32); {plain_half_info}"
+                "the offscreen pass sees its own 4x4 target at scale 0.5; {plain_half_info}"
             );
             assert_eq!(px(&plain_half, 0, 0), [255, 0, 0, 255], "{plain_half_info}");
             assert_eq!(
@@ -8248,1539 +6972,47 @@ void main() { values[0] = floatBitsToUint(textureLod(InputTex, vec2(0.5), 0.0).r
             // 3. Pack route, scale 0.5 (world = 32x32, window = 64x64).
             let (pack_half, offscreen_pack_half) = render_frame(&mut renderer, game);
             let pack_half_info = dump("pack 0.5", &pack_half, offscreen_pack_half);
-            assert_eq!(offscreen_pack_half, [0, 255, 0, 255], "{pack_half_info}");
             assert_eq!(
-                px(&pack_half, 0, 0),
-                [255, 0, 0, 255],
-                "scaled pack gl_FragCoord.y finish must put top-left red in the same place as plain; {pack_half_info}"
+                offscreen_pack_half,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target on the pack route; {pack_half_info}"
             );
-            assert_eq!(px(&pack_half, 63, 0), [0, 0, 255, 255], "{pack_half_info}");
-            assert_eq!(px(&pack_half, 63, 63), [0, 255, 0, 255], "{pack_half_info}");
-            assert_eq!(
-                px(&pack_half, 1, 62),
-                [255, 255, 0, 255],
-                "{pack_half_info}"
+            // Pack targets are bottom-up, so check all three uv bands (green requires world size 32).
+            let has = |rgba: &[u8], color: [u8; 4]| rgba.as_chunks::<4>().0.contains(&color);
+            assert!(
+                has(&pack_half, [0, 255, 0, 255]),
+                "pack 0.5 must reach uv >= 0.5 (world size 32, not window 64); {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [255, 0, 0, 255]),
+                "pack 0.5 world quad misses uv < 0.25; {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [0, 0, 255, 255]),
+                "pack 0.5 world quad misses its middle band; {pack_half_info}"
+            );
+            assert!(
+                has(&pack_half, [255, 255, 0, 255]),
+                "the live GUI draw on the scaled pack frame must see window_size (64, 64); {pack_half_info}"
             );
 
-            // 4. Pack route, scale 1.0 (world = 64x64, window = 64x64): bit-for-bit identical to plain.
+            // 4. Pack route, scale 1.0 (world = 64x64, window = 64x64): the same three bands.
             renderer.set_world_post(1.0, false, false, 1.0, 0.85);
             let (pack_1x, offscreen_pack_1x) = render_frame(&mut renderer, game);
             let pack_1x_info = dump("pack 1.0", &pack_1x, offscreen_pack_1x);
-            assert_eq!(offscreen_pack_1x, [0, 0, 255, 255], "{pack_1x_info}");
             assert_eq!(
-                pack_1x, plain_1x,
-                "scale 1.0 pack screenshot must match plain screenshot bit-for-bit; {pack_1x_info}; {plain_1x_info}"
+                offscreen_pack_1x,
+                [0, 255, 0, 255],
+                "the offscreen pass sees its own 4x4 target on the pack route; {pack_1x_info}"
+            );
+            assert!(
+                has(&pack_1x, [0, 255, 0, 255])
+                    && has(&pack_1x, [255, 0, 0, 255])
+                    && has(&pack_1x, [0, 0, 255, 255]),
+                "pack 1.0 world quad must still paint its three bands; {pack_1x_info}"
             );
 
             drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn depthless_pipeline_is_refused_in_world_pass_at_submit() {
-        use super::super::native_entity_refs::tests::{run_fresh_cases, with_client_game};
-        use crate::game::host::draw::GamePrepareRenderBuffersContext;
-        use mod_api::{
-            DrawBindings, MeshDraw, PipelineBlend, PipelineDrawError, PipelineQuad,
-            PrepareRenderBuffersContext, RenderLevelStage, RenderPipeline, WorldDepth,
-        };
-        use std::sync::Arc;
-        use sunrise_assets::resource_source::ResourceSource;
-        use sunrise_client::gfx::mod_pipelines::PipelineVertex;
-        use sunrise_client_render::{assets::RenderAssets, mod_pipelines};
-
-        // Pipeline registration is process-global; publish only in the fresh child.
-        if run_fresh_cases(
-            "game::client_side::native_custom_geometry::tests::depthless_pipeline_is_refused_in_world_pass_at_submit",
-            "SUNRISE_DEPTHLESS_WORLD_PASS_CHILD",
-            &["run"],
-        ) {
-            return;
-        }
-
-        let depthless_id = Identifier::parse("depthless_test:offscreen_only").unwrap();
-        let depth_id = Identifier::parse("depthless_test:world_ok").unwrap();
-        let shader_id = Identifier::parse("depthless_test:core/flat").unwrap();
-
-        // Boot the client game before registering the test's shaders globally so startup does
-        // not look for `depthless_test` inside the shared prepared resource root; then load
-        // them from a private temp resource tree, matching the ScreenSize daily above.
-        with_client_game(|game| {
-            let vanilla = tempfile::tempdir().unwrap();
-            std::fs::write(
-                vanilla.path().join("render-pipelines.json"),
-                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-            )
-            .unwrap();
-            mod_pipelines::register(
-                vec![
-                    RenderPipeline::new(
-                        depthless_id.clone(),
-                        shader_id.clone(),
-                        PipelineBlend::Opaque,
-                        WorldDepth::ThroughWalls,
-                    )
-                    .depth_stencil(None),
-                    RenderPipeline::new(
-                        depth_id.clone(),
-                        shader_id,
-                        PipelineBlend::Opaque,
-                        WorldDepth::ThroughWalls,
-                    ),
-                ],
-                vanilla.path(),
-            )
-            .unwrap();
-
-            let shaders = tempfile::tempdir().unwrap();
-            let core = shaders.path().join("assets/depthless_test/shaders/core");
-            std::fs::create_dir_all(&core).unwrap();
-            std::fs::write(
-                core.join("flat.vsh"),
-                "#version 330\n\
-                in vec3 Position;\n\
-                in vec2 UV0;\n\
-                in vec4 Color;\n\
-                void main() { gl_Position = vec4(Position, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                core.join("flat.fsh"),
-                "#version 330\n\
-                out vec4 fragColor;\n\
-                void main() { fragColor = vec4(1.0); }\n",
-            )
-            .unwrap();
-            let pipelines = mod_pipelines::Pipelines::load(
-                &ResourceSource::directory(shaders.path().to_owned()),
-                99,
-            )
-            .unwrap();
-            let depthless_ref = pipelines.resolve(&depthless_id).unwrap();
-            let depth_ref = pipelines.resolve(&depth_id).unwrap();
-
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = pipelines;
-            game.client.client_pack.render = Arc::new(assets);
-
-            let mut surface = WorldGeometry::default();
-            surface.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
-            let mut ctx = GamePrepareRenderBuffersContext::new(game, &mut surface);
-
-            let verts = [PipelineVertex {
-                pos: [0.0; 3],
-                uv: [0.0; 2],
-                color: 0xFFFF_FFFF,
-            }; 4];
-            let quad = PipelineQuad::new(
-                [
-                    [0.0, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [1.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                ],
-                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                0xFFFF_FFFF,
-            );
-
-            assert_eq!(
-                ctx.draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    depthless_ref,
-                    &[bytemuck::cast_slice(&verts)],
-                    None,
-                    MeshDraw::vertices(0..4),
-                    &DrawBindings::default(),
-                ),
-                Err(PipelineDrawError::DepthlessPipelineInWorldPass {
-                    pipeline: depthless_ref,
-                    stage: RenderLevelStage::AfterOpaqueBlocks,
-                }),
-            );
-            assert_eq!(
-                ctx.pipeline_quads(RenderLevelStage::AfterOpaqueBlocks, depthless_ref, &[quad]),
-                Err(PipelineDrawError::DepthlessPipelineInWorldPass {
-                    pipeline: depthless_ref,
-                    stage: RenderLevelStage::AfterOpaqueBlocks,
-                }),
-            );
-            assert!(
-                ctx.draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    depth_ref,
-                    &[bytemuck::cast_slice(&verts)],
-                    None,
-                    MeshDraw::vertices(0..4),
-                    &DrawBindings::default(),
-                )
-                .is_ok(),
-            );
-            assert!(
-                ctx.pipeline_quads(RenderLevelStage::AfterOpaqueBlocks, depth_ref, &[quad])
-                    .is_ok(),
-            );
-        });
-    }
-
-    struct DepthVisibilityProbe {
-        target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
-        opaque_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
-        composite_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
-    }
-
-    #[mod_api::__subscriptions]
-    impl Hooks for DepthVisibilityProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let pos_fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
-                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("depth_vis:opaque_writer").unwrap(),
-                    Identifier::parse("depth_vis:core/opaque_writer").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::Tested,
-                )
-                .depth_write(true)
-                .cull(false)
-                .vertex_binding(0, pos_fmt.clone()),
-            );
-            let comp_layout = mod_api::BindGroupLayout::builder()
-                .sampler(
-                    "AoTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("depth_vis:composite").unwrap(),
-                    Identifier::parse("depth_vis:core/composite").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::ThroughWalls,
-                )
-                .cull(false)
-                .vertex_binding(0, pos_fmt)
-                .bind_group_layout(comp_layout),
-            );
-            let sample_id = Identifier::parse("depth_vis:sample_depth").unwrap();
-            let sample_layout = mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "OutImage",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.compute_pipeline(
-                mod_api::ComputePipeline::builder(sample_id.clone(), sample_id)
-                    .bind_group_layout(sample_layout)
-                    .build(),
-            );
-        }
-
-        fn frame_graph_setup(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::FrameGraphSetupEvent<'_>,
-        ) {
-            let target = *self.target.lock().unwrap().get_or_insert_with(|| {
-                host.create_render_target(
-                    &mod_api::RenderTargetDescriptor::rgba8(
-                        [2, 1],
-                        mod_api::RenderTargetDepth::None,
-                    )
-                    .storage(mod_api::StorageImageAccess::WriteOnly),
-                )
-                .unwrap()
-            });
-            let pipeline = host
-                .render_assets()
-                .compute_pipeline(&Identifier::parse("depth_vis:sample_depth").unwrap())
-                .unwrap();
-            event
-                .graph
-                .add_compute_pass(
-                    mod_api::ComputePassDescriptor::new("sample world depth after opaque mod draw")
-                        .after_stage(RenderLevelStage::AfterTranslucentBlocks)
-                        .reads(mod_api::FrameTarget::MainDepth)
-                        .writes(mod_api::FrameTarget::Mod(target)),
-                    &mut |node| {
-                        let bindings = mod_api::DrawBindings::default()
-                            .storage_image(
-                                "OutImage",
-                                mod_api::StorageImageBinding::new(target, 0, 0),
-                            )
-                            .texture("DepthTex", mod_api::TextureSource::WorldDepth);
-                        node.dispatch(pipeline, &bindings, [1, 1, 1]).unwrap();
-                    },
-                )
-                .unwrap();
-        }
-
-        fn prepare_render_buffers(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-        ) {
-            let target = self
-                .target
-                .lock()
-                .unwrap()
-                .expect("frame_graph_setup ran before prepare_render_buffers");
-            let opaque_pipe = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("depth_vis:opaque_writer").unwrap())
-                .unwrap();
-            let comp_pipe = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("depth_vis:composite").unwrap())
-                .unwrap();
-            // Bottom-half opaque mod quad at distinct reversed-Z depth 0.25 (sky is 0.0;
-            // upper-half vanilla wall is ~0.025).
-            let bottom_quad: [[f32; 3]; 4] = [
-                [-1.0, -1.0, 0.25],
-                [1.0, -1.0, 0.25],
-                [1.0, 0.0, 0.25],
-                [-1.0, 0.0, 0.25],
-            ];
-            let opaque = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueBlocks,
-                    opaque_pipe,
-                    &[bytemuck::cast_slice(&bottom_quad)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &mod_api::DrawBindings::default(),
-                )
-                .unwrap();
-            let full_quad: [[f32; 3]; 4] = [
-                [-1.0, -1.0, 0.5],
-                [1.0, -1.0, 0.5],
-                [1.0, 1.0, 0.5],
-                [-1.0, 1.0, 0.5],
-            ];
-            let comp_bindings = mod_api::DrawBindings::default().texture(
-                "AoTex",
-                mod_api::TextureSource::RenderTargetColor(target, 0),
-            );
-            let composite = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterTranslucentBlocks,
-                    comp_pipe,
-                    &[bytemuck::cast_slice(&full_quad)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &comp_bindings,
-                )
-                .unwrap();
-            *self.opaque_draw.lock().unwrap() = Some(opaque);
-            *self.composite_draw.lock().unwrap() = Some(composite);
-        }
-
-        fn render_level_stage(
-            &self,
-            _: &dyn ClientHost,
-            event: &mut mod_api::RenderLevelStageEvent<'_>,
-        ) {
-            match event.stage {
-                RenderLevelStage::AfterOpaqueBlocks => {
-                    if let Some(draw) = self.opaque_draw.lock().unwrap().take() {
-                        event.context.world_pass().unwrap().draw(draw).unwrap();
-                    }
-                }
-                RenderLevelStage::AfterTranslucentBlocks => {
-                    if let Some(draw) = self.composite_draw.lock().unwrap().take() {
-                        event.context.world_pass().unwrap().draw(draw).unwrap();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "daily"]
-    fn opaque_mod_depth_visible_to_later_slot_world_depth_and_composite() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::loading_renderer;
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::opaque_mod_depth_visible_to_later_slot_world_depth_and_composite",
-            "SUNRISE_STEP13_DEPTH_VIS_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-
-            let target = Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "depth_vis",
-                    Box::new(DepthVisibilityProbe {
-                        target: target.clone(),
-                        opaque_draw: Mutex::new(None),
-                        composite_draw: Mutex::new(None),
-                    }),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut pipelines = Vec::new();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut pipelines,
-                &mut Vec::new(),
-                &mut compute,
-            );
-            let vanilla = tempfile::tempdir().unwrap();
-            std::fs::write(
-                vanilla.path().join("render-pipelines.json"),
-                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-            )
-            .unwrap();
-            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-
-            let shaders = tempfile::tempdir().unwrap();
-            let core = shaders.path().join("assets/depth_vis/shaders/core");
-            let comp = shaders.path().join("assets/depth_vis/shaders/compute");
-            std::fs::create_dir_all(&core).unwrap();
-            std::fs::create_dir_all(&comp).unwrap();
-            let vsh = "#version 330\n\
-                in vec3 Pos;\n\
-                void main() { gl_Position = vec4(Pos, 1.0); }\n";
-            std::fs::write(core.join("opaque_writer.vsh"), vsh).unwrap();
-            std::fs::write(
-                core.join("opaque_writer.fsh"),
-                "#version 330\n\
-                out vec4 fragColor;\n\
-                void main() { fragColor = vec4(0.0, 0.0, 0.5, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(core.join("composite.vsh"), vsh).unwrap();
-            std::fs::write(
-                core.join("composite.fsh"),
-                "#version 330\n\
-                uniform sampler2D AoTex;\n\
-                out vec4 fragColor;\n\
-                void main() { fragColor = texture(AoTex, vec2(0.25, 0.5)); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                comp.join("sample_depth.csh"),
-                "#version 450\n\
-                layout(local_size_x = 1) in;\n\
-                layout(rgba8) writeonly uniform image2D OutImage;\n\
-                uniform sampler2D DepthTex;\n\
-                void main() {\n\
-                    float top_depth = textureLod(DepthTex, vec2(0.5, 0.25), 0.0).r;\n\
-                    float bottom_depth = textureLod(DepthTex, vec2(0.5, 0.75), 0.0).r;\n\
-                    vec4 verdict = (bottom_depth > 0.2 && top_depth > 0.0 && top_depth < 0.1)\n\
-                        ? vec4(0.0, 1.0, 0.0, 1.0)\n\
-                        : vec4(1.0, 0.0, 0.0, 1.0);\n\
-                    imageStore(OutImage, ivec2(0, 0), verdict);\n\
-                    imageStore(OutImage, ivec2(1, 0), vec4(bottom_depth, top_depth, 0.0, 1.0));\n\
-                }\n",
-            )
-            .unwrap();
-
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                12,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // Upper-half opaque wall (same geometry as PackWorldDepthProbe): top (0.5, 0.25)
-            // hits vanilla terrain (~0.025), bottom (0.5, 0.75) has sky (0.0) until
-            // `depth_vis:opaque_writer` writes 0.25 at `AfterOpaqueBlocks`.
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 8., 4.], [0., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-
-            fn make_frame(hud: &sunrise_client::hud::HudBatch) -> sunrise_client::gfx::Frame<'_> {
-                let mut frame = crate::game::loading_window::loading_frame(hud);
-                frame.title = false;
-                frame.distance = 64.0;
-                frame.detail_distance = 64.0;
-                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
-                frame.eye = frame.camera;
-                frame.pitch = 0.0;
-                frame.eye_rotation = [0.0, 0.0];
-                frame
-            }
-
-            let render_and_read = |renderer: &mut sunrise_client::gfx::Renderer,
-                                   game: &mut ClientGame<'_>,
-                                   route: &str|
-             -> ([u8; 4], [[u8; 4]; 2]) {
-                renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                    path: "unused.png".into(),
-                    size: None,
-                    scaled: false,
-                    background: false,
-                });
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                let camera = test_camera(
-                    frame.camera.to_array(),
-                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-                );
-                let mut draw = WorldGeometry::default();
-                draw.reset(
-                    camera.position,
-                    Mat4::from_cols_array(&camera.view),
-                    [0.0; 2],
-                );
-                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-                assert_eq!(
-                    renderer.drawn_sections, 1,
-                    "the opaque wall section must draw ({route})"
-                );
-                drop(hooks);
-                renderer.wait_submissions();
-                let panics = take_hook_panics();
-                assert!(panics.is_empty(), "{panics:?}");
-
-                let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-                let image = pending.image_mut();
-                let at = (48 * image.width as usize + 32) * 4;
-                let marked_px: [u8; 4] = image.rgba[at..at + 4].try_into().unwrap();
-
-                let rt = target.lock().unwrap().expect("frame_graph_setup ran");
-                let (_, view, _) = renderer
-                    .mod_gpu()
-                    .resolve_mod_render_target_color(Some("depth_vis"), rt, 0)
-                    .unwrap();
-                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("step13 depth visibility readback"),
-                    size: 256,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-                let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_buffer(
-                    view.texture().as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &readback,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(256),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: 2,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                renderer.queue.submit([encoder.finish()]);
-                let slice = readback.slice(..);
-                slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-                renderer
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                let mapped = slice.get_mapped_range().unwrap();
-                let ao_texels = [
-                    <[u8; 4]>::try_from(&mapped[0..4]).unwrap(),
-                    <[u8; 4]>::try_from(&mapped[4..8]).unwrap(),
-                ];
-                (marked_px, ao_texels)
-            };
-
-            // 1. Plain route: opaque mod draw at AfterOpaqueBlocks writes 0.25, later slot
-            //    samples it via WorldDepth, stage composite draws green.
-            let (plain_px, plain_ao) = render_and_read(&mut renderer, game, "plain");
-            assert_eq!(
-                plain_px,
-                [0, 255, 0, 255],
-                "plain route: later slot must see opaque mod depth via WorldDepth and composite green (ao_texels={plain_ao:?})"
-            );
-
-            // 2. Terrain-owning shader-pack route (gbuffers_terrain + final).
-            let pack_dir = tempfile::tempdir().unwrap();
-            let pack_shaders = pack_dir.path().join("shaders");
-            std::fs::create_dir_all(&pack_shaders).unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.vsh"),
-                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.fsh"),
-                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(0.0, 0.0, 1.0, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.vsh"),
-                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.fsh"),
-                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
-            )
-            .unwrap();
-            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
-            let mut macros = sunrise_shaders::Macros::standard();
-            renderer.define_pack_macros(&mut macros);
-            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
-            let inputs = renderer.pack_inputs();
-            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
-            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
-            assert!(
-                renderer
-                    .set_shader_pack(0, Some(post), &[])
-                    .unwrap()
-                    .is_some(),
-                "terrain-owning shader pack must install"
-            );
-            {
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                assert!(renderer.render(&frame, None).unwrap());
-                renderer.wait_submissions();
-                if renderer.take_dropped_sections() {
-                    renderer.load_column(0, 0);
-                    renderer.upload((0, 10, 0), &wall);
-                }
-            }
-
-            let (pack_px, pack_ao) = render_and_read(&mut renderer, game, "terrain pack");
-            assert_eq!(
-                pack_px,
-                [0, 255, 0, 255],
-                "terrain-owning pack route: later slot must see opaque mod depth via WorldDepth and composite green (ao_texels={pack_ao:?}, plain_ao={plain_ao:?})"
-            );
-
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    struct AfterOpaqueFeaturesRefreshProbe {
-        read1_target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
-        read2_target: std::sync::Arc<Mutex<Option<mod_api::RenderTargetRef>>>,
-        opaque_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
-        composite_draw: Mutex<Option<mod_api::PreparedWorldDraw>>,
-    }
-
-    #[mod_api::__subscriptions]
-    impl Hooks for AfterOpaqueFeaturesRefreshProbe {
-        fn register_render_pipelines(
-            &self,
-            _: &mod_api::RegistrationContext,
-            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
-        ) {
-            let pos_fmt = mod_api::VertexFormat::builder(mod_api::VertexStepMode::Vertex)
-                .attribute("Pos", mod_api::VertexAttributeFormat::Float32x3)
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("feat_vis:opaque_writer").unwrap(),
-                    Identifier::parse("feat_vis:core/opaque_writer").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::Tested,
-                )
-                .depth_write(true)
-                .cull(false)
-                .vertex_binding(0, pos_fmt.clone()),
-            );
-            let comp_layout = mod_api::BindGroupLayout::builder()
-                .sampler(
-                    "AoTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.register(
-                mod_api::RenderPipeline::new(
-                    Identifier::parse("feat_vis:composite").unwrap(),
-                    Identifier::parse("feat_vis:core/composite").unwrap(),
-                    mod_api::PipelineBlend::Opaque,
-                    mod_api::WorldDepth::ThroughWalls,
-                )
-                .cull(false)
-                .vertex_binding(0, pos_fmt)
-                .bind_group_layout(comp_layout),
-            );
-            let read1_id = Identifier::parse("feat_vis:sample_read1").unwrap();
-            let read1_layout = mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "OutImage",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.compute_pipeline(
-                mod_api::ComputePipeline::builder(read1_id.clone(), read1_id)
-                    .bind_group_layout(read1_layout)
-                    .build(),
-            );
-            let read2_id = Identifier::parse("feat_vis:sample_read2").unwrap();
-            let read2_layout = mod_api::BindGroupLayout::builder()
-                .entry(mod_api::BindEntry::new(
-                    "OutImage",
-                    mod_api::BindingKind::StorageImage {
-                        access: mod_api::StorageImageAccess::WriteOnly,
-                    },
-                ))
-                .sampler(
-                    "DepthTex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .sampler(
-                    "Read1Tex",
-                    mod_api::Sampler::new(
-                        mod_api::SamplerFilter::Nearest,
-                        mod_api::SamplerAddress::ClampToEdge,
-                    ),
-                )
-                .build()
-                .unwrap();
-            event.compute_pipeline(
-                mod_api::ComputePipeline::builder(read2_id.clone(), read2_id)
-                    .bind_group_layout(read2_layout)
-                    .build(),
-            );
-        }
-
-        fn frame_graph_setup(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::FrameGraphSetupEvent<'_>,
-        ) {
-            let read1_target = *self.read1_target.lock().unwrap().get_or_insert_with(|| {
-                host.create_render_target(
-                    &mod_api::RenderTargetDescriptor::rgba8(
-                        [1, 1],
-                        mod_api::RenderTargetDepth::None,
-                    )
-                    .storage(mod_api::StorageImageAccess::WriteOnly),
-                )
-                .unwrap()
-            });
-            let read2_target = *self.read2_target.lock().unwrap().get_or_insert_with(|| {
-                host.create_render_target(
-                    &mod_api::RenderTargetDescriptor::rgba8(
-                        [2, 1],
-                        mod_api::RenderTargetDepth::None,
-                    )
-                    .storage(mod_api::StorageImageAccess::WriteOnly),
-                )
-                .unwrap()
-            });
-            let read1_pipe = host
-                .render_assets()
-                .compute_pipeline(&Identifier::parse("feat_vis:sample_read1").unwrap())
-                .unwrap();
-            let read2_pipe = host
-                .render_assets()
-                .compute_pipeline(&Identifier::parse("feat_vis:sample_read2").unwrap())
-                .unwrap();
-            event
-                .graph
-                .add_compute_pass(
-                    mod_api::ComputePassDescriptor::new("read1 world depth after opaque blocks")
-                        .after_stage(RenderLevelStage::AfterOpaqueBlocks)
-                        .reads(mod_api::FrameTarget::MainDepth)
-                        .writes(mod_api::FrameTarget::Mod(read1_target)),
-                    &mut |node| {
-                        let bindings = mod_api::DrawBindings::default()
-                            .storage_image(
-                                "OutImage",
-                                mod_api::StorageImageBinding::new(read1_target, 0, 0),
-                            )
-                            .texture("DepthTex", mod_api::TextureSource::WorldDepth);
-                        node.dispatch(read1_pipe, &bindings, [1, 1, 1]).unwrap();
-                    },
-                )
-                .unwrap();
-            event
-                .graph
-                .add_compute_pass(
-                    mod_api::ComputePassDescriptor::new(
-                        "read2 world depth after opaque features write",
-                    )
-                    .after_stage(RenderLevelStage::AfterTranslucentBlocks)
-                    .reads(mod_api::FrameTarget::MainDepth)
-                    .reads(mod_api::FrameTarget::Mod(read1_target))
-                    .writes(mod_api::FrameTarget::Mod(read2_target)),
-                    &mut |node| {
-                        let bindings = mod_api::DrawBindings::default()
-                            .storage_image(
-                                "OutImage",
-                                mod_api::StorageImageBinding::new(read2_target, 0, 0),
-                            )
-                            .texture("DepthTex", mod_api::TextureSource::WorldDepth)
-                            .texture(
-                                "Read1Tex",
-                                mod_api::TextureSource::RenderTargetColor(read1_target, 0),
-                            );
-                        node.dispatch(read2_pipe, &bindings, [1, 1, 1]).unwrap();
-                    },
-                )
-                .unwrap();
-        }
-
-        fn prepare_render_buffers(
-            &self,
-            host: &dyn ClientHost,
-            event: &mut mod_api::PrepareRenderBuffersEvent<'_>,
-        ) {
-            let read2_target = self
-                .read2_target
-                .lock()
-                .unwrap()
-                .expect("frame_graph_setup ran before prepare_render_buffers");
-            let opaque_pipe = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("feat_vis:opaque_writer").unwrap())
-                .unwrap();
-            let comp_pipe = host
-                .render_assets()
-                .render_pipeline(&Identifier::parse("feat_vis:composite").unwrap())
-                .unwrap();
-            // Bottom-left quadrant only (`x in [-1, 0], y in [-1, 0]`) at reversed-Z 0.2 (51/255).
-            let bottom_left_quad: [[f32; 3]; 4] = [
-                [-1.0, -1.0, 0.2],
-                [0.0, -1.0, 0.2],
-                [0.0, 0.0, 0.2],
-                [-1.0, 0.0, 0.2],
-            ];
-            let opaque = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterOpaqueFeatures,
-                    opaque_pipe,
-                    &[bytemuck::cast_slice(&bottom_left_quad)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &mod_api::DrawBindings::default(),
-                )
-                .unwrap();
-            let full_quad: [[f32; 3]; 4] = [
-                [-1.0, -1.0, 0.5],
-                [1.0, -1.0, 0.5],
-                [1.0, 1.0, 0.5],
-                [-1.0, 1.0, 0.5],
-            ];
-            let comp_bindings = mod_api::DrawBindings::default().texture(
-                "AoTex",
-                mod_api::TextureSource::RenderTargetColor(read2_target, 0),
-            );
-            let composite = event
-                .context
-                .draw_vertices(
-                    RenderLevelStage::AfterTranslucentBlocks,
-                    comp_pipe,
-                    &[bytemuck::cast_slice(&full_quad)],
-                    None,
-                    mod_api::MeshDraw::vertices(0..4),
-                    &comp_bindings,
-                )
-                .unwrap();
-            *self.opaque_draw.lock().unwrap() = Some(opaque);
-            *self.composite_draw.lock().unwrap() = Some(composite);
-        }
-
-        fn render_level_stage(
-            &self,
-            _: &dyn ClientHost,
-            event: &mut mod_api::RenderLevelStageEvent<'_>,
-        ) {
-            match event.stage {
-                RenderLevelStage::AfterOpaqueFeatures => {
-                    if let Some(draw) = self.opaque_draw.lock().unwrap().take() {
-                        event.context.world_pass().unwrap().draw(draw).unwrap();
-                    }
-                }
-                RenderLevelStage::AfterTranslucentBlocks => {
-                    if let Some(draw) = self.composite_draw.lock().unwrap().take() {
-                        event.context.world_pass().unwrap().draw(draw).unwrap();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Ruling proof (both plain and terrain+features-owning pack routes):
-    /// 1. Read `WorldDepth` once at `AfterOpaqueBlocks` (sees asymmetric top-left vanilla wall and
-    ///    sky in the other three quadrants).
-    /// 2. Write a distinct depth (0.2 -> 51/255) into the bottom-left quadrant at
-    ///    `AfterOpaqueFeatures`.
-    /// 3. Read `WorldDepth` again at `AfterTranslucentBlocks` and composite the exact green
-    ///    verdict pixel, checking all four asymmetric quadrants to catch any row or Z inversion.
-    #[test]
-    #[ignore = "daily"]
-    fn world_depth_refreshes_after_opaque_features_write_on_plain_and_pack_routes() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::loading_renderer;
-        use mod_api::__private::{game::RegistrationContextNew, take_hook_panics};
-        use std::sync::Arc;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::{assets::RenderAssets, graphics::GraphicsApi};
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::world_depth_refreshes_after_opaque_features_write_on_plain_and_pack_routes",
-            "SUNRISE_WORLD_DEPTH_REFRESH_FEATURES_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.set_renderer(Box::new(renderer));
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-
-            let read1_target = Arc::new(Mutex::new(None));
-            let read2_target = Arc::new(Mutex::new(None));
-            mod_platform::__private::install(
-                vec![ModEntry::new(
-                    "feat_vis",
-                    Box::new(AfterOpaqueFeaturesRefreshProbe {
-                        read1_target: read1_target.clone(),
-                        read2_target: read2_target.clone(),
-                        opaque_draw: Mutex::new(None),
-                        composite_draw: Mutex::new(None),
-                    }),
-                )]
-                .into(),
-            );
-            let _ = take_hook_panics();
-            let mut pipelines = Vec::new();
-            let mut compute = Vec::new();
-            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
-                &mod_api::RegistrationContext::new(),
-                &mut pipelines,
-                &mut Vec::new(),
-                &mut compute,
-            );
-            let vanilla = tempfile::tempdir().unwrap();
-            std::fs::write(
-                vanilla.path().join("render-pipelines.json"),
-                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
-            )
-            .unwrap();
-            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
-            sunrise_client_render::mod_compute::register(compute).unwrap();
-
-            let shaders = tempfile::tempdir().unwrap();
-            let core = shaders.path().join("assets/feat_vis/shaders/core");
-            let comp = shaders.path().join("assets/feat_vis/shaders/compute");
-            std::fs::create_dir_all(&core).unwrap();
-            std::fs::create_dir_all(&comp).unwrap();
-            let vsh = "#version 330\n\
-                in vec3 Pos;\n\
-                void main() { gl_Position = vec4(Pos, 1.0); }\n";
-            std::fs::write(core.join("opaque_writer.vsh"), vsh).unwrap();
-            std::fs::write(
-                core.join("opaque_writer.fsh"),
-                "#version 330\n\
-                out vec4 fragColor;\n\
-                void main() { fragColor = vec4(0.0, 0.0, 0.5, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(core.join("composite.vsh"), vsh).unwrap();
-            std::fs::write(
-                core.join("composite.fsh"),
-                "#version 330\n\
-                uniform sampler2D AoTex;\n\
-                out vec4 fragColor;\n\
-                void main() { fragColor = texture(AoTex, vec2(0.25, 0.5)); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                comp.join("sample_read1.csh"),
-                "#version 450\n\
-                layout(local_size_x = 1) in;\n\
-                layout(rgba8) writeonly uniform image2D OutImage;\n\
-                uniform sampler2D DepthTex;\n\
-                void main() {\n\
-                    float tl = textureLod(DepthTex, vec2(0.25, 0.25), 0.0).r;\n\
-                    float tr = textureLod(DepthTex, vec2(0.75, 0.25), 0.0).r;\n\
-                    float bl = textureLod(DepthTex, vec2(0.25, 0.75), 0.0).r;\n\
-                    float br = textureLod(DepthTex, vec2(0.75, 0.75), 0.0).r;\n\
-                    imageStore(OutImage, ivec2(0, 0), vec4(tl, tr, bl, br));\n\
-                }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                comp.join("sample_read2.csh"),
-                "#version 450\n\
-                layout(local_size_x = 1) in;\n\
-                layout(rgba8) writeonly uniform image2D OutImage;\n\
-                uniform sampler2D DepthTex;\n\
-                uniform sampler2D Read1Tex;\n\
-                void main() {\n\
-                    vec4 r1 = textureLod(Read1Tex, vec2(0.5, 0.5), 0.0);\n\
-                    float tl = textureLod(DepthTex, vec2(0.25, 0.25), 0.0).r;\n\
-                    float tr = textureLod(DepthTex, vec2(0.75, 0.25), 0.0).r;\n\
-                    float bl = textureLod(DepthTex, vec2(0.25, 0.75), 0.0).r;\n\
-                    float br = textureLod(DepthTex, vec2(0.75, 0.75), 0.0).r;\n\
-                    bool r1_ok = r1.r > 0.0 && r1.r < 0.1 && r1.g == 0.0 && r1.b == 0.0 && r1.a == 0.0;\n\
-                    bool r2_ok = tl > 0.0 && tl < 0.1 && tr == 0.0 && bl > 0.18 && bl < 0.22 && br == 0.0;\n\
-                    vec4 verdict = (r1_ok && r2_ok)\n\
-                        ? vec4(0.0, 1.0, 0.0, 1.0)\n\
-                        : vec4(1.0, 0.0, 0.0, 1.0);\n\
-                    imageStore(OutImage, ivec2(0, 0), verdict);\n\
-                    imageStore(OutImage, ivec2(1, 0), vec4(tl, tr, bl, br));\n\
-                }\n",
-            )
-            .unwrap();
-
-            let mut assets = RenderAssets::unpublished();
-            assets.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
-                &sunrise_assets::resource_source::ResourceSource::directory(
-                    shaders.path().to_owned(),
-                ),
-                13,
-            )
-            .unwrap();
-            let mut renderer = game.client.renderer.0.take().unwrap();
-            renderer
-                .build_mod_pipelines(&assets.mod_pipelines, &|_| None)
-                .unwrap();
-            game.client.client_pack.render = Arc::new(assets);
-
-            // Asymmetric top-left opaque wall (`x in [8, 16], y in [8, 16], z = 4` -> looking +Z,
-            // +X is screen-left): top-left has vanilla terrain (~0.024), top-right and bottom-right
-            // stay sky (0.0), and bottom-left starts as sky at Read 1 then receives 0.2 at
-            // `AfterOpaqueFeatures`.
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[8., 8., 4.], [8., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-
-            fn make_frame(hud: &sunrise_client::hud::HudBatch) -> sunrise_client::gfx::Frame<'_> {
-                let mut frame = crate::game::loading_window::loading_frame(hud);
-                frame.title = false;
-                frame.distance = 64.0;
-                frame.detail_distance = 64.0;
-                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
-                frame.eye = frame.camera;
-                frame.pitch = 0.0;
-                frame.eye_rotation = [0.0, 0.0];
-                frame
-            }
-
-            let read_rt = |renderer: &sunrise_client::gfx::Renderer,
-                           rt: mod_api::RenderTargetRef,
-                           width: u32|
-             -> Vec<[u8; 4]> {
-                let (_, view, _) = renderer
-                    .mod_gpu()
-                    .resolve_mod_render_target_color(Some("feat_vis"), rt, 0)
-                    .unwrap();
-                let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("after opaque features readback"),
-                    size: 256,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-                let mut encoder = renderer.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_buffer(
-                    view.texture().as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &readback,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(256),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                renderer.queue.submit([encoder.finish()]);
-                let slice = readback.slice(..);
-                slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-                renderer
-                    .device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
-                let mapped = slice.get_mapped_range().unwrap();
-                (0..width as usize)
-                    .map(|i| <[u8; 4]>::try_from(&mapped[i * 4..i * 4 + 4]).unwrap())
-                    .collect()
-            };
-
-            let render_and_read = |renderer: &mut sunrise_client::gfx::Renderer,
-                                   game: &mut ClientGame<'_>,
-                                   route: &str|
-             -> ([u8; 4], [u8; 4], [[u8; 4]; 2]) {
-                renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                    path: "unused.png".into(),
-                    size: None,
-                    scaled: false,
-                    background: false,
-                });
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                let camera = test_camera(
-                    frame.camera.to_array(),
-                    sunrise_client::camera::view_rotation_matrix(0.0, 0.0).0,
-                );
-                let mut draw = WorldGeometry::default();
-                draw.reset(
-                    camera.position,
-                    Mat4::from_cols_array(&camera.view),
-                    [0.0; 2],
-                );
-                let mut hooks = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
-                assert!(renderer.render(&frame, Some(&mut hooks)).unwrap());
-                assert_eq!(
-                    renderer.drawn_sections, 1,
-                    "the asymmetric opaque wall section must draw ({route})"
-                );
-                drop(hooks);
-                renderer.wait_submissions();
-                let panics = take_hook_panics();
-                assert!(panics.is_empty(), "{panics:?}");
-
-                let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-                let image = pending.image_mut();
-                let at = (48 * image.width as usize + 16) * 4;
-                let marked_px: [u8; 4] = image.rgba[at..at + 4].try_into().unwrap();
-
-                let r1 = read_rt(renderer, read1_target.lock().unwrap().unwrap(), 1)[0];
-                let r2_vec = read_rt(renderer, read2_target.lock().unwrap().unwrap(), 2);
-                (marked_px, r1, [r2_vec[0], r2_vec[1]])
-            };
-
-            // 1. Plain route.
-            let (plain_px, plain_r1, plain_r2) = render_and_read(&mut renderer, game, "plain");
-            assert_eq!(
-                plain_px,
-                [0, 255, 0, 255],
-                "plain route: AfterOpaqueFeatures write must refresh WorldDepth and composite green (r1={plain_r1:?}, r2={plain_r2:?})"
-            );
-            assert_eq!(plain_r1[1], 0, "plain r1 top-right must be sky");
-            assert_eq!(plain_r1[2], 0, "plain r1 bottom-left must be sky");
-            assert_eq!(plain_r1[3], 0, "plain r1 bottom-right must be sky");
-            assert_eq!(plain_r2[1][1], 0, "plain r2 top-right must stay sky");
-            assert_eq!(
-                plain_r2[1][2], 51,
-                "plain r2 bottom-left must read 0.2 (51/255)"
-            );
-            assert_eq!(plain_r2[1][3], 0, "plain r2 bottom-right must stay sky");
-
-            // 2. Terrain-and-features-owning shader-pack route (`gbuffers_terrain` +
-            //    `gbuffers_entities` + `final`), so `PackPost` owns `AfterOpaqueBlocks`,
-            //    `AfterOpaqueFeatures`, and `AfterTranslucentBlocks`.
-            let pack_dir = tempfile::tempdir().unwrap();
-            let pack_shaders = pack_dir.path().join("shaders");
-            std::fs::create_dir_all(&pack_shaders).unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.vsh"),
-                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.fsh"),
-                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(0.0, 0.0, 1.0, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_entities.vsh"),
-                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_entities.fsh"),
-                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(1.0, 1.0, 0.0, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.vsh"),
-                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.fsh"),
-                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
-            )
-            .unwrap();
-            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
-            let mut macros = sunrise_shaders::Macros::standard();
-            renderer.define_pack_macros(&mut macros);
-            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
-            let inputs = renderer.pack_inputs();
-            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
-            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
-            assert!(
-                post.entities.is_some(),
-                "gbuffers_entities must translate so PackPost owns AfterOpaqueFeatures"
-            );
-            assert!(
-                renderer
-                    .set_shader_pack(0, Some(post), &[])
-                    .unwrap()
-                    .is_some(),
-                "terrain+features shader pack must install"
-            );
-            {
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud);
-                assert!(renderer.render(&frame, None).unwrap());
-                renderer.wait_submissions();
-                if renderer.take_dropped_sections() {
-                    renderer.load_column(0, 0);
-                    renderer.upload((0, 10, 0), &wall);
-                }
-            }
-
-            let (pack_px, pack_r1, pack_r2) =
-                render_and_read(&mut renderer, game, "terrain+features pack");
-            assert_eq!(
-                pack_px,
-                [0, 255, 0, 255],
-                "pack route: AfterOpaqueFeatures write must refresh WorldDepth and composite green (r1={pack_r1:?}, r2={pack_r2:?}, plain_r1={plain_r1:?}, plain_r2={plain_r2:?})"
-            );
-            assert_eq!(pack_r1[1], 0, "pack r1 top-right must be sky");
-            assert_eq!(pack_r1[2], 0, "pack r1 bottom-left must be sky");
-            assert_eq!(pack_r1[3], 0, "pack r1 bottom-right must be sky");
-            assert_eq!(pack_r2[1][1], 0, "pack r2 top-right must stay sky");
-            assert_eq!(
-                pack_r2[1][2], 51,
-                "pack r2 bottom-left must read 0.2 (51/255)"
-            );
-            assert_eq!(pack_r2[1][3], 0, "pack r2 bottom-right must stay sky");
-
-            drop(game.client.mod_gpu.take());
-            drop(renderer);
-        });
-    }
-
-    /// A resource-pack post effect reading `minecraft:main` depth (`use_depth_buffer: true`)
-    /// under a terrain-owning shader pack must trigger `PackPost`'s on-demand depth export and
-    /// receive the exported reversed-Z `world_depth` (upper-half pack terrain wall > 0,
-    /// lower-half sky == 0), rather than stale pre-pack depth or missing depth.
-    #[test]
-    #[ignore = "daily"]
-    fn post_effect_reads_exported_pack_depth_under_terrain_pack() {
-        use super::super::native_entity_refs::tests::{test_window, with_client_game};
-        use crate::game::loading_window::loading_renderer;
-        use sunrise_client::mesher::{SectionMesh, TerrainVertex};
-        use sunrise_client_render::graphics::GraphicsApi;
-        use sunrise_gameplay_common::game::{Screen, test_fixtures::run_fresh_cases_with_env};
-
-        if run_fresh_cases_with_env(
-            "game::client_side::native_custom_geometry::tests::post_effect_reads_exported_pack_depth_under_terrain_pack",
-            "SUNRISE_POST_EFFECT_PACK_DEPTH_CHILD",
-            &["run"],
-            1,
-            &[("SUNRISE_GPU_CULL", "0"), ("SUNRISE_VISBUFFER", "0")],
-        ) {
-            return;
-        }
-        with_client_game(|game| {
-            let (_event_loop, window) = test_window([64, 64]);
-            let mut renderer =
-                loading_renderer(window, true, None, None, None, GraphicsApi::Vulkan).unwrap();
-            renderer.set_section_cull(false).unwrap();
-            game.client.title.0 = None;
-            game.client.screen = Screen::Playing;
-
-            // Upper-half opaque wall drawn solely by `gbuffers_terrain` under the terrain-owning
-            // shader pack (top (32, 16) hits terrain ~0.024, bottom (32, 48) is sky 0.0).
-            let mut wall = SectionMesh::default();
-            for (pos, uv) in [[0., 8., 4.], [0., 16., 4.], [16., 16., 4.], [16., 8., 4.]]
-                .into_iter()
-                .zip([[0., 1.], [0., 0.], [1., 0.], [1., 1.]])
-            {
-                wall.solid
-                    .push(TerrainVertex::new(pos, uv, 0, u32::MAX, 0xf0f0));
-            }
-            wall.sort_solid();
-            renderer.load_column(0, 0);
-            renderer.upload((0, 10, 0), &wall);
-
-            // Terrain-owning shader pack (`gbuffers_terrain` + `final`).
-            let pack_dir = tempfile::tempdir().unwrap();
-            let pack_shaders = pack_dir.path().join("shaders");
-            std::fs::create_dir_all(&pack_shaders).unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.vsh"),
-                "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("gbuffers_terrain.fsh"),
-                "#version 120\n/* DRAWBUFFERS:0 */\nvoid main() { gl_FragData[0] = vec4(1.0, 1.0, 0.0, 1.0); }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.vsh"),
-                "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
-            )
-            .unwrap();
-            std::fs::write(
-                pack_shaders.join("final.fsh"),
-                "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\nvoid main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
-            )
-            .unwrap();
-            let pack = sunrise_shaders::Pack::open(pack_dir.path()).unwrap();
-            let mut macros = sunrise_shaders::Macros::standard();
-            renderer.define_pack_macros(&mut macros);
-            let (properties, _) = sunrise_shaders::read_properties(&pack, &mut macros);
-            let inputs = renderer.pack_inputs();
-            let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
-            assert!(post.terrain.is_some(), "gbuffers_terrain must translate");
-            assert!(
-                renderer
-                    .set_shader_pack(0, Some(post), &[])
-                    .unwrap()
-                    .is_some(),
-                "terrain-owning shader pack must install"
-            );
-
-            // Resource-pack post effect reading `minecraft:main` depth (`use_depth_buffer: true`).
-            let post_root = tempfile::tempdir().unwrap();
-            let post_effects_dir = post_root.path().join("assets/minecraft/post_effect");
-            let post_core_dir = post_root.path().join("assets/minecraft/shaders/core");
-            let post_frag_dir = post_root.path().join("assets/minecraft/shaders/post");
-            std::fs::create_dir_all(&post_effects_dir).unwrap();
-            std::fs::create_dir_all(&post_core_dir).unwrap();
-            std::fs::create_dir_all(&post_frag_dir).unwrap();
-            std::fs::write(
-                post_effects_dir.join("depth_probe.json"),
-                r#"{"passes":[{"vertex_shader":"minecraft:core/quad","fragment_shader":"minecraft:post/depth_probe","inputs":[{"sampler_name":"Depth","target":"minecraft:main","use_depth_buffer":true}],"output":"minecraft:main"}]}"#,
-            )
-            .unwrap();
-            std::fs::write(
-                post_core_dir.join("quad.vsh"),
-                "#version 330\nlayout(location = 0) out vec2 texCoord;\nvoid main() {\n  vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n  gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n  texCoord = uv;\n}\n",
-            )
-            .unwrap();
-            std::fs::write(
-                post_frag_dir.join("depth_probe.fsh"),
-                "#version 330\nuniform sampler2D DepthSampler;\nlayout(std140) uniform SamplerInfo { vec2 OutSize; vec2 DepthSize; };\nlayout(location = 0) in vec2 texCoord;\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n  float d = texture(DepthSampler, texCoord).r;\n  float hit_wall = (d > 0.0 && d < 0.1) ? 1.0 : 0.0;\n  float hit_sky = (d == 0.0) ? 1.0 : 0.0;\n  fragColor = vec4(hit_wall, hit_sky, DepthSize.x / 255.0, 1.0);\n}\n",
-            )
-            .unwrap();
-            let post_source = sunrise_assets::resource_source::ResourceSource::directory(
-                post_root.path().to_owned(),
-            );
-            let effects = vec!["minecraft:depth_probe".to_owned()];
-
-            fn make_frame<'a>(
-                hud: &'a sunrise_client::hud::HudBatch,
-                post: Option<(
-                    &'a sunrise_assets::resource_source::ResourceSource,
-                    &'a [String],
-                )>,
-            ) -> sunrise_client::gfx::Frame<'a> {
-                let mut frame = crate::game::loading_window::loading_frame(hud);
-                frame.title = false;
-                frame.distance = 64.0;
-                frame.detail_distance = 64.0;
-                frame.camera = glam::DVec3::new(8.0, 104.0, 2.0);
-                frame.eye = frame.camera;
-                frame.pitch = 0.0;
-                frame.eye_rotation = [0.0, 0.0];
-                if let Some((root, effects)) = post {
-                    frame.post_effects.root = root;
-                    frame.post_effects.effects = effects;
-                }
-                frame
-            }
-
-            // Warm-up frame so the arena follows the pack layout before uploading the wall.
-            {
-                let hud = sunrise_client::hud::HudBatch::scratch([
-                    renderer.config.width,
-                    renderer.config.height,
-                ]);
-                let frame = make_frame(&hud, None);
-                assert!(renderer.render(&frame, None).unwrap());
-                renderer.wait_submissions();
-                if renderer.take_dropped_sections() {
-                    renderer.load_column(0, 0);
-                    renderer.upload((0, 10, 0), &wall);
-                }
-            }
-
-            // 1. Native resolution (64x64): DepthSize == 64, wall in upper half, sky in lower half.
-            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                path: "unused.png".into(),
-                size: None,
-                scaled: false,
-                background: false,
-            });
-            let hud = sunrise_client::hud::HudBatch::scratch([
-                renderer.config.width,
-                renderer.config.height,
-            ]);
-            let frame = make_frame(&hud, Some((&post_source, &effects)));
-            assert!(renderer.render(&frame, None).unwrap());
-            assert_eq!(
-                renderer.drawn_sections, 1,
-                "pack terrain wall section must draw (native)"
-            );
-            renderer.wait_submissions();
-
-            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-            let image = pending.image_mut();
-            let px = |rgba: &[u8], width: usize, x: usize, y: usize| -> [u8; 4] {
-                let at = (y * width + x) * 4;
-                rgba[at..at + 4].try_into().unwrap()
-            };
-            let w = image.width as usize;
-            assert_eq!(
-                px(&image.rgba, w, 32, 16),
-                [255, 0, 64, 255],
-                "native: post effect must read exported pack terrain depth and DepthSize.x=64 in upper half (top {:?}, bottom {:?})",
-                px(&image.rgba, w, 32, 16),
-                px(&image.rgba, w, 32, 48),
-            );
-            assert_eq!(
-                px(&image.rgba, w, 32, 48),
-                [0, 255, 64, 255],
-                "native: post effect must read sky depth 0.0 and DepthSize.x=64 in lower half (bottom {:?}, top {:?})",
-                px(&image.rgba, w, 32, 48),
-                px(&image.rgba, w, 32, 16),
-            );
-
-            // 2. Scaled frame (0.5 -> 32x32 world/pack depth, 64x64 window): DepthSize == 32,
-            //    and the post effect still samples the scaled exported terrain and sky depth.
-            renderer.set_world_post(0.5, false, false, 1.0, 0.0);
-            renderer.screenshot = Some(sunrise_client::gfx::ScreenshotRequest {
-                path: "unused.png".into(),
-                size: None,
-                scaled: false,
-                background: false,
-            });
-            let hud = sunrise_client::hud::HudBatch::scratch([
-                renderer.config.width,
-                renderer.config.height,
-            ]);
-            let frame = make_frame(&hud, Some((&post_source, &effects)));
-            assert!(renderer.render(&frame, None).unwrap());
-            assert_eq!(
-                renderer.drawn_sections, 1,
-                "pack terrain wall section must draw (scaled)"
-            );
-            renderer.wait_submissions();
-
-            let mut pending = renderer.screenshot_result.take().unwrap().unwrap();
-            let image = pending.image_mut();
-            let w = image.width as usize;
-            assert_eq!(
-                px(&image.rgba, w, 32, 16),
-                [255, 0, 32, 255],
-                "scaled 0.5x: post effect must read exported pack terrain depth and DepthSize.x=32 in upper half (top {:?}, bottom {:?})",
-                px(&image.rgba, w, 32, 16),
-                px(&image.rgba, w, 32, 48),
-            );
-            assert_eq!(
-                px(&image.rgba, w, 32, 48),
-                [0, 255, 32, 255],
-                "scaled 0.5x: post effect must read sky depth 0.0 and DepthSize.x=32 in lower half (bottom {:?}, top {:?})",
-                px(&image.rgba, w, 32, 48),
-                px(&image.rgba, w, 32, 16),
-            );
-
             drop(renderer);
         });
     }

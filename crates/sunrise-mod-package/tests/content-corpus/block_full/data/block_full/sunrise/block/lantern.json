@@ -52,6 +52,7 @@
     ],
     "supports_external_face_hiding": false,
     "spawn_rule": "default",
+    "redstone_conductor": false,
     "vegetation": true
   },
   "state_properties": {

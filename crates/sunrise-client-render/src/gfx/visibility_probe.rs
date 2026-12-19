@@ -153,7 +153,7 @@ pub fn verify_witness(path: &Path) -> Result<usize, String> {
     })?;
     let witness: Value =
         serde_json::from_str(&text).map_err(|e| format!("invalid witness JSON: {e}"))?;
-    if witness["meta"]["game_version"].as_str() != Some("26.3") {
+    if witness["meta"]["game_version"].as_str() != Some(sunrise_core::version::VERSION_ID) {
         return Err(format!(
             "unexpected witness game_version: {:?}",
             witness["meta"]["game_version"]

@@ -185,11 +185,14 @@ again. Reading another item's stack asks that item's Parts.
 
 ## The NBT escape
 
-`ItemStack::from_nbt(host, compound)` and `to_nbt(host)` are the NBT escape. They live on the
-plain API value, not as a second engine implementation in the items host area. They use only
-typed host key lookup and canonical id metadata. Persistent NBT contains identifiers, never process-local
-key slots. Unknown ids, malformed values and zero counts fail decoding; unavailable id
-metadata fails encoding.
+`ItemStack::from_nbt(lookup, compound)` and `to_nbt(lookup)` are the NBT escape. They live on the
+plain API value, not as a second engine implementation in the items host area. `lookup` is any
+`ItemIdLookup`: a `Host`, a loop context (`CraftingRecipeKind::assemble` and
+`CraftingRecipeKind::remaining_items`), a reload context, or a level view, including the
+`&mut dyn LevelRandomHost` of `pre_remove_side_effects`. Each answers the same canonical id and
+item key reads as `ItemKey::id(host)` and `host.item_key(id)`. Persistent NBT contains
+identifiers, never process-local key slots. Unknown ids, malformed values and zero counts fail
+decoding; unavailable id metadata fails encoding.
 
 The escape preserves explicit zero damage, default-component removals and opaque component
 NBT. It does not apply resident maxima or materialize prototype defaults. Those remain the

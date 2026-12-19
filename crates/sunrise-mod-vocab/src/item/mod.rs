@@ -17,6 +17,7 @@ pub(crate) mod enchantment_effects;
 #[doc(hidden)]
 pub mod enchantments;
 pub(crate) mod energy_capability;
+pub(crate) mod id_lookup;
 pub(crate) mod ingredient_predicate;
 pub(crate) mod item_component_handlers;
 // hidden: a module of game-side types; mods use their re-exports

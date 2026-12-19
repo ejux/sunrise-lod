@@ -48,6 +48,7 @@ pub mod dynamic_light;
 pub mod dynamic_resolution;
 pub use sunrise_level::effects;
 pub mod environment;
+pub mod equipment_layer;
 pub mod extras;
 pub(crate) mod extras_ui;
 pub use sunrise_level::fast_hash;

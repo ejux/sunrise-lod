@@ -11,7 +11,10 @@ use crate::game::side_ops::modapi_modding::ModapiModdingSideGameExt as _;
 use crate::game::side_ops::world::WorldSideGameExt as _;
 use crate::game::tables::WorldTablesExt as _;
 use mod_api::{BlockState, LevelHost, LevelReadError, LevelRef};
-use sunrise_core::{position::BlockPos, random::LegacyRandom};
+use sunrise_core::{
+    position::BlockPos,
+    random::{LegacyRandom, LevelRandom},
+};
 use sunrise_level::world::World;
 use sunrise_world::{
     level::{LevelAccess, Ticks, signal_access::SignalAccess},
@@ -23,7 +26,8 @@ use sunrise_world::{
 struct SurvivalReadLevel<'a, 'g, G: crate::game::SideGame<'g>> {
     read: ReadLevel<'a, 'g, G>,
     signal_ticks: &'a Ticks,
-    random: LegacyRandom,
+    random: LevelRandom,
+    pub lp: &'a crate::game::Turn<G::TurnSide>,
 }
 
 super::super::native_tags::impl_tags!(
@@ -69,6 +73,12 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for SurvivalReadLevel<'_, 'g, G
         name: &str,
     ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
         LevelHost::block_entity_part_snapshot(&self.read, entity, namespace, name)
+    }
+    fn block_entity_part_holder(
+        &self,
+        entity: mod_api::BlockEntityRef,
+    ) -> Result<mod_api::Holder, mod_api::PartStateError> {
+        LevelHost::block_entity_part_holder(&self.read, entity)
     }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         LevelHost::block_entity_data(&self.read, entity)
@@ -131,6 +141,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for SurvivalReadLevel<'_, 'g, G
     fn dimension(&self) -> Option<mod_api::DimensionKey> {
         LevelHost::dimension(&self.read)
     }
+    fn game_time(&self) -> Option<i64> {
+        LevelHost::game_time(&self.read)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         LevelHost::enabled_features(&self.read)
     }
@@ -181,6 +194,7 @@ impl<'g, G: crate::game::SideGame<'g>> FireOddsBase for SurvivalReadLevel<'_, 'g
         entity_removed: bool,
     ) -> Option<mod_api::BlockCapabilitySite> {
         self.read.game.side_read_level_capability_site(
+            self.lp,
             self.read.world(),
             self.read.level,
             at,
@@ -218,10 +232,11 @@ impl<'g, G: crate::game::SideGame<'g>> sunrise_world::level::BlockEntityNeighbor
 
 impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g, G> {
     fn within_world_border(&self, pos: BlockPos) -> bool {
-        self.read
-            .border()
-            .geometry()
-            .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
+        self.read.border(self.lp).geometry().is_within_bounds(
+            f64::from(pos.x),
+            f64::from(pos.z),
+            0.0,
+        )
     }
     fn block_state(&self, pos: BlockPos) -> BlockStateId {
         self.read.world().block(pos.x, pos.y, pos.z)
@@ -232,11 +247,11 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
     fn is_loaded(&self, pos: BlockPos) -> bool {
         self.read.world().is_loaded_at(pos.x, pos.y, pos.z)
     }
-    fn random(&mut self) -> &mut LegacyRandom {
+    fn random(&mut self) -> &mut LevelRandom {
         &mut self.random
     }
     fn game_time(&self) -> i64 {
-        self.read.world().game_time
+        self.read.game.level_data.game_time
     }
     fn min_y(&self) -> i32 {
         self.read.world().shape.min_y
@@ -422,7 +437,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
     }
     fn fence_gate_in_wall(&self, state: BlockStateId) -> Option<bool> {
         let mut answer = None;
-        if mod_api::__private::listened(mod_api::HookId::FenceGateInWall)
+        // Check Part subscriptions beside global listeners, matching live placement (#7463).
+        if (mod_api::__private::listened(mod_api::HookId::FenceGateInWall)
+            || mod_api::__private::has_part_hook(mod_api::HookId::FenceGateInWall))
             && let Ok(api_state) = state.try_into_api()
         {
             let side = if self.client_side() {
@@ -437,12 +454,16 @@ impl<'g, G: crate::game::SideGame<'g>> LevelAccess for SurvivalReadLevel<'_, 'g,
 }
 
 pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
-    fn native_level_read_ticks<'a>(&'a self, level: LevelRef) -> Option<&'a Ticks>
+    fn native_level_read_ticks<'a>(
+        &'a self,
+        lp: &'a crate::game::Turn<Self::TurnSide>,
+        level: LevelRef,
+    ) -> Option<&'a Ticks>
     where
         'g: 'a,
     {
-        if level.dimension() == self.native_level_key() {
-            Some(&self.block_ticks)
+        if level.dimension() == self.native_level_key(lp) {
+            Some(&lp.common.lv.block_ticks)
         } else if self.is_logical_server() {
             self.side_parked_block_ticks(level.dimension_id())
         } else {
@@ -454,6 +475,7 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
     /// for `state` reads: a loaded, in-bounds position of a current level and a known state.
     fn native_level_block_query<'a>(
         &'a self,
+        lp: &'a crate::game::Turn<Self::TurnSide>,
         level: LevelRef,
         [x, y, z]: [i32; 3],
         state: BlockStateId,
@@ -461,8 +483,8 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
     where
         'g: 'a,
     {
-        let world = self.native_level_read_world(level).ok_or_else(|| {
-            if self.level_handle_current(level) {
+        let world = self.native_level_read_world(lp, level).ok_or_else(|| {
+            if self.level_handle_current(lp, level) {
                 LevelReadError::Unavailable
             } else {
                 LevelReadError::Stale
@@ -472,7 +494,7 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
             return Err(LevelReadError::Unavailable);
         }
         let ticks = self
-            .native_level_read_ticks(level)
+            .native_level_read_ticks(lp, level)
             .ok_or(LevelReadError::Unavailable)?;
         if !(-30_000_000..30_000_000).contains(&x)
             || !(-30_000_000..30_000_000).contains(&z)
@@ -485,19 +507,21 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
 
     fn native_level_can_survive(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         level: LevelRef,
         pos: [i32; 3],
         state: BlockStateId,
     ) -> Result<bool, LevelReadError> {
-        let (world, ticks, pos) = self.native_level_block_query(level, pos, state)?;
+        let (world, ticks, pos) = self.native_level_block_query(lp, level, pos, state)?;
         let _query =
             super::super::native_hooks::enter_survival_query(world as *const _, pos, state)
                 .ok_or(LevelReadError::Unavailable)?;
-        let read = ReadLevel::new(self, level, world);
+        let read = ReadLevel::new(lp, self, level, world);
         let mut query = SurvivalReadLevel {
             read,
             signal_ticks: ticks,
-            random: LegacyRandom::new(0),
+            random: LevelRandom::for_level(LegacyRandom::new(0)),
+            lp,
         };
         Ok(self
             .res
@@ -508,23 +532,24 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
     /// `Block.getStateForPlacement(BlockPlaceContext)` without placing anything, on either side.
     fn native_level_state_for_placement(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         level: LevelRef,
         block: mod_api::BlockKey,
         context: &mod_api::PlacementContext,
     ) -> Result<Option<BlockStateId>, mod_api::PlacementStateError> {
         use mod_api::PlacementStateError;
-        let world = self.native_level_read_world(level).ok_or_else(|| {
-            if self.level_handle_current(level) {
+        let world = self.native_level_read_world(lp, level).ok_or_else(|| {
+            if self.level_handle_current(lp, level) {
                 PlacementStateError::Unavailable
             } else {
                 PlacementStateError::Stale
             }
         })?;
-        if level.dimension() != self.native_level_key() {
+        if level.dimension() != self.native_level_key(lp) {
             return Err(PlacementStateError::Unavailable);
         }
         let ticks = self
-            .native_level_read_ticks(level)
+            .native_level_read_ticks(lp, level)
             .ok_or(PlacementStateError::Unavailable)?;
         let BlockPos { x, y, z } = context.pos;
         let Some(source) = crate::game::api_values::placement_source_into_engine(context.source)
@@ -551,11 +576,12 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
             }
             None => "",
         };
-        let read = ReadLevel::new(self, level, world);
+        let read = ReadLevel::new(lp, self, level, world);
         let mut query = SurvivalReadLevel {
             read,
             signal_ticks: ticks,
-            random: (*world.random).clone(),
+            random: world.random.get().clone(),
+            lp,
         };
         self.res
             .behaviours()
@@ -585,20 +611,22 @@ pub trait NativeSurviveGameExt<'g>: crate::game::SideGame<'g> {
     /// fire reads them, the mods' `fire_odds` answers included.
     fn native_level_fire_odds(
         &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
         level: LevelRef,
         pos: [i32; 3],
         state: BlockStateId,
         face: sunrise_core::geometry::Direction,
     ) -> Result<(i32, i32), LevelReadError> {
-        let (world, ticks, pos) = self.native_level_block_query(level, pos, state)?;
+        let (world, ticks, pos) = self.native_level_block_query(lp, level, pos, state)?;
         let _query =
             super::super::native_hooks::enter_survival_query(world as *const _, pos, state)
                 .ok_or(LevelReadError::Unavailable)?;
-        let read = ReadLevel::new(self, level, world);
+        let read = ReadLevel::new(lp, self, level, world);
         let mut query = SurvivalReadLevel {
             read,
             signal_ticks: ticks,
-            random: LegacyRandom::new(0),
+            random: LevelRandom::for_level(LegacyRandom::new(0)),
+            lp,
         };
         Ok(self
             .res

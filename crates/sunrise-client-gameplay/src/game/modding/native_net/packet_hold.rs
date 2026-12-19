@@ -254,11 +254,11 @@ impl ClientGame<'_> {
 impl ClientGame<'_> {
     /// `Connection.send` for the game's play packets: a mod may cancel one
     /// (`client_packet_send`), and the server never hears of it.
-    pub fn send_play(&self, packet: S) -> PlaySend {
+    pub fn send_play(&self, lp: &crate::game::ClientTurn, packet: S) -> PlaySend {
         if self.client.remote.is_none() {
             return PlaySend::Unavailable;
         }
-        if self.client_packet_send_canceled(&packet) {
+        if self.client_packet_send_canceled(lp, &packet) {
             return PlaySend::Cancelled;
         }
         self.send_or_hold_play(packet, None)

@@ -66,7 +66,9 @@ class CheckPEArchTests(unittest.TestCase):
         # Run the Windows steps between Cargo and the architecture check against pre-policy binaries.
         after_build = "\n".join(step["run"] for step in steps[start + 1:end + 1])
         # The shipped Windows build is x64; a binary for another machine fails the check.
-        row = next(row for row in build["strategy"]["matrix"]["include"] if row.get("pe_arch") == "x64")
+        import json
+        rows = json.loads(workflow["jobs"]["plan"]["steps"][0]["env"]["ALL"])
+        row = next(row for row in rows if row.get("pe_arch") == "x64")
         commands = re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda match: row[match[1]], after_build)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

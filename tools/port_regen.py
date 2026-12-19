@@ -252,6 +252,8 @@ GENERATORS = [
      lambda root, version, store, build: [python(), "tools/gen_version_consts.py"]),
     ("packet_ids", ["crates/sunrise-protocol/src/ids.rs"],
      lambda root, version, store, build: [python(), "tools/generate_packet_ids.py"]),
+    ("component_ids", ["crates/sunrise-world/src/component_value/component.rs"],
+     lambda root, version, store, build: [python(), "tools/generate_component_ids.py"]),
     ("entity_tracking", ["crates/sunrise-sim/src/lan/tracking.rs"],
      lambda root, version, store, build: [python(), "tools/generate_entity_tracking.py", "--sources",
                                           store / "sources" / "client"]),

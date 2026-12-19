@@ -33,6 +33,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
+      SUNRISE_DECOUPLE_MACOS: ${{ vars.DECOUPLE_MACOS }}
     steps:
       - uses: actions/checkout@v7
         with:

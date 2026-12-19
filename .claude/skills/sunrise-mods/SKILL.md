@@ -47,7 +47,7 @@ or change the generated build pin by hand. For code mods, `cargo sunrise-mod pin
 ## Changing the mod tools
 
 - The tool is `crates/cargo-sunrise-mod`; the package rules and manifest are `crates/sunrise-mod-package`; the
-  native compile and its JSON commands are `crates/sunrise-native-build`. `AGENTS.md` has the crate table and the
+  native compile and its JSON commands are `crates/sunrise-native-build`. [docs/agent-code-map.md](../../../docs/agent-code-map.md#crates) has the crate table and `AGENTS.md` has the
   mod API's rules.
 - Try a change on a real mod with a host debug build of the tool. From the checkout, resolve the executable
   before changing directories. Only code templates fetch an SDK: the current Nightly by default, or the

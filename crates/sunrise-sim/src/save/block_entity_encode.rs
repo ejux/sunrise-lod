@@ -66,7 +66,7 @@ pub fn data_with(
 ) -> Tag {
     let mut map = fields(e, block, extra, items, save_additional);
     if matches!(e, BlockEntity::Mod(_)) {
-        map.remove(&"keepPacked".into());
+        map.remove_str("keepPacked");
     }
     crate::block_entity_nbt::write_metadata(&mut map, block_entity_id(e, block), [p.0, p.1, p.2]);
     Tag::Compound(map)
@@ -88,7 +88,7 @@ pub fn mod_items(m: &ModBlockEntity, items: &crate::items::Items) -> Option<Tag>
             Some(tag)
         })
         .collect();
-    match m.nbt.get(&"Items".into()) {
+    match m.nbt.get_str("Items") {
         Some(Tag::List(raw)) => {
             entries.extend(raw.iter().cloned());
             Some(Tag::List(entries))
@@ -134,7 +134,7 @@ fn fields(
         // `RandomizableContainer.trySaveLootTable`: a pending table is saved in place of an
         // empty inventory.
         if let Some(pending) = pending {
-            let items = map.get(&"Items".into()).cloned();
+            let items = map.get_str("Items").cloned();
             pending.write_tags(&mut map);
             if m.items.iter().any(Option::is_some) {
                 map.extend(items.map(|items| ("Items".into(), items)));

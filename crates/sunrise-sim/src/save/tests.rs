@@ -447,7 +447,7 @@ fn level_attachments_survive_save_and_load() {
         default: || 0,
         codec: Some(AttachmentCodec {
             encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
-            decode: |c: &Compound, _| match c.get(&"count".into()) {
+            decode: |c: &Compound, _| match c.get_str("count") {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -619,7 +619,7 @@ fn loaded_chunk_uses_saved_jigsaw_from_its_referenced_start_chunk() {
     let Tag::Compound(root) = &mut saved.tag else {
         panic!("chunk root")
     };
-    let Some(Tag::Compound(structures)) = root.get_mut(&"structures".into()) else {
+    let Some(Tag::Compound(structures)) = root.get_str_mut("structures") else {
         panic!("structures")
     };
     structures.insert("starts".into(), starts.clone());
@@ -686,7 +686,7 @@ fn chunk_attachments_survive_save_and_load() {
         default: || 0,
         codec: Some(AttachmentCodec {
             encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
-            decode: |c: &Compound, _| match c.get(&"count".into()) {
+            decode: |c: &Compound, _| match c.get_str("count") {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1656,6 +1656,109 @@ fn a_lecterns_page_loads_within_its_book() {
         &Default::default(),
     );
     assert_eq!(number(saved.get("Page")), Some(1));
+    // Saved from the disk tag it loaded, the clamped page is what reaches the chunk, then reloads.
+    let disk = format!(
+        r#"{{id:"minecraft:lectern",x:1,y:64,z:2,Page:7,Book:{{{}}}}}"#,
+        book(r#""one","two""#)
+    );
+    let disk = sunrise_core::nbt::parse_snbt(&disk).unwrap().0;
+    let save = |original: &Tag| {
+        let (pos, entity) = decode_block_entity(original).expect("lectern");
+        let current =
+            block_entity_encode::encode(pos, &entity, "minecraft:lectern", &Default::default());
+        overlay_block_entity_source(
+            original,
+            &entity,
+            "minecraft:lectern",
+            &current,
+            &Default::default(),
+        )
+    };
+    let saved = save(&disk);
+    assert_eq!(saved.get("Page"), Some(&Tag::Int(1)));
+    assert_eq!(save(&saved).get("Page"), Some(&Tag::Int(1)));
+}
+/// `BeaconBlockEntity.loadAdditional` skips `Levels`: 0 until `updateBase`, and after a restart.
+#[test]
+fn a_beacons_levels_are_never_loaded() {
+    use crate::containers::BlockEntity;
+    let save = |original: &Tag, entity: &BlockEntity| {
+        let items = Default::default();
+        let current = block_entity_encode::encode((1, 64, 2), entity, "minecraft:beacon", &items);
+        overlay_block_entity_source(original, entity, "minecraft:beacon", &current, &items)
+    };
+    let load = |tag: &Tag| match decode_block_entity(tag).expect("beacon") {
+        (_, BlockEntity::Beacon(beacon)) => beacon,
+        _ => panic!("not a beacon"),
+    };
+    let disk = sunrise_core::nbt::parse_snbt(
+        r#"{id:"minecraft:beacon",x:1,y:64,z:2,Levels:4,primary_effect:"minecraft:speed"}"#,
+    )
+    .unwrap()
+    .0;
+    let mut beacon = load(&disk);
+    assert_eq!(beacon.levels, 0);
+    // Saved before its first `updateBase`, it holds vanilla's 0, not the 4 on disk.
+    let before = save(&disk, &BlockEntity::Beacon(beacon.clone()));
+    assert_eq!(before.get("Levels"), Some(&Tag::Int(0)));
+    assert_eq!(before.get("primary_effect"), disk.get("primary_effect"));
+    beacon.levels = 4;
+    let recomputed = save(&disk, &BlockEntity::Beacon(beacon));
+    assert_eq!(recomputed.get("Levels"), Some(&Tag::Int(4)));
+    let restarted = load(&recomputed);
+    assert_eq!(restarted.levels, 0);
+    let saved = save(&recomputed, &BlockEntity::Beacon(restarted));
+    assert_eq!(saved.get("Levels"), Some(&Tag::Int(0)));
+}
+/// `LecternBlockEntity.setBook` sets page 0, saved as it is; only a load clamps it into the book.
+#[test]
+fn a_blank_book_put_on_a_lectern_saves_page_0_until_it_reloads() {
+    let (_, biomes) = loot_tests::fixture();
+    let registry = BlockRegistry::from_nbt(&Tag::compound([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "states",
+            Tag::List(vec![
+                Tag::compound([("id", string("minecraft:air"))]),
+                Tag::compound([("id", string("minecraft:lectern"))]),
+            ]),
+        ),
+        (
+            "defaults",
+            Tag::compound([
+                ("minecraft:air", Tag::Int(0)),
+                ("minecraft:lectern", Tag::Int(1)),
+            ]),
+        ),
+    ]))
+    .unwrap();
+    let pos = (1, 64, 2);
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.set(pos.0, pos.1, pos.2, 1);
+    let book = Some(crate::items::ItemStack::new("minecraft:writable_book", 1));
+    let lectern = crate::containers::Lectern { book, page: 0 };
+    let lectern = crate::containers::BlockEntity::Lectern(lectern);
+    chunk.block_entities.push((pos, lectern));
+    let lectern_of = |saved: &Tag| match saved.get("block_entities") {
+        Some(Tag::List(entities)) => entities[0].clone(),
+        _ => panic!("no block entities"),
+    };
+    let saved = encode(&chunk, &registry, &biomes, &Default::default());
+    let first = lectern_of(&saved.tag);
+    assert!(first.get("Book").is_some());
+    assert_eq!(
+        first.get("Page"),
+        Some(&Tag::Int(0)),
+        "the page `setBook` set"
+    );
+    let reloaded = decode(&saved, &registry, &biomes).unwrap();
+    let again = lectern_of(&encode(&reloaded, &registry, &biomes, &Default::default()).tag);
+    assert!(again.get("Book").is_some());
+    assert_eq!(
+        again.get("Page"),
+        Some(&Tag::Int(-1)),
+        "a book with no pages loads as -1"
+    );
 }
 #[test]
 fn a_chest_loot_table_takes_precedence_over_saved_items() {
@@ -1688,7 +1791,7 @@ fn a_chest_loot_table_takes_precedence_over_saved_items() {
     let Tag::Compound(fields) = &mut saved else {
         panic!("compound");
     };
-    fields.remove(&"LootTable".into());
+    fields.remove_str("LootTable");
     let (_, chest) = decode_block_entity(&saved).expect("chest without table");
     let item = chest.slots()[3].as_ref().expect("saved item");
     assert_eq!(item.item.as_ref(), "minecraft:diamond");
@@ -1740,7 +1843,7 @@ fn every_randomizable_container_lets_its_loot_table_win_over_saved_items() {
         let Tag::Compound(fields) = &mut saved else {
             panic!("compound");
         };
-        fields.remove(&"LootTable".into());
+        fields.remove_str("LootTable");
         let (_, container) = decode_block_entity(&saved).expect(id);
         let item = container.slots()[3].as_ref().expect("saved item");
         assert_eq!(item.item.as_ref(), "minecraft:diamond", "{id}");
@@ -1981,7 +2084,7 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         let crate::containers::BlockEntity::Mod(m) = entity else {
             panic!("not native");
         };
-        assert_eq!(m.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
+        assert_eq!(m.nbt.get_str("energy"), Some(&Tag::Long(900)));
         for id in [
             "test:press",
             "test:other",
@@ -2135,7 +2238,7 @@ fn mod_block_entity_items_claim_only_the_slots_written() {
     );
     data.nbt.insert("Items".into(), parse("{energy:5}"));
     assert_eq!(encode(&data).get("Items"), Some(&parse("{energy:5}")));
-    data.nbt.remove(&"Items".into());
+    data.nbt.remove_str("Items");
     assert_eq!(encode(&data).get("Items"), None);
 }
 
@@ -2207,7 +2310,7 @@ fn mod_block_entity_round_trips() {
     for key in ["id", "x", "y", "z"] {
         assert!(!m.nbt.contains_key(&key.into()), "{key}");
     }
-    assert_eq!(m.nbt.get(&"energy".into()), Some(&Tag::Long(1200)));
+    assert_eq!(m.nbt.get_str("energy"), Some(&Tag::Long(1200)));
     // `Items` are its slots, not the mod's compound.
     assert!(!m.nbt.contains_key(&"Items".into()));
     assert_eq!(m.items.len(), 1);
@@ -2351,7 +2454,7 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     assert_eq!(reloaded.items.len(), 256);
     assert_eq!(reloaded.items[0].as_ref(), Some(&stone));
     assert_eq!(reloaded.items[255].as_ref(), Some(&iron));
-    assert!(reloaded.nbt.get(&"Items".into()).is_none());
+    assert!(reloaded.nbt.get_str("Items").is_none());
     assert_eq!(
         block_entity_encode::encode(
             pos,
@@ -2371,7 +2474,7 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     assert_eq!(bounded.items[0].as_ref(), Some(&stone));
     assert!(bounded.items.iter().skip(1).all(Option::is_none));
     assert_eq!(
-        bounded.nbt.get(&"Items".into()),
+        bounded.nbt.get_str("Items"),
         Some(&parse(
             r#"[{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:5b,id:"minecraft:dirt",count:1},{Slot:5b,id:"minecraft:dirt",count:2},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]"#
         ))
@@ -2380,7 +2483,7 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     // Slotless declared shape keeps Items verbatim in nbt.
     let slotless = decode_mod_block_entity("test:vault".into(), &encoded, 0).expect("slotless");
     assert!(slotless.items.is_empty());
-    assert_eq!(slotless.nbt.get(&"Items".into()), encoded.get("Items"));
+    assert_eq!(slotless.nbt.get_str("Items"), encoded.get("Items"));
 
     // Opaque slot queries and claims: writing slot 0 takes over its opaque row.
     let opaque = parse(
@@ -2421,6 +2524,32 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
             r#"[{Slot:0b,id:"minecraft:stone",count:3},{Slot:1b,id:"minecraft:dirt",count:7}]"#
         ))
     );
+}
+
+/// Vanilla starts both totals at 0 and only loads 400/20 when omitted.
+#[test]
+fn a_new_brewing_stand_saves_zero_totals() {
+    use crate::containers::BlockEntity;
+    let fresh = BlockEntity::for_block("minecraft:brewing_stand").expect("a stand");
+    let tag = block_entity_encode::encode(
+        (1, 2, 3),
+        &fresh,
+        "minecraft:brewing_stand",
+        &Default::default(),
+    );
+    assert_eq!(tag.get("total_brew_time"), Some(&Tag::Int(0)));
+    assert_eq!(tag.get("total_fuel"), Some(&Tag::Int(0)));
+    let totals = |tag: &Tag| match decode_block_entity(tag).expect("stand").1 {
+        BlockEntity::Brewing(b) => (b.total_brew_time, b.total_fuel),
+        _ => panic!("not a stand"),
+    };
+    assert_eq!(totals(&tag), (0, 0));
+    let Tag::Compound(mut old) = tag else {
+        panic!("not a compound");
+    };
+    old.remove_str("total_brew_time");
+    old.remove_str("total_fuel");
+    assert_eq!(totals(&Tag::Compound(old)), (400, 20));
 }
 
 /// `CopperGolemStatueBlockEntity.createStatue`: the golem's styled custom
@@ -2469,7 +2598,7 @@ fn copper_golem_statue_keeps_the_golem_name() {
     // The statue item carries the name (`getItem`: collectComponents).
     let saved = crate::block_entity_nbt::canonical(&tag).expect("canonical statue");
     let patch = crate::block_entity_item::pick(&saved);
-    assert_eq!(patch.get(&"minecraft:custom_name".into()), Some(&name));
+    assert_eq!(patch.get_str("minecraft:custom_name"), Some(&name));
     // Placing that item gives the entity the name back.
     let fresh = crate::block_entity_nbt::canonical(&block_entity_encode::encode(
         (1, 2, 3),
@@ -3736,9 +3865,9 @@ fn level_save_rule_files_round_trip_without_byte_changes() {
         let mut after_level = super::read_dat(&dir.join("level.dat")).unwrap();
         for level in [&mut before_level, &mut after_level] {
             if let super::Tag::Compound(root) = level
-                && let Some(super::Tag::Compound(data)) = root.get_mut(&"Data".into())
+                && let Some(super::Tag::Compound(data)) = root.get_str_mut("Data")
             {
-                data.remove(&"LastPlayed".into());
+                data.remove_str("LastPlayed");
             }
         }
         assert_eq!(after_level, before_level);
@@ -3784,15 +3913,15 @@ fn level_saved_rules_have_vanilla_keys_types_and_defaults() {
             .all(|key| key.to_string().unwrap().starts_with("minecraft:"))
     );
     assert_eq!(
-        rules.get(&"minecraft:random_tick_speed".into()),
+        rules.get_str("minecraft:random_tick_speed"),
         Some(&super::Tag::Int(3))
     );
     assert_eq!(
-        rules.get(&"minecraft:keep_inventory".into()),
+        rules.get_str("minecraft:keep_inventory"),
         Some(&super::Tag::Byte(0))
     );
     assert_eq!(
-        rules.get(&"minecraft:max_snow_accumulation_height".into()),
+        rules.get_str("minecraft:max_snow_accumulation_height"),
         Some(&super::Tag::Int(1))
     );
     assert!(!rules.contains_key(&"minecraft:max_minecart_speed".into()));
@@ -4060,14 +4189,14 @@ fn world_stem_compatibility_flags_unstable_and_customized_worlds() {
     // A fourth dimension, and a missing builtin one.
     edit(&|tag| {
         if let Some(Tag::Compound(dimensions)) = tag.get_mut("dimensions") {
-            let end = dimensions.get(&"minecraft:the_end".into()).unwrap().clone();
+            let end = dimensions.get_str("minecraft:the_end").unwrap().clone();
             dimensions.insert("mypack:moon".into(), end);
         }
     });
     assert!(unstable(&dir));
     edit(&|tag| {
         if let Some(Tag::Compound(dimensions)) = tag.get_mut("dimensions") {
-            dimensions.remove(&"minecraft:the_end".into());
+            dimensions.remove_str("minecraft:the_end");
         }
     });
     assert!(unstable(&dir));
@@ -4272,7 +4401,7 @@ fn attachment_encode_failure_logs_skips_only_failing_key_and_encodes_on_server_t
         c: &Compound,
         _: sunrise_mod_runtime::attachments::CodecContext<'_>,
     ) -> std::result::Result<Fallible, AttachmentError> {
-        match c.get(&"value".into()) {
+        match c.get_str("value") {
             Some(Tag::Int(value)) => Ok(Fallible {
                 value: *value,
                 fail: Arc::new(AtomicBool::new(false)),
@@ -4302,7 +4431,7 @@ fn attachment_encode_failure_logs_skips_only_failing_key_and_encodes_on_server_t
         default: || 0,
         codec: Some(AttachmentCodec {
             encode: |v: &i32, _| Ok(Some([("value".into(), Tag::Int(*v))].into())),
-            decode: |c, _| match c.get(&"value".into()) {
+            decode: |c, _| match c.get_str("value") {
                 Some(Tag::Int(value)) => Ok(*value),
                 _ => Err(AttachmentError::Decode),
             },
@@ -4480,7 +4609,7 @@ fn a_block_entity_attachment_encode_failure_skips_only_that_key_and_saves_the_ch
                 }
                 Ok(Some([("value".into(), Tag::Int(v.value))].into()))
             },
-            decode: |c, _| match c.get(&"value".into()) {
+            decode: |c, _| match c.get_str("value") {
                 Some(Tag::Int(value)) => Ok(Fallible {
                     value: *value,
                     fail: Arc::new(AtomicBool::new(false)),
@@ -4497,7 +4626,7 @@ fn a_block_entity_attachment_encode_failure_skips_only_that_key_and_saves_the_ch
         default: || 0,
         codec: Some(AttachmentCodec {
             encode: |v: &i32, _| Ok(Some([("value".into(), Tag::Int(*v))].into())),
-            decode: |c, _| match c.get(&"value".into()) {
+            decode: |c, _| match c.get_str("value") {
                 Some(Tag::Int(value)) => Ok(*value),
                 _ => Err(AttachmentError::Decode),
             },
@@ -5101,4 +5230,71 @@ fn a_chunk_from_before_1_17_loads_the_entities_it_keeps() {
 /// `world_gen_unstable` over the view of the packs the world selects.
 fn unstable(world: &Path) -> bool {
     world_gen_unstable(world, &world_data_packs(world))
+}
+
+#[test]
+fn sunrise_generated_structures_migrate_without_overwriting_collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let level = |brand: &str| {
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("ServerBrands", Tag::List(vec![string(brand)])),
+            ]),
+        )])
+    };
+    let legacy_nested = world.join("generated/test/structures/sub/house.nbt");
+    let legacy_collision = world.join("generated/test/structures/shared.nbt");
+    let canonical_collision = world.join("generated/test/structure/shared.nbt");
+    let legacy_note = world.join("generated/test/structures/readme.txt");
+    let legacy_empty_ns = world.join("generated/clean/structures/only.nbt");
+    for file in [
+        &legacy_nested,
+        &legacy_collision,
+        &canonical_collision,
+        &legacy_note,
+        &legacy_empty_ns,
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    fs::write(&legacy_nested, b"nested").unwrap();
+    fs::write(&legacy_collision, b"old-shared").unwrap();
+    fs::write(&canonical_collision, b"canonical-shared").unwrap();
+    fs::write(&legacy_note, b"keep-me").unwrap();
+    fs::write(&legacy_empty_ns, b"only").unwrap();
+
+    // A non-Sunrise world is left untouched.
+    write_dat(&world.join("level.dat"), level("vanilla")).unwrap();
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert!(legacy_nested.is_file());
+    assert!(legacy_empty_ns.is_file());
+
+    // A Sunrise world moves `.nbt` files into `structure/`, keeps collisions, and leaves non-`.nbt` files alone.
+    write_dat(&world.join("level.dat"), level("sunrise")).unwrap();
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert!(!legacy_nested.exists());
+    assert_eq!(
+        fs::read(world.join("generated/test/structure/sub/house.nbt")).unwrap(),
+        b"nested"
+    );
+    assert!(!legacy_empty_ns.exists());
+    assert!(!world.join("generated/clean/structures").exists());
+    assert_eq!(
+        fs::read(world.join("generated/clean/structure/only.nbt")).unwrap(),
+        b"only"
+    );
+    assert_eq!(fs::read(&canonical_collision).unwrap(), b"canonical-shared");
+    assert_eq!(fs::read(&legacy_collision).unwrap(), b"old-shared");
+    assert_eq!(fs::read(&legacy_note).unwrap(), b"keep-me");
+
+    // Re-running is idempotent.
+    super::migrate_sunrise_generated_structures(world).unwrap();
+    assert_eq!(
+        fs::read(world.join("generated/test/structure/sub/house.nbt")).unwrap(),
+        b"nested"
+    );
+    assert_eq!(fs::read(&canonical_collision).unwrap(), b"canonical-shared");
+    assert_eq!(fs::read(&legacy_collision).unwrap(), b"old-shared");
 }

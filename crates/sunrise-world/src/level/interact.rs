@@ -1095,7 +1095,7 @@ impl Behaviours {
     }
 
     /// `CopperGolemStatueBlock.useItemOn` (and its weathering subclass's): anything but an axe
-    /// (`#minecraft:axes`, every one named `*_axe`), even an empty hand, turns the statue to its
+    /// (`#minecraft:axes`), even an empty hand, turns the statue to its
     /// next pose; honeycomb waxes a statue that still weathers instead.
     fn turn_statue<L: LevelAccess + ?Sized>(
         &self,
@@ -1107,7 +1107,7 @@ impl Behaviours {
     ) -> InteractionResult {
         let item = item.unwrap_or("minecraft:air");
         let waxed = self.is_waxed(state);
-        if item.ends_with("_axe") || (item == "minecraft:honeycomb" && !waxed) {
+        if self.item_axes.contains(item) || (item == "minecraft:honeycomb" && !waxed) {
             return InteractionResult::Pass;
         }
         let mut sim = self.sim(level, ticks);

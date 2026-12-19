@@ -31,6 +31,8 @@ GENERATORS = [
     ("crates/sunrise-core/src/version.rs", "python3 tools/gen_version_consts.py", lambda d: bool(d["facts"])),
     ("crates/sunrise-protocol/src/ids.rs", "python3 tools/generate_packet_ids.py",
      lambda d: bool(d["packets"])),
+    ("crates/sunrise-world/src/component_value/component.rs", "python3 tools/generate_component_ids.py",
+     lambda d: "minecraft:data_component_type" in d["registries"]["changed"]),
     ("crates/sunrise-sim/src/lan/tracking.rs", "python3 tools/generate_entity_tracking.py",
      lambda d: "minecraft:entity_type" in d["registries"]["changed"]
      or "net/minecraft/world/entity/EntityType" in d["classes"]["changed"]),

@@ -59,7 +59,7 @@ fn merge_by_parent(spans: &[Span]) -> Vec<(Key, Sum)> {
         depth[i] = parent[i].map_or(0, |p| depth[p] + 1);
     }
     let mut merged: Vec<(Key, Sum)> = Vec::new();
-    let mut index: FxHashMap<Key, usize> = FxHashMap::default();
+    let mut index: FxHashMap<Key, usize> = FxHashMap::default(); // LOOKUP
     for (i, span) in spans.iter().enumerate() {
         let key = (span.name, parent[i].map_or("", |p| spans[p].name));
         let at = *index.entry(key).or_insert_with(|| {
@@ -92,7 +92,7 @@ fn tree(spans: &[Span], strings: &mut Interner) -> Vec<SpanCost> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut roots: Vec<usize> = Vec::new();
     let mut node_of: Vec<usize> = vec![usize::MAX; spans.len()];
-    let mut by_parent: FxHashMap<(Option<usize>, &'static str), usize> = FxHashMap::default();
+    let mut by_parent: FxHashMap<(Option<usize>, &'static str), usize> = FxHashMap::default(); // LOOKUP
     for i in (0..spans.len()).rev() {
         let up = parent[i].map(|p| node_of[p]);
         let at = *by_parent.entry((up, spans[i].name)).or_insert_with(|| {
@@ -167,8 +167,8 @@ pub struct SpanRecorder {
     unit: Unit,
     block: u32,
     units: u32,
-    rows: FxHashMap<Key, Sum>,
-    totals: FxHashMap<Key, Sum>,
+    rows: FxHashMap<Key, Sum>,   // LOOKUP
+    totals: FxHashMap<Key, Sum>, // LOOKUP
     count: u64,
     wall_total: f64,
     cpu_total: f64,
@@ -247,6 +247,7 @@ impl SpanRecorder {
         self.cpu_total_unmeasured |= cpu_ms.is_none();
         self.histogram[HISTOGRAM_EDGES_MS.partition_point(|&edge| edge <= wall_ms)] += 1;
         for (key, sum) in merge_by_parent(spans) {
+            // ORDER-FREE: entry access only, no map iteration
             for rows in [&mut self.rows, &mut self.totals] {
                 let row = rows.entry(key).or_insert(Sum {
                     depth: sum.depth,
@@ -292,6 +293,7 @@ impl SpanRecorder {
             units,
             ..SpanBlock::default()
         };
+        // ORDER-FREE: sorted above
         for ((name, parent), sum) in rows {
             block.span.push(strings.intern(name));
             block.parent.push(if parent.is_empty() {

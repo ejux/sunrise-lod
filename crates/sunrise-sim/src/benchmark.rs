@@ -230,11 +230,11 @@ fn time_passes(control: &Control, scene: &str, report: &mut Report) -> Result<bo
     control.call("gpu-passes off")?;
     for (pass, ms) in held?["gpu_passes"].as_object().into_iter().flatten() {
         let pass: String = pass
-            .trim()
+            .trim() // java-string: dev-tool gpu pass name, not vanilla text
             .chars()
             .map(|c| match c {
                 'a'..='z' | '0'..='9' => c,
-                'A'..='Z' => c.to_ascii_lowercase(),
+                'A'..='Z' => sunrise_core::java_string::to_lower_char(c),
                 _ => '_',
             })
             .collect();
@@ -469,7 +469,7 @@ fn load_scene(
     let teleported = Instant::now();
     // A zero-length flight holds the player at the start, flying.
     control.call(&format!("fly {x} {y} {z} {x} {y} {z} 0.1 {pitch}"))?;
-    control.call(&format!("look {:.3} {pitch}", yaw(start, end)))?;
+    control.call(&format!("look {:.3} {pitch}", yaw(start, end)))?; // java-string: dev-tool control command
     let loaded = wait_loaded(control, near(start))?;
     let load = loaded - teleported;
     report.metric(&format!("chunks.{name}.load_ms"), &[ms(load)]);
@@ -594,7 +594,7 @@ fn trip(
 
     let [x, y, z] = to;
     control.call(&format!("fly {x} {y} {z} {x} {y} {z} 0.1 {TRAVEL_PITCH}"))?;
-    control.call(&format!("look {:.3} {TRAVEL_PITCH}", yaw(from, to)))?;
+    control.call(&format!("look {:.3} {TRAVEL_PITCH}", yaw(from, to)))?; // java-string: dev-tool control command
     wait_loaded(control, near(to))?;
     Ok(())
 }

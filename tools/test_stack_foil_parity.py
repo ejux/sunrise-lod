@@ -53,7 +53,8 @@ def main():
     probe = lab.ROOT / 'crates/sunrise-client/examples/probe/stack_foil_fixture.rs'
     sources = [Path(__file__), oracle, flags_oracle, oracle.with_name('ParityData.java'), probe,
                lab.ROOT / 'tools/lab.py', lab.ROOT / 'tools/test_rust_parity.py', lab.ROOT / 'Cargo.lock', lab.ROOT / 'crates/sunrise-client/src/item_render.rs',
-               lab.ROOT / 'crates/sunrise-items/src/item_data.rs', lab.ROOT / 'crates/sunrise-assets/src/item_model.rs']
+               lab.ROOT / 'crates/sunrise-items/src/item_data.rs', lab.ROOT / 'crates/sunrise-assets/src/item_model.rs',
+               lab.ROOT / 'crates/sunrise-assets/src/item_model/json.rs', lab.ROOT / 'crates/sunrise-assets/src/item_model/properties.rs']
     tested = base.source_hashes(sources)
     classes = build / 'classes'
     classes.mkdir(exist_ok=True)

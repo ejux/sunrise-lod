@@ -1,6 +1,6 @@
 //! Current pinned component codecs with explicit registry callbacks.
 //! Canonical values retain stream-only state; persistent encoding is a read-only projection.
-use super::{Component, Names, Stack, effective_wire_patch};
+use super::{Component, Names, Stack, component as kind, effective_wire_patch};
 use crate::{Error, Result, buf::Reader};
 use sunrise_core::nbt::Tag;
 use sunrise_world::component_value::{Patch, Template as ValueTemplate, Value};
@@ -133,28 +133,48 @@ pub(crate) fn special_value(
     value: &Component,
     names: &dyn Names,
 ) -> Option<Option<Value>> {
-    let result = if matches!(kind, 20 | 42 | 50) {
+    let result = if matches!(
+        kind,
+        kind::CREATIVE_SLOT_LOCK | kind::ADDITIONAL_TRADE_COST | kind::MAP_POST_PROCESSING
+    ) {
         Some(transient_value(kind, value))
     } else if let Component::Raw(bytes) = value {
         // Typed components may also arrive from a caller as pinned raw values.
         // Interpret them through the existing typed stream codec, not another parser.
         if matches!(
             kind,
-            0..=4
-                | 6
-                | 9..=13
-                | 17..=19
-                | 21
-                | 30
-                | 35
-                | 45
-                | 47
-                | 48
-                | 51..=53
-                | 55..=57
-                | 65
-                | 69..=72
-                | 75
+            kind::CUSTOM_DATA
+                | kind::MAX_STACK_SIZE
+                | kind::MAX_DAMAGE
+                | kind::DAMAGE
+                | kind::UNBREAKABLE
+                | kind::CUSTOM_NAME
+                | kind::ITEM_NAME
+                | kind::ITEM_MODEL
+                | kind::LORE
+                | kind::RARITY
+                | kind::ENCHANTMENTS
+                | kind::CUSTOM_MODEL_DATA
+                | kind::TOOLTIP_DISPLAY
+                | kind::REPAIR_COST
+                | kind::ENCHANTMENT_GLINT_OVERRIDE
+                | kind::ATTACK_RANGE
+                | kind::TOOLTIP_STYLE
+                | kind::STORED_ENCHANTMENTS
+                | kind::DYED_COLOR
+                | kind::MAP_ID
+                | kind::CHARGED_PROJECTILES
+                | kind::BUNDLE_CONTENTS
+                | kind::POTION_CONTENTS
+                | kind::SUSPICIOUS_STEW_EFFECTS
+                | kind::WRITABLE_BOOK_CONTENT
+                | kind::WRITTEN_BOOK_CONTENT
+                | kind::OMINOUS_BOTTLE_AMPLIFIER
+                | kind::LODESTONE_TRACKER
+                | kind::FIREWORK_EXPLOSION
+                | kind::FIREWORKS
+                | kind::PROFILE
+                | kind::BASE_COLOR
         ) || super::custom::contains(kind)
         {
             Some((|| {
@@ -175,10 +195,14 @@ pub(crate) fn special_value(
 }
 fn transient_value(kind: i32, value: &Component) -> Result<Value> {
     match (kind, value) {
-        (20, Component::Unit) => Ok(Value::Map(Vec::new())),
-        (42 | 50, Component::Int(value)) => Ok(Value::Int(*value)),
-        (20, Component::Raw(bytes)) if bytes.is_empty() => Ok(Value::Map(Vec::new())),
-        (42 | 50, Component::Raw(bytes)) => {
+        (kind::CREATIVE_SLOT_LOCK, Component::Unit) => Ok(Value::Map(Vec::new())),
+        (kind::ADDITIONAL_TRADE_COST | kind::MAP_POST_PROCESSING, Component::Int(value)) => {
+            Ok(Value::Int(*value))
+        }
+        (kind::CREATIVE_SLOT_LOCK, Component::Raw(bytes)) if bytes.is_empty() => {
+            Ok(Value::Map(Vec::new()))
+        }
+        (kind::ADDITIONAL_TRADE_COST | kind::MAP_POST_PROCESSING, Component::Raw(bytes)) => {
             let mut reader = Reader::new(bytes);
             let value = reader.varint()?;
             if reader.remaining() != 0 {

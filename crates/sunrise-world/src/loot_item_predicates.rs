@@ -1,7 +1,103 @@
-//! Item predicate matching shared by filtered loot functions in both evaluators.
-use super::{LootStack, LootStackAccess, custom_data_matches, int_bounds};
+//! Item predicate matching shared by filtered loot functions and block-entity component checks.
+use super::{LootExplorationView, LootStackAccess, LootToolAccess, custom_data_matches, number};
 use serde_json::Value;
-use sunrise_core::nbt::Tag;
+use sunrise_core::nbt::{Compound, Tag};
+
+/// `IntRange`-shaped bounds read off JSON: absent holds, a number is exact, `min` and `max` bound it.
+fn int_bounds(v: &Value, value: i32) -> bool {
+    let read = |v: &Value| v.as_number().map(number::int_value);
+    match v {
+        Value::Null => true,
+        Value::Number(n) => number::int_value(n) == i64::from(value),
+        Value::Object(o) => {
+            o.get("min")
+                .and_then(read)
+                .is_none_or(|m| i64::from(value) >= m)
+                && o.get("max")
+                    .and_then(read)
+                    .is_none_or(|m| i64::from(value) <= m)
+        }
+        _ => false,
+    }
+}
+
+/// A stack read from saved components, with only what an item predicate looks at.
+pub(super) struct ComponentStack {
+    item: String,
+    count: i32,
+    map: bool,
+    enchantments: Vec<(String, i32)>,
+    components: Vec<(String, Option<Tag>)>,
+}
+
+impl ComponentStack {
+    pub(super) fn new(item: &str, count: i32, components: &Compound) -> Self {
+        Self {
+            item: item.to_owned(),
+            count,
+            map: components.contains_key(&"minecraft:map_id".into()),
+            enchantments: enchantment_levels(components.get_str("minecraft:enchantments")),
+            components: components
+                .iter()
+                .map(|(id, value)| (id.to_string_lossy(), Some(value.clone())))
+                .collect(),
+        }
+    }
+}
+
+impl LootToolAccess for ComponentStack {
+    fn item_id(&self) -> &str {
+        &self.item
+    }
+
+    fn enchantment_at(&self, index: usize) -> Option<(&str, i32)> {
+        self.enchantments
+            .get(index)
+            .map(|(id, level)| (id.as_str(), *level))
+    }
+}
+
+impl LootStackAccess for ComponentStack {
+    fn count(&self) -> i32 {
+        self.count
+    }
+
+    fn damage(&self) -> i32 {
+        0
+    }
+
+    fn map(&self) -> bool {
+        self.map
+    }
+
+    fn components(&self) -> &[(String, Option<Tag>)] {
+        &self.components
+    }
+
+    fn enchantments(&self) -> &[(String, i32)] {
+        &self.enchantments
+    }
+
+    fn potion(&self) -> Option<&str> {
+        None
+    }
+
+    fn stew_effects(&self) -> &[(String, i32)] {
+        &[]
+    }
+
+    fn ominous_amplifier(&self) -> Option<i32> {
+        None
+    }
+
+    fn exploration(&self) -> Option<LootExplorationView<'_>> {
+        None
+    }
+
+    fn names(&self) -> &[(String, Value)] {
+        &[]
+    }
+}
 
 /// Match the predicate against a candidate, borrowing the evaluator's authoritative tags.
 pub fn matches(
@@ -14,7 +110,7 @@ pub fn matches(
     {
         return false;
     }
-    if !int_bounds(&predicate["count"], stack.count()) {
+    if !int_bounds(&predicate["count"], super::pool::stack_count(stack)) {
         return false;
     }
     let predicates = &predicate["predicates"];
@@ -102,11 +198,11 @@ fn container_matches(
     else {
         return false;
     };
-    let stacks: Vec<LootStack> = entries
+    let stacks: Vec<ComponentStack> = entries
         .iter()
         .filter_map(|entry| contained_stack(entry.get("item")?))
         .collect();
-    let test = |predicate: &Value, stack: &LootStack| matches(predicate, stack, contains_tag);
+    let test = |predicate: &Value, stack: &ComponentStack| matches(predicate, stack, contains_tag);
     let contains = items["contains"]
         .as_array()
         .into_iter()
@@ -128,7 +224,7 @@ fn container_matches(
 
 /// A stack saved in a container component (`ItemStack.CODEC`: `id`, `count` defaulting to
 /// 1, `components`), as the evaluator reads it. Air and empty stacks are left out.
-fn contained_stack(item: &Tag) -> Option<LootStack> {
+fn contained_stack(item: &Tag) -> Option<ComponentStack> {
     let Some(Tag::String(id)) = item.get("id") else {
         return None;
     };
@@ -139,17 +235,13 @@ fn contained_stack(item: &Tag) -> Option<LootStack> {
         Some(Tag::Short(n)) => i32::from(*n),
         Some(_) => return None,
     };
-    let mut stack = LootStack::new(&id.to_string_lossy());
-    stack.count = count;
-    if let Some(Tag::Compound(components)) = item.get("components") {
-        stack.enchantments = enchantment_levels(components.get(&"minecraft:enchantments".into()));
-        stack.map = components.contains_key(&"minecraft:map_id".into());
-        stack.components = components
-            .iter()
-            .map(|(id, value)| (id.to_string_lossy(), Some(value.clone())))
-            .collect();
-    }
-    (!stack.is_empty()).then_some(stack)
+    let empty = Compound::new();
+    let components = match item.get("components") {
+        Some(Tag::Compound(components)) => components,
+        _ => &empty,
+    };
+    let stack = ComponentStack::new(&id.to_string_lossy(), count, components);
+    (!super::pool::stack_is_empty(&stack)).then_some(stack)
 }
 
 /// The levels of a `minecraft:enchantments` component (`ItemEnchantments.CODEC`: enchantment

@@ -76,6 +76,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.commit }}
+      # Mods linking the game's client need udev and ALSA headers on both runner pools (as machine-sample.yml).
+      - name: Check Dyna dependencies (install fallback without root)
+        if: needs.route.outputs.self_hosted == 'true'
+        run: bash tools/ci/dyna_ci_deps.sh
+      - name: Install the runner image's packages
+        if: needs.route.outputs.self_hosted != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $(grep -v '^#' tools/ci/runner-packages.txt)
       # cargo-sunrise-mod is built with the Rust it was built for: tools/ci/rust-version, read at compile time.
       # It becomes the default toolchain and RUSTUP_TOOLCHAIN stays unset: the tool picks its own for a mod.
       - name: The pinned Rust (tools/ci/rust-version)

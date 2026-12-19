@@ -101,6 +101,9 @@ impl Renderer {
             Ok(post) => post,
             Err(e) => {
                 self.pack_post = Some((dimension, None));
+                if let Some(gpu) = &mut self.gpu_clouds {
+                    gpu.release_pack_buffers();
+                }
                 self.forget_pack_atlas();
                 return Err(e);
             }
@@ -117,6 +120,11 @@ impl Renderer {
         });
         if post.is_some() {
             self.pack_builds += 1;
+        }
+        if !post.as_ref().is_some_and(|p| p.needs_cloud_geometry())
+            && let Some(gpu) = &mut self.gpu_clouds
+        {
+            gpu.release_pack_buffers();
         }
         self.pack_post = Some((dimension, post));
         Ok(report)
@@ -380,6 +388,9 @@ impl Renderer {
                 // The last pack doesn't draw this dimension meanwhile.
                 self.pack_changed();
                 self.pack_post = None;
+                if let Some(gpu) = &mut self.gpu_clouds {
+                    gpu.release_pack_buffers();
+                }
                 if let Some(world_primitives) = self.world_primitives.as_mut() {
                     world_primitives.pipelines.deselect_pack();
                 }
@@ -532,6 +543,9 @@ impl Renderer {
         self.pack_loading = None;
         self.pack_changed();
         self.pack_post = None;
+        if let Some(gpu) = &mut self.gpu_clouds {
+            gpu.release_pack_buffers();
+        }
         self.pack_served = None;
         if let Some(world_primitives) = self.world_primitives.as_mut() {
             world_primitives.pipelines.deselect_pack();

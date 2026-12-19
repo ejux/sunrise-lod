@@ -59,8 +59,8 @@ fn stage_with(
     // `RegisterTextureAtlasesEvent.register` (`putIfAbsent` keyed by `definition` seeded with
     // `AtlasManager.KNOWN_ATLASES`), while also rejecting collisions on the output `atlas` id so
     // two registrations cannot overwrite each other in the staged sprite map.
-    let mut seen_definitions: BTreeMap<Identifier, (&'static str, Identifier)> = BTreeMap::new();
-    let mut seen_atlases: BTreeMap<Identifier, (&'static str, Identifier)> = BTreeMap::new();
+    let mut seen_definitions: BTreeMap<Identifier, (&'static str, Identifier)> = BTreeMap::new(); // LOOKUP
+    let mut seen_atlases: BTreeMap<Identifier, (&'static str, Identifier)> = BTreeMap::new(); // LOOKUP
     let mut admitted = Vec::new();
     for entry in atlases {
         let registration = &entry.answer;
@@ -122,7 +122,7 @@ fn stage_with(
             .collect::<Vec<_>>(),
     );
     let mut files = BTreeMap::new();
-    let mut staged_owners: BTreeMap<String, (Identifier, &'static str)> = BTreeMap::new();
+    let mut staged_owners: BTreeMap<String, (Identifier, &'static str)> = BTreeMap::new(); // LOOKUP
     let mut staged_atlases = atlas_sources::StagedTextureAtlases::default();
     for entry in admitted {
         let registration = &entry.answer;

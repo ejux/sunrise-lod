@@ -4,9 +4,7 @@
 use crate::expr::{Host, Program, Root, Value};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
-
-/// The Minecraft version Sunrise plays, for `modOn('minecraft', range)`.
-pub const MINECRAFT_VERSION: &str = "26.3";
+use sunrise_core::version::VERSION_ID;
 
 /// A config entry's value: a number (slider), text (cycle button) or boolean (toggle).
 #[derive(Clone, Debug, PartialEq)]
@@ -261,7 +259,7 @@ struct ConditionHost<'a> {
 impl ConditionHost<'_> {
     fn mod_on(id: &str, range: Option<&str>) -> bool {
         match id {
-            "minecraft" => range.is_none_or(|r| version_in_range(MINECRAFT_VERSION, r)),
+            "minecraft" => range.is_none_or(|r| version_in_range(VERSION_ID, r)),
             "polytone" => true,
             _ => false,
         }

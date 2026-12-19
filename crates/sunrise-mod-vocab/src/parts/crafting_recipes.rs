@@ -79,6 +79,9 @@ pub trait CraftingRecipeKind: Send + Sync + 'static {
     ) -> bool;
     /// Assemble the result after a successful match. Counts must be 1 through 99;
     /// unknown item keys and larger counts refuse the result.
+    /// `context` is an [`ItemIdLookup`](crate::ItemIdLookup), so the result can carry item
+    /// NBT through [`ItemStack::to_nbt`](crate::ItemStack::to_nbt) and
+    /// [`ItemStack::from_nbt`](crate::ItemStack::from_nbt) without a game host.
     fn assemble(
         &self,
         context: &dyn crate::LoopContext,
@@ -305,6 +308,29 @@ pub(crate) fn installed_recipe_serializers() -> Vec<(String, String)> {
             .map(|(id, (_, kind, _))| (id.to_string(), kind.clone()))
             .collect()
     })
+}
+
+/// Whether an enabled mod registered `name` as a recipe type.
+pub(crate) fn has_installed_recipe_type(name: &str) -> bool {
+    installed()
+        .and_then(|installed| installed.keys.recipe_types.get(name))
+        .is_some_and(|owner| crate::mod_index_on(*owner))
+}
+
+/// Visit each enabled mod-registered recipe type ID.
+pub(crate) fn visit_installed_recipe_types(
+    visit: &mut dyn FnMut(&str) -> std::ops::ControlFlow<()>,
+) -> std::ops::ControlFlow<()> {
+    let Some(installed) = installed() else {
+        return std::ops::ControlFlow::Continue(());
+    };
+    installed
+        .keys
+        .recipe_types
+        .iter()
+        .filter(|(_, owner)| crate::mod_index_on(**owner))
+        .map(|(id, _)| id.as_ref())
+        .try_for_each(visit)
 }
 
 #[cfg(test)]

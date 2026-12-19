@@ -196,8 +196,8 @@ mod tests {
         assert_ne!(zombie, pig);
         super::super::install_registrar(registrar, &crate::__private::part_tests::rule_schema())
             .unwrap();
-        mod_vocab::__private::resolve_entity_types(["minecraft:pig", "minecraft:zombie"], |_| None)
-            .unwrap();
+        let vanilla = mod_vocab::__private::entity_types::VANILLA_NAMES;
+        mod_vocab::__private::resolve_entity_types(vanilla.iter().copied(), |_| None).unwrap();
         assert_eq!(
             mod_vocab::__private::entity_type_key_id(zombie).as_deref(),
             Some("minecraft:zombie")
@@ -206,9 +206,20 @@ mod tests {
             mod_vocab::__private::entity_type_key_id(pig).as_deref(),
             Some("minecraft:pig")
         );
-        assert_eq!(mod_vocab::__private::entity_type_keys(), [pig, zombie]);
+        let resolved: Vec<_> = vanilla
+            .iter()
+            .map(|name| mod_vocab::__private::resolved_entity_type_key(name).unwrap())
+            .collect();
+        assert_eq!(mod_vocab::__private::entity_type_keys(), resolved);
+        let slot_of = |name: &str| vanilla.iter().position(|vanilla| *vanilla == name).unwrap();
+        assert_eq!(resolved[slot_of("minecraft:pig")], pig);
+        assert_eq!(resolved[slot_of("minecraft:zombie")], zombie);
+        let without_zombie = vanilla
+            .iter()
+            .copied()
+            .filter(|name| *name != "minecraft:zombie");
         let errors =
-            mod_vocab::__private::resolve_entity_types(["minecraft:pig"], |_| None).unwrap_err();
+            mod_vocab::__private::resolve_entity_types(without_zombie, |_| None).unwrap_err();
         assert_eq!(
             errors,
             ["mod requester requested unknown entity type minecraft:zombie"]

@@ -36,22 +36,23 @@ impl crate::game::ServerGame<'_> {
     /// and wears; a creative break harvests nothing.
     pub(in crate::game) fn player_destroy_block_removal(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         pos: [i32; 3],
         state: BlockStateId,
         facts: &StateFacts,
         filled_hive: bool,
     ) -> PlayerRemoval {
-        let creative = self.common.creative;
-        let block_entity = self.removed_block_entity_data(pos, state);
-        let state = self.player_will_destroy(pos, state, facts, filled_hive);
-        let tool = self.common.held().cloned();
+        let creative = lp.common.pl.creative;
+        let block_entity = self.removed_block_entity_data(lp, pos, state);
+        let state = self.player_will_destroy(lp, pos, state, facts, filled_hive);
+        let tool = self.common.held(&lp.common).cloned();
         let (harvest, broken_tool) = if creative {
             (false, None)
         } else {
-            let harvest = self.acting_can_harvest(pos, state);
+            let harvest = self.acting_can_harvest(lp, pos, state);
             (
                 harvest,
-                self.mine_block_with_held(&facts.name, facts.hardness),
+                self.mine_block_with_held(lp, &facts.name, facts.hardness),
             )
         };
         let mut destroyed = None;
@@ -59,8 +60,9 @@ impl crate::game::ServerGame<'_> {
             mod_api::HookId::OnDestroyedByPlayer,
             state,
         ) {
-            let player = self.native_acting_id();
+            let player = self.native_acting_id(lp);
             self.native_on_destroyed_by_player(
+                lp,
                 player,
                 pos,
                 state,
@@ -72,12 +74,12 @@ impl crate::game::ServerGame<'_> {
         let removed = match destroyed {
             Some(removed) => {
                 if removed {
-                    self.invalidate_active_player_breaks(pos);
-                    self.native_player_destroyed_block(pos, state, block_entity);
+                    self.invalidate_active_player_breaks(lp, pos);
+                    self.native_player_destroyed_block(lp, pos, state, block_entity);
                 }
                 removed
             }
-            None => self.remove_block_as_player(pos, creative, harvest),
+            None => self.remove_block_as_player(lp, pos, creative, harvest),
         };
         PlayerRemoval {
             removed,
@@ -93,30 +95,33 @@ impl crate::game::ServerGame<'_> {
     /// entity's own effects); returns the adjusted state.
     fn player_will_destroy(
         &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         pos: [i32; 3],
         state: BlockStateId,
         facts: &StateFacts,
         filled_hive: bool,
     ) -> BlockStateId {
-        let creative = self.common.creative;
-        let state = self.crack_mined_pot(pos, state);
+        let creative = lp.common.pl.creative;
+        let state = self.crack_mined_pot(lp, pos, state);
         // Block.playerWillDestroy: mining their gold angers all nearby piglins.
         if self.guarded_by_piglins(&facts.name) {
-            self.anger_piglins(false);
+            self.anger_piglins(lp, false);
         }
-        self.creaking_heart_broken(pos, true);
+        self.creaking_heart_broken(lp, pos, true);
         // TripWireBlock.playerWillDestroy: shears disarm the string first (flags
         // 260), so taking it down does not trip the hook.
         if &*facts.name == "minecraft:tripwire"
-            && self.held_shears(ability::SHEARS_DISARM)
+            && self.held_shears(lp, ability::SHEARS_DISARM)
             && let Some(disarmed) = self.common.with_props(state, &[("disarmed", "true")])
         {
             let at = BlockPos::new(pos[0], pos[1], pos[2]);
-            self.with_level(|b, level, ticks| b.set_block(level, ticks, at, disarmed, 260));
-            self.post_block_game_event("minecraft:shear", pos, self.sculk_actor(), None);
+            self.with_level(lp, |b, level, ticks| {
+                b.set_block(level, ticks, at, disarmed, 260)
+            });
+            self.post_block_game_event(lp, "minecraft:shear", pos, self.sculk_actor(), None);
         }
         if creative && storage_common::is_shulker_box(&facts.name) {
-            self.drop_creative_shulker(pos);
+            self.drop_creative_shulker(lp, pos);
         }
         // BeehiveBlock.playerWillDestroy: a creative break still drops the hive
         // with its bees and honey level.
@@ -127,9 +132,9 @@ impl crate::game::ServerGame<'_> {
                 .ui
                 .rules
                 .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS)
-            && let Some(stack) = self.picked_stack(pos, true)
+            && let Some(stack) = self.picked_stack(lp, pos, true)
         {
-            self.spawn_item_own(stack, pos.map(f64::from), 10);
+            self.spawn_item_own(lp, stack, pos.map(f64::from), 10);
         }
         state
     }

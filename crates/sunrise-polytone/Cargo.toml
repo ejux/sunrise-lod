@@ -10,6 +10,7 @@ description = "Polytone-format resource pack files: targets, and the biome and d
 log = "0.4"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 serde_json = "1"
+sunrise-core = { path = "../sunrise-core" }
 
 [lints]
 workspace = true

@@ -18,39 +18,57 @@ pub(crate) mod tests {
             "cut_layout::game::client_side::titles::tests::a_mods_overlay_line_replaces_the_action_bar_and_restarts_its_timer",
             || {
                 crate::game::native_entity_refs::tests::with_client_game(|game| {
-                    let chat = game.client.chat_ui.chat.recent_lines(usize::MAX);
-                    let host: &mut dyn ClientHost = game;
-                    assert_eq!(
-                        host.set_overlay_message(Text::literal("Now Playing"), true),
-                        Ok(())
-                    );
-                    assert_eq!(shown(game), Some(("Now Playing".into(), 60, true)));
-                    for _ in 0..25 {
+                    game.with_here(|game, lp| {
+                        let chat = game.client.chat_ui.chat.recent_lines(usize::MAX);
+                        let host: &mut dyn ClientHost =
+                            &mut sunrise_client_gameplay::game::client_side::ClientAt {
+                                g: game,
+                                lp,
+                            };
+                        assert_eq!(
+                            host.set_overlay_message(Text::literal("Now Playing"), true),
+                            Ok(())
+                        );
+                        assert_eq!(shown(game), Some(("Now Playing".into(), 60, true)));
+                        for _ in 0..25 {
+                            game.client.titles.tick();
+                        }
+                        assert_eq!(shown(game), Some(("Now Playing".into(), 35, true)));
+
+                        let host: &mut dyn ClientHost =
+                            &mut sunrise_client_gameplay::game::client_side::ClientAt {
+                                g: game,
+                                lp,
+                            };
+                        assert_eq!(
+                            host.set_overlay_message(Text::literal("Saved"), false),
+                            Ok(())
+                        );
+                        assert_eq!(shown(game), Some(("Saved".into(), 60, false)));
                         game.client.titles.tick();
-                    }
-                    assert_eq!(shown(game), Some(("Now Playing".into(), 35, true)));
 
-                    let host: &mut dyn ClientHost = game;
-                    assert_eq!(
-                        host.set_overlay_message(Text::literal("Saved"), false),
-                        Ok(())
-                    );
-                    assert_eq!(shown(game), Some(("Saved".into(), 60, false)));
-                    game.client.titles.tick();
+                        let mut refused = Text::literal("lost");
+                        refused.metadata = sunrise_core::nbt::Tag::Int(7);
+                        let host: &mut dyn ClientHost =
+                            &mut sunrise_client_gameplay::game::client_side::ClientAt {
+                                g: game,
+                                lp,
+                            };
+                        assert_eq!(
+                            host.set_overlay_message(refused, true),
+                            Err(TextFormError::Malformed)
+                        );
+                        assert_eq!(shown(game), Some(("Saved".into(), 59, false)));
 
-                    let mut refused = Text::literal("lost");
-                    refused.metadata = sunrise_core::nbt::Tag::Int(7);
-                    let host: &mut dyn ClientHost = game;
-                    assert_eq!(
-                        host.set_overlay_message(refused, true),
-                        Err(TextFormError::Malformed)
-                    );
-                    assert_eq!(shown(game), Some(("Saved".into(), 59, false)));
-
-                    let host: &mut dyn ClientHost = game;
-                    assert_eq!(host.set_overlay_message(Text::literal(""), false), Ok(()));
-                    assert_eq!(shown(game), Some((String::new(), 60, false)));
-                    assert_eq!(game.client.chat_ui.chat.recent_lines(usize::MAX), chat);
+                        let host: &mut dyn ClientHost =
+                            &mut sunrise_client_gameplay::game::client_side::ClientAt {
+                                g: game,
+                                lp,
+                            };
+                        assert_eq!(host.set_overlay_message(Text::literal(""), false), Ok(()));
+                        assert_eq!(shown(game), Some((String::new(), 60, false)));
+                        assert_eq!(game.client.chat_ui.chat.recent_lines(usize::MAX), chat);
+                    });
                 });
             },
         );

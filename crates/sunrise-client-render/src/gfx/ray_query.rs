@@ -54,8 +54,8 @@ pub(in crate::gfx) fn quad_indices(device: &wgpu::Device, quads: u32) -> wgpu::B
 }
 
 /// Whether the player asked for ray tracing (the device needs the feature from its creation).
-fn requested() -> bool {
-    asked(std::env::var("SUNRISE_RAY_TRACING").ok().as_deref())
+pub(in crate::gfx) fn requested() -> bool {
+    asked(crate::options_ui::extras_env("SUNRISE_RAY_TRACING").as_deref())
 }
 
 /// Whether `SUNRISE_RAY_TRACING` set to `var` asks for ray tracing: only `1` does.

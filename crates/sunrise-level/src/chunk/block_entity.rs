@@ -216,12 +216,11 @@ pub struct SkullSkin {
     /// `ResolvableProfile.nameOrId` when the profile is `Dynamic` (a name or
     /// an id only): the key `skins::Resolver` resolves it by.
     pub dynamic: Option<NameOrId>,
-    /// `PlayerSkin.Patch.body`: the profile's `texture`, a resource pack
-    /// texture drawn instead of any skin.
-    pub texture: Option<String>,
+    /// `PlayerSkin.Patch.body`: decoded `texture` pack override drawn instead of the profile skin.
+    pub texture: Option<ResourceTexture>,
     pub fallback: &'static str,
 }
-pub use crate::profile_lookup::NameOrId;
+pub use crate::profile_lookup::{NameOrId, ResourceTexture};
 /// `CrafterBlockEntity`: nine slots that can be disabled, the powered flag
 /// and the ticks left in the crafting animation.
 #[derive(Clone, Debug, Default)]
@@ -466,8 +465,8 @@ pub struct TrialSpawner {
     pub ominous: ConfigSlot,
     pub target_cooldown_length: i32,
     pub required_player_range: i32,
-    pub detected_players: JavaHashSet<JavaUuid>,
-    pub current_mobs: JavaHashSet<JavaUuid>,
+    pub detected_players: JavaHashSet<JavaUuid>, // ORDER: TrialSpawnerStateData.detectedPlayers
+    pub current_mobs: JavaHashSet<JavaUuid>,     // ORDER: TrialSpawnerStateData.currentMobs
     pub cooldown_ends_at: i64,
     pub next_mob_spawns_at: i64,
     pub total_mobs_spawned: i32,

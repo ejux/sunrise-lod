@@ -189,6 +189,57 @@ median), ring full = last frame with `g_ring_missing > 0`.
     the kernel's `v[256]`. Exported once at a lattice point the 5 inputs are about 173 nodes and
     fit. Step 2 planned on that split: PLAN-exact-near-lod.md 8.1.
 
+12. Moved onto Sunrise `origin/main` (206002f7549, 818 commits past dev-2026-12-02; includes
+    #8317, the core-triad refactor). Merge, not rebase; 32 conflicted files.
+    - Upstream: the world and level state moved behind the turn (`lp: &ClientTurn` /
+      `ServerTurn`, `game.at_ref(lp)`); `gfx/mod_pipelines.rs`, `src/mod_pipelines.rs` and
+      `post.rs` were split into modules; density gained `fused_node` and
+      `vertical_slice_inputs`; detached surfaces are batched (`detached_surfaces`,
+      `Pipeline::surface_samples`); `Globals.ScreenSize` follows the world target (#7199, the
+      same change ds-blind carried); exact entity handles (`EntityRef` incarnations,
+      `PlayerRef` names a login, `PlayerBodyRef`).
+    - DS migration (docs/modding/src/reference/migrating-entity-handles.md): one change, the
+      player positions read `p.body(host)?.entity().position(host)` (was
+      `EntityRef::from(p)`); a player without a body is skipped. Self-check: no
+      `InTransaction`, no `PlayerRef::entity`, no stored `PlayerBodyRef` (DS keeps `PlayerRef`
+      in `PLAYER_XZ`, refreshed every tick), no `.id()` as `u32`, no `iter_utf16`,
+      `LevelWriteError`, riding or game-rule reads. Not run: `cargo sunrise-mod check`/`pin`
+      (DS builds in-tree) and the respawn/death/dimension-change play-through.
+    - Every other DS error on main was ds-blind engine API main lacks (column grids,
+      `SurfaceProgram`, detached `generate_area`/`stand_in_trees`, stencil, pack preludes,
+      `StorageBufferRef::copy_from`, `SectionSnapshot` bulk reads, `gpu_time_ns`), so the
+      engine work was carried, not trimmed; only tests were trimmed.
+    - How: `src/mod_pipelines.rs` and `native_custom_geometry.rs` took main and re-applied
+      ds-blind's hunks by context. `gfx/mod_pipelines.rs` keeps ds-blind's single file and
+      drops main's split (`bindings`, `build`, `oit`, `pack`, `prepare`, `targets`, `types`,
+      `tests/part1-7`): main's only behavioural change there (48fbb1138a1) fixes bugs the
+      split introduced, which the single file never had. Expect conflicts there on later
+      upstream merges. `generator.rs` keeps both sides (`Biomes::Memo` and `Single`, both
+      trait methods, `surface_level_grid`/`lod_grid` beside `surface_samples`).
+      `native_detached_generation.rs` is ds-blind's API with main's production hunks
+      patched in. ds-blind had already replaced `sample_surface_columns`/`TerrainColumn`
+      with the grid calls, so main's tests use those.
+      `visit_rendered_chunk_columns` now takes the turn (gameplay-routes.toml).
+    - Tests dropped or not ported: main's `Pipelines::invalidate`, `PackGlslInput` and
+      `program_mode` tests (APIs ds-blind replaced); ds-blind's own inline tests in
+      `src/mod_pipelines.rs` and its extra asserts in `native_chunk_snapshot_server_tests`,
+      `native_custom_geometry` (world-depth probes), `pack_generation_rebuild_tests` and
+      `native_detached_generation` (InvalidPos grid cases). Restored main's test-only
+      `Renderer::test_mark`.
+    - Checks: workspace and the touched crates' tests compile; sunrise-core density 67 pass;
+      DS lib 312 pass, 2 ignored; `surface_sample_against_exact_columns` unchanged (carved 472;
+      Surface height 147; Carvers 619; state/water 0; biome 19); `final_density_export_size`
+      unchanged ([708, 16, 173, 5]).
+    - In game (`main-merge`, no pack, (-40000, 40000) y 140, idle machine, vs
+      `shader-parity-nopoll`): GPU path on, far terrain to the horizon at 8 s. Ring fill 9.2 s
+      (was 10.7); the refill burst near 32 s, 2,275 tiles, drained in 6.7 s (was 6.5).
+      10-20 s worst 11.5 ms, 1% low 98.8, 0.1% low 91.1 fps (was 19.6 / 69.0 / 51.0); 40-60 s
+      worst 16.0 / 104.0 / 79.1 (was 23.0 / 79.6 / 49.1). 20-40 s worst 43.2 ms, 0.1% low
+      26.5 fps (was 25.0 / 44.2): the burst began with `g_ring_budget` at 15,151, the value
+      the pacer froze at when the ring went idle (was 1,796), so its first frames took 35-43 ms
+      of GPU. That is the GpuPace feedback item (Next 4), not the merge. Memory: kept 4.6 MiB
+      (was 5.5), legacy 6.8 MiB, octree 46.1 MiB (same).
+
 ## Next
 
 1. Exact near LOD, plan build order 2, as PLAN 8.1 lays it out: two-set export (lattice inputs

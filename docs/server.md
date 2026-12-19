@@ -427,12 +427,12 @@ game built in `ServerGame::new`, the integrated server on its own thread. On tha
 
 **Binaries.** The release archives hold `sunrise-client`, `sunrise-ctl`, `sunrise-prepare` and
 `sunrise-server`. On Linux the release also has `sunrise-server-linux-x86_64.tar.gz`: `sunrise-server`,
-`sunrise-prepare` and `sunrise-engine`, the game built with `--no-default-features` (no sound, no
+`sunrise-prepare` and `sunrise-engine`, the game built with `--no-default-features --features sunrise-extras` (no sound, no
 controllers, no Play with Friends: the `friends` feature; nor Discord presence or the "I'm playing" ping, which
 only the official executable has), which links neither `libasound.so.2` nor `libudev.so.1`. `release.yml` builds it after the
 client archive (`xtask package-server`) and fails if `tools/check_imports.py --server` finds either library;
 CI lints the same build. `sunrise-server` runs `sunrise-engine` when it is beside it or on the PATH, else
-`sunrise-client`. Build it yourself with `cargo build --release -p sunrise-game --no-default-features`
+`sunrise-client`. Build it yourself with `cargo build --release -p sunrise-game --no-default-features --features sunrise-extras`
 and copy `target/release/sunrise-client` as `sunrise-engine`. macOS and Windows have no such libraries to
 avoid, so they keep the one archive.
 

@@ -17,10 +17,20 @@ pub(crate) fn release_with_surface(
     nightly: Option<&str>,
     surface: &str,
 ) -> (tempfile::TempDir, PublicKey) {
+    signed_release(build, nightly, surface, sdk::GAME)
+}
+
+/// [`release_with_surface`], its index naming `game` as the build's game version.
+fn signed_release(
+    build: &str,
+    nightly: Option<&str>,
+    surface: &str,
+    game: &str,
+) -> (tempfile::TempDir, PublicKey) {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
     let key: PublicKey = pair.public_key().as_ref().try_into().unwrap();
-    (release_signed_by(build, nightly, surface, &pair), key)
+    (release_for_game(build, nightly, surface, &pair, game), key)
 }
 
 /// [`release`], its `SHA256SUMS` signed by `pair`.
@@ -29,6 +39,17 @@ fn release_signed_by(
     nightly: Option<&str>,
     surface: &str,
     pair: &Ed25519KeyPair,
+) -> tempfile::TempDir {
+    release_for_game(commit, nightly, surface, pair, sdk::GAME)
+}
+
+/// [`release_signed_by`], its index naming `game` as the build's game version.
+fn release_for_game(
+    commit: &str,
+    nightly: Option<&str>,
+    surface: &str,
+    pair: &Ed25519KeyPair,
+    game: &str,
 ) -> tempfile::TempDir {
     let base = tempfile::tempdir().unwrap();
     let tag = format!("sdk-{commit}");
@@ -45,7 +66,7 @@ fn release_signed_by(
     }
     let build = sdk::Build {
         commit: commit.into(),
-        game: sdk::GAME.into(),
+        game: game.into(),
         date: "2026-11-13".into(),
         nightly: nightly.map(str::to_owned),
     };
@@ -74,13 +95,22 @@ fn release_signed_by(
 
 /// A local signed stand-in for scaffold tests that don't exercise release lookup.
 pub(crate) fn offline(project: &Path, build: &str) -> Result<PinnedSdk, String> {
-    let (base, key) = release_with_surface(build, None, SURFACE_STUB);
-    fetch_pinned_from(
-        &Base::Folder(base.path().to_owned()),
-        &[key],
-        project,
-        build,
-    )
+    offline_for_game(sdk::GAME)(project, build)
+}
+
+/// [`offline`], its signed index naming `game` as the build's game version.
+pub(crate) fn offline_for_game(
+    game: &str,
+) -> impl Fn(&Path, &str) -> Result<PinnedSdk, String> + '_ {
+    move |project, build| {
+        let (base, key) = signed_release(build, None, SURFACE_STUB, game);
+        fetch_pinned_from(
+            &Base::Folder(base.path().to_owned()),
+            &[key],
+            project,
+            build,
+        )
+    }
 }
 
 pub(crate) fn pinned_fixture(dir: PathBuf, index: Index, surface_bytes: Vec<u8>) -> PinnedSdk {

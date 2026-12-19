@@ -355,6 +355,7 @@ jobs:
       developer_id: false
       trusted: false  # it can hold unreviewed pull requests: their own cache key, never saved
       dev: ${{ inputs.kind == 'dev' }}
+      include_macos: ${{ inputs.kind == 'stable' || vars.DECOUPLE_MACOS != 'on' }}
 
   # A Dev build's SDK, from the same commit, beside the game legs (which never read it). Its `fresh` job skips the
   # legs when sdk-<sha> is already published. Only a Dev build: a gate-green commit of main alone, as release.yml
@@ -366,6 +367,7 @@ jobs:
     uses: ./.github/workflows/prebuilt-game-build.yml
     with:
       commit: ${{ needs.pick.outputs.sha }}
+      legs: ${{ vars.DECOUPLE_MACOS == 'on' && 'no-macos' || 'all' }}
       dev: true
 
   # sdk-<sha> from the SDK legs' artifacts, as soon as they are done, while the game legs may still build, as a draft:
@@ -381,6 +383,7 @@ jobs:
       commit: ${{ needs.pick.outputs.sha }}
       publish: ${{ needs.pick.outputs.publish == 'true' }}
       draft: true
+      without_macos: ${{ vars.DECOUPLE_MACOS == 'on' }}
     secrets: inherit
 
   # The SDK index a Dev build carries in its signed sums: the sdk.json of the release sdk-publish left (its draft,
@@ -471,13 +474,18 @@ jobs:
           EPHEMERAL: ${{ needs.pick.outputs.publish != 'true' && 'yes' || '' }}
           # The channel (nightly or dev) and the build's version on it: sign_release.sh refuses a mismatch.
           KIND: ${{ inputs.kind }}
+          DECOUPLE_MACOS: ${{ inputs.kind != 'stable' && vars.DECOUPLE_MACOS || '' }}
           # A stable release signs both files for its own tag (horizon release 26.3-0.1.0), as signed_digest checks.
           SIGN_FOR: ${{ inputs.kind == 'stable' && needs.pick.outputs.tag || inputs.kind }}
           ALSO_FOR: ${{ inputs.kind == 'stable' && needs.pick.outputs.tag || format('{0}-{1}-{2}', inputs.kind, needs.pick.outputs.date, needs.pick.outputs.short) }}
         run: |
           sdk=(); if [[ -f dist/sdk.json ]]; then sdk=(dist/sdk.json); fi
+          mac=()
+          if [[ "${DECOUPLE_MACOS:-}" != on || -f dist/sunrise-macos-arm64.zip ]]; then
+            mac=(dist/sunrise-macos-arm64.zip)
+          fi
           bash tools/ci/sign_release.sh "$SIGN_FOR" dist/sunrise-linux-x86_64.tar.gz dist/sunrise-windows-x64.zip \
-            ${sdk[@]+"${sdk[@]}"} dist/sunrise-macos-arm64.zip dist/sunrise-server-linux-x86_64.tar.gz \
+            ${sdk[@]+"${sdk[@]}"} ${mac[@]+"${mac[@]}"} dist/sunrise-server-linux-x86_64.tar.gz \
             dist/sunrise-source.tar.gz dist/sunrise-release.json
       - uses: actions/upload-artifact@v7
         with:
@@ -553,6 +561,7 @@ jobs:
           SHORT: ${{ needs.pick.outputs.short }}
           DATE: ${{ needs.pick.outputs.date }}
           SOURCE_TAG: ${{ needs.pick.outputs.source_tag }}
+          SUNRISE_DECOUPLE_MACOS: ${{ vars.DECOUPLE_MACOS }}
         run: |
           set -euo pipefail
           # Never a Nightly without its SDK (sdk-<sha>, published first): refused here before anything rotates.
@@ -563,6 +572,7 @@ jobs:
           # The title is what launchers parse (strictly) into the version SHA256SUMS.v2.sig is signed for.
           [[ "${SHA:0:7}" == "$SHORT" ]] || { echo "::error::the build's commit isn't the one signed"; exit 1; }
           sdk=(); if [[ -f dist/sdk.json ]]; then sdk=("dist/sdk.json#The mod SDK of this build (sdk.json; its files are the release sdk-$SHA)"); fi
+          mac=(); if [[ "${SUNRISE_DECOUPLE_MACOS:-}" != on || -f dist/sunrise-macos-arm64.zip ]]; then mac=("dist/sunrise-macos-arm64.zip#Game files the launcher installs (Nightly): macOS on Apple silicon (sunrise-macos-arm64.zip)"); fi
           # A pre-release, never GitHub's latest: the latest stays the last vX.Y.Z, which launchers and servers from
           # before the Nightly-only switch keep (they don't read Nightlies).
           python3 tools/ci/nightly.py require-sdk "$SHA"
@@ -571,7 +581,7 @@ jobs:
             "dist/sunrise-linux-x86_64.tar.gz#Game files the launcher installs (Nightly): Linux (sunrise-linux-x86_64.tar.gz)" \
             "dist/sunrise-windows-x64.zip#Game files the launcher installs (Nightly): Windows (sunrise-windows-x64.zip)" \
             ${sdk[@]+"${sdk[@]}"} \
-            "dist/sunrise-macos-arm64.zip#Game files the launcher installs (Nightly): macOS on Apple silicon (sunrise-macos-arm64.zip)" \
+            ${mac[@]+"${mac[@]}"} \
             "dist/sunrise-server-linux-x86_64.tar.gz#Nightly dedicated server for Linux (sunrise-server-linux-x86_64.tar.gz)" \
             "dist/sunrise-source.tar.gz#Source of this Nightly, commit ${SHA:0:7} (sunrise-source.tar.gz; kept for good as the tag $SOURCE_TAG)" \
             "dist/sunrise-release.json#What this build is, for launchers (sunrise-release.json)" \
@@ -586,6 +596,7 @@ jobs:
           SHORT: ${{ needs.pick.outputs.short }}
           DATE: ${{ needs.pick.outputs.date }}
           TAG: ${{ needs.pick.outputs.tag }}
+          SUNRISE_DECOUPLE_MACOS: ${{ vars.DECOUPLE_MACOS }}
         run: |
           set -euo pipefail
           # The SDK's draft (sdk-publish, `draft`) or its public release: promote-dev.yml makes both public, SDK first.
@@ -653,6 +664,30 @@ jobs:
         run: |
           echo "Would publish ${{ needs.pick.outputs.tag }} at ${{ needs.pick.outputs.sha }} (${{ needs.pick.outputs.source }})"
           ls -l dist
+
+  # Dispatch decoupled macOS build + attach on free macos-15 runners once Linux+Windows published.
+  dispatch-macos:
+    needs: [pick, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.pick.outputs.publish == 'true' && inputs.kind != 'stable' && vars.DECOUPLE_MACOS == 'on' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          TAG: ${{ needs.pick.outputs.tag }}
+          KIND: ${{ inputs.kind }}
+          VERSION: ${{ needs.pick.outputs.version }}
+          NIGHTLY: ${{ needs.pick.outputs.nightly }}
+          DATE: ${{ needs.pick.outputs.date }}
+          SHORT: ${{ needs.pick.outputs.short }}
+        run: |
+          gh workflow run macos-attach.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f commit="$SHA" -f release_tag="$TAG" -f kind="$KIND" \
+            -f version="$VERSION" -f nightly="$NIGHTLY" -f date="$DATE" -f short="$SHORT"
+          echo "### Dispatched decoupled macOS attach for $TAG ($SHA)" >> "$GITHUB_STEP_SUMMARY"
 
   # Every stable release gets a full daily after publishing: a real run on the release branch, for exactly its commit,
   # whose reds file `Daily (release/26.3): …` issues. A break-glass patch of it needs that run, created after the

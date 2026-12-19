@@ -1,11 +1,12 @@
 // Included in mod_content.rs to retain its private scope.
+
 impl<'a> Plan<'a> {
     fn new(base: &Path, mods: &'a [ContentMod]) -> Result<Self> {
         let vanilla_items = builtin_item_keys(base)?;
         // Class chains are most-derived first. Fluid-dependent overrides must
         // use the resolved state's fluid, not the template's cached dry answer.
-        let mut skylight_rules = BTreeMap::new();
-        let mut custom_dampening = BTreeSet::new();
+        let mut skylight_rules = BTreeMap::new(); // LOOKUP
+        let mut custom_dampening = BTreeSet::new(); // LOOKUP
         let needs_waterlogging = mods.iter().any(|m| {
             m.content
                 .blocks
@@ -13,8 +14,8 @@ impl<'a> Plan<'a> {
                 .any(|b| b.state_properties.contains_key("waterlogged"))
         });
         let mut water_states = Vec::new();
-        let mut liquid_templates = BTreeSet::new();
-        let mut speleothems = BTreeSet::new();
+        let mut liquid_templates = BTreeSet::new(); // LOOKUP
+        let mut speleothems = BTreeSet::new(); // LOOKUP
         if base.join("block-behaviours.json").exists() {
             let behaviors = read_json(&base.join("block-behaviours.json"))?;
             if needs_waterlogging {
@@ -77,7 +78,7 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let mut force_solid = BTreeMap::new();
+        let mut force_solid = BTreeMap::new(); // LOOKUP
         if let Ok(bytes) = fs::read(base.join("worldgen/blocks/block-properties.nbt")) {
             let (named, _) = nbt::read_named(&bytes, Limits::tables())
                 .map_err(|e| format!("block-properties.nbt: {e}"))?;
@@ -111,6 +112,7 @@ impl<'a> Plan<'a> {
                 .collect::<std::result::Result<_, _>>()?,
             _ => return Err("facts.json: no states".into()),
         };
+        // LOOKUP
         let defaults: BTreeMap<String, u32> = match facts.at("defaults") {
             Some(J::Obj(o)) => o
                 .iter()
@@ -126,8 +128,8 @@ impl<'a> Plan<'a> {
                 .then_some(start as u32..(start + len) as u32)
         };
         // Native declarations can share a namespace with another package, not a registry key.
-        let mut declared_ids = BTreeSet::new();
-        let mut item_ids = BTreeSet::new();
+        let mut declared_ids = BTreeSet::new(); // LOOKUP
+        let mut item_ids = BTreeSet::new(); // LOOKUP
         for m in mods {
             for block in &m.content.blocks {
                 if defaults.contains_key(&block.id) || !declared_ids.insert(block.id.as_str()) {
@@ -150,7 +152,7 @@ impl<'a> Plan<'a> {
             })
             .collect();
         block_entity_types.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
-        let mut block_entity_factories = BTreeMap::new();
+        let mut block_entity_factories = BTreeMap::new(); // LOOKUP
         if !block_entity_types.is_empty() {
             let registry = read_json(&base.join("registries.json"))?;
             let Some(J::Obj(entries)) = registry
@@ -159,7 +161,7 @@ impl<'a> Plan<'a> {
             else {
                 return Err("no minecraft:block_entity_type entries".into());
             };
-            let mut ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
+            let mut ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect(); // LOOKUP
             for (mod_id, kind) in &block_entity_types {
                 if !ids.insert(&kind.id) {
                     return Err(format!("block entity type {} is already declared", kind.id).into());
@@ -192,7 +194,7 @@ impl<'a> Plan<'a> {
             }
         }
         let effects = mob_effects(mods);
-        let mut stew_effect_ids = BTreeSet::new();
+        let mut stew_effect_ids = BTreeSet::new(); // LOOKUP
         if mods.iter().flat_map(|m| &m.content.blocks).any(|b| {
             b.suspicious_stew_effects
                 .as_ref()
@@ -347,6 +349,7 @@ impl<'a> Plan<'a> {
                 }
                 let combos = combinations(&decl.state_properties, &decl.default_state)
                     .map_err(|e| format!("{}: {e}", decl.id))?;
+                // LOOKUP
                 let mut known: BTreeMap<String, BTreeSet<String>> = decl
                     .state_properties
                     .iter()
@@ -513,7 +516,7 @@ impl<'a> Plan<'a> {
                         );
                     }
                 }
-                let mut context_shapes = BTreeMap::new();
+                let mut context_shapes = BTreeMap::new(); // LOOKUP
                 for (channel, specs) in [
                     ("outline", &decl.outline_context_shapes),
                     ("collision", &decl.collision_context_shapes),
@@ -591,13 +594,13 @@ impl<'a> Plan<'a> {
             }
         }
         if next > MAX_STATES {
-            let mut by_mod: BTreeMap<&str, u32> = BTreeMap::new();
+            let mut by_mod: BTreeMap<&str, u32> = BTreeMap::new(); // LOOKUP
             for b in &blocks {
                 *by_mod
                     .entry(&b.decl.id[..b.decl.id.find(':').unwrap_or(0)])
                     .or_default() += (b.rename.states.len() as u32).saturating_mul(b.rename.fanout);
             }
-            let list: Vec<String> = by_mod.iter().map(|(m, n)| format!("{m} {n}")).collect();
+            let list: Vec<String> = by_mod.iter().map(|(m, n)| format!("{m} {n}")).collect(); // ORDER-FREE: sorted keys
             return Err(format!(
                 "{next} block states, more than the {MAX_STATES} a world can hold ({} in the game; \
                  the mods: {})",
@@ -612,7 +615,7 @@ impl<'a> Plan<'a> {
             Some(J::Arr(rows)) if rows.len() == names.len() => rows,
             _ => return Err("gameplay-facts.json does not match facts.json".into()),
         };
-        let mut sounds = BTreeMap::new();
+        let mut sounds = BTreeMap::new(); // LOOKUP
         for s in wanted_sounds {
             let row = &rows[defaults[&s] as usize];
             sounds.insert(s, row.get("sound").cloned().unwrap_or(J::Null));
@@ -721,17 +724,8 @@ impl<'a> Plan<'a> {
         // them together by mod ID and entry name before assigning IDs.
         items.sort_by(|a, b| a.rename.to.cmp(&b.rename.to));
         let mut tabs = Vec::new();
-        let mut lang = BTreeMap::new();
         for m in &sorted {
             tabs.extend(m.content.creative_tabs.iter());
-            for ns in &m.content.namespaces {
-                let Ok(bytes) = m.content.file(&format!("assets/{ns}/lang/en_us.json")) else {
-                    continue;
-                };
-                if let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
-                    lang.extend(map);
-                }
-            }
         }
         Ok(Plan {
             blocks,
@@ -750,7 +744,6 @@ impl<'a> Plan<'a> {
             defaults,
             sounds,
             tabs,
-            names: lang,
         })
     }
 
@@ -867,6 +860,27 @@ impl<'a> Plan<'a> {
                         }
                     };
                     *flags = J::Num(((mask & !spawn) | allowed).into());
+                }
+                if name == "mob-data.json"
+                    && let Some(conductor) = b.decl.properties.redstone_conductor
+                {
+                    let J::Arr(columns) = &mut row else {
+                        return Err(format!("{name}: missing state row {id}").into());
+                    };
+                    let flags = columns
+                        .get_mut(1)
+                        .ok_or("mob-data.json: missing state flags")?;
+                    let mask = flags.as_u32().ok_or("mob-data.json: invalid state flags")?;
+                    // Mirror an explicit override into mob-data flags bit 6 (`REDSTONE_CONDUCTOR`).
+                    *flags = J::Num(
+                        ((mask & !u32::from(REDSTONE_CONDUCTOR))
+                            | if conductor {
+                                u32::from(REDSTONE_CONDUCTOR)
+                            } else {
+                                0
+                            })
+                        .into(),
+                    );
                 }
                 if name == "gameplay-facts.json" {
                     row.set("id", J::Num(next.into()));
@@ -1140,26 +1154,30 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    /// `BlockStateBase.calculateSolid` of every state that declares a collision shape, over the
-    /// template's flag: the legacy solid bit (bit 0 of a state row's flags) follows the declared
-    /// shape unless the template forces it. The conductor bit (bit 2) follows it too: a state
-    /// conducts exactly when its declared collision shape is the full cube (#7154).
+    /// Rewrites state solid (bit 0) and conductor (bit 2) flags from declared shapes and `redstone_conductor`.
     fn declared_solid(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(rows)) = doc.at("states") else {
             return Ok(());
         };
         for b in &self.blocks {
-            let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) else {
+            let shapes = b.collision_shapes.as_ref().or(b.shapes.as_ref());
+            let declared = b.decl.properties.redstone_conductor;
+            if shapes.is_none() && declared.is_none() {
                 continue;
-            };
-            for (offset, shape) in shapes.iter().enumerate() {
+            }
+            for offset in 0..b.order.len() {
                 let Some(J::Arr(row)) = rows.get_mut(b.rename.first as usize + offset) else {
                     continue;
                 };
-                if let Some(J::Num(flags)) = row.get_mut(1) {
-                    let solid = with_solid_bit(flags.as_i64().unwrap_or(0), b.force_solid, shape);
-                    *flags = with_conductor_bit(solid, shape)?.into();
+                let Some(J::Num(flags)) = row.get_mut(1) else {
+                    continue;
+                };
+                let shape = shapes.and_then(|shapes| shapes.get(offset));
+                let mut value = flags.as_i64().unwrap_or(0);
+                if let Some(shape) = shape {
+                    value = with_solid_bit(value, b.force_solid, shape);
                 }
+                *flags = with_conductor_bit(value, declared, shape)?.into();
             }
         }
         Ok(())
@@ -1304,6 +1322,9 @@ impl<'a> Plan<'a> {
                         }
                         if b.decl.properties.vegetation {
                             v.set("declared_vegetation", J::Bool(true));
+                        }
+                        if let Some(conductor) = b.decl.properties.redstone_conductor {
+                            v.set("declared_redstone_conductor", J::Bool(conductor));
                         }
                         if let Some(effects) = &b.stew_effects {
                             v.set("suspicious_stew_effects", effects.clone());
@@ -1568,7 +1589,7 @@ impl<'a> Plan<'a> {
                 block.shapes.as_ref()
             };
             if let Some(shapes) = shapes {
-                let mut encoded = BTreeMap::new();
+                let mut encoded = BTreeMap::new(); // LOOKUP
                 for (offset, shape) in shapes.iter().enumerate() {
                     let occlusion;
                     let shape = if collision {
@@ -1607,13 +1628,14 @@ impl<'a> Plan<'a> {
             if block.context_shapes.is_empty() {
                 continue;
             }
-            let mut encoded = BTreeMap::new();
+            let mut encoded = BTreeMap::new(); // LOOKUP
             for offset in 0..block.order.len() {
                 let mut row = Compound::new();
                 row.insert(
                     "state".into(),
                     Tag::Int((block.rename.first as usize + offset) as i32),
                 );
+                // ORDER-FREE: sorted keys
                 for (channel, variants) in &block.context_shapes {
                     let shape = &variants[offset];
                     let key: Vec<_> = shape
@@ -1697,10 +1719,7 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    /// The creative inventory (`creative-inventory.json`): each mod tab after
-    /// vanilla's, ten to a page (the top row's first
-    /// five columns, then the bottom row's), with only the items the game has;
-    /// the mods' new items join the search tab under their English names.
+    /// Append mod creative tabs and leave mod search `lines` empty for runtime language resolution.
     fn creative_tabs(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(tabs)) = doc.at("tabs") else {
             return Err("no tabs".into());
@@ -1743,24 +1762,16 @@ impl<'a> Plan<'a> {
             );
             tabs.push(row);
         }
-        if let Some(search) = search {
-            let name = |id: &str| {
-                let (ns, path) = id.split_once(':').unwrap_or(("", id));
-                ["item", "block"]
-                    .iter()
-                    .find_map(|kind| self.names.get(&format!("{kind}.{ns}.{path}")))
-                    .cloned()
-                    .unwrap_or_else(|| path.to_owned())
-            };
-            if let Some(J::Arr(metadata)) = tabs[search].get_mut("search_metadata") {
-                metadata.extend(new.into_iter().map(|id| {
-                    J::Obj(vec![
-                        ("stack".into(), stack(id)),
-                        ("lines".into(), J::Arr(vec![J::Str(name(id))])),
-                        ("ungrouped".into(), J::Bool(true)),
-                    ])
-                }));
-            }
+        if let Some(search) = search
+            && let Some(J::Arr(metadata)) = tabs[search].get_mut("search_metadata")
+        {
+            metadata.extend(new.into_iter().map(|id| {
+                J::Obj(vec![
+                    ("stack".into(), stack(id)),
+                    ("lines".into(), J::Arr(Vec::new())),
+                    ("ungrouped".into(), J::Bool(true)),
+                ])
+            }));
         }
         Ok(())
     }

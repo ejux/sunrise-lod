@@ -169,7 +169,7 @@ def check_commands(path, ops, engine):
             if command == '#server_distances':
                 print(f'{engine} verified view and simulation distance {scenes.DISTANCE}', flush=True)
 
-def check_transcript(path, engine, ops, script_hash, fixture_hash):
+def check_transcript(path, engine, ops, script_hash, fixture_hash, baseline_player=None):
     run = transcript.read_transcript(path)
     for name, value in [('engine', engine), ('script_sha256', script_hash), ('fixture_sha256', fixture_hash)]:
         if run.header.fields[name] != value:
@@ -194,10 +194,18 @@ def check_transcript(path, engine, ops, script_hash, fixture_hash):
             f'{path}:{baseline.level.line}: expected only the player before scene summons, '
             f'found {[member.identity for member in baseline.members]}'
         )
+    if engine == 'vanilla' and baseline_player is not None:
+        player = baseline.members[0]
+        for field, expected in baseline_player.items():
+            if player.fields[field] != expected:
+                raise transcript.InvalidTranscript(
+                    f'{path}:{player.line}: expected settled vanilla player {field}={expected}, '
+                    f'got {player.fields[field]}'
+                )
     return run
 
 
-def run_engine(engine, command, build, attempt, script, ops, env, fixture, fixture_hash):
+def run_engine(engine, command, build, attempt, script, ops, env, fixture, fixture_hash, baseline_player):
     work = build / f'{engine}-{attempt}'
     work.mkdir()
     commands = work / 'commands.jsonl'
@@ -220,7 +228,7 @@ def run_engine(engine, command, build, attempt, script, ops, env, fixture, fixtu
         run_process([command, '--resources', lab.RESOURCES, '--game-dir', work, '--world', 'harness',
                      '--seed', scenes.SEED, '--radius', scenes.DISTANCE], work, engine, game_env, game=True)
     check_commands(commands, ops, engine)
-    return check_transcript(output, engine, ops, lab.digest(script, 'sha256'), fixture_hash)
+    return check_transcript(output, engine, ops, lab.digest(script, 'sha256'), fixture_hash, baseline_player)
 
 
 def main(argv=None):
@@ -238,6 +246,7 @@ def main(argv=None):
     script = build / 'script.jsonl'
     script.write_text(scenes.scene_script(args.scene), encoding='utf-8', newline='\n')
     ops = [json.loads(line) for line in script.read_text(encoding='utf-8').splitlines()]
+    _, baseline_player = scenes.baseline(args.scene)
     fixture = flat_fixture()
     manifest = build / 'fixture.json'
     lab.write_json(manifest, {'preset': 'minecraft:flat', 'view_distance': scenes.DISTANCE,
@@ -252,9 +261,9 @@ def main(argv=None):
         engines = (args.only,) if args.only else ('vanilla', 'sunrise')
         for engine in engines:
             command = vanilla_command(build, env) if engine == 'vanilla' else sunrise_binary(build, args.binary)
-            first = run_engine(engine, command, build, 1, script, ops, env, fixture, fixture_hash)
+            first = run_engine(engine, command, build, 1, script, ops, env, fixture, fixture_hash, baseline_player)
             if args.repeat:
-                second = run_engine(engine, command, build, 2, script, ops, env, fixture, fixture_hash)
+                second = run_engine(engine, command, build, 2, script, ops, env, fixture, fixture_hash, baseline_player)
                 if first.path.read_bytes() != second.path.read_bytes():
                     print(f'{engine} repeatability failed', flush=True)
                     transcript.report_comparison(first, second, json_path=build / f'{engine}-repeat.json')

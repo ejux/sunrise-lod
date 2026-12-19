@@ -227,10 +227,39 @@ pub const MAX_PROPERTY_VALUE_LENGTH: usize = 32767;
 /// `ExtraCodecs.MAX_PROPERTY_SIGNATURE_LENGTH`, in UTF-16 units.
 pub const MAX_PROPERTY_SIGNATURE_LENGTH: usize = 1024;
 
-/// What a skull's skin needs from its `profile` NBT, decoded once: the
-/// `textures` property's value, the `Dynamic` key and the partial profile's
-/// id. Public for the `skull_profile_fixture` parity probe
-/// (tools/test_skull_profile_parity.py).
+/// `ClientAsset.ResourceTexture`: a pack texture named by a `PlayerSkin.Patch` field.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceTexture {
+    /// Its `id`, e.g. `minecraft:entity/player/wide/steve`.
+    pub id: String,
+    /// Its `texturePath` (`textures/<path>.png` in the id's namespace).
+    pub texture_path: String,
+}
+
+/// `PlayerModelType`: the model a profile's skin's patch asks for.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerModelType {
+    /// `slim`.
+    Slim,
+    /// `wide` (the classic model).
+    Wide,
+}
+
+/// `PlayerSkin.Patch`: per-profile skin overrides decoded by [`skin_patch_nbt`].
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkinPatch {
+    /// `body` (`texture` field): pack texture drawn instead of the profile's skin.
+    pub texture: Option<ResourceTexture>,
+    pub cape: Option<ResourceTexture>,
+    pub elytra: Option<ResourceTexture>,
+    /// `model`, the decoded `model` field.
+    pub model: Option<PlayerModelType>,
+}
+
+/// Decoded skull `profile` NBT (`textures`, `Dynamic` key, partial id, `PlayerSkin.Patch`); public for `skull_profile_fixture`.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkullProfile {
@@ -243,6 +272,8 @@ pub struct SkullProfile {
     /// name's offline UUID, else `Util.NIL_UUID`. `PlayerSkinRenderCache`
     /// draws `DefaultPlayerSkin.get` of it until the skin is there.
     pub id: u128,
+    /// `skinPatch()`: the profile's own skin, cape, elytra and model.
+    pub patch: SkinPatch,
 }
 
 /// One profile property as [`property_map_nbt`] reads it, borrowed from the
@@ -473,6 +504,7 @@ pub fn skull_profile_nbt(profile: &sunrise_core::nbt::Tag) -> Option<SkullProfil
                 textures: None,
                 id: sunrise_protocol::crypto::offline_uuid(&name),
                 dynamic: Some(NameOrId::Name(name)),
+                patch: SkinPatch::default(),
             });
         }
         Tag::Compound(_) => {}
@@ -534,20 +566,40 @@ pub fn skull_profile_nbt(profile: &sunrise_core::nbt::Tag) -> Option<SkullProfil
         textures,
         dynamic,
         id: partial_id,
+        patch: skin_patch_nbt(profile),
     })
 }
 
-/// `ResolvableProfile.skinPatch().body()` of a skull's `profile` NBT: the
-/// `texture` id that replaces its skin.
-pub fn profile_texture_nbt(profile: &sunrise_core::nbt::Tag) -> Option<String> {
-    nbt_text(profile.get("texture"))
+/// `PlayerSkin.Patch.MAP_CODEC` on skull `profile` NBT: strict optional `texture`/`cape`/`elytra`/`model` fields keeping partial values.
+pub fn skin_patch_nbt(profile: &sunrise_core::nbt::Tag) -> SkinPatch {
+    use sunrise_core::nbt::Tag;
+    /// `optionalFieldOf(key)`: the string, or the partial value of its error.
+    fn text(profile: &Tag, key: &str) -> Option<String> {
+        match profile.get(key) {
+            Some(Tag::String(s)) => Some(s.to_string_lossy()),
+            // Absent, or any other tag: an error with an empty partial value.
+            _ => None,
+        }
+    }
+    let texture = |key| text(profile, key).and_then(|text| resource_texture(&text));
+    SkinPatch {
+        texture: texture("texture"),
+        cape: texture("cape"),
+        elytra: texture("elytra"),
+        model: match text(profile, "model").as_deref() {
+            Some("slim") => Some(PlayerModelType::Slim),
+            Some("wide") => Some(PlayerModelType::Wide),
+            _ => None,
+        },
+    }
 }
 
-pub fn nbt_text(tag: Option<&sunrise_core::nbt::Tag>) -> Option<String> {
-    match tag {
-        Some(sunrise_core::nbt::Tag::String(s)) => Some(s.to_string_lossy()),
-        _ => None,
-    }
+/// `ClientAsset.ResourceTexture.CODEC`: a patch field's resource location.
+pub fn resource_texture(text: &str) -> Option<ResourceTexture> {
+    let id = sunrise_core::identifier::canonicalize(text.to_owned()).ok()?;
+    let (namespace, path) = id.split_once(':')?;
+    let texture_path = format!("{namespace}:textures/{path}.png");
+    Some(ResourceTexture { id, texture_path })
 }
 
 /// `GameProfile` as `fetchProfile` returns it: the account's id, name and
@@ -961,6 +1013,7 @@ mod tests {
                 textures: textures.map(str::to_owned),
                 dynamic,
                 id,
+                patch: super::SkinPatch::default(),
             })
         };
         let by_name = || Some(NameOrId::Name("T".into()));
@@ -1150,6 +1203,140 @@ mod tests {
         assert_eq!(
             empty.skin.map(|skin| skin.fallback),
             Some("entity/player/slim/alex")
+        );
+    }
+
+    /// Verifies `PlayerSkin.Patch.MAP_CODEC` decoding and partial-value retention on skull profiles.
+    #[test]
+    fn skull_profiles_decode_their_skin_patch_fields() {
+        use super::{
+            PlayerModelType, ResourceTexture, SkinPatch, skin_patch_nbt, skull_profile_nbt,
+        };
+        let nbt = |snbt: &str| sunrise_core::nbt::parse_snbt(snbt).unwrap().0;
+        let rt = |namespace: &str, path: &str| ResourceTexture {
+            id: format!("{namespace}:{path}"),
+            texture_path: format!("{namespace}:textures/{path}.png"),
+        };
+        let patch = |snbt: &str| skin_patch_nbt(&nbt(snbt));
+        let texture_only = |texture: Option<ResourceTexture>| SkinPatch {
+            texture,
+            ..SkinPatch::default()
+        };
+        let cases = [
+            ("{}", SkinPatch::default()),
+            // `Identifier.CODEC`: omitted/empty namespace defaults to `minecraft`, empty path allowed.
+            (
+                r#"{texture:"foo"}"#,
+                texture_only(Some(rt("minecraft", "foo"))),
+            ),
+            (
+                r#"{texture:"minecraft:foo/bar"}"#,
+                texture_only(Some(rt("minecraft", "foo/bar"))),
+            ),
+            (
+                r#"{texture:":foo"}"#,
+                texture_only(Some(rt("minecraft", "foo"))),
+            ),
+            (
+                r#"{texture:"ns:path"}"#,
+                texture_only(Some(rt("ns", "path"))),
+            ),
+            (r#"{texture:"foo:"}"#, texture_only(Some(rt("foo", "")))),
+            (r#"{texture:""}"#, texture_only(Some(rt("minecraft", "")))),
+            // Invalid characters, `..` namespace, extra `:`, or non-string drop only that texture.
+            (r#"{texture:"Not An Id!"}"#, SkinPatch::default()),
+            (r#"{texture:"MineCraft:foo"}"#, SkinPatch::default()),
+            (r#"{texture:"a:b:c"}"#, SkinPatch::default()),
+            (r#"{texture:"..:foo"}"#, SkinPatch::default()),
+            (r#"{texture:1}"#, SkinPatch::default()),
+            (r#"{texture:{}}"#, SkinPatch::default()),
+            // `PlayerModelType.CODEC`: exactly `slim` or `wide`.
+            (
+                r#"{model:"slim"}"#,
+                SkinPatch {
+                    model: Some(PlayerModelType::Slim),
+                    ..SkinPatch::default()
+                },
+            ),
+            (
+                r#"{model:"wide"}"#,
+                SkinPatch {
+                    model: Some(PlayerModelType::Wide),
+                    ..SkinPatch::default()
+                },
+            ),
+            (r#"{model:"classic"}"#, SkinPatch::default()),
+            (r#"{model:"SLIM"}"#, SkinPatch::default()),
+            (r#"{model:""}"#, SkinPatch::default()),
+            (r#"{model:1}"#, SkinPatch::default()),
+            // Every field decodes, and an unknown key is ignored.
+            (
+                r#"{texture:"t",cape:"c",elytra:"e",model:"slim",unknown:1}"#,
+                SkinPatch {
+                    texture: Some(rt("minecraft", "t")),
+                    cape: Some(rt("minecraft", "c")),
+                    elytra: Some(rt("minecraft", "e")),
+                    model: Some(PlayerModelType::Slim),
+                },
+            ),
+            // One bad field drops alone while valid siblings stay.
+            (
+                r#"{texture:"bad id",cape:"cap",elytra:1,model:"wide"}"#,
+                SkinPatch {
+                    texture: None,
+                    cape: Some(rt("minecraft", "cap")),
+                    elytra: None,
+                    model: Some(PlayerModelType::Wide),
+                },
+            ),
+        ];
+        for (snbt, expected) in cases {
+            assert_eq!(patch(snbt), expected, "{snbt}");
+        }
+        // A bad patch field never drops the profile (`TagValueInput.read` keeps partial values).
+        for bad in [
+            r#"{name:"T",texture:"Not An Id!"}"#,
+            r#"{name:"T",texture:1}"#,
+            r#"{name:"T",model:"x"}"#,
+        ] {
+            let profile = nbt(bad);
+            let decoded = skull_profile_nbt(&profile).unwrap_or_else(|| panic!("{bad}"));
+            assert_eq!(decoded.dynamic, Some(NameOrId::Name("T".into())), "{bad}");
+            assert_eq!(decoded.patch, SkinPatch::default(), "{bad}");
+            let skin = crate::chunk::block_entity::SkullSkin::of(&profile).unwrap();
+            assert_eq!(skin.texture, None, "{bad}");
+            assert_eq!(skin.dynamic, Some(NameOrId::Name("T".into())), "{bad}");
+            assert_eq!(skin.fallback, "entity/player/slim/efe", "{bad}");
+        }
+        // A static profile with an id is kept too, with an empty patch.
+        let static_bad = nbt(r#"{id:[I;1,2,3,4],name:"T",cape:1}"#);
+        assert_eq!(
+            skull_profile_nbt(&static_bad).map(|p| p.patch),
+            Some(SkinPatch::default())
+        );
+        // `SkullSkin::of` draws the decoded body, not the text as written.
+        let good = nbt(
+            r#"{name:"T",texture:"entity/player/wide/steve",cape:"cape",elytra:"elytra",model:"slim"}"#,
+        );
+        let decoded = skull_profile_nbt(&good).unwrap();
+        assert_eq!(
+            decoded.patch.texture,
+            Some(rt("minecraft", "entity/player/wide/steve"))
+        );
+        let skin = crate::chunk::block_entity::SkullSkin::of(&good).unwrap();
+        assert_eq!(skin.texture, decoded.patch.texture);
+        assert_eq!(skin.download, None);
+        // The placed skull carries the same decoded patch (`Skull::new`).
+        let placed = crate::chunk::block_entity::Skull::new(Some(good), None, None)
+            .skin
+            .unwrap();
+        assert_eq!(placed.texture, skin.texture);
+        assert_eq!(placed.dynamic, skin.dynamic);
+        // The string form (`createUnresolved`) has no patch fields.
+        let named = sunrise_core::nbt::Tag::String("T".into());
+        assert_eq!(
+            skull_profile_nbt(&named).map(|p| p.patch),
+            Some(SkinPatch::default())
         );
     }
 

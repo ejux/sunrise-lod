@@ -16,7 +16,7 @@ type Outcome = (Option<u64>, IrisCompat, bool);
 
 thread_local! {
     // Loader outcomes survive renderer replacement; rejected files must not cause a rebuild loop.
-    static OUTCOMES: std::cell::RefCell<std::collections::HashMap<PathBuf, Outcome>> =
+    static OUTCOMES: std::cell::RefCell<sunrise_core::fast_hash::FxHashMap<PathBuf, Outcome>> = // LOOKUP
         std::cell::RefCell::default();
     // The device (`Renderer::device_id`) of the renderer installed last; `None` before one was.
     static DEVICE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -92,7 +92,7 @@ impl NativeShaders {
 /// one refused, or one asking for Sunrise's HDR, as HDR without a pack is
 /// (`PickedPack::hdr_float`).
 pub(in crate::game) fn linear_frame_switch() -> bool {
-    std::env::var("SUNRISE_HDR_FRAME").is_ok_and(|v| v == "float")
+    sunrise_client_render::options_ui::extras_env("SUNRISE_HDR_FRAME").is_some_and(|v| v == "float")
 }
 
 /// A hash of the names, sizes and modification times of the pack's files (`None` when the pack
@@ -125,6 +125,38 @@ pub(in crate::game) fn fingerprint(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::{IrisCompat, fingerprint, follow_device, outcome, refused, remember};
+
+    /// `SUNRISE_HDR_FRAME` and `SUNRISE_SHADER_PACK` are read only with `sunrise-extras` (in a child process).
+    #[test]
+    #[ignore = "daily"]
+    fn the_frame_and_pack_switches_are_read_only_with_extras() {
+        const CHILD: &str = "SUNRISE_TEST_FRAME_AND_PACK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let name = concat!(
+                module_path!(),
+                "::the_frame_and_pack_switches_are_read_only_with_extras"
+            );
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    name.split_once("::").unwrap().1,
+                    "--test-threads",
+                    "1",
+                ])
+                .env(CHILD, "1")
+                .env("SUNRISE_HDR_FRAME", "float")
+                .env("SUNRISE_SHADER_PACK", "pack.zip")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the child with both switches set failed");
+            return;
+        }
+        let on = sunrise_client::options_ui::sunrise_extras();
+        assert_eq!(super::linear_frame_switch(), on);
+        let pack = crate::game::client_side::shader_packs::dev_pack();
+        assert_eq!(pack, on.then_some("pack.zip"));
+    }
     const ON: IrisCompat = IrisCompat::On;
 
     #[test]

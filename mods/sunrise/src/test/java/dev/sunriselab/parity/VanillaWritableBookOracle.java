@@ -181,7 +181,7 @@ public final class VanillaWritableBookOracle {
         VanillaPackScreenOracle.allocate = allocate;
 
         JsonObject root = new JsonObject();
-        root.addProperty("minecraft", "26.3");
+        root.addProperty("minecraft", net.minecraft.SharedConstants.getCurrentVersion().id());
         root.addProperty("oracle", "VanillaWritableBookOracle");
 
         List<ItemStack> parsedStacks = new ArrayList<>();

@@ -3,17 +3,19 @@ use sunrise_gameplay_common::game::item_abilities::{ItemAbilitiesGameExt1 as _, 
 use sunrise_gameplay_common::game::powder_snow::FilledResultGameExt as _;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt;
+use sunrise_sim::store::occupant::ClientOccupant;
 
 #[cfg(feature = "client")]
 impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn finish_remote_item_on(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         hand: Hand,
         answer: mod_api::InteractionResult,
     ) -> bool {
         use mod_api::InteractionResult as Answer;
         if answer == Answer::Success {
-            self.with_hand(hand, PresentationSideGameExt::swing_arm);
+            self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
         }
         answer.consumes_action() || answer == Answer::Fail
     }
@@ -28,13 +30,14 @@ impl crate::game::ClientGame<'_> {
     /// The caller has selected Item.useOn after cooldown and adventure gates.
     pub fn predict_item_on_block(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         stack: &ItemStack,
         hit: &sunrise_gameplay_common::game::Hit,
     ) -> bool {
         // FireworkRocketItem.useOn: SUCCESS unless gliding, when Item.use
         // boosts instead. The phase's cooldown/adventure gates already ran.
         if &*stack.item == "minecraft:firework_rocket" {
-            return !self.common.player.as_ref().is_some_and(|p| p.fall_flying);
+            return !lp.common.pl.player.as_ref().is_some_and(|p| p.fall_flying);
         }
         let at = [
             f64::from(hit.pos[0]) + 0.5,
@@ -44,14 +47,15 @@ impl crate::game::ClientGame<'_> {
         if &*stack.item == "minecraft:honeycomb" {
             // HoneycombItem.useOn.
             let registry = self.common.pack.assets.registry;
-            let clicked = self.common.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
+            let clicked = lp.common.lv.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
             let old = registry.state(clicked);
             let waxes = old
                 .and_then(|old| self.common.res.transformers().waxed(registry, old))
                 .is_some();
             if waxes {
-                self.client_level_event_at(3003, hit.pos, 0);
+                self.client_level_event_at(lp, 3003, hit.pos, 0);
                 self.play_client_local_sound(
+                    lp,
                     LevelSound::new("minecraft:item.honeycomb.wax_on", at, 1.0, 1.0)
                         .in_source(mod_api::SoundSource::Blocks),
                 );
@@ -60,8 +64,9 @@ impl crate::game::ClientGame<'_> {
                 if let Some(other) =
                     old.and_then(|old| crate::game::storage::chest_connected_pos(old, hit.pos))
                 {
-                    self.client_level_event_at(3003, other, 0);
+                    self.client_level_event_at(lp, 3003, other, 0);
                     self.play_client_local_sound(
+                        lp,
                         LevelSound::new("minecraft:item.honeycomb.wax_on", at, 1.0, 1.0)
                             .in_source(mod_api::SoundSource::Blocks),
                     );
@@ -69,17 +74,19 @@ impl crate::game::ClientGame<'_> {
             }
             waxes
         } else if let Some((_, sound, _, _, particle, _)) = self.block_transform(
+            lp,
             stack,
             hit,
             self.held_mapping(sunrise_client::actions::Action::Sneak),
         ) {
             match particle.as_str() {
-                "scrape" => self.client_level_event_at(3005, hit.pos, 0),
-                "wax_on" => self.client_level_event_at(3003, hit.pos, 0),
-                "wax_off" => self.client_level_event_at(3004, hit.pos, 0),
+                "scrape" => self.client_level_event_at(lp, 3005, hit.pos, 0),
+                "wax_on" => self.client_level_event_at(lp, 3003, hit.pos, 0),
+                "wax_off" => self.client_level_event_at(lp, 3004, hit.pos, 0),
                 _ => {}
             }
             self.play_client_local_sound(
+                lp,
                 LevelSound::new(&sound, at, 1.0, 1.0).in_source(mod_api::SoundSource::Blocks),
             );
             true
@@ -92,17 +99,21 @@ impl crate::game::ClientGame<'_> {
         {
             // CushionItem.useOn on a client level: SUCCESS once
             // `canBePlacedAt` holds, before the server's own checks.
-            self.cushion_spawn(hit).is_some()
+            self.cushion_spawn(lp, hit).is_some()
         } else if &*stack.item == "minecraft:painting" {
             // HangingEntityItem.useOn on a client level: SUCCESS once
             // `Painting.create` finds a surviving variant, before the
             // server spawns it.
-            self.painting_fits(hit, stack)
+            self.painting_fits(lp, hit, stack)
         } else {
             false
         }
     }
-    pub(in crate::game) fn receive_cauldron_use(&mut self, data: &[u8]) -> Result<()> {
+    pub(in crate::game) fn receive_cauldron_use(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        data: &[u8],
+    ) -> Result<()> {
         let mut body = sunrise_protocol::buf::Reader::new(data);
         let receipt = body.i64()?;
         let block_fell_through = body.bool()?;
@@ -120,10 +131,10 @@ impl crate::game::ClientGame<'_> {
         // eye position, so changed input supersedes the suspended click.
         if (block_fell_through || passed)
             && let Some(click) = click
-            && self.common.selected == click.selected
-            && self.common.stack_in(click.selected) == click.main.as_ref()
-            && self.common.offhand == click.off
-            && self.remote_item_use_aim() == click.aim
+            && lp.common.pl.selected == click.selected
+            && self.common.stack_in(&lp.common, click.selected) == click.main.as_ref()
+            && lp.common.pl.offhand == click.off
+            && self.remote_item_use_aim(lp) == click.aim
         {
             self.with_interaction_swing_scope(|game| {
                 if let Some(remote) = &mut game.client.remote {
@@ -134,16 +145,17 @@ impl crate::game::ClientGame<'_> {
                         Hand::Main => click.main.as_ref(),
                         Hand::Off => click.off.as_ref(),
                     };
-                    let swings = game.swings_started;
-                    let answer = game.remote_item_after_block(&click.hit, click.hand, held);
+                    let swings = lp.common.pl.swings_started;
+                    let answer = game.remote_item_after_block(lp, &click.hit, click.hand, held);
                     if let Some(remote) = &mut game.client.remote {
                         remote.use_target = Some(click.hit.pos);
                     }
                     let done = if let Some(answer) = answer {
-                        game.finish_remote_item_on(click.hand, answer)
+                        game.finish_remote_item_on(lp, click.hand, answer)
                     } else {
-                        let stand_fits = game.remote_armor_stand_fits(&click.hit, held);
+                        let stand_fits = game.remote_armor_stand_fits(lp, &click.hit, held);
                         game.remote_vanilla_item_on(
+                            lp,
                             &click.hit,
                             click.hand,
                             held,
@@ -151,13 +163,19 @@ impl crate::game::ClientGame<'_> {
                             stand_fits,
                         )
                     };
-                    game.finish_remote_use_block(click.hand, held.map(|s| s.count), swings, done);
+                    game.finish_remote_use_block(
+                        lp,
+                        click.hand,
+                        held.map(|s| s.count),
+                        swings,
+                        done,
+                    );
                     if done {
                         return;
                     }
                 }
-                if passed && game.remote_item_use_aim() == click.aim {
-                    game.remote_use_hands(click.hand, click.attempt, Some(click.hit));
+                if passed && game.remote_item_use_aim(lp) == click.aim {
+                    game.remote_use_hands(lp, click.hand, click.attempt, Some(click.hit));
                 }
             });
         }
@@ -165,38 +183,47 @@ impl crate::game::ClientGame<'_> {
     }
     pub(in crate::game::client_side) fn remote_armor_stand_fits(
         &self,
+        lp: &crate::game::ClientTurn,
         hit: &Hit,
         held: Option<&ItemStack>,
     ) -> bool {
         held.filter(|stack| &*stack.item == "minecraft:armor_stand")
-            .is_some_and(|stack| self.common.armor_stand_spawn(hit, stack).is_some())
+            .is_some_and(|stack| {
+                self.common
+                    .armor_stand_spawn(&lp.common, hit, stack)
+                    .is_some()
+            })
     }
     pub(in crate::game::client_side) fn remote_item_after_block(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         hit: &Hit,
         hand: Hand,
         held: Option<&ItemStack>,
     ) -> Option<mod_api::InteractionResult> {
-        self.use_item_on_block(hit, hand, held, mod_api::UsePhase::ItemAfterBlock)
-            .or_else(|| held.and_then(|stack| self.item_on_interaction(hit, hand, stack)))
+        self.use_item_on_block(lp, hit, hand, held, mod_api::UsePhase::ItemAfterBlock)
+            .or_else(|| held.and_then(|stack| self.item_on_interaction(lp, hit, hand, stack)))
     }
-    pub(in crate::game::client_side) fn remote_item_use_aim(&self) -> ItemUseAim {
+    pub(in crate::game::client_side) fn remote_item_use_aim(
+        &self,
+        lp: &crate::game::ClientTurn,
+    ) -> ItemUseAim {
         ItemUseAim {
-            rotation: (self.common.yaw, self.common.pitch),
-            eye: self.common.eye_position(),
-            ray: self.aim(),
-            reach: self.common.reach(),
+            rotation: (lp.common.pl.yaw, lp.common.pl.pitch),
+            eye: self.common.eye_position(&lp.common),
+            ray: self.aim(lp),
+            reach: self.common.reach(&lp.common),
         }
     }
     /// `Minecraft.startUseItem`'s entity turn for `hand`: Interact goes to
     /// the server, and whether the click ends there is what this client's
     /// copy of the entity answers (`MultiPlayerGameMode.interact`).
-    pub fn remote_use_entity(&mut self, hand: Hand) -> bool {
+    pub fn remote_use_entity(&mut self, lp: &mut crate::game::ClientTurn, hand: Hand) -> bool {
         // A menu this use opens (a chest minecart's) is no clicked block's.
         if let Some(r) = self.client.remote.as_mut() {
             r.use_target = None;
         }
-        let spectator = self.common.spectator();
+        let spectator = self.common.spectator(&lp.common);
         let sneaking = self.remote_shift_down();
         let interact_packet = |id, location| {
             S::Interact(play::Interact {
@@ -207,11 +234,12 @@ impl crate::game::ClientGame<'_> {
             })
         };
         if self.uses_stored_pick() || spectator {
-            let Some(mod_api::CrosshairTarget::Entity { entity, point }) = self.crosshair_target()
+            let Some(mod_api::CrosshairTarget::Entity { entity, point }) =
+                self.crosshair_target(lp)
             else {
                 return false;
             };
-            let Some(([lo, hi], origin)) = self.use_entity_geometry(entity) else {
+            let Some(([lo, hi], origin)) = self.use_entity_geometry(lp, entity) else {
                 return false;
             };
             // Minecraft.startUseItem checks the target's blockPosition() against the world
@@ -219,14 +247,15 @@ impl crate::game::ClientGame<'_> {
             let block = sunrise_core::position::BlockPos::containing(Vec3::new(
                 origin[0], origin[1], origin[2],
             ));
-            if !self
+            if !lp
                 .common
+                .lv
                 .border
                 .contains(f64::from(block.x), f64::from(block.z))
             {
                 return true;
             }
-            let Some(eye) = self.common.eye_position() else {
+            let Some(eye) = self.common.eye_position(&lp.common) else {
                 return false;
             };
             // Client interact range: closest box point, strict bound and no server buffer.
@@ -234,21 +263,21 @@ impl crate::game::ClientGame<'_> {
             let distance_squared = (0..3)
                 .map(|i| (eye[i] - eye[i].clamp(lo[i], hi[i])).powi(2))
                 .sum::<f64>();
-            if distance_squared >= self.common.entity_reach.powi(2) {
+            if distance_squared >= lp.common.pl.entity_reach.powi(2) {
                 return false;
             }
             if spectator {
                 // MultiPlayerGameMode.interact sends for either hand before returning PASS.
                 let location = std::array::from_fn(|i| point[i] - origin[i]);
-                self.send(interact_packet(entity.id() as i32, location));
+                self.send(lp, interact_packet(entity.id().wire(), location));
                 return false;
             }
         }
         // A boat, minecart, item frame, armor stand or painting nearer than
         // any mob: the server uses it (AbstractBoat.interact boards it).
-        if let Some(hit) = self.remote_object_hit()
-            && self.mob_hit().is_none_or(|(_, d, _)| hit.distance < d)
-            && self.before_block(hit.distance)
+        if let Some(hit) = self.remote_object_hit(lp)
+            && self.mob_hit(lp).is_none_or(|(_, d, _)| hit.distance < d)
+            && self.before_block(lp, hit.distance)
         {
             // Interaction.interact answers SUCCESS when it responds and
             // CONSUME otherwise: both end the click (nothing behind the box
@@ -257,56 +286,37 @@ impl crate::game::ClientGame<'_> {
             // Objects whose interact passes (paintings, empty or fixed item frames,
             // boats sneaked at or out of control, carts that pass) leave each hand's
             // turn to its item: a crossbow aimed at it shoots.
-            let is_painting = self
-                .common
-                .entities
-                .paintings
-                .iter()
-                .any(|p| p.id as i32 == hit.id);
-            let held = self.with_hand(hand, |g| g.held().cloned());
-            let frame_passes = self
-                .common
-                .entities
-                .item_frames
-                .iter()
-                .find(|f| f.id as i32 == hit.id)
+            let held = self.with_hand(lp, hand, |g, lp| g.held(&lp.common).cloned());
+            let object = self.client.replicas.key_by_wire_i32(hit.id);
+            let bodies = &lp.common.lv.bodies;
+            let is_painting = object.is_some_and(|key| bodies.paintings.contains(key));
+            let frame_passes = object
+                .and_then(|key| bodies.item_frames.get(key))
                 .is_some_and(|f| {
                     item_frame_interact_passes(f.fixed, f.item.is_some(), held.is_some())
                 });
-            let boat_passes = self
-                .common
-                .entities
-                .boats
-                .iter()
-                .enumerate()
-                .find(|(_, b)| b.core.id as i32 == hit.id)
-                .is_some_and(|(i, b)| {
+            let boat_passes = object
+                .and_then(|key| Some((key, bodies.boats.get(key)?)))
+                .is_some_and(|(key, b)| {
                     boat_interact_passes(
                         b.chest,
                         sneaking,
                         b.out_of_control >= 60.0,
-                        self.boat_has_room(i),
+                        self.boat_has_room(lp, key),
                     )
                 });
-            let (cart_passes, is_rideable_cart) = self
-                .common
-                .entities
-                .carts
-                .iter()
-                .find(|c| c.core.id as i32 == hit.id)
-                .map(|c| {
-                    let ridden = self.common.riding == Some(c.core.id)
-                        || self
-                            .common
-                            .entities
-                            .mobs
-                            .iter()
-                            .any(|m| m.extra.mount == Some(c.core.id));
+            let (cart_passes, is_rideable_cart) = object
+                .and_then(|key| Some((key, bodies.carts.get(key)?)))
+                .map(|(key, c)| {
                     (
                         c.kind.interact_passes(
                             sneaking,
-                            ridden,
-                            self.common.can_use_game_master_blocks(),
+                            self.client
+                                .replica_store
+                                .view()
+                                .riding()
+                                .has_passengers(ClientOccupant(key)),
+                            self.common.can_use_game_master_blocks(&lp.common),
                         ),
                         c.kind == sunrise_gameplay_common::game::minecarts::CartKind::Rideable,
                     )
@@ -314,46 +324,32 @@ impl crate::game::ClientGame<'_> {
                 .unwrap_or((false, false));
             // Cushion.interact on a client: PASS when sneaked at or when
             // something already sits on it, CONSUME (no swing) otherwise.
-            let is_cushion = self
-                .common
-                .entities
-                .cushions
-                .iter()
-                .any(|c| c.id as i32 == hit.id);
+            let is_cushion = object.is_some_and(|key| bodies.cushions.contains(key));
             let cushion_passes = is_cushion
                 && (sneaking
-                    || self.common.riding.is_some_and(|r| r as i32 == hit.id)
-                    || self
-                        .client
-                        .remote
-                        .as_ref()
-                        .is_some_and(|r| r.has_passengers(hit.id as u32)));
+                    || object.is_some_and(|key| {
+                        self.client
+                            .replica_store
+                            .view()
+                            .riding()
+                            .has_passengers(ClientOccupant(key))
+                    }));
             // EndCrystal, EnderDragonPart, PrimedTnt, and FallingBlock keep Entity.interact's PASS.
-            let crystal_passes = self
-                .common
-                .entities
-                .crystals
-                .iter()
-                .any(|c| c.id as i32 == hit.id)
-                || self.common.entities.dragon.as_ref().is_some_and(|d| {
-                    sunrise_gameplay_common::game::dragon_common::dragon_part_index(
-                        d.id,
-                        hit.id as u32,
-                    )
-                    .is_some()
+            let crystal_passes = object.is_some_and(|key| bodies.crystals.contains(key))
+                || bodies.dragons.iter().any(|(dragon, _)| {
+                    self.client
+                        .replicas
+                        .wire_of_key(dragon)
+                        .is_some_and(|wire| {
+                            sunrise_gameplay_common::game::dragon_common::dragon_part_index(
+                                wire.wire() as u32,
+                                hit.id as u32,
+                            )
+                            .is_some()
+                        })
                 });
-            let tnt_or_falling_passes = self
-                .common
-                .entities
-                .tnts
-                .iter()
-                .any(|t| t.core.id as i32 == hit.id)
-                || self
-                    .common
-                    .entities
-                    .falling
-                    .iter()
-                    .any(|f| f.core.id as i32 == hit.id);
+            let tnt_or_falling_passes =
+                object.is_some_and(|key| bodies.tnts.contains(key) || bodies.falling.contains(key));
             let passes = self
                 .client
                 .remote
@@ -370,8 +366,8 @@ impl crate::game::ClientGame<'_> {
             if response.is_none() && hand == Hand::Off && !passes {
                 return false;
             }
-            self.send(interact_packet(hit.id, hit.location));
-            if let Some(done) = self.entity_interaction(hand, hit.id) {
+            self.send(lp, interact_packet(hit.id, hit.location));
+            if let Some(done) = self.entity_interaction(lp, hand, hit.id) {
                 return done;
             }
             if passes {
@@ -380,42 +376,45 @@ impl crate::game::ClientGame<'_> {
             // Minecart.interact resets the passenger's easing baseline on
             // a successful boarding click, not on SetPassengers (commands
             // can mount a player without this interaction).
-            if let Some(i) = self.common.entities.carts.iter().position(|c| {
-                c.core.id as i32 == hit.id
-                    && c.kind == sunrise_gameplay_common::game::minecarts::CartKind::Rideable
-            }) {
-                self.common
-                    .entities
-                    .carts
-                    .update(i, |c| c.player_rotation_offset = c.rotation_offset);
+            if let Some(cart) = object
+                .and_then(|key| lp.common.lv.bodies.carts.get_mut(key))
+                .filter(|c| c.kind == sunrise_gameplay_common::game::minecarts::CartKind::Rideable)
+            {
+                cart.player_rotation_offset = cart.rotation_offset;
             }
             // MinecartCommandBlock.interact on the client: the editor opens.
-            if self.common.entities.carts.iter().any(|c| {
-                c.core.id as i32 == hit.id
-                    && c.kind == sunrise_gameplay_common::game::minecarts::CartKind::CommandBlock
-            }) {
-                self.open_cart_command_block(hit.id as u32);
+            if object
+                .and_then(|key| lp.common.lv.bodies.carts.get(key))
+                .is_some_and(|c| {
+                    c.kind == sunrise_gameplay_common::game::minecarts::CartKind::CommandBlock
+                })
+            {
+                self.open_cart_command_block(lp, hit.id as u32);
             }
             // Minecart.interact boards the cart and answers CONSUME on the client,
             // which ends the click without an arm swing. AbstractBoat.interact
             // answers SUCCESS there, which swings. Cushion.interact answers
             // CONSUME there too.
             if remote_object_swings(response, is_rideable_cart || is_cushion) {
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
             }
             return true;
         }
-        if let Some((i, distance, location)) = self.mob_hit()
-            && self.before_block(distance)
+        if let Some((key, distance, location)) = self.mob_hit(lp)
+            && self.before_block(lp, distance)
+            && let Some(id) = self
+                .client
+                .replicas
+                .wire_of_key(key)
+                .map(mod_api::EntityId::wire)
         {
-            let id = self.common.entities.mobs[i].core.id as i32;
-            self.send(interact_packet(id, location));
-            if let Some(done) = self.entity_interaction(hand, id) {
+            self.send(lp, interact_packet(id, location));
+            if let Some(done) = self.entity_interaction(lp, hand, id) {
                 return done;
             }
             // ShearsItem.interactLivingEntity runs on this side too: a part that makes the mob
             // shearable shears this copy, and the server decides the rest.
-            if self.predict_part_shear(i, hand) {
+            if self.predict_part_shear(lp, key, hand) {
                 return true;
             }
             // Player.interactOn: another player passes, and so does a mob
@@ -425,21 +424,21 @@ impl crate::game::ClientGame<'_> {
                 .remote
                 .as_ref()
                 .is_some_and(|r| r.level_players.contains_key(&id));
-            if !player && self.remote_mob_takes(i, hand) {
-                self.remote_feed_particles(i, hand);
+            if !player && self.remote_mob_takes(lp, key, hand) {
+                self.remote_feed_particles(lp, key, hand);
                 // As for the objects above, only SUCCESS swings the hand: a
                 // CONSUME ends the click without one.
-                if self.remote_mob_swings(i, hand) {
-                    self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                if self.remote_mob_swings(lp, key, hand) {
+                    self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 }
                 return true;
             }
             if !player
-                && self.with_hand(hand, |g| {
-                    g.item_interact_mob(Some(sunrise_gameplay_common::game::InteractTarget {
-                        id,
-                        location,
-                    }))
+                && self.with_hand(lp, hand, |g, lp| {
+                    g.item_interact_mob(
+                        lp,
+                        Some(sunrise_gameplay_common::game::InteractTarget { id, location }),
+                    )
                 })
             {
                 return true;
@@ -451,18 +450,19 @@ impl crate::game::ClientGame<'_> {
     /// (the block reacts, or a block item is placed).
     pub fn remote_use_item_on(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         hand: Hand,
         attempt: mod_api::InteractionAttempt,
         hit: Option<Hit>,
     ) -> bool {
-        let held = self.with_hand(hand, |g| g.held().cloned());
-        if let Some(hit) = hit.or_else(|| self.pick()) {
+        let held = self.with_hand(lp, hand, |g, lp| g.held(&lp.common).cloned());
+        if let Some(hit) = hit.or_else(|| self.pick(lp)) {
             use mod_api::InteractionResult as Answer;
             use mod_api::{LogicalSide, TriState};
             use sunrise_world::level::UseBranch;
             // MultiPlayerGameMode.useItemOn syncs the original slot before prediction.
             // A Part can select a different slot, but not for this request.
-            self.remote_send_carried();
+            self.remote_send_carried(lp);
             // startPrediction reserves one sequence for the request, even if
             // the client does not apply a prediction.
             let seq = self.next_sequence();
@@ -477,7 +477,7 @@ impl crate::game::ClientGame<'_> {
                 world_border: false,
                 sequence: seq,
             };
-            let spectator = self.common.spectator();
+            let spectator = self.common.spectator(&lp.common);
             // The client and server can answer RightClickBlock differently (for
             // example, a server-only listener may override sneaking). Selection
             // comes from the registration snapshot, not the client's hook answer.
@@ -485,12 +485,14 @@ impl crate::game::ClientGame<'_> {
                 .client
                 .remote
                 .as_ref()
-                .filter(|_| !spectator && self.has_server_cauldron_handler(hit.pos, held.as_ref()))
+                .filter(|_| {
+                    !spectator && self.has_server_cauldron_handler(lp, hit.pos, held.as_ref())
+                })
                 .map(|remote| {
-                    let selected = self.common.selected;
-                    let main = self.common.stack_in(selected).cloned();
-                    let off = self.common.offhand.clone();
-                    let aim = self.remote_item_use_aim();
+                    let selected = lp.common.pl.selected;
+                    let main = self.common.stack_in(&lp.common, selected).cloned();
+                    let off = lp.common.pl.offhand.clone();
+                    let aim = self.remote_item_use_aim(lp);
                     let swing = remote.interaction_swing;
                     move |sequence, item_after_block| PendingCauldron {
                         hand,
@@ -511,7 +513,7 @@ impl crate::game::ClientGame<'_> {
             // both.
             let (mut canceled, mut use_block, mut use_item) =
                 (None, TriState::Default, TriState::Default);
-            match self.right_click_block(&hit, hand, held.as_ref()) {
+            match self.right_click_block(lp, &hit, hand, held.as_ref()) {
                 sunrise_gameplay_common::game::native_hooks::BlockClickAnswer::Go {
                     use_block: block,
                     use_item: item,
@@ -528,8 +530,8 @@ impl crate::game::ClientGame<'_> {
                 && use_item.or(true)
                 && let Some(stack) = held.as_ref()
             {
-                let Ok(answer) = self.item_use_first(&hit, hand, stack) else {
-                    self.send(S::UseItemOn(packet));
+                let Ok(answer) = self.item_use_first(lp, &hit, hand, stack) else {
+                    self.send(lp, S::UseItemOn(packet));
                     return true;
                 };
                 canceled = answer.filter(|answer| *answer != Answer::Pass);
@@ -538,43 +540,40 @@ impl crate::game::ClientGame<'_> {
             // keeps the block from reacting by default; an explicit block
             // allow overrides that skip, and False always skips the block.
             let block_used =
-                canceled.is_none() && use_block.or(!self.remote_secondary_use_skips_block());
+                canceled.is_none() && use_block.or(!self.remote_secondary_use_skips_block(lp));
             let item_forced = use_item == TriState::True;
             let item_used = canceled.is_none()
                 && use_item.or(true)
-                && (self.may_build()
-                    || self.with_hand(hand, |g| g.can_place_on_in_adventure(hit.pos)))
+                && (self.may_build(lp)
+                    || self.with_hand(lp, hand, |g, lp| g.can_place_on_in_adventure(lp, hit.pos)))
                 && held
                     .as_ref()
                     .is_none_or(|stack| self.items().get(&stack.item).is_some())
                 && (item_forced
                     || held.as_ref().is_some_and(|stack| {
                         self.items().get(&stack.item).is_some_and(|info| {
-                            !self
-                                .common
-                                .cooldowns
-                                .is_on_cooldown(&sunrise_items::cooldowns::group(
-                                    stack,
-                                    info.use_cooldown.as_ref(),
-                                ))
+                            !lp.common.pl.cooldowns.is_on_cooldown(
+                                &sunrise_items::cooldowns::group(stack, info.use_cooldown.as_ref()),
+                            )
                         })
                     }));
             let [x, y, z] = hit.pos;
-            let state = self.common.world.block(x, y, z);
+            let state = lp.common.lv.world.block(x, y, z);
             let block_answer = if !spectator && block_used {
                 if let Some(answer) =
-                    self.use_item_on_block(&hit, hand, held.as_ref(), mod_api::UsePhase::Block)
+                    self.use_item_on_block(lp, &hit, hand, held.as_ref(), mod_api::UsePhase::Block)
                 {
                     Some(answer)
                 } else {
                     let Ok(answer) = self.predict_block_part(
+                        lp,
                         &hit,
                         state,
                         hand,
                         held.as_ref(),
                         UseBranch::ItemOn,
                     ) else {
-                        self.send(S::UseItemOn(packet));
+                        self.send(lp, S::UseItemOn(packet));
                         return true;
                     };
                     answer
@@ -588,7 +587,7 @@ impl crate::game::ClientGame<'_> {
             let shelf_reacts = hand == Hand::Main
                 && held.is_some()
                 && vanilla_block
-                && self.common.shelf_hit(&hit).is_some();
+                && self.common.shelf_hit(&lp.common, &hit).is_some();
             let (result, changes) = if let Some(answer) = block_answer {
                 let result = sunrise_gameplay_common::game::native_hooks::block_use_result(
                     answer,
@@ -601,7 +600,7 @@ impl crate::game::ClientGame<'_> {
             } else if shelf_reacts {
                 (Some(InteractionResult::Consume), DryUse::default())
             } else if hand == Hand::Main && !spectator && vanilla_block {
-                self.remote_block_shortcut(&hit, held.as_ref())
+                self.remote_block_shortcut(lp, &hit, held.as_ref())
                     .map(|(result, changes)| (Some(result), changes))
                     .unwrap_or_else(|| {
                         // With no fallback Part, keep both vanilla methods
@@ -612,6 +611,7 @@ impl crate::game::ClientGame<'_> {
                                 state,
                             );
                         self.remote_block_template(
+                            lp,
                             &hit,
                             state,
                             held.as_ref(),
@@ -623,11 +623,12 @@ impl crate::game::ClientGame<'_> {
                 // useItemOn runs for the off hand too (useWithoutItem doesn't):
                 // RespawnAnchorBlock.useItemOn charges an anchor with its
                 // glowstone, SUCCESS; the blocks of `client_block_answer` answer too.
-                let charges = vanilla_block && self.common.anchor_takes(hit.pos, held.as_ref());
+                let charges =
+                    vanilla_block && self.common.anchor_takes(&lp.common, hit.pos, held.as_ref());
                 let result = if charges {
                     InteractionResult::Success
                 } else if let Some(answer) = (vanilla_block && !spectator)
-                    .then(|| self.client_block_answer(&hit, held.as_ref()))
+                    .then(|| self.client_block_answer(lp, &hit, held.as_ref()))
                     .flatten()
                 {
                     answer
@@ -641,8 +642,9 @@ impl crate::game::ClientGame<'_> {
             let result = if !spectator
                 && vanilla_block
                 && !result.is_some_and(InteractionResult::consumes_action)
-                && self.with_hand(hand, |g| g.predict_campfire_douse(&hit, held.as_ref(), seq))
-            {
+                && self.with_hand(lp, hand, |g, lp| {
+                    g.predict_campfire_douse(lp, &hit, held.as_ref(), seq)
+                }) {
                 Some(InteractionResult::Success)
             } else {
                 result
@@ -654,13 +656,14 @@ impl crate::game::ClientGame<'_> {
                 (result, changes)
             } else {
                 let Ok(answer) = self.predict_block_part(
+                    lp,
                     &hit,
                     state,
                     hand,
                     held.as_ref(),
                     UseBranch::WithoutItem,
                 ) else {
-                    self.send(S::UseItemOn(packet));
+                    self.send(lp, S::UseItemOn(packet));
                     return true;
                 };
                 empty_answer = answer;
@@ -675,6 +678,7 @@ impl crate::game::ClientGame<'_> {
                     )
                 } else {
                     let (result, changes) = self.remote_block_template(
+                        lp,
                         &hit,
                         state,
                         held.as_ref(),
@@ -691,7 +695,7 @@ impl crate::game::ClientGame<'_> {
                 // A terminal client answer has no continuation and takes the
                 // ordinary path below. Otherwise wait before the after-block
                 // hooks, which can apply item effects of their own.
-                if !self.client_packet_send_canceled(&S::UseItemOn(packet.clone()))
+                if !self.client_packet_send_canceled(lp, &S::UseItemOn(packet.clone()))
                     && let Some(remote) = &mut self.client.remote
                 {
                     use sunrise_protocol::buf::Codec;
@@ -720,8 +724,9 @@ impl crate::game::ClientGame<'_> {
                 if result.consumes_action() || spectator || !vanilla_block || hand == Hand::Main {
                     result
                 } else {
-                    match self.with_hand(hand, |game| game.cauldron_outcome(hit.pos, held.as_ref()))
-                    {
+                    match self.with_hand(lp, hand, |game, lp| {
+                        game.cauldron_outcome(lp, hit.pos, held.as_ref())
+                    }) {
                         sunrise_sim::cauldron::Outcome::Success => InteractionResult::Success,
                         sunrise_sim::cauldron::Outcome::Consume => InteractionResult::Consume,
                         sunrise_sim::cauldron::Outcome::Pass => result,
@@ -732,9 +737,9 @@ impl crate::game::ClientGame<'_> {
             // candle an empty hand snuffs (CandleBlock.useItemOn) or a lit
             // candle cake (CandleCakeBlock.useItemOn).
             if hand == Hand::Main && !spectator && vanilla_block {
-                self.redstone_ore_particles(hit.pos);
-                let state = self.common.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
-                let name = self.block_name(hit.pos);
+                self.redstone_ore_particles(lp, hit.pos);
+                let state = lp.common.lv.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
+                let name = self.block_name(lp, hit.pos);
                 let lit = self
                     .common
                     .pack
@@ -745,14 +750,14 @@ impl crate::game::ClientGame<'_> {
                 let snuffs = if name.ends_with("candle_cake") {
                     hit.point[1] - f64::from(hit.pos[1]) > 0.5
                 } else {
-                    name.ends_with("candle") && self.may_build()
+                    name.ends_with("candle") && self.may_build(lp)
                 };
                 if held.is_none() && lit && snuffs {
                     self.candle_smoke(hit.pos, state);
                 }
             }
             let item_answer = if !spectator && !result.consumes_action() && item_used {
-                self.remote_item_after_block(&hit, hand, held.as_ref())
+                self.remote_item_after_block(lp, &hit, hand, held.as_ref())
             } else {
                 None
             };
@@ -765,8 +770,8 @@ impl crate::game::ClientGame<'_> {
                     .is_some_and(|stack| &*stack.item == "minecraft:debug_stick");
             // ArmorStandItem.useOn checks the space in startPrediction before
             // the packet goes out (the server may spawn the stand at once).
-            let stand_fits = item_used && self.remote_armor_stand_fits(&hit, held.as_ref());
-            self.send(S::UseItemOn(packet));
+            let stand_fits = item_used && self.remote_armor_stand_fits(lp, &hit, held.as_ref());
+            self.send(lp, S::UseItemOn(packet));
             // MultiPlayerGameMode.performUseItemOn: a spectator's use predicts
             // nothing and ends the click (CONSUME, no swing); the server opens
             // the block's menu. A cancelled RightClickBlock answers instead,
@@ -778,7 +783,7 @@ impl crate::game::ClientGame<'_> {
             // (startPrediction sends it whatever the use): SUCCESS swings
             // here, and PASS goes on to useItem and the other hand.
             if let Some(answer) = canceled {
-                return self.finish_remote_item_on(hand, answer);
+                return self.finish_remote_item_on(lp, hand, answer);
             }
             // Only a predicted placement (predict_place) marks a cell whose
             // resend plays a place sound: an empty hand or a non-block item
@@ -787,35 +792,35 @@ impl crate::game::ClientGame<'_> {
                 r.use_target = Some(hit.pos);
             }
             if let Some(answer) = item_answer {
-                return self.finish_remote_item_on(hand, answer);
+                return self.finish_remote_item_on(lp, hand, answer);
             }
             if shelf_reacts {
                 return true;
             }
             if reacts {
-                self.predict_use(&changes, seq);
+                self.predict_use(lp, &changes, seq);
             }
             // LeverBlock.useWithoutItem on the client: the predicted pull puffs.
             if (reacts || debug_stick)
                 && empty_answer.is_none()
                 && (vanilla_block || block_answer == Some(Answer::TryWithEmptyHand))
             {
-                if &*self.block_name(hit.pos) == "minecraft:lever" {
-                    self.lever_puff(hit.pos);
+                if &*self.block_name(lp, hit.pos) == "minecraft:lever" {
+                    self.lever_puff(lp, hit.pos);
                 }
-                self.open_command_block_if_editable((hit.pos[0], hit.pos[1], hit.pos[2]));
-                self.open_block_editor_if_editable((hit.pos[0], hit.pos[1], hit.pos[2]));
+                self.open_command_block_if_editable(lp, (hit.pos[0], hit.pos[1], hit.pos[2]));
+                self.open_block_editor_if_editable(lp, (hit.pos[0], hit.pos[1], hit.pos[2]));
             }
             if reacts {
                 // MultiPlayerGameMode.useItemOn: SUCCESS SwingSource.CLIENT
                 // (a chest, barrel, furnace, …). CONSUME does not swing.
                 if result.should_swing() {
-                    self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                    self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 }
                 return true;
             }
             return item_used
-                && self.remote_vanilla_item_on(&hit, hand, held.as_ref(), seq, stand_fits);
+                && self.remote_vanilla_item_on(lp, &hit, hand, held.as_ref(), seq, stand_fits);
         }
         false
     }
@@ -824,6 +829,7 @@ impl crate::game::ClientGame<'_> {
     /// the caller's job: a deferred item turn must not send it again.
     pub(in crate::game::client_side) fn remote_vanilla_item_on(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         hit: &Hit,
         hand: Hand,
         held: Option<&ItemStack>,
@@ -839,44 +845,49 @@ impl crate::game::ClientGame<'_> {
             // `firestarter_light` (vanilla's answer false, as the server's `ignite_tnt` gives
             // it; the vanilla starters are predicted below), unless sneaking with hands full.
             item if !matches!(item, "minecraft:flint_and_steel" | "minecraft:fire_charge")
-                && &*self.block_name(hit.pos) == "minecraft:tnt"
-                && self.stack_can_perform(stack, starter, false)
+                && &*self.block_name(lp, hit.pos) == "minecraft:tnt"
+                && self.stack_can_perform(lp, stack, starter, false)
                 && !(self.remote_shift_down()
-                    && (self.common.stack_in(self.common.selected).is_some()
-                        || self.common.offhand.is_some())) =>
+                    && (self
+                        .common
+                        .stack_in(&lp.common, lp.common.pl.selected)
+                        .is_some()
+                        || lp.common.pl.offhand.is_some())) =>
             {
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 return true;
             }
             "minecraft:debug_stick" => {
                 // The client answers SUCCESS and swings; only the server changes the block.
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 return true;
             }
             "minecraft:end_crystal" => {
                 // EndCrystalItem.useOn: SUCCESS where the crystal fits (the
                 // server spawns it), FAIL elsewhere. Either ends the click.
-                if self.end_crystal_fits(hit.pos) {
-                    self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                if self.end_crystal_fits(lp, hit.pos) {
+                    self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 }
                 return true;
             }
             "minecraft:brush" => {
                 // BrushItem.useOn starts brushing (CONSUME, no swing); the
                 // server brushes and the dust is this client's own.
-                self.with_hand(hand, HeldItemsGameExt1::start_using_item);
+                self.with_hand(lp, hand, HeldItemsGameExt1::start_using_item);
                 return true;
             }
             "minecraft:bone_meal"
-                if self.with_hand(hand, |g| g.remote_bone_meal_succeeds(hit, stack)) =>
+                if self.with_hand(lp, hand, |g, lp| {
+                    g.remote_bone_meal_succeeds(lp, hit, stack)
+                }) =>
             {
                 // BoneMealItem.useOn succeeds here; the server grows the plant.
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 return true;
             }
             "minecraft:armor_stand" if stand_fits => {
                 // ArmorStandItem.useOn succeeds once the stand fits.
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 return true;
             }
             item if item.ends_with("_spawn_egg") => {
@@ -885,13 +896,13 @@ impl crate::game::ClientGame<'_> {
                 if sunrise_sim::block_entity_item::item_entity_data(stack, self.common.res.items())
                     .is_some_and(|data| self.common.spawn_egg_allowed(&data.kind))
                 {
-                    self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                    self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 }
                 return true;
             }
             "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
-                if self.predict_fire_starter(stack, hit, hand, seq) {
-                    self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                if self.predict_fire_starter(lp, stack, hit, hand, seq) {
+                    self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 }
                 return true;
             }
@@ -900,10 +911,12 @@ impl crate::game::ClientGame<'_> {
                     && hit.face != [0, -1, 0]
                     && self.named_block_in_tag(
                         "minecraft:convertible_to_mud",
-                        &self.block_name(hit.pos),
+                        &self.block_name(lp, hit.pos),
                     )
-                    && (self.may_build()
-                        || self.with_hand(hand, |g| g.can_place_on_in_adventure(hit.pos))) =>
+                    && (self.may_build(lp)
+                        || self.with_hand(lp, hand, |g, lp| {
+                            g.can_place_on_in_adventure(lp, hit.pos)
+                        })) =>
             {
                 // PotionItem.useOn pours out the bottle and turns the block to
                 // mud locally; sounds and splash particles come from the server.
@@ -916,20 +929,20 @@ impl crate::game::ClientGame<'_> {
                 {
                     let pos =
                         sunrise_core::position::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]);
-                    self.predict_blocks(&[(pos, mud)], seq);
+                    self.predict_blocks(lp, &[(pos, mud)], seq);
                 }
-                self.with_hand(hand, |g| {
-                    g.filled_result(ItemStack::new("minecraft:glass_bottle", 1))
+                self.with_hand(lp, hand, |g, lp| {
+                    g.filled_result(lp, ItemStack::new("minecraft:glass_bottle", 1))
                 });
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
                 return true;
             }
             _ => {}
         }
-        if self.with_hand(hand, |g| g.predict_item_on_block(stack, hit))
-            || self.predict_map_on_banner(stack, hit)
+        if self.with_hand(lp, hand, |g, lp| g.predict_item_on_block(lp, stack, hit))
+            || self.predict_map_on_banner(lp, stack, hit)
         {
-            self.with_hand(hand, PresentationSideGameExt::swing_arm);
+            self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
             return true;
         }
         if let Some(info) = self
@@ -938,20 +951,20 @@ impl crate::game::ClientGame<'_> {
             .filter(|info| info.block.is_some())
         {
             let consumable = info.consumable.is_some().then(|| info.clone());
-            let placed = self.remote_can_place(hit, stack);
+            let placed = self.remote_can_place(lp, hit, stack);
             // A consumable that could not be placed is used (Item.use), which
             // the server does for this same packet. A full player's FAIL still
             // ends the click. Adventure leaves the placing to the server.
             if placed.is_none()
-                && self.may_build()
+                && self.may_build(lp)
                 && let Some(info) = &consumable
             {
-                self.with_hand(hand, |g| g.client_start_eating(info));
+                self.with_hand(lp, hand, |g, lp| g.client_start_eating(lp, info));
             }
             if let Some(placed) = placed {
-                self.predict_place(&placed, stack, seq);
-                self.with_hand(hand, |g| g.consume_placed(stack));
-                self.with_hand(hand, PresentationSideGameExt::swing_arm);
+                self.predict_place(lp, &placed, stack, seq);
+                self.with_hand(lp, hand, |g, lp| g.consume_placed(lp, stack));
+                self.with_hand(lp, hand, PresentationSideGameExt::swing_arm);
             }
             // BlockItem.place's FAIL also ends the click.
             return true;
@@ -962,21 +975,15 @@ impl crate::game::ClientGame<'_> {
     /// `Minecraft.startUseItem` (including remote/resident leash knots, which have no API body).
     pub(in crate::game::client_side) fn use_entity_geometry(
         &self,
+        lp: &crate::game::ClientTurn,
         entity: mod_api::EntityRef,
     ) -> Option<([[f64; 3]; 2], [f64; 3])> {
         let knot_block = self
             .client
-            .remote_knots
-            .get(&entity.id())
-            .copied()
-            .or_else(|| {
-                self.common
-                    .entities
-                    .knots
-                    .iter()
-                    .find(|k| k.id == entity.id())
-                    .map(|k| k.fence)
-            });
+            .replicas
+            .key_by_wire(entity.id())
+            .and_then(|key| lp.common.lv.bodies.knots.get(key))
+            .map(|k| k.fence);
         if let Some(block) = knot_block {
             let bounds = crate::game::pick_entity::knot_bounds(block);
             let p = sunrise_sim::mobs::leash::knot_state(block).position;
@@ -984,8 +991,8 @@ impl crate::game::ClientGame<'_> {
             return Some(([[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]], [p.x, p.y, p.z]));
         }
         Some((
-            self.entity_bounding_box(entity)?,
-            self.entity_position(entity)?,
+            self.entity_bounding_box(lp, entity)?,
+            self.entity_position(lp, entity)?,
         ))
     }
 }

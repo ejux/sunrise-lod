@@ -14,7 +14,7 @@ pub trait Notes {
   `DrawContext::text_width(text)` measures what `native_text` draws, in GUI pixels, to lay text out before drawing
   it (`Font.width`). A sprite's own size is `gui_sprite(&id)`'s `size`, read once in `texture_atlas_stitched`.
   Diverges from upstream: there `native_text` takes an opaque `0xRRGGBB`.
-  Slot clicks keep their `SlotClicked` numbering: inputs, then results.
+  Slot clicks keep their `SlotClicked` numbering: inputs, then results, then `extra_inputs`, then `extra_outputs`.
 
 - `GameLevel::native_send_particles` on authoritative servers. It sends supported
   vanilla particles to nearby players. Block particles require a valid block state; item particles
@@ -156,7 +156,7 @@ pub trait Notes {
   is. `host.players().acting_player()` returns the acting player handle;
   `host.commands().run_command` runs a command as the server's console (level 4, no output), so `execute in <dimension> run tp
   <player> <x> <y> <z>` moves a player across levels; `PlayerRef::action_bar` tells a player why, even inside their own
-  hook; and the handles `host.players().server_players()` lists expose health through `player.entity().living(host)`.
+  hook; and the handles `host.players().server_players()` lists expose health through `player.body(host)?.entity().living(host)`.
 
 - What a server mod needs to keep the world itself out of guarded land. `block_spread` hears a
   fluid flow or fire spread into a block, `native_piston_pre` a piston's push or pull, `explosion_detonate` the
@@ -272,7 +272,10 @@ pub trait Notes {
   position and state, before the block handles it. The hook may change the block with
   `LevelWriteHost::set_block_property` and the flags the block's own tick would write with (an observer's tick
   uses `BlockUpdateFlags::CLIENTS`) and set `handled` to skip the block's own tick. Without `handled`, the block then takes
-  its own tick as it is now, if it is still the tick's block.
+  its own tick as it is now, if it is still the tick's block. The level view reads the game time
+  (`LevelHost::game_time`) and lends the block's block entity with `LevelHost::block_entity(pos)`, whose
+  `BlockEntityRef::level` addresses the container at `pos` through `LevelHost::container_size` and
+  `LevelHost::with_container_stack`.
 
 - The commands a mod owns on the client, as NeoForge's `RegisterClientCommandsEvent`: push a `ClientCommandRegistration` made by `Command::new("x <mode:word>").executes_client(...)`. The chat display combines the two trees, while client and server execute in separate dispatchers. Only an unknown client command or argument is sent to the server. The client refuses nonzero operator levels, server-only argument kinds and custom argument types with a server suggestion provider. Asked at connect and when the server sends its tree, never per frame.
 - The keys a mod registers on Options > Controls, as NeoForge's `RegisterKeyMappingsEvent`: call
@@ -291,7 +294,7 @@ pub trait Notes {
   belongs to a replaced client or registration roster: resolve again there. Binding edits alone do not
   invalidate the ref. Persist names, not refs.
 
-- Recipes of any type (`RecipeManager.getAllRecipesFor`), vanilla's (`minecraft:smelting`, `minecraft:campfire_cooking`) and a mod's own (`mymod:crusher`, for a machine or an altar) through one read: `host.recipes_of_type("minecraft:smelting")` gives each recipe in force, in file order, as a `Recipe`: its `id`, `kind`, `group`, typed `ingredients` and `results` (for shaped, shapeless and cooking recipes, as the game parsed them; a recipe the game cannot parse is not in force and not listed), `cooking_time` and `experience` for the cooking types, and its file's `json`, which is all a mod's own type has. The recipes are those of `data/<namespace>/recipe/` in vanilla, content mods (`.smod`) and the world's data packs, with data packs merged and load conditions held, so a pack's override or removal shows; a type nobody uses gives nothing. `Host::recipe_ingredient` and `Host::recipe_result` read the usual fields as JSON text, tags included (a bare id is read as `minecraft:`; items the game does not know are left out, and the helper returns `Ok(None)` if none is left). Invalid JSON returns `RecipeJsonError::InvalidJson` rather than panicking. The recipes are the server's table: on the server thread, a dedicated server or a LAN host; a client, the single-player window included, sees vanilla's and the content mods' recipes, not the world's data packs', unless a mod had the server send it the type (`native_datapack_sync`). All three give nothing outside a world. The game crafts the recipes of its own types itself, and shows none of a mod's own in the recipe book; `/reload` reads a data pack's again, so look them up again when you need them. The lookup borrows the table, with no copy.
+- Recipes of any type (`RecipeManager.getAllRecipesFor`), vanilla's (`minecraft:smelting`, `minecraft:campfire_cooking`) and a mod's own (`mymod:crusher`, for a machine or an altar) through one read: `host.recipes_of_type("minecraft:smelting")` gives each recipe in force, in file order, as a `Recipe`: its `id`, `kind`, `group`, typed `ingredients` and `results` (for shaped, shapeless and cooking recipes, as the game parsed them; a recipe the game cannot parse is not in force and not listed), `cooking_time` and `experience` for the cooking types, and its file's `json`, which is all a mod's own type has. The recipes are those of `data/<namespace>/recipe/` in vanilla, content mods (`.smod`) and the world's data packs, with data packs merged and load conditions held, so a pack's override or removal shows; a type nobody uses gives nothing. `Host::recipe_ingredient`, `Host::recipe_fluid_ingredient` and `Host::recipe_result` read the usual fields as JSON text, tags included (a bare id is read as `minecraft:`; for items, unknown ids are left out and the helper returns `Ok(None)` if none is left; for fluids, the supported NeoForge subset covers fluid ids including the `minecraft:empty` sentinel, `#tag`, lists, and `neoforge:compound`/`intersection`/`difference` with positive `u32` millibucket amounts defaulting to 1000 and no `neoforge:components` or custom kinds — an unknown id, missing tag, or unsupported shape returns `Ok(None)`, while an existing-empty tag returns an empty ingredient that tests false). Invalid JSON returns `RecipeJsonError::InvalidJson` rather than panicking. The recipes are the server's table: on the server thread, a dedicated server or a LAN host; a client, the single-player window included, sees vanilla's and the content mods' recipes, not the world's data packs', unless a mod had the server send it the type (`native_datapack_sync`). All three give nothing outside a world, and `Host::recipe_fluid_ingredient` also returns `Ok(None)` before fluid tags are published or on partial hosts without a recipe backend. The game crafts the recipes of its own types itself, and shows none of a mod's own in the recipe book; `/reload` reads a data pack's again, so look them up again when you need them. The lookup borrows the table, with no copy.
 
 - [mobs](#mobs) for server mods: spawn one, read the mobs of a level in place, and move, hurt or remove one by its id.
 

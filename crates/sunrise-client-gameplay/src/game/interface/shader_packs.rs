@@ -15,6 +15,7 @@ use sunrise_shaders::{
     BlockIds, BlockLayers, Macros, Pack, Properties, TagMembers, Tonemap, dimension_folder_named,
     load_post,
 };
+use sunrise_sim::store::occupant::ClientOccupant;
 use sunrise_world::loot::{ItemTagNames, LootTags};
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
@@ -26,6 +27,7 @@ use std::path::Path;
 use std::sync::Arc;
 use sunrise_client_render::graphics::IrisCompat;
 use sunrise_client_render::render_geometry::EntitySpan;
+use sunrise_level::fast_hash::FxHashMap;
 
 /// The values the player chose for pack `name`'s options (`shaderpacks/<name>.txt`).
 pub(in crate::game::client_side) fn chosen_shader_options(name: &str) -> BTreeMap<String, String> {
@@ -49,7 +51,7 @@ thread_local! {
 #[derive(Clone, PartialEq)]
 struct ScanKey {
     files: Option<u64>,
-    chosen: BTreeMap<String, String>,
+    chosen: BTreeMap<String, String>, // LOOKUP
     mod_programs: Vec<String>,
 }
 
@@ -61,8 +63,8 @@ type Asked = Option<String>;
 /// answer comes.
 #[derive(Default)]
 struct IdentityScans {
-    done: HashMap<std::path::PathBuf, (ScanKey, Asked)>,
-    running: HashMap<std::path::PathBuf, (ScanKey, std::sync::mpsc::Receiver<Asked>)>,
+    done: FxHashMap<std::path::PathBuf, (ScanKey, Asked)>, // LOOKUP
+    running: FxHashMap<std::path::PathBuf, (ScanKey, std::sync::mpsc::Receiver<Asked>)>, // LOOKUP
 }
 
 impl IdentityScans {
@@ -158,7 +160,7 @@ fn scan_identity(path: &Path, chosen: BTreeMap<String, String>, mod_programs: &[
 #[cfg(test)]
 fn await_identity_scans() {
     IDENTITY_SCANS.with_borrow_mut(|scans| {
-        let paths: Vec<_> = scans.running.keys().cloned().collect();
+        let paths: Vec<_> = scans.running.keys().cloned().collect(); // ORDER-FREE: each scan is awaited in turn
         for path in paths {
             scans.running(&path, true);
         }
@@ -168,11 +170,14 @@ fn await_identity_scans() {
 /// The game's frames up to the loader, as `render_with_hooks` runs them: the frame follows the
 /// pick, then the loader runs.
 #[cfg(test)]
-pub(super) fn loader_frame(game: &mut crate::game::ClientGame<'_>) {
+pub(super) fn loader_frame(
+    game: &mut crate::game::ClientGame<'_>,
+    lp: &mut crate::game::ClientTurn,
+) {
     let sky = sunrise_level::environment::Sky::default();
     let camera = glam::DVec3::new(0.5, 65.5, 0.5);
-    game.follow_frame();
-    game.shader_pack_inputs(camera, camera, 0.0, &sky);
+    game.follow_frame(lp);
+    game.shader_pack_inputs(lp, camera, camera, 0.0, &sky);
 }
 
 /// Frames until the pick runs, installed for `wanted` (its dimension and served answer), with
@@ -181,11 +186,12 @@ pub(super) fn loader_frame(game: &mut crate::game::ClientGame<'_>) {
 #[cfg(test)]
 pub(super) fn settle_shader_pack(
     game: &mut crate::game::ClientGame<'_>,
+    lp: &mut crate::game::ClientTurn,
     wanted: (i32, Option<Tonemap>),
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
-        loader_frame(game);
+        loader_frame(game, lp);
         let renderer = game.client.renderer.0.as_ref().unwrap();
         if !renderer.shader_pack_building()
             && renderer.shader_pack_kind() == Some("iris")
@@ -294,9 +300,12 @@ pub(in crate::game::client_side) fn write_shader_options(options: &ShaderOptions
 /// (`active_pack`).
 pub(in crate::game::client_side) fn dev_pack() -> Option<&'static str> {
     static DEV_PACK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DEV_PACK
-        .get_or_init(|| std::env::var("SUNRISE_SHADER_PACK").ok())
-        .as_deref()
+    DEV_PACK.get_or_init(env_pack).as_deref()
+}
+
+/// `SUNRISE_SHADER_PACK`, in a game built with `sunrise-extras`.
+fn env_pack() -> Option<String> {
+    sunrise_client::options_ui::extras_env("SUNRISE_SHADER_PACK")
 }
 
 pub(in crate::game::client_side) fn picked_pack(
@@ -497,14 +506,20 @@ fn serve_hdr(hdr: Option<Tonemap>, macros: &mut Macros, inputs: &mut sunrise_sha
 /// The shader pack key (Sunrise Settings' Shaders page), by identity: the translated key's
 /// vanilla name against the bound one, so a rebind never becomes another mapping's default.
 impl crate::game::ClientGame<'_> {
-    pub(in crate::game::client_side) fn shader_pack_key_press(&mut self, name: &str) -> bool {
+    pub(in crate::game::client_side) fn shader_pack_key_press(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        name: &str,
+    ) -> bool {
+        // A game built without `sunrise-extras` has no shader packs, so no key toggles one.
         if self.client.screen != Screen::Playing
+            || !sunrise_client::options_ui::sunrise_extras()
             || name == "key.keyboard.unknown"
             || self.client.settings.extras.shader_pack_key != name
         {
             return false;
         }
-        self.toggle_shader_pack();
+        self.toggle_shader_pack(lp);
         true
     }
 
@@ -521,9 +536,13 @@ impl crate::game::ClientGame<'_> {
     /// `RenderAssets::shader_pack_block_id`: the running `shaders/` pack's `block.properties` id
     /// for the block state at registry index `state_idx`, or `None` while no pack runs (the
     /// panorama and a pack still loading included) or the pack gives it none.
-    pub(in crate::game) fn active_block_state_id(&self, state_idx: usize) -> Option<i32> {
+    pub(in crate::game) fn active_block_state_id(
+        &self,
+        lp: &crate::game::ClientTurn,
+        state_idx: usize,
+    ) -> Option<i32> {
         running_block_state_id(
-            self.shader_pack_active(),
+            self.shader_pack_active(lp),
             self.client
                 .renderer
                 .0
@@ -707,7 +726,7 @@ pub(in crate::game::client_side) fn active_pack<'a>(picked: &'a str, mods: &ModL
 
 /// A selected pack may read resource-pack material maps.
 pub fn picks_material_pack(settings: &sunrise_client::settings::Settings) -> bool {
-    let dev = std::env::var("SUNRISE_SHADER_PACK").ok();
+    let dev = env_pack();
     let picked = active_pack(
         dev.as_deref().unwrap_or(&settings.sunrise.shader_pack),
         &settings.mods,
@@ -755,18 +774,18 @@ pub struct PackIds {
     /// `blocks`' rules by the block name they reach through the world's tags
     /// (`BlockIds::by_name`), for `blockEntityId`; none while `blocks` names no tag, whose ids
     /// `BlockIds::id` finds by name.
-    block_rules: Option<HashMap<String, Vec<usize>>>,
+    block_rules: Option<FxHashMap<String, Vec<usize>>>, // LOOKUP
     /// `block.properties`' `layer.*` rules (4.2), as the terrain meshes them.
     pub(in crate::game::client_side) layers: super::pack_layers::PackLayers,
     /// `terrain_state_ids` of the loaded pack: two ids per block state, the model's then the
     /// fluid's (the renderer holds the same table).
     pub(in crate::game) terrain_states: Vec<i32>,
     /// `blockEntityId` by block state, filled as states are drawn.
-    pub(in crate::game) block_states: RefCell<HashMap<u32, i32>>,
+    pub(in crate::game) block_states: RefCell<FxHashMap<u32, i32>>, // LOOKUP
     pub(in crate::game) missing_block: i32,
     /// `currentRenderedItemId` of each block item (`StateFacts::item` of its block's default
     /// state): that state's `block.properties` id, or 0.
-    pub(in crate::game) block_items: HashMap<String, i32>,
+    pub(in crate::game) block_items: FxHashMap<String, i32>, // LOOKUP
     /// `oldHandLight` (3.2): the first held item and light are those of the brighter hand.
     pub(in crate::game) old_hand_light: bool,
     /// `vignette`: `false` hides the game's vignette over the pack's image.
@@ -1102,13 +1121,13 @@ fn pack_tags<'a>(
 
 impl crate::game::ClientGame<'_> {
     /// Drops the running or building pack when the pick changed to `picked`.
-    fn apply_shader_pack_pick(&mut self, picked: &str) {
+    fn apply_shader_pack_pick(&mut self, lp: &mut crate::game::ClientTurn, picked: &str) {
         if self.client.native_shaders.picked != picked {
             picked.clone_into(&mut self.client.native_shaders.picked);
             self.client.native_shaders.identity_build = None;
             self.client.native_shaders.identity_seen = None;
             self.client.native_shaders.identity_recheck = false;
-            self.set_translucent_layers(Vec::new());
+            self.set_translucent_layers(lp, Vec::new());
             self.client.pack_ids = None;
             if let Some(renderer) = &mut self.client.renderer.0 {
                 renderer.drop_shader_packs();
@@ -1119,9 +1138,12 @@ impl crate::game::ClientGame<'_> {
     /// the settings still drop the pack now, and the cancelled builds that have ended are joined,
     /// as `shader_pack_inputs` does in a world, so neither keeps its GPU objects until a world
     /// draws.
-    pub(in crate::game::client_side) fn shader_pack_title_frame(&mut self) {
+    pub(in crate::game::client_side) fn shader_pack_title_frame(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+    ) {
         if picked_pack(&self.client.settings).is_empty() {
-            self.apply_shader_pack_pick("");
+            self.apply_shader_pack_pick(lp, "");
         }
         if let Some(renderer) = &self.client.renderer.0 {
             renderer.reap_pack_builds();
@@ -1159,6 +1181,7 @@ impl crate::game::ClientGame<'_> {
     /// inputs to the pack's uniforms.
     pub(in crate::game::client_side) fn shader_pack_inputs(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         camera: glam::DVec3,
         eye: glam::DVec3,
         partial: f32,
@@ -1173,13 +1196,13 @@ impl crate::game::ClientGame<'_> {
             .is_some_and(|ids| !ids.old_lighting);
         if self.client.streaming.shader_pack_lighting != pack_lighting {
             self.client.streaming.shader_pack_lighting = pack_lighting;
-            self.all_sections_changed();
+            self.all_sections_changed(lp);
         }
         // Any `shaders/` pack (its `oldLighting` too) draws fluid tops split as Iris does.
         let shader_pack = self.client.pack_ids.is_some();
         if self.client.streaming.shader_pack != shader_pack {
             self.client.streaming.shader_pack = shader_pack;
-            self.all_sections_changed();
+            self.all_sections_changed(lp);
         }
         // The renderer keeps the meshes' sources while they carry them, and frees them after.
         if let Some(renderer) = &mut self.client.renderer.0 {
@@ -1192,11 +1215,11 @@ impl crate::game::ClientGame<'_> {
             .is_some_and(|ids| ids.separate_ao);
         if self.client.streaming.separate_ao != separate_ao {
             self.client.streaming.separate_ao = separate_ao;
-            self.all_sections_changed();
+            self.all_sections_changed(lp);
         }
         // Its `layer.*` rules (4.2), none without a pack: in the frame after it loads or drops, as
         // the flags above, so one meshing of every section takes them all.
-        self.sync_pack_layers();
+        self.sync_pack_layers(lp);
         // Its ids, before this frame's held items and entities read them.
         self.sync_pack_ids();
         let selected = picked_pack(&self.client.settings).to_owned();
@@ -1204,7 +1227,7 @@ impl crate::game::ClientGame<'_> {
         let path = dir.join(&selected);
         let unsupported = sunrise_client::shader_pack_list::unsupported(&dir, &selected);
         if unsupported {
-            self.shader_pack_unsupported(&selected);
+            self.shader_pack_unsupported(lp, &selected);
         }
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let picked = if selected.is_empty()
@@ -1215,8 +1238,8 @@ impl crate::game::ClientGame<'_> {
         } else {
             path.to_string_lossy().into_owned()
         };
-        self.apply_shader_pack_pick(&picked);
-        let dimension = match self.common.dim {
+        self.apply_shader_pack_pick(lp, &picked);
+        let dimension = match lp.common.lv.dim() {
             Dim::Overworld | Dim::Extra(_) => 0,
             Dim::Nether => -1,
             Dim::End => 1,
@@ -1286,7 +1309,7 @@ impl crate::game::ClientGame<'_> {
                     for note in refused.notes {
                         log::warn!("shader pack {name}: {note}");
                     }
-                    self.shader_pack_failed(&name, dimension, &refused.reason);
+                    self.shader_pack_failed(lp, &name, dimension, &refused.reason);
                 }
             }
         }
@@ -1295,7 +1318,7 @@ impl crate::game::ClientGame<'_> {
         }
         if !sunrise_client::sprites::labpbr_maps() {
             sunrise_client::sprites::set_labpbr_maps(true);
-            self.reload_packs();
+            self.reload_packs(lp);
             return PackInputs::default();
         }
         let name = selected.clone();
@@ -1361,7 +1384,8 @@ impl crate::game::ClientGame<'_> {
                                 })
                                 .collect(),
                         );
-                        let folder = dimension_folder_named(&pack, self.common.dim.id(), dimension);
+                        let folder =
+                            dimension_folder_named(&pack, lp.common.lv.dim().id(), dimension);
                         // Its terrain programs read the section arena's pages, or else the
                         // normal stream, where they still fit the vertex stage with them.
                         renderer.set_pack_terrain_bindings(
@@ -1394,21 +1418,21 @@ impl crate::game::ClientGame<'_> {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
                         let mut pack_ids = PackIds {
-                            block_items: HashMap::new(),
+                            block_items: FxHashMap::default(),
                             named,
                             item_rules: Some(items),
                             // OQ-21: on unless the pack turns it off.
                             old_hand_light: properties
                                 .get("oldHandLight")
-                                .is_none_or(|v| v.trim() != "false"),
+                                .is_none_or(|v| v.trim() != "false"), // java-string: pack .properties text (Iris format)
                             // On unless the pack turns it off (`vignette=false`).
                             vignette: properties
                                 .get("vignette")
-                                .is_none_or(|v| v.trim() != "false"),
+                                .is_none_or(|v| v.trim() != "false"), // java-string: pack .properties text (Iris format)
                             // Off unless the pack turns it on (Iris shades no faces by default).
                             old_lighting: properties
                                 .get("oldLighting")
-                                .is_some_and(|v| v.trim() == "true"),
+                                .is_some_and(|v| v.trim() == "true"), // java-string: pack .properties text (Iris format)
                             separate_ao,
                             entity_rules: Some(entities),
                             tags: None,
@@ -1458,21 +1482,22 @@ impl crate::game::ClientGame<'_> {
             });
             // A pack that can't run is turned off like one that panics.
             if let Err(error) = loaded.flatten() {
-                self.shader_pack_failed(name, dimension, &error);
+                self.shader_pack_failed(lp, name, dimension, &error);
             }
         }
         let lerp = |(old, new): (f32, f32)| old + (new - old) * partial;
         let at = camera.floor().as_ivec3();
-        let light = self.common.world.light(at.x, at.y, at.z);
-        let biome = self
+        let light = lp.common.lv.world.light(at.x, at.y, at.z);
+        let biome = lp
             .common
+            .lv
             .world
             .chunks
             .get(&(at.x >> 4, at.z >> 4))
             .map(|c| c.biome(at.x, at.y, at.z));
-        let (held_items, held_light) = self.held_for_pack();
-        let status = self.pack_player_status();
-        let (end_flash, end_flash_direction) = self.end_flash_for_pack(partial);
+        let (held_items, held_light) = self.held_for_pack(lp);
+        let status = self.pack_player_status(lp);
+        let (end_flash, end_flash_direction) = self.end_flash_for_pack(lp, partial);
         let info = biome.map(|b| world_biomes!(self).get(b));
         let dimension = self.client.remote.as_ref().map(|r| &r.dimension);
         PackInputs {
@@ -1481,18 +1506,18 @@ impl crate::game::ClientGame<'_> {
             day_time: if dimension.is_some_and(|d| d.default_clock.is_none()) {
                 0
             } else {
-                self.common.world.day_time
+                self.common.day_time(&lp.common.lv)
             },
-            rain: lerp(self.common.world.weather.rain_level),
-            thunder: lerp(self.common.world.weather.thunder_level),
-            eye_in: match self.camera_fluid(camera.to_array()) {
+            rain: lerp(lp.common.lv.world.weather.rain_level),
+            thunder: lerp(lp.common.lv.world.weather.thunder_level),
+            eye_in: match self.camera_fluid(lp, camera.to_array()) {
                 CameraFluid::None => 0,
                 CameraFluid::Water => 1,
                 CameraFluid::Lava => 2,
                 CameraFluid::PowderSnow => 3,
             },
             blindness: f32::from(u8::from(
-                self.common.potions.effects.get("blindness").is_some(),
+                lp.common.pl.potion_effects.get("blindness").is_some(),
             )),
             eye_light: [i32::from(light & 15), i32::from(light >> 4)],
             hide_gui: self.client.chat_ui.hide_gui,
@@ -1511,21 +1536,22 @@ impl crate::game::ClientGame<'_> {
             held_items,
             held_light,
             right_handed: !self.client.settings.main_hand_left,
-            on_ground: self
+            on_ground: lp
                 .common
+                .pl
                 .player
                 .as_ref()
                 .is_some_and(|p| p.ground.on_ground),
-            min_y: self.common.world.shape.min_y,
-            height: self.common.world.shape.height,
-            logical_height: self.common.world.shape.logical_height,
-            has_skylight: self.common.world.shape.sky_light,
-            has_ceiling: self.common.world.shape.has_ceiling,
-            elytra_flying: self.common.player.as_ref().is_some_and(|p| p.fall_flying),
+            min_y: lp.common.lv.world.shape.min_y,
+            height: lp.common.lv.world.shape.height,
+            logical_height: lp.common.lv.world.shape.logical_height,
+            has_skylight: lp.common.lv.world.shape.sky_light,
+            has_ceiling: lp.common.lv.world.shape.has_ceiling,
+            elytra_flying: lp.common.pl.player.as_ref().is_some_and(|p| p.fall_flying),
             cloud_height: sunrise_client::gfx::pack_uniforms::cloud_height(sky.cloud_height),
             // Vanilla's drift in float, times its 0.030000001F blocks a tick.
             cloud_time: sunrise_client::clouds::drift(
-                self.common.world.game_time,
+                self.level_data.game_time,
                 f64::from(partial),
                 self.client.client_pack.clouds.0,
             ) as f32
@@ -1535,8 +1561,8 @@ impl crate::game::ClientGame<'_> {
             end_flash_direction,
             ambient_light: dimension.map_or(0.0, |d| d.ambient_light),
             boss_battle: self.client.boss_overlay.boss_battle(),
-            view: self.pack_view_entity(eye, partial),
-            still_ticks: self.common.clock.still().then(|| self.visual_ticks()),
+            view: self.pack_view_entity(lp, eye, partial),
+            still_ticks: self.common.clock.still().then(|| self.visual_ticks(lp)),
             frame_timing: None,
         }
     }
@@ -1547,11 +1573,16 @@ impl crate::game::ClientGame<'_> {
     /// ones the lightmap, the HUD and the cave ambience have; another living entity's are the
     /// effects the server sent for it (its `CameraFogEffects`, the same the fog reads); an
     /// entity that isn't living has none and looks nowhere.
-    pub fn pack_view_entity(&self, eye: glam::DVec3, partial: f32) -> ViewEntity {
+    pub fn pack_view_entity(
+        &self,
+        lp: &crate::game::ClientTurn,
+        eye: glam::DVec3,
+        partial: f32,
+    ) -> ViewEntity {
         let at = eye.floor().as_ivec3();
-        let light = self.common.world.light(at.x, at.y, at.z);
+        let light = lp.common.lv.world.light(at.x, at.y, at.z);
         let eye_light = [i32::from(light & 15), i32::from(light >> 4)];
-        let other = self.camera_subject().filter(|c| !c.is_local_player);
+        let other = self.camera_subject(lp).filter(|c| !c.is_local_player);
         let (living, effects, night_vision, mood) = match &other {
             Some(c) => {
                 let fx = c.fog_effects;
@@ -1563,10 +1594,10 @@ impl crate::game::ClientGame<'_> {
             None => (
                 true,
                 CameraFogEffects::from_effects(
-                    &self.common.potions.effects,
+                    &lp.common.pl.potion_effects,
                     self.client.darkness_blend,
                 ),
-                self.night_vision_intensity(partial),
+                self.night_vision_intensity(lp, partial),
                 self.client.ambience.moodiness,
             ),
         };
@@ -1589,13 +1620,13 @@ impl crate::game::ClientGame<'_> {
     /// custom uniforms read (D-2 in `docs/cleanroom/decisions.md`), each as its vanilla method
     /// answers on a client. Asked only while a pack is picked ([`Self::shader_pack_inputs`]
     /// returns before it otherwise).
-    pub fn pack_player_status(&mut self) -> PlayerStatus {
-        let spectator = self.common.spectator();
-        let survival = !self.common.creative && !spectator;
-        let invisible = self.own_invisible();
-        let riding = self.common.riding.is_some();
-        let (glowing, ridden, wet) = self.pack_player_booleans();
-        let Some(p) = &mut self.common.player else {
+    pub fn pack_player_status(&mut self, lp: &mut crate::game::ClientTurn) -> PlayerStatus {
+        let spectator = self.common.spectator(&lp.common);
+        let survival = !lp.common.pl.creative && !spectator;
+        let invisible = self.own_invisible(lp);
+        let riding = self.remote_riding();
+        let (glowing, ridden, wet) = self.pack_player_booleans(lp);
+        let Some(p) = lp.common.pl.player.as_mut() else {
             return PlayerStatus::default();
         };
         PlayerStatus {
@@ -1629,21 +1660,30 @@ impl crate::game::ClientGame<'_> {
 
     /// `Entity.isCurrentlyGlowing`, `Entity.isVehicle` and `Entity.isInWaterOrRain` of the
     /// window's player, as a client answers them, read without changing anything.
-    pub(in crate::game::client_side) fn pack_player_booleans(&self) -> (bool, bool, bool) {
-        let id = self.own_entity_id() as u32;
+    pub(in crate::game::client_side) fn pack_player_booleans(
+        &self,
+        lp: &crate::game::ClientTurn,
+    ) -> (bool, bool, bool) {
+        let id = self.own_entity_id(lp) as u32;
         // `Entity.isCurrentlyGlowing` on a client: shared flag 6 from a server, else the
         // Glowing effect `LivingEntity.isCurrentlyGlowing` sets it from.
         let glowing = self
             .remote_glowing(id)
-            .unwrap_or_else(|| self.common.potions.effects.get("glowing").is_some());
+            .unwrap_or_else(|| lp.common.pl.potion_effects.get("glowing").is_some());
         // `Entity.isVehicle`: the server's passenger list, else the passengers here.
         let ridden = self
             .client
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.has_passengers(id));
+            .replicas
+            .key_by_wire_i32(id as i32)
+            .is_some_and(|key| {
+                self.client
+                    .replica_store
+                    .view()
+                    .riding()
+                    .has_passengers(ClientOccupant(key))
+            });
         // `Entity.isInWaterOrRain`: `isInWater`, else `isInRain`.
-        let wet = self.common.player.as_ref().is_some_and(|p| {
+        let wet = lp.common.pl.player.as_ref().is_some_and(|p| {
             let bp = sunrise_core::position::BlockPos::new(
                 p.position.x.floor() as i32,
                 p.position.y.floor() as i32,
@@ -1654,7 +1694,7 @@ impl crate::game::ClientGame<'_> {
                 p.bounds().max_position().y.floor() as i32,
                 bp.z,
             );
-            p.fluids.was_touching_water || self.raining_at(bp) || self.raining_at(up)
+            p.fluids.was_touching_water || self.raining_at(lp, bp) || self.raining_at(lp, up)
         });
         (glowing, ridden, wet)
     }
@@ -1721,6 +1761,7 @@ impl crate::game::ClientGame<'_> {
     /// says so.
     pub(in crate::game::client_side) fn shader_pack_failed(
         &mut self,
+        lp: &mut crate::game::ClientTurn,
         name: &str,
         dimension: i32,
         error: &str,
@@ -1741,16 +1782,19 @@ impl crate::game::ClientGame<'_> {
                 .settings
                 .save(&sunrise_gameplay_common::game::options_path());
         }
-        self.client_system_message(Text::colored(
-            format!("Shader pack {name} could not be loaded and was turned off"),
-            0xFF5555,
-        ));
+        self.client_system_message(
+            lp,
+            Text::colored(
+                format!("Shader pack {name} could not be loaded and was turned off"),
+                0xFF5555,
+            ),
+        );
     }
 
     /// Turns off the pick `name` in the removed WGSL format: no pack runs in its place, and the
     /// chat says so once. A saved pick falls back to no pack and is saved so; the developer
     /// override (`SUNRISE_SHADER_PACK`) stays as it is.
-    fn shader_pack_unsupported(&mut self, name: &str) {
+    fn shader_pack_unsupported(&mut self, lp: &mut crate::game::ClientTurn, name: &str) {
         if dev_pack().is_none() {
             self.client.settings.set_shader_pick("");
             self.client
@@ -1760,10 +1804,10 @@ impl crate::game::ClientGame<'_> {
         if self.client.native_shaders.noted != name {
             self.client.native_shaders.noted = name.to_owned();
             log::warn!("shader pack {name}: no longer supported (the WGSL format)");
-            self.client_system_message(Text::tr(
-                sunrise_client::shader_pack_list::UNSUPPORTED_NOTE,
-                &[&name],
-            ));
+            self.client_system_message(
+                lp,
+                Text::tr(sunrise_client::shader_pack_list::UNSUPPORTED_NOTE, &[&name]),
+            );
         }
     }
 
@@ -1785,7 +1829,10 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// `heldItemId(2)` and `heldBlockLightValue(2)`: main hand, then off hand (5.2, 5.3).
-    pub(in crate::game::client_side) fn held_for_pack(&mut self) -> ([i32; 2], [i32; 2]) {
+    pub(in crate::game::client_side) fn held_for_pack(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+    ) -> ([i32; 2], [i32; 2]) {
         if self.client.pack_ids.is_none() {
             return ([0; 2], [0; 2]);
         }
@@ -1794,11 +1841,11 @@ impl crate::game::ClientGame<'_> {
             return ([0; 2], [0; 2]);
         };
         let hands = [
-            self.common.selected,
+            lp.common.pl.selected,
             sunrise_gameplay_common::game::held_items::OFFHAND_SLOT,
         ]
         .map(|slot| {
-            let item = self.common.stack_in(slot).map(|s| &*s.item);
+            let item = self.common.stack_in(&lp.common, slot).map(|s| &*s.item);
             let id = item.and_then(|i| ids.named.items.get(i).copied());
             (
                 id.unwrap_or(ids.named.missing_item),
@@ -1991,9 +2038,9 @@ pub(in crate::game::client_side) fn block_item_ids(
     registry: &sunrise_world::registry::BlockRegistry,
     ids: &BlockIds,
     tags: &TagMembers,
-) -> HashMap<String, i32> {
+) -> FxHashMap<String, i32> {
     let by_name = ids.by_name(tags);
-    let mut out = HashMap::new();
+    let mut out = FxHashMap::default(); // LOOKUP
     for (i, state) in facts.states.iter().enumerate() {
         let id = sunrise_world::registry::BlockStateId(i as u32);
         if &*state.item == "minecraft:air" || registry.default_state(&state.name) != Some(id) {
@@ -2198,8 +2245,8 @@ pub(in crate::game) mod terrain_source_tests {
         let facts = sunrise_items::blocks::BlockFacts {
             states: Vec::new(),
             air: sunrise_world::registry::BlockStateId(0),
-            woods: HashMap::new(),
-            sign_texts: HashMap::new(),
+            woods: Default::default(),
+            sign_texts: Default::default(),
         };
         let parse = |text: &str, kind: &str| {
             BlockIds::parse_kind(&Properties::parse(text, &Macros::standard()), kind)
@@ -2458,6 +2505,12 @@ pub(in crate::game) mod native_pack_tests {
         path
     }
 
+    /// Settles the fixture's identity scan before the first HDR read can cache a provisional answer.
+    fn settle_identity_scan(path: &std::path::Path) {
+        let name = path.to_string_lossy();
+        let _ = super::identity(IrisCompat::Auto, path, &name, true);
+    }
+
     fn hdr_settings() -> sunrise_client::settings::Settings {
         let mut settings = sunrise_client::settings::Settings::default();
         settings.sunrise.hdr = sunrise_client_render::graphics::HdrMode::On;
@@ -2493,6 +2546,7 @@ pub(in crate::game) mod native_pack_tests {
         let unknown = hdr_pack(&root, "unknown", "sunrise.hdr = on\n");
         let mut settings = hdr_settings();
         let mut state = PickHdr::default();
+        settle_identity_scan(&asks);
         let mut shape = |path: &std::path::Path, switch: bool| {
             shape_of(&mut settings, &mut state, path, switch)
         };
@@ -2505,6 +2559,7 @@ pub(in crate::game) mod native_pack_tests {
         assert_eq!(shape(&plain, false), (false, None));
         std::fs::write(asks.join("shaders/shaders.properties"), "x=1\n").unwrap();
         assert_eq!(shape(&asks, true), (true, Some(Tonemap::Pack)));
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2628,6 +2683,7 @@ pub(in crate::game) mod native_pack_tests {
             .set_iris_compat(&name(&asks), IrisCompat::Off);
         assert_eq!(hdr(&settings, &mut kept), None, "kept, switched off");
         // Replaced under its name, the pack keeps Off.
+        super::await_identity_scans();
         std::fs::remove_dir_all(&asks).unwrap();
         let asks = hdr_pack(&root, "asks", guarded);
         program(
@@ -2656,6 +2712,7 @@ pub(in crate::game) mod native_pack_tests {
         );
         assert_eq!(read(&settings, &behind), off, "files changed");
         std::fs::remove_file(chosen).unwrap();
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2878,6 +2935,7 @@ pub(in crate::game) mod native_pack_tests {
         let plain = hdr_pack(&root, "plain", "separateAo=true\n");
         let mut settings = hdr_settings();
         let mut state = PickHdr::default();
+        settle_identity_scan(&asks);
         let mut shape = |state: &mut PickHdr, path: &std::path::Path| {
             shape_of(&mut settings, state, path, true)
         };
@@ -2931,6 +2989,7 @@ pub(in crate::game) mod native_pack_tests {
             "//#define HDR_OUTPUT\n#ifdef HDR_OUTPUT\n#endif\n",
         )
         .unwrap();
+        settle_identity_scan(&option);
         assert_eq!(shape(&mut state, &option), (false, None));
         let chosen = root.join("option.txt");
         std::fs::write(&chosen, "HDR_OUTPUT=true\n").unwrap();
@@ -2940,6 +2999,7 @@ pub(in crate::game) mod native_pack_tests {
         std::fs::write(&chosen, "HDR_OUTPUT=false\n").unwrap();
         state.forget();
         assert_eq!(shape(&mut state, &option), (false, None));
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3024,6 +3084,7 @@ pub(in crate::game) mod native_pack_tests {
         };
 
         // The frame is made for the standard macros' answer: the pack's curve.
+        settle_identity_scan(&renderer_curve);
         let frame = shape_of(&mut settings, &mut state, &renderer_curve, true).1;
         assert_eq!(frame, Some(Tonemap::Pack));
         let warned = load(&mut state, &renderer_curve, true, frame);
@@ -3094,6 +3155,7 @@ pub(in crate::game) mod native_pack_tests {
             shape_of(&mut settings, &mut state, &renderer_curve, true),
             (false, None)
         );
+        super::await_identity_scans();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3217,47 +3279,67 @@ pub(in crate::game) mod native_pack_tests {
 #[test]
 #[ignore = "daily"]
 fn projectile_body_uses_its_own_shader_entity_id() {
+    use mod_api::__private::entity_types as vt;
     use sunrise_sim::projectiles::{Projectile, ProjectileKind};
 
     super::native_entity_refs::tests::with_client_game(|game| {
-        game.client.pack_ids = Some(PackIds::with_entity_ids([
-            ("minecraft:snowball", 41),
-            ("minecraft:ominous_item_spawner", 42),
-            ("minecraft:arrow", 43),
-            ("minecraft:spectral_arrow", 44),
-        ]));
-        let arrow = |effect| ProjectileKind::Arrow {
-            base_damage: 2.0,
-            critical: false,
-            effect,
-        };
-        for kind in [
-            ProjectileKind::Snowball,
-            arrow(None),
-            arrow(Some(("minecraft:glowing", 200))),
-        ] {
-            game.entities.projectiles.push(Projectile::new(
-                kind,
-                sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+        game.with_here(|game, lp| {
+            game.client.pack_ids = Some(PackIds::with_entity_ids([
+                ("minecraft:snowball", 41),
+                ("minecraft:ominous_item_spawner", 42),
+                ("minecraft:arrow", 43),
+                ("minecraft:spectral_arrow", 44),
+            ]));
+            let at = sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5);
+            let bounds = sunrise_core::geometry::Aabb::of_size(
+                at,
+                sunrise_core::geometry::Vec3::new(0.5, 0.5, 0.5),
+            );
+            for (wire, entity_kind, kind) in [
+                (1, vt::SNOWBALL, ProjectileKind::Snowball),
+                (
+                    2,
+                    vt::ARROW,
+                    ProjectileKind::Arrow {
+                        base_damage: 2.0,
+                        critical: false,
+                        effect: None,
+                    },
+                ),
+                (
+                    3,
+                    vt::SPECTRAL_ARROW,
+                    ProjectileKind::SpectralArrow {
+                        base_damage: 2.0,
+                        critical: false,
+                    },
+                ),
+            ] {
+                let key = game.admit_object_replica(lp, wire, entity_kind, at, [0.0, 0.0], bounds);
+                lp.common
+                    .lv
+                    .bodies
+                    .projectiles
+                    .insert(key, Projectile::new(kind, at, None));
+            }
+            game.entity_geometry(
+                lp,
+                glam::DVec3::new(0.5, 64.0, -4.5),
+                1.0,
                 None,
-            ));
-        }
-        game.entity_geometry(
-            glam::DVec3::new(0.5, 64.0, -4.5),
-            1.0,
-            None,
-            Vec::new(),
-            &mut Vec::new(),
-        );
-        let ids: Vec<_> = game
-            .client
-            .entity_spans
-            .borrow()
-            .windows(2)
-            .filter(|span| span[0].start < span[1].start && (41..=44).contains(&span[0].id))
-            .map(|span| span[0].id)
-            .collect();
-        assert_eq!(ids, [41, 43, 44]);
+                Vec::new(),
+                &mut Vec::new(),
+            );
+            let ids: Vec<_> = game
+                .client
+                .entity_spans
+                .borrow()
+                .windows(2)
+                .filter(|span| span[0].start < span[1].start && (41..=44).contains(&span[0].id))
+                .map(|span| span[0].id)
+                .collect();
+            assert_eq!(ids, [41, 43, 44]);
+        })
     });
 }
 

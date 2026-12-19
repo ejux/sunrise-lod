@@ -807,6 +807,10 @@ fn no_native(_: &str) -> bool {
     false
 }
 
+fn defer_native(id: &str) -> bool {
+    !id.starts_with("minecraft:")
+}
+
 type TextProjection<'a> = dyn Fn(&Tag) -> Option<Tag> + 'a;
 
 #[derive(Clone, Copy)]
@@ -848,6 +852,18 @@ pub fn validate_template_count(count: i32) -> Result<()> {
 /// `ItemStackTemplate.CODEC`: source admission, not the signed native stream codec.
 pub fn template_from_tag(t: &Tag) -> Result<Template> {
     template_tag(t, Source::SAVED)
+}
+
+/// Validate an `ItemStackTemplate` tag while deferring non-`minecraft:` native component IDs.
+pub fn validate_template_tag_with_deferred_native(t: &Tag) -> Result<()> {
+    template_tag(
+        t,
+        Source {
+            is_native: &defer_native,
+            ..Source::SAVED
+        },
+    )
+    .map(|_| ())
 }
 
 /// `ItemStack.MAP_CODEC`: strict compound admission against the active component registry.
@@ -943,6 +959,22 @@ pub fn normalize_template_patch(
         },
     )?;
     super::template_patch_tag(&patch, super::Projection::Codec)
+}
+
+/// Decode a `DataComponentPatch` (`DataComponentPatch.CODEC`) against the caller's registries.
+pub(crate) fn decode_template_patch_with(
+    tag: &Tag,
+    is_native: &dyn Fn(&str) -> bool,
+    has_item: &dyn Fn(&str) -> bool,
+) -> Result<Patch> {
+    template_patch(
+        tag,
+        Source {
+            has_item: Some(has_item),
+            is_native,
+            ..Source::SAVED
+        },
+    )
 }
 
 fn template_patch(tag: &Tag, source: Source<'_>) -> Result<Patch> {
@@ -1438,7 +1470,7 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
                 let Tag::List(v) = v else {
                     return Err("expected list".into());
                 };
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = sunrise_core::fast_hash::FxHashSet::default(); // LOOKUP
                 let mut set = vec![];
                 for entry in v {
                     let name = identifier(&string(entry)?)?;
@@ -2448,6 +2480,34 @@ mod tests {
                 .unwrap_err()
                 .contains("minecraft:damage")
         );
+    }
+
+    #[test]
+    fn deferred_native_template_validation_accepts_custom_and_checks_builtins() {
+        let custom = parse(r#"{id:"minecraft:stick",components:{"sample:charge":{charge:42}}}"#);
+        assert!(template_from_tag(&custom).is_err());
+        assert_eq!(validate_template_tag_with_deferred_native(&custom), Ok(()));
+        for accepted in [
+            r#"{id:"minecraft:stick",components:{"!sample:charge":{}}}"#,
+            r#"{id:"minecraft:bundle",components:{"minecraft:bundle_contents":[{id:"minecraft:stick",components:{"sample:charge":{charge:7}}}]}}"#,
+        ] {
+            assert_eq!(
+                validate_template_tag_with_deferred_native(&parse(accepted)),
+                Ok(()),
+                "{accepted}"
+            );
+        }
+        for rejected in [
+            r#"{id:"minecraft:stick",components:{"minecraft:max_stack_size":0}}"#,
+            r#"{id:"minecraft:stick",components:{"minecraft:not_a_component":{}}}"#,
+            r#"{id:"minecraft:stick",components:{"!sample:charge":1}}"#,
+            r#"{id:"minecraft:bundle",components:{"minecraft:bundle_contents":[{id:"minecraft:stick",components:{"minecraft:max_stack_size":0}}]}}"#,
+        ] {
+            assert!(
+                validate_template_tag_with_deferred_native(&parse(rejected)).is_err(),
+                "{rejected}"
+            );
+        }
     }
 
     #[test]

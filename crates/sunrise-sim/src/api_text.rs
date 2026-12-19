@@ -2,12 +2,12 @@
 mod style_eq;
 #[path = "api_text/text_style_capture.rs"]
 mod text_style_capture;
+use crate::fast_hash::FxHashMap;
 use mod_api::text::{
     Text, TextClick, TextContent, TextFormError, TextHover, TextNbtSource, TextObject, TextProfile,
     TextProfileProperty, TextStyle,
 };
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 use sunrise_core::{
     json_nbt,
     nbt::{self, Tag},
@@ -281,7 +281,7 @@ fn node(source: Source<'_>, lenient: bool) -> Result<Node<'_>, Error> {
             node.content = content(fields, lenient)?;
             node.fields = Some(fields);
             node.style = Style::Json(fields);
-            node.hover_fields = component::style_event_object(fields, "hover_event", "hoverEvent");
+            node.hover_fields = event_object(fields, "hover_event");
             node.hover = node.hover_fields.and_then(hover);
             if let Some(values) = fields.get("extra").and_then(Value::as_array) {
                 node.edges
@@ -424,6 +424,11 @@ fn metadata<'a>(
         .map(Tag::Compound)
         .map_err(error)
 }
+/// The `click_event` or `hover_event` object of a style (`Style.Serializer.MAP_CODEC` knows no other spelling).
+fn event_object<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    fields.get(key).and_then(Value::as_object)
+}
+/// A key the capture decodes or deliberately drops; the pre-1.21.5 event keys are dropped, never carried as metadata.
 fn reserved(key: &str) -> bool {
     [
         "type",
@@ -710,7 +715,7 @@ fn captured_style(node: &Node<'_>, lenient: bool) -> Result<TextStyle, Error> {
                 .get("insertion")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let parsed_click = component::style_event_object(fields, "click_event", "clickEvent")
+            let parsed_click = event_object(fields, "click_event")
                 .map(component::parse_click_event)
                 .transpose();
             style.click = match parsed_click {
@@ -742,9 +747,7 @@ fn captured_style(node: &Node<'_>, lenient: bool) -> Result<TextStyle, Error> {
         }),
     };
     let click_fields = match node.style {
-        Style::Json(fields) if style.click.is_some() => {
-            component::style_event_object(fields, "click_event", "clickEvent")
-        }
+        Style::Json(fields) if style.click.is_some() => event_object(fields, "click_event"),
         _ => None,
     };
     let hover_fields = node.hover_fields.filter(|_| node.hover.is_some());
@@ -905,7 +908,7 @@ fn attach(text: &mut Text, relation: CaptureEdge, child: Text) {
 }
 fn capture_with(root: Source<'_>, lenient: bool) -> Result<Text, Error> {
     let nodes = plan(root, lenient)?;
-    let mut ready: HashMap<Key, Text> = HashMap::new();
+    let mut ready: FxHashMap<Key, Text> = FxHashMap::default(); // LOOKUP
     for node in nodes {
         let mut text = if node.merge {
             node.edges
@@ -980,11 +983,11 @@ fn api_nodes(root: &Text, local_layout: bool) -> Vec<&Text> {
     nodes
 }
 struct Payloads<'a> {
-    tags: HashMap<usize, json_nbt::JsonTag<'a>>,
+    tags: FxHashMap<usize, json_nbt::JsonTag<'a>>, // LOOKUP
 }
 impl<'a> Payloads<'a> {
     fn insert_tag(
-        tags: &mut HashMap<usize, json_nbt::JsonTag<'a>>,
+        tags: &mut FxHashMap<usize, json_nbt::JsonTag<'a>>, // LOOKUP
         tag: &'a Tag,
         lenient: bool,
     ) -> Result<(), Error> {
@@ -1003,7 +1006,7 @@ impl<'a> Payloads<'a> {
         }
     }
     fn insert_metadata(
-        tags: &mut HashMap<usize, json_nbt::JsonTag<'a>>,
+        tags: &mut FxHashMap<usize, json_nbt::JsonTag<'a>>, // LOOKUP
         tag: &'a Tag,
         lenient: bool,
     ) -> Result<(), Error> {
@@ -1017,7 +1020,7 @@ impl<'a> Payloads<'a> {
         Self::insert_tag(tags, tag, lenient)
     }
     fn new(nodes: &[&'a Text], lenient: bool, local_layout: bool) -> Result<Self, Error> {
-        let mut tags = HashMap::new();
+        let mut tags = FxHashMap::default(); // LOOKUP
         for text in nodes {
             if let TextContent::Object(TextObject::Player { profile, .. }) = &text.content {
                 Self::insert_metadata(&mut tags, &profile.metadata, lenient)?;
@@ -1420,14 +1423,14 @@ fn emitted_node<'a>(
 fn owned_text_component_with(
     text: &Text,
     lenient: bool,
-    local_styles: Option<&HashMap<usize, usize>>,
+    local_styles: Option<&FxHashMap<usize, usize>>, // LOOKUP
 ) -> Result<Value, Error> {
     let local_layout = local_styles.is_some();
     let nodes = api_nodes(text, local_layout);
     // During layout, omit input metadata and hover/click payloads entirely. Only the
     // preview's component fields and internally assigned indices reach the renderer.
     let payloads = Payloads::new(&nodes, lenient, local_layout)?;
-    let mut ready = HashMap::new();
+    let mut ready = FxHashMap::default(); // LOOKUP
     for node in nodes {
         let mut value = emitted_node(
             node,
@@ -1481,9 +1484,10 @@ struct StyleEntry<'a> {
     layer: Option<(&'a Tag, Option<usize>)>,
 }
 
-fn assign_local_styles(root: &Text) -> (HashMap<usize, usize>, Vec<StyleEntry<'_>>) {
+fn assign_local_styles(root: &Text) -> (FxHashMap<usize, usize>, Vec<StyleEntry<'_>>) {
+    // LOOKUP
     let empty = TextStyle::default();
-    let mut ids = HashMap::new();
+    let mut ids = FxHashMap::default(); // LOOKUP
     let mut styles: Vec<StyleEntry<'_>> = Vec::new();
     let mut stack = vec![(root, None::<usize>)];
     while let Some((node, parent_id)) = stack.pop() {

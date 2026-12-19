@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.ReentrantLock;
+import net.minecraft.SharedConstants;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
@@ -134,6 +135,7 @@ public final class VanillaSectionVisibilityOracle {
     }
 
     public static void main(String[] args) throws Exception {
+        SharedConstants.tryDetectVersion();
         var unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
         unsafeField.setAccessible(true);
         unsafe = unsafeField.get(null);
@@ -431,7 +433,7 @@ public final class VanillaSectionVisibilityOracle {
 
         JsonObject root = new JsonObject();
         JsonObject meta = new JsonObject();
-        meta.addProperty("game_version", "26.3");
+        meta.addProperty("game_version", SharedConstants.getCurrentVersion().id());
         meta.addProperty("java_version", System.getProperty("java.version"));
         meta.addProperty("oracle", "dev.sunriselab.parity.VanillaSectionVisibilityOracle");
         root.add("meta", meta);

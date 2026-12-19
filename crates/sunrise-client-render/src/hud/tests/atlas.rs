@@ -598,9 +598,18 @@ fn a_gui_override_reaches_every_kind_of_consumer() {
     );
     // A built-in draw by id.
     let mut batch = HudBatch::scratch([320, 240]);
-    batch.sprite(&atlas, "container/slot", 10.0, 20.0);
-    assert_eq!(batch.vertices[1].pos, [12.0, 20.0], "drawn 2 wide");
-    assert_eq!(batch.vertices[2].pos, [12.0, 21.0], "and 1 high");
+    crate::ui::nine_slice(
+        &mut batch,
+        &atlas,
+        "container/slot",
+        10.0,
+        20.0,
+        18.0,
+        18.0,
+        u32::MAX,
+    );
+    assert_eq!(batch.vertices[1].pos, [28.0, 20.0], "drawn 18 wide");
+    assert_eq!(batch.vertices[2].pos, [28.0, 38.0], "and 18 high");
     assert_eq!(batch.vertices[0].uv, [own.u0, own.v0]);
     // An inline atlas glyph of the GUI atlas, by the qualified id.
     let glyph = atlas
@@ -2114,4 +2123,157 @@ fn a_raw_texture_answers_to_its_name_with_or_without_minecraft() {
         Some(4)
     );
     assert_eq!(atlas.texture_rect("textures/gui/own"), None);
+}
+
+#[test]
+fn high_res_pack_sprites_and_sheets_use_logical_gui_sizes() {
+    let mut atlas = HudAtlas::build(&ResourceSource::directory(
+        "/nonexistent/sunrise-test-assets".into(),
+    ))
+    .unwrap();
+    let unit = |w, h| Rect {
+        u0: 0.0,
+        v0: 0.0,
+        u1: 1.0,
+        v1: 1.0,
+        w,
+        h,
+    };
+    atlas.gui.insert(
+        "container/creative_inventory/tab_top_selected_1".into(),
+        GuiSprite::Present {
+            rect: unit(104, 128),
+            scaling: None,
+        },
+    );
+    atlas.sprites.insert(
+        "gui/container/creative_inventory/tab_inventory".into(),
+        unit(1024, 1024),
+    );
+    atlas
+        .sprites
+        .insert("gui/container/generic_54".into(), unit(1024, 1024));
+    atlas
+        .registered
+        .insert("container/furnace/burn_progress".into(), unit(96, 64));
+    atlas
+        .registered_owners
+        .insert("container/furnace/burn_progress".into(), 2);
+
+    let mut batch = HudBatch::scratch([400, 300]);
+    crate::ui::nine_slice(
+        &mut batch,
+        &atlas,
+        "container/creative_inventory/tab_top_selected_1",
+        10.0,
+        20.0,
+        26.0,
+        32.0,
+        u32::MAX,
+    );
+    assert_eq!(batch.vertices[0].pos, [10.0, 20.0]);
+    assert_eq!(batch.vertices[2].pos, [36.0, 52.0]);
+
+    let bg = batch.vertices.len();
+    batch.sprite_region(
+        &atlas,
+        "gui/container/creative_inventory/tab_inventory",
+        [50.0, 60.0, 195.0, 136.0],
+        256.0,
+        256.0,
+    );
+    assert_eq!(batch.vertices[bg + 2].pos, [245.0, 196.0]);
+    assert!((batch.vertices[bg + 2].uv[0] - 195.0 / 256.0).abs() < 1e-6);
+    assert!((batch.vertices[bg + 2].uv[1] - 136.0 / 256.0).abs() < 1e-6);
+
+    let half = batch.vertices.len();
+    batch.sprite_region_uv(
+        &atlas,
+        "gui/container/generic_54",
+        [0.0, 71.0, 176.0, 96.0],
+        [0.0, 126.0],
+        256.0,
+        256.0,
+    );
+    assert!((batch.vertices[half].uv[1] - 126.0 / 256.0).abs() < 1e-6);
+    assert!((batch.vertices[half + 2].uv[0] - 176.0 / 256.0).abs() < 1e-6);
+    assert!((batch.vertices[half + 2].uv[1] - 222.0 / 256.0).abs() < 1e-6);
+
+    let burn = batch.vertices.len();
+    batch.sprite_sub(
+        &atlas,
+        "container/furnace/burn_progress",
+        [24.0, 16.0],
+        [0.0, 0.0, 12.0, 16.0],
+        [79.0, 34.0],
+    );
+    assert_eq!(batch.vertices[burn + 2].pos, [91.0, 50.0]);
+    assert!((batch.vertices[burn + 2].uv[0] - 0.5).abs() < 1e-6);
+    assert!((batch.vertices[burn + 2].uv[1] - 1.0).abs() < 1e-6);
+    assert_eq!(
+        batch.runs(),
+        [
+            (0..burn as u32, Blend::Alpha),
+            (
+                burn as u32..(burn + 6) as u32,
+                Blend::AtlasPage(2, AtlasBlend::Alpha),
+            ),
+        ]
+    );
+
+    atlas.gui.insert(
+        "container/villager/experience_bar_current".into(),
+        GuiSprite::Present {
+            rect: unit(80, 20),
+            scaling: Some(crate::ui::Scaling::NineSlice(crate::ui::NineSlice {
+                width: 20,
+                height: 5,
+                border: [4, 1, 4, 1],
+                stretch_inner: true,
+            })),
+        },
+    );
+    let mut sliced = HudBatch::scratch([400, 300]);
+    sliced.sprite_sub(
+        &atlas,
+        "container/villager/experience_bar_current",
+        [102.0, 5.0],
+        [0.0, 0.0, 20.0, 5.0],
+        [10.0, 20.0],
+    );
+    let sliced_max_x = sliced
+        .vertices
+        .iter()
+        .map(|v| v.pos[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(sliced_max_x, 30.0);
+    assert_eq!(sliced.vertices.len(), 2 * 6);
+    assert_eq!(sliced.vertices[2].pos, [14.0, 25.0]);
+    assert!((sliced.vertices[2].uv[0] - 4.0 / 20.0).abs() < 1e-6);
+
+    atlas.gui.insert(
+        "container/horse/chest_slots".into(),
+        GuiSprite::Present {
+            rect: unit(360, 216),
+            scaling: Some(crate::ui::Scaling::Tile {
+                width: 18,
+                height: 18,
+            }),
+        },
+    );
+    let mut tiled = HudBatch::scratch([400, 300]);
+    tiled.sprite_sub(
+        &atlas,
+        "container/horse/chest_slots",
+        [90.0, 54.0],
+        [0.0, 0.0, 54.0, 54.0],
+        [10.0, 20.0],
+    );
+    assert_eq!(tiled.vertices.len(), 9 * 6);
+    let tiled_max_x = tiled
+        .vertices
+        .iter()
+        .map(|v| v.pos[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(tiled_max_x, 64.0);
 }

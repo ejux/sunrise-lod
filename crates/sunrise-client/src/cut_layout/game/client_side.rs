@@ -253,10 +253,6 @@ pub mod native_block_entity_draw;
 pub(crate) mod gui_clips;
 
 #[cfg(feature = "client")]
-#[path = "modding/entity_sizes_client.rs"]
-pub(crate) mod entity_sizes_client;
-
-#[cfg(feature = "client")]
 #[path = "modding/client_executor.rs"]
 pub(crate) mod client_executor;
 

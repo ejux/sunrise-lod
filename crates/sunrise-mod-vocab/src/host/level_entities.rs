@@ -67,7 +67,8 @@ pub trait LevelEntitiesBackend {
     /// A stale level returns [`LevelReadError::Stale`]. Non-finite bounds, a parked
     /// server level, a client that has not logged in or is not displaying this level,
     /// or unavailable world access return [`LevelReadError::Unavailable`]. A refused
-    /// visit does not call the visitor.
+    /// visit does not call the visitor. A server hook visits a parked level with
+    /// [`LevelRef::visit_entities_in_parked`].
     ///
     /// Ordinary entities are visited in level section order, and in entry order within
     /// each section. This includes block, item and text displays on both sides, as well as
@@ -94,7 +95,7 @@ pub trait LevelEntitiesBackend {
     /// In the active level, the local or acting player comes first, then the placed
     /// guests in server order. A parked level has only its placed guests. Each
     /// resolvable player is visited once under their own UUID. Fake players and
-    /// players displaced by a nested guest turn are skipped.
+    /// players suspended by a nested guest turn are skipped.
     ///
     /// The visitor can make shared reads on the same host. Return `ControlFlow::Continue(())`
     /// to keep visiting or `ControlFlow::Break(())` to stop. The visit returns
@@ -261,4 +262,25 @@ pub trait LevelEntitiesBackendMut {
         z: f64,
         amount: u32,
     ) -> bool;
+    /// Side: server.
+    /// [`LevelRef::visit_entities_in`] for any open server level, the one in place or a parked
+    /// one (`server.getLevel(key).getEntities(...)` on a level no player is in): the same
+    /// entities, order, skips and refusals, each given with its position (`Entity.position`),
+    /// which reads of a parked entity's handle don't answer. A parked level is put in place for
+    /// the visit and back after it, as `/execute in` does; its unloaded chunks stay unloaded and
+    /// hold no visited entity. The visitor cannot reach the host: collect what you need, then
+    /// pass the handles to [`EntityRef::teleport_to_level`] or [`EntityRef::discard`], which
+    /// move or remove an entity of a parked level in that level.
+    ///
+    /// A stale handle or a level that isn't open (nobody entered it and nothing opened it)
+    /// returns [`LevelReadError::Stale`]. A client or non-finite bounds return
+    /// [`LevelReadError::Unavailable`]; a Host transaction does not refuse a parked level. A
+    /// refused visit does not call the visitor.
+    fn level_visit_entities_in_parked(
+        &mut self,
+        level: LevelRef,
+        min: [f64; 3],
+        max: [f64; 3],
+        visit: &mut dyn FnMut(EntityRef, [f64; 3]) -> core::ops::ControlFlow<()>,
+    ) -> Result<core::ops::ControlFlow<()>, LevelReadError>;
 }

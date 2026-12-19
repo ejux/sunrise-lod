@@ -20,15 +20,25 @@ pub mod biome_regions;
 pub mod block_entity_encode;
 mod block_entity_order;
 pub mod carrier;
+pub mod handoff;
 mod horizon_names;
 pub(crate) use horizon_names::adopt_in_player as adopt_horizon_player;
 #[cfg(test)]
 mod horizon_names_tests;
 pub mod level_mods;
+mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
+pub mod ownership;
+pub mod ownership_log;
 mod respawn;
+pub mod root;
+use lifecycle::{Lifecycle, WriteTicket};
+pub use lifecycle::{RetireFailed, SaveClosed};
 mod writes;
 use writes::{EvictionWrites, Outstanding, Writer};
 
+use crate::fast_hash::FxHashMap;
 use crate::{
     Result,
     beehive::BeehiveExt,
@@ -116,7 +126,7 @@ pub fn chunks_with_block_entities<'a, E: std::hash::BuildHasher, N: std::hash::B
     }
     // Index only requested chunks, borrowing their entries so unsaved entities
     // are never cloned. Clone one chunk at a time for inventory cache locality.
-    let mut grouped = crate::fast_hash::FxHashMap::<_, (Vec<_>, Vec<_>)>::default();
+    let mut grouped = crate::fast_hash::FxHashMap::<_, (Vec<_>, Vec<_>)>::default(); // LOOKUP
     grouped.reserve(chunks.len());
     for c in &chunks {
         grouped.entry((c.x, c.z)).or_default();
@@ -181,10 +191,24 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
         }
     }
 }
+
+/// The level whose folder `dir` is under `world`: the inverse of [`dimension_dir`] for every valid id, so `test:a/b` round-trips through `dimensions/test/a/b`.
+pub fn level_of_dir(world: &Path, dir: &Path) -> Option<sunrise_core::level_key::LevelKey> {
+    let rest = dir.strip_prefix(world.join("dimensions")).ok()?;
+    let mut parts = rest.components().map(|part| match part {
+        std::path::Component::Normal(part) => part.to_str(),
+        _ => None,
+    });
+    let namespace = parts.next()??;
+    let path = parts.collect::<Option<Vec<_>>>()?.join("/");
+    let key = sunrise_core::level_key::LevelKey::parse(&format!("{namespace}:{path}")).ok()?;
+    (dimension_dir(world, key.id()) == dir).then_some(key)
+}
 mod session;
 pub use session::{
-    SessionLock, downgraded_from, incompatible_version, migrate_legacy, needs_file_fixes,
-    upgrade_older_world, upgrade_older_world_with,
+    SessionLock, downgraded_from, incompatible_version, migrate_legacy,
+    migrate_sunrise_generated_structures, needs_file_fixes, upgrade_older_world,
+    upgrade_older_world_with,
 };
 
 /// `LevelStorageAccess.checkForLowDiskSpace`: under 64 MiB usable.
@@ -258,7 +282,7 @@ pub fn json_tag(value: &serde_json::Value) -> Tag {
 pub struct SaveTables {
     /// Block registry IDs (`BlockId`, scheduled tick types) in registry order.
     block_names: Vec<String>,
-    block_ids: HashMap<String, u16>,
+    block_ids: FxHashMap<String, u16>, // LOOKUP
     /// Default state of each state's block, to write vanilla's short palette form.
     default_state: Vec<bool>,
     block_entity: Vec<bool>,
@@ -308,7 +332,7 @@ impl SaveTables {
     pub(crate) fn for_heightmaps(heightmaps: crate::assets::Properties) -> Self {
         Self {
             block_names: Vec::new(),
-            block_ids: HashMap::new(),
+            block_ids: FxHashMap::default(),
             default_state: Vec::new(),
             block_entity: Vec::new(),
             heightmaps,
@@ -423,8 +447,21 @@ impl RegionStorage<'_> {
             .map_err(|_| std::io::Error::other("region cache poisoned"))?;
         cache.clock += 1;
         let now = cache.clock;
+        if cache.retired {
+            drop(cache);
+            if create {
+                return Err(std::io::Error::other("the world is closed"));
+            }
+            let path = region_path(self.root, self.folder.name(), rx, rz);
+            return match RegionFile::open(&path) {
+                Ok(region) => Ok(Some(Arc::new(Mutex::new(region)))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            };
+        }
         if let Some((cached, used)) = cache.regions.get_mut(&key)
-            && (cached.is_some() || !create)
+            && (cached.is_some()
+                || (!create && !region_path(self.root, self.folder.name(), rx, rz).exists()))
         {
             *used = now;
             return Ok(cached.clone());
@@ -469,7 +506,7 @@ impl RegionStorage<'_> {
 mod region;
 #[cfg(test)]
 use region::{MAX_OPEN_REGIONS, write_chunk_record, write_prepared_region_records};
-use region::{RegionFiles, read_region_record, region_path, resolve_poi, write_region_records};
+use region::{RegionFiles, region_path, resolve_poi, write_region_records};
 
 /// `job(i)` for every `i` below `count`, in order, shared between this thread
 /// and up to `helpers - 1` scoped threads, each taking the next index as it
@@ -580,7 +617,7 @@ fn upgrade_record<'a>(
 }
 /// Chunk and entity records waiting for the writer thread, by (entities?,
 /// x, z): reads see them before the region files do.
-type PendingWrites = Mutex<HashMap<(Folder, i32, i32), (u64, Record)>>;
+type PendingWrites = Mutex<FxHashMap<(Folder, i32, i32), (u64, Record)>>; // LOOKUP
 /// The region folders of a dimension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Folder {
@@ -619,6 +656,24 @@ use saved_data::{read_saved_data, saved_data_path, write_saved_data};
 include!("save/preset_saved.rs");
 pub use sunrise_core::uuid::uuid_text;
 pub use sunrise_game_data::uuid::uuid_from_text;
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_UUID_COUNTER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_test_uuid_counter<T>(seed: u64, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_UUID_COUNTER.set(self.0);
+        }
+    }
+
+    let _restore = Restore(TEST_UUID_COUNTER.replace(Some(seed)));
+    run()
+}
+
 /// A random (version 4) UUID as vanilla's four-int form.
 ///
 /// Every call gets its own: the generator is seeded once from the clock and
@@ -631,6 +686,16 @@ pub fn random_uuid() -> [i32; 4] {
         OnceLock,
         atomic::{AtomicU64, Ordering},
     };
+    const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(mut counter) = TEST_UUID_COUNTER.get() {
+        return uuid_from_counter(|| {
+            counter = counter.wrapping_add(STEP);
+            TEST_UUID_COUNTER.set(Some(counter));
+            counter
+        });
+    }
+
     static NEXT: OnceLock<AtomicU64> = OnceLock::new();
     let next = NEXT.get_or_init(|| {
         // Under the harness switch the UUIDs repeat run to run, like the unseeded randoms.
@@ -642,16 +707,16 @@ pub fn random_uuid() -> [i32; 4] {
             .map_or(0, |d| d.as_nanos() as u64);
         AtomicU64::new(t ^ (std::process::id() as u64).rotate_left(32))
     });
-    // SplitMix64: distinct steps give distinct outputs.
-    let split = || {
-        let mut z = next
-            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
-            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    uuid_from_counter(|| next.fetch_add(STEP, Ordering::Relaxed).wrapping_add(STEP))
+}
+
+fn uuid_from_counter(mut advance: impl FnMut() -> u64) -> [i32; 4] {
+    let split = |mut z: u64| {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    let (a, b) = (split(), split());
+    let (a, b) = (split(advance()), split(advance()));
     let a = (a & !0xF000) | 0x4000;
     let b = (b & !(0xC000_0000_0000_0000)) | 0x8000_0000_0000_0000;
     [(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32]
@@ -667,6 +732,25 @@ pub fn insecure_uuid(random: &mut impl sunrise_core::random::RandomSource) -> [i
         (least >> 32) as i32,
         least as i32,
     ]
+}
+/// An entity's own random paired with the UUID drawn first at construction.
+#[derive(Clone, Debug)]
+pub struct Constructed {
+    pub random: sunrise_core::random::EntityRandom,
+    pub uuid: [i32; 4],
+}
+
+impl Constructed {
+    /// Draws a fresh entity random and consumes its constructor UUID first.
+    pub fn fresh() -> Self {
+        Self::from_random(crate::random_source::fresh_entity_random())
+    }
+
+    /// Consumes the constructor UUID from a caller-supplied unconsumed entity random.
+    pub fn from_random(mut random: sunrise_core::random::EntityRandom) -> Self {
+        let uuid = insecure_uuid(&mut random);
+        Self { random, uuid }
+    }
 }
 pub(crate) fn uuid_tag(u: [i32; 4]) -> Tag {
     Tag::IntArray(u.to_vec())

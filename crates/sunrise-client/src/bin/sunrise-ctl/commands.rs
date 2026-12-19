@@ -816,6 +816,7 @@ fn capitalize(s: &str) -> String {
 fn wrap(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut line = String::new();
+    // java-string: CLI command line, not vanilla text
     for word in text.split_whitespace() {
         if !line.is_empty() && line.len() + 1 + word.len() > width {
             out.push_str(&line);
@@ -926,9 +927,11 @@ pub fn line_for(c: &Cmd, args: &Value) -> Result<Vec<String>, String> {
             if let Some(missing) = gap {
                 return Err(format!("{} needs {missing} to be given too", p.name));
             }
+            // java-string: CLI argument, not vanilla text
+            let not_a_word = text.contains(char::is_whitespace) || text.is_empty();
             if p.ty == Ty::Rest {
                 rest = Some(text);
-            } else if text.contains(char::is_whitespace) || text.is_empty() {
+            } else if not_a_word {
                 return Err(format!("{} must be a single word", p.name));
             } else {
                 words.push(text);

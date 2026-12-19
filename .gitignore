@@ -1,5 +1,6 @@
 /game-files/
-/.local/
+/.local
+/.local-disk
 /target/
 **/__pycache__/
 *.py[cod]

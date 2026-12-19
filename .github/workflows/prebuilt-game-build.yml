@@ -8,7 +8,7 @@ on:
         type: string
         default: ''
       legs:
-        description: Which legs to build, `all`, `linux` (both Linux legs) or `windows-macos`
+        description: Which legs to build, `all`, `linux`, `windows-macos`, `windows`, `macos` or `no-macos`
         type: string
         default: all
       c_source_test:
@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       dev:
-        description: A Dev release's build (nightly-build.yml kind dev), whose legs BLACKSMITH_DEV and BLACKSMITH_DEV_MACOS may move and DEV_ON_DYNA_LINUX, DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS cross-build on Dyna's runners
+        description: A Dev release's build (nightly-build.yml kind dev)
         type: boolean
         default: false
     outputs:
@@ -44,36 +44,44 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          LEGS: ${{ inputs.legs }}
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then echo needed=false; else echo needed=true; fi >> "$GITHUB_OUTPUT"
-      # The build's matrix: every leg, or the Linux ones or the others alone. The daily run calls the two groups
-      # separately, so its fn-replace-check, which reads only the Linux legs, does not wait for macOS.
+          if [ "$LEGS" = macos ]; then
+            if gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null | grep -qx 'runtime-aarch64-apple-darwin.tar.xz'; then
+              echo needed=false
+            else
+              echo needed=true
+            fi >> "$GITHUB_OUTPUT"
+          else
+            if gh release view "$TAG" > /dev/null 2>&1; then echo needed=false; else echo needed=true; fi >> "$GITHUB_OUTPUT"
+          fi
+      # The build's matrix: every leg, or a subset so Linux tests never wait on macOS.
       - id: legs
         env:
           LEGS: ${{ inputs.legs }}
-          # The Windows and macOS legs a Dev build cross-builds on Dyna's runners, whose programs `cross-check` runs on
-          # their own platform.
-          CROSS_WINDOWS: ${{ inputs.dev && vars.DEV_ON_DYNA_WINDOWS || '' }}
-          CROSS_MACOS: ${{ inputs.dev && vars.DEV_ON_DYNA_MACOS || '' }}
-          # The launcher builds native mods with the windows-gnu toolchain and its own MinGW linker.
+          CROSS_WINDOWS: ${{ vars.CUSTOM_RUNNER_WINDOWS || '' }}
+          CROSS_MACOS: ${{ vars.CUSTOM_RUNNER_MACOS || '' }}
           ALL: >-
-            [{"name": "linux", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04",
+            [{"name": "linux", "dyna": "CUSTOM_RUNNER_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "linkage": true},
-            {"name": "linux-server", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04",
+            {"name": "linux-server", "dyna": "CUSTOM_RUNNER_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "server": true},
-            {"name": "windows", "dyna": "DEV_ON_DYNA_WINDOWS", "os": "windows-latest",
+            {"name": "windows", "dyna": "CUSTOM_RUNNER_WINDOWS", "os": "windows-latest",
               "target": "x86_64-pc-windows-gnu", "linkage": true},
-            {"name": "macos", "dyna": "DEV_ON_DYNA_MACOS", "os": "macos-15", "target": "aarch64-apple-darwin"}]
+            {"name": "macos", "dyna": "CUSTOM_RUNNER_MACOS", "os": "macos-15", "target": "aarch64-apple-darwin"}]
         run: |
           case "$LEGS" in
             all) pick='.' ;;
             linux) pick='map(select(.os == "ubuntu-22.04"))' ;;
+            windows) pick='map(select(.name == "windows"))' ;;
+            macos) pick='map(select(.name == "macos"))' ;;
+            no-macos) pick='map(select(.name != "macos"))' ;;
             windows-macos) pick='map(select(.os != "ubuntu-22.04"))' ;;
-            *) echo "::error::legs is all, linux or windows-macos, not '$LEGS'"; exit 1 ;;
+            *) echo "::error::legs is all, linux, windows, macos, no-macos or windows-macos, not '$LEGS'"; exit 1 ;;
           esac
           echo "matrix=$(jq -c "{include: $pick}" <<< "$ALL")" >> "$GITHUB_OUTPUT"
           echo "checks=$(jq -c --arg windows "$CROSS_WINDOWS" --arg macos "$CROSS_MACOS" \
-            "{include: $pick | map(select((.dyna == \"DEV_ON_DYNA_WINDOWS\" and \$windows == \"on\") or (.dyna == \"DEV_ON_DYNA_MACOS\" and \$macos == \"on\")))}" \
+            "{include: $pick | map(select((.dyna == \"CUSTOM_RUNNER_WINDOWS\" and \$windows == \"on\") or (.dyna == \"CUSTOM_RUNNER_MACOS\" and \$macos == \"on\")))}" \
             <<< "$ALL")" >> "$GITHUB_OUTPUT"
 
   build:
@@ -83,16 +91,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.fresh.outputs.matrix) }}
-    # Build on GitHub-hosted runners (or dyna-large if a DEV_ON_DYNA_* switch is explicitly set on a Dev build).
-    runs-on: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' || matrix.os }}
-    # Hosted macOS runner speed varies: 41 to 90+ minutes observed. Windows without its build cache (the first run after
-    # a lock or toolchain change saves it) takes over 85 minutes in "Build and collect" alone.
+    # Route to sunrise-large when CUSTOM_RUNNER_* is 'on', otherwise GitHub-hosted runners.
+    runs-on: ${{ vars[matrix.dyna] == 'on' && 'sunrise-large' || matrix.os }}
     timeout-minutes: ${{ (matrix.os == 'macos-15' && 120) || (matrix.os == 'windows-latest' && 180) || 90 }}
     env:
-      # `on` when this Dev leg is cross-built on Dyna's runner, empty otherwise.
-      CROSS: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'on' || '' }}
-      # tools/prebuilt_game.py builds for this target, not the computer's (a cross build); empty on a hosted runner.
-      SUNRISE_PREBUILT_TARGET: ${{ inputs.dev && vars[matrix.dyna] == 'on' && matrix.target || '' }}
+      CROSS: ${{ vars[matrix.dyna] == 'on' && 'on' || '' }}
+      SUNRISE_PREBUILT_TARGET: ${{ vars[matrix.dyna] == 'on' && matrix.target || '' }}
     defaults:
       run:
         shell: bash
@@ -102,13 +106,16 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.commit }}
       - name: Build in the runner's persistent target
-        # Dyna's runner points CARGO_TARGET_DIR at its persistent build folder; the steps below read target/.
+        # Use a per-leg target dir under SUNRISE_TARGET_ROOT so concurrent legs never contend on Cargo's lock.
         if: env.CROSS == 'on'
         run: |
-          mkdir -p "${CARGO_TARGET_DIR:?}"
+          target_dir="${SUNRISE_TARGET_ROOT:+$SUNRISE_TARGET_ROOT/sdk-${{ matrix.name }}}"
+          target_dir="${target_dir:-${CARGO_TARGET_DIR:?}}"
+          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
+          mkdir -p "$target_dir"
           if [ ! -e target ] && [ ! -L target ]; then
-            ln -s "$CARGO_TARGET_DIR" target
-          elif [ ! target -ef "$CARGO_TARGET_DIR" ]; then
+            ln -s "$target_dir" target
+          elif [ ! target -ef "$target_dir" ]; then
             echo '::error::Existing target path does not point to CARGO_TARGET_DIR; refusing to replace it.'
             exit 1
           fi
@@ -260,7 +267,7 @@ jobs:
       # as a signed release folder (the Linux legs' run of the same test is book-quickstart.yml's). `cc` must find the
       # compiler of the leg's target: MinGW's GCC for windows-gnu, the system's clang on macOS.
       - name: A native mod with a C source builds through the mod tool
-        if: inputs.c_source_test && (matrix.name == 'windows' || matrix.name == 'macos')
+        if: inputs.c_source_test && env.CROSS != 'on' && (matrix.name == 'windows' || matrix.name == 'macos')
         run: |
           commit=$(git rev-parse HEAD)
           scratch="$RUNNER_TEMP/c-source"
@@ -285,7 +292,7 @@ jobs:
           cp "$scratch/sdk-base/sdk-$commit/sdk.json" "$scratch/sdk-base/nightly/sdk.json"
           echo "SUNRISE_SDK_BASE=$scratch/sdk-base" >> "$GITHUB_ENV"
       - name: The mod tool compiles the C source
-        if: inputs.c_source_test && (matrix.name == 'windows' || matrix.name == 'macos')
+        if: inputs.c_source_test && env.CROSS != 'on' && (matrix.name == 'windows' || matrix.name == 'macos')
         run: >-
           cargo test --locked -p cargo-sunrise-mod --test build_errors --
           --ignored --exact a_native_mod_compiles_its_c_source_with_cc_from_its_build_script

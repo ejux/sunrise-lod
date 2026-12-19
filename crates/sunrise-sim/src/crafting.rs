@@ -510,7 +510,7 @@ impl Special {
                         .map(|item| ItemStack::new(item, 1))
                         .collect(),
                 };
-                let dyes: Vec<(ItemStack, u32)> = dye_stacks
+                let dye_entries: Vec<(ItemStack, u32)> = dye_stacks
                     .into_iter()
                     .filter_map(|stack| {
                         // The displayed stack's effective component decides both
@@ -522,17 +522,17 @@ impl Special {
                     })
                     .collect();
                 let targets = &target.order;
-                let all: Vec<ItemStack> = (0..targets.len() * dyes.len())
+                let all: Vec<ItemStack> = (0..targets.len() * dye_entries.len())
                     .map(|i| {
                         let mut made = result.create();
                         made.item = Arc::from(targets[i % targets.len()].as_str());
-                        made.data_mut().dyed_color = Some(dyes[i / targets.len()].1 as i32);
+                        made.data_mut().dyed_color = Some(dye_entries[i / targets.len()].1 as i32);
                         made
                     })
                     .take(16)
                     .collect();
                 let mut shown_dye = dye.clone();
-                shown_dye.shown = Some(dyes.into_iter().map(|(stack, _)| stack).collect());
+                shown_dye.shown = Some(dye_entries.into_iter().map(|(stack, _)| stack).collect());
                 // With every dye entry filtered out vanilla resolves no result:
                 // an empty stack, not the recipe's template.
                 let first = if all.is_empty() {
@@ -674,7 +674,7 @@ impl Context<'_> {
     }
     /// `itemStack.has(DataComponents.DYE)`.
     fn dye(&self, stack: &ItemStack) -> Option<usize> {
-        self.recipes.stack_dye(stack)
+        self.recipes.effective_dye(stack)
     }
     fn max_stack(&self, item: &str) -> u32 {
         self.recipes
@@ -1215,7 +1215,7 @@ impl Special {
     }
 }
 /// `DyedItemColor.applyDyes` over dye indexes.
-pub fn apply_dyes(current: Option<i32>, dyes: &[usize]) -> i32 {
+pub fn apply_dyes(current: Option<i32>, dye_indexes: &[usize]) -> i32 {
     let (mut r, mut g, mut b, mut intensity, mut n) = (0i32, 0i32, 0i32, 0i32, 0i32);
     let mut add = |rgb: u32| {
         let (red, green, blue) = (
@@ -1232,7 +1232,7 @@ pub fn apply_dyes(current: Option<i32>, dyes: &[usize]) -> i32 {
     if let Some(c) = current {
         add(c as u32);
     }
-    for d in dyes {
+    for d in dye_indexes {
         add(sunrise_level::dyes::DYES[*d].1);
     }
     let (red, green, blue) = (r / n, g / n, b / n);
@@ -1308,13 +1308,15 @@ pub struct Recipes {
     /// `mymod:crusher`), in priority order: data packs merged, load conditions held.
     pub by_type: HashMap<String, std::sync::Arc<[crate::crafting::RecipeSnapshot]>>,
     // The unique IDs of this publication, even if an ID occurs in several types.
-    registry_ids: BTreeSet<String>,
+    registry_ids: BTreeSet<String>, // LOOKUP
     /// `category` and `group` of each crafting recipe, by file name.
     pub meta: HashMap<String, (String, String)>,
     /// Shared immutable item definitions from the loaded [`crate::items::Items`] snapshot.
     items: Arc<HashMap<Arc<str>, crate::items::ItemInfo>>,
     /// Index into `sunrise_level::dyes::DYES` for items carrying a default `dye` component.
-    dyes: HashMap<Arc<str>, usize>,
+    dyes: crate::fast_hash::FxHashMap<Arc<str>, usize>, // LOOKUP
+    /// The same items by colour, in item registry order (`DataComponentLookup.findAll(DYE, ...)`).
+    dye_items: [Vec<Arc<str>>; 16],
     /// The `#minecraft:curse` enchantments.
     pub(crate) curses: HashSet<String>,
     /// The first cooking recipe of each kind taking each item, built at the
@@ -1323,7 +1325,8 @@ pub struct Recipes {
     /// What mods added to the recipe property sets this load (`property_set`).
     pub(crate) property_additions: PropertyAdditions,
 }
-type CookIndex = HashMap<String, crate::fast_hash::FxHashMap<String, Vec<usize>>>;
+type CookIndex =
+    crate::fast_hash::FxHashMap<String, crate::fast_hash::FxHashMap<String, Vec<usize>>>; // LOOKUP
 /// `MinMaxBounds.Ints` as (min, max) with the given defaults.
 /// `TransmuteRecipe`'s `material_count` as the recipe parser reads it: a
 /// number is exact, an object's missing ends are 1 and 8, both kept in 1..8.
@@ -1475,7 +1478,7 @@ pub(crate) enum DecodedRecipe {
 
 pub(crate) struct ShapedPattern {
     rows: Vec<String>,
-    keys: std::collections::BTreeMap<char, Ingredient>,
+    keys: std::collections::BTreeMap<char, Ingredient>, // LOOKUP
 }
 
 /// One recipe file after its load's single decode pass.
@@ -2184,11 +2187,11 @@ fn decode_vanilla_recipe(
             let recipe = crate::brewing::BrewingRecipe {
                 id: qualified(name),
                 input: crate::brewing::PotionIngredient {
-                    items: input.items.clone(),
+                    items: input.items.iter().cloned().collect(),
                     potions: crate::brewing::PotionIngredient::parse_potions(&v["input"]),
                 },
                 reagent: crate::brewing::PotionIngredient {
-                    items: reagent.items.clone(),
+                    items: reagent.items.iter().cloned().collect(),
                     potions: crate::brewing::PotionIngredient::parse_potions(&v["reagent"]),
                 },
                 output: output.create(),
@@ -2235,7 +2238,7 @@ fn decode_vanilla_recipe(
                     // Decode each key symbol once (`ShapedRecipePattern.Data`),
                     // so repeated pattern symbols share one ingredient parse.
                     let key_map = v["key"].as_object()?;
-                    let mut keys = std::collections::BTreeMap::new();
+                    let mut keys = std::collections::BTreeMap::new(); // LOOKUP
                     for (symbol, value) in key_map {
                         let mut chars = symbol.chars();
                         let (Some(ch), None) = (chars.next(), chars.next()) else {
@@ -2431,7 +2434,8 @@ impl Recipes {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
+            dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: std::sync::OnceLock::new(),
             property_additions: PropertyAdditions::default(),
@@ -2444,11 +2448,8 @@ impl Recipes {
         self.dyes.get(item).copied()
     }
 
-    /// A stack's effective `dye` component (`ItemStack.get(DataComponents.DYE)`):
-    /// absent when the stack removed it, else its own `minecraft:dye` colour name
-    /// when it carries one, else the item's default. Matching and the recipe-book
-    /// preview share this read.
-    pub(crate) fn stack_dye(&self, stack: &ItemStack) -> Option<usize> {
+    /// A stack's effective `minecraft:dye` colour index, honoring overrides and `!minecraft:dye` removals.
+    pub fn effective_dye(&self, stack: &ItemStack) -> Option<usize> {
         if stack
             .data()
             .is_some_and(|d| d.other("!minecraft:dye").is_some())
@@ -2463,6 +2464,31 @@ impl Recipes {
             return Some(index);
         }
         self.item_dye(&stack.item)
+    }
+
+    /// `DyeColor.findColorMixInRecipes`: tests every 2x1 pair of items carrying the two dye components.
+    pub fn dye_color_mix(&self, context: &LoopContext, a: u8, b: u8) -> Option<u8> {
+        let (a, b) = (
+            self.dye_items.get(usize::from(a))?,
+            self.dye_items.get(usize::from(b))?,
+        );
+        a.iter().find_map(|first| {
+            b.iter().find_map(|second| {
+                let grid = [first, second].map(|id| Some(ItemStack::new(id, 1)));
+                let (_, result) = self.find_with_dimensions(context, &grid, 2, 2, 1, &|_| None)?;
+                let info = self.items.get(result.item.as_ref());
+                let max_stack = result
+                    .effective_max_stack_size(info)
+                    .filter(|&n| (1..=99).contains(&n))?;
+                if result.item.as_ref() == "minecraft:air"
+                    || result.count == 0
+                    || i64::from(result.count) > max_stack
+                {
+                    return None;
+                }
+                u8::try_from(self.effective_dye(&result)?).ok()
+            })
+        })
     }
 
     /// `RecipeManager.getRecipe`: look up a crafting recipe by its id name.
@@ -2621,7 +2647,7 @@ impl Recipes {
                 DecodedRecipe::Ignored => {}
             }
         }
-        let dyes = items
+        let dyes: crate::fast_hash::FxHashMap<Arc<str>, usize> = items // LOOKUP
             .items
             .iter()
             .filter_map(|(id, info)| {
@@ -2633,6 +2659,12 @@ impl Recipes {
                 Some((id.clone(), dye))
             })
             .collect();
+        let mut dye_items: [Vec<Arc<str>>; 16] = Default::default();
+        for id in items.registry_order.iter() {
+            if let Some(&dye) = dyes.get(id) {
+                dye_items[dye].push(id.clone());
+            }
+        }
         Self {
             sources: sources.recipes.clone(),
             mod_crafting: !mod_api::__private::parts_installation::crafting_recipe_kinds()
@@ -2651,6 +2683,7 @@ impl Recipes {
             meta,
             items: Arc::clone(&items.items),
             dyes,
+            dye_items,
             curses,
             cook_index: Default::default(),
             property_additions: sources.property_additions.clone(),
@@ -2658,7 +2691,7 @@ impl Recipes {
     }
     /// The published recipe IDs across all types, once each, in lexical order.
     pub fn registry_ids(&self) -> impl Iterator<Item = &str> {
-        self.registry_ids.iter().map(String::as_str)
+        self.registry_ids.iter().map(String::as_str) // ORDER-FREE: sorted keys
     }
     pub fn registry_contains(&self, id: &str) -> bool {
         self.registry_ids.contains(id)
@@ -3437,7 +3470,8 @@ mod tests {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
+            dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: Default::default(),
             property_additions: PropertyAdditions::default(),
@@ -3883,7 +3917,8 @@ mod tests {
             registry_ids: BTreeSet::new(),
             meta: HashMap::new(),
             items: Arc::default(),
-            dyes: HashMap::new(),
+            dyes: crate::fast_hash::FxHashMap::default(),
+            dye_items: Default::default(),
             curses: HashSet::new(),
             cook_index: Default::default(),
             property_additions: PropertyAdditions::default(),
@@ -4081,6 +4116,73 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn dyes_mix_by_their_component() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("data/minecraft/loot_table")).unwrap();
+        // The registry lists ochre after the vanilla dyes.
+        std::fs::write(
+            root.path().join("items.json"),
+            r#"{
+            "minecraft:red_dye": {"minecraft:dye": "red", "minecraft:max_stack_size": 64},
+            "minecraft:blue_dye": {"minecraft:max_stack_size": 64},
+            "minecraft:yellow_dye": {"minecraft:dye": "yellow", "minecraft:max_stack_size": 64},
+            "minecraft:iron_sword": {"minecraft:max_stack_size": 1},
+            "testmod:ochre": {"minecraft:dye": "yellow", "minecraft:max_stack_size": 64},
+            "testmod:paint": {"minecraft:dye": "orange", "minecraft:max_stack_size": 64},
+            "testmod:stain": {"minecraft:max_stack_size": 64}
+        }"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+        let items = Items::catalog(root.path(), &PackOverlay::NONE, &defaults).unwrap();
+        let mix = |second: &str, result: &str| {
+            let recipe = format!(
+                r#"{{"type": "minecraft:crafting_shapeless",
+                    "ingredients": ["minecraft:red_dye", "{second}"], "result": {result}}}"#
+            );
+            shaped_recipe(&recipe, &items).dye_color_mix(
+                crate::test_resources::server_loop_context(),
+                14,
+                4,
+            )
+        };
+        // Yellow dye makes nothing with red here, so ochre, the next yellow item, answers.
+        assert_eq!(mix("testmod:ochre", r#"{"id": "testmod:paint"}"#), Some(1));
+        assert_eq!(
+            mix("minecraft:yellow_dye", r#"{"id": "testmod:paint"}"#),
+            Some(1)
+        );
+        // Both qualified and default-namespace dye overrides win; `!dye` removes the component.
+        for item in ["testmod:paint", "testmod:stain"] {
+            for key in ["minecraft:dye", "dye"] {
+                let made = format!(r#"{{"id": "{item}", "components": {{"{key}": "pink"}}}}"#);
+                assert_eq!(mix("testmod:ochre", &made), Some(6), "{item} {key}");
+            }
+        }
+        for key in ["!minecraft:dye", "!dye"] {
+            let removed = format!(r#"{{"id": "testmod:paint", "components": {{"{key}": {{}}}}}}"#);
+            assert_eq!(mix("testmod:ochre", &removed), None, "{key}");
+        }
+        // An assembled stack exceeding its effective max stack size is empty in vanilla.
+        assert_eq!(
+            mix(
+                "minecraft:yellow_dye",
+                r#"{"id": "minecraft:iron_sword", "count": 2, "components": {"minecraft:dye": "pink"}}"#
+            ),
+            None
+        );
+        // A dye's name without its component is not a dye: no colour to read, none to mix.
+        assert_eq!(
+            mix("testmod:ochre", r#"{"id": "minecraft:blue_dye"}"#),
+            None
+        );
+        assert_eq!(
+            mix("minecraft:blue_dye", r#"{"id": "testmod:paint"}"#),
+            None
+        );
+    }
+
     /// A shaped recipe matches its pattern mirrored as well unless it opts out.
     #[test]
     fn shaped_recipe_mirroring_defaults_to_true() {
@@ -4230,6 +4332,22 @@ mod crafting_remainder_tests {
         };
         assert_eq!(ctx.max_stack("minecraft:ender_pearl"), 16);
         assert_eq!(ctx.max_stack("minecraft:unknown_item"), 64);
+
+        // Effective `minecraft:dye` respects item defaults, overrides, removals, and non-dye items.
+        let mut dye = ItemStack::new("minecraft:red_dye", 1);
+        assert_eq!(recipes.effective_dye(&dye), Some(14));
+        dye.data_mut()
+            .set_other("minecraft:dye", Some(Tag::String("blue".into())));
+        assert_eq!(recipes.effective_dye(&dye), Some(11));
+        dye.data_mut()
+            .set_other("!minecraft:dye", Some(Tag::Compound(Default::default())));
+        assert_eq!(recipes.effective_dye(&dye), None);
+        let mut sword = ItemStack::new("minecraft:iron_sword", 1);
+        assert_eq!(recipes.effective_dye(&sword), None);
+        sword
+            .data_mut()
+            .set_other("minecraft:dye", Some(Tag::String("red".into())));
+        assert_eq!(recipes.effective_dye(&sword), Some(14));
 
         let mut a = ItemStack::new("minecraft:iron_sword", 1);
         a.damage = 200;

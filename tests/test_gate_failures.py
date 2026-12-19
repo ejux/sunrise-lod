@@ -22,7 +22,8 @@ class GateFailuresTests(unittest.TestCase):
         step = next(s for s in workflow["jobs"]["verify"]["steps"] if s.get("id") == "core_build")
         for mode, expected in [("green", 0), ("red-build-success", 1), ("red-build-failure", 1),
                                ("sccache-kill-recovered", 0), ("rustc-kill-recovered", 0),
-                               ("linker-kill-recovered", 0), ("kill-twice", 1)]:
+                               ("linker-kill-recovered", 0), ("wrapper-kill-recovered", 0),
+                               ("kill-twice", 1)]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 cargo = root / "cargo"
@@ -31,20 +32,25 @@ class GateFailuresTests(unittest.TestCase):
                                  "with open(os.environ['CALLS'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                                  "assert os.environ['RUSTC_WRAPPER'] == os.environ['GITHUB_WORKSPACE'] + '/tools/ci/test-compile-lock.sh'\n"
                                  "assert os.environ['SUNRISE_TEST_RUSTC_WRAPPER'] == '/configured/compiler-cache.sh'\n"
+                                 "expected_shared = '1' if os.environ.get('RUNNER_KIND') in ('github', 'boat') else None\n"
+                                 "assert os.environ.get('SUNRISE_TEST_LOCK_SHARED_OTHERS') == expected_shared\n"
                                  "mode = os.environ['MODE']\n"
                                  "if sys.argv[1] == 'test':\n"
                                  "    if mode == 'green' or ('-j1' in sys.argv and mode.endswith('-recovered')): sys.exit(0)\n"
                                  "    if 'kill' in mode:\n"
                                  "        if mode.startswith('linker'):\n"
                                  "            print('collect2: fatal error: ld terminated with signal 9 [Killed]', file=sys.stderr)\n"
+                                 "        elif mode.startswith('wrapper'):\n"
+                                 "            print('process did not exit successfully: `rustc` (exit status: 137)', file=sys.stderr)\n"
                                  "        else:\n"
                                  "            print('signal: 9, SIGKILL: kill' if mode.startswith('rustc') else 'sccache: Compile terminated by signal 9', file=sys.stderr)\n"
                                  "    print('error: could not compile `sunrise-client-lib` (lib test)', file=sys.stderr)\n"
                                  "    sys.exit(1)\n"
                                  "sys.exit(0 if mode == 'red-build-success' else 1)\n")
                 cargo.chmod(0o755)
+                runner_kind = "github" if mode == "wrapper-kill-recovered" else "dyna"
                 env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
-                           JOBS="-j2", MODE=mode, CALLS=str(root / "calls"),
+                           JOBS="-j2", MODE=mode, CALLS=str(root / "calls"), RUNNER_KIND=runner_kind,
                            GITHUB_WORKSPACE=str(ROOT), RUSTC_WRAPPER="/configured/compiler-cache.sh")
                 result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]],
                                         env=env, capture_output=True, text=True, timeout=5)

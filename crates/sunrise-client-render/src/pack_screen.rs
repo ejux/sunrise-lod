@@ -13,6 +13,7 @@ use crate::{
     text::{Style, Text},
 };
 use std::{collections::HashMap, sync::Arc};
+use sunrise_core::java_string;
 
 pub use sunrise_level::pack_meta::{Compat, PackInfo, PackSource as Source};
 
@@ -459,8 +460,7 @@ impl PackScreen {
     }
     fn shown(&self, side: usize) -> Vec<String> {
         let value = self.search.value.to_lowercase();
-        let blank = self.search.value.trim().is_empty()
-            && self.search.value.chars().all(char::is_whitespace);
+        let blank = java_string::strip(&self.search.value).is_empty();
         let list = if side == 1 {
             &self.model.selected
         } else {

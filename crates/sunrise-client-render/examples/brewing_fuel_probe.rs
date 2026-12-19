@@ -36,8 +36,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stack.extra = extra;
         let accepted = brewing_fuel(&items, &stack).is_some();
         let mut stand = BrewingStand::new();
-        // A newly constructed vanilla block entity has no saved total yet.
-        stand.total_fuel = 0;
         stand.items[4] = Some(stack);
         for _ in 0..2 {
             stand.tick(&brewing, &items, &providers, &|s| {

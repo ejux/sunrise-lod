@@ -224,10 +224,13 @@ impl LevelAccess for GameLevel<'_> {
             sunrise_world::fluid::FluidState::new(fluid, 8, false),
         )?
         .fluid;
-        let user = self
-            .api_level
-            .zip(user.entity_id)
-            .map(|(level, id)| mod_api::LivingRef::new(mod_api::EntityRef::new(level.epoch(), id)));
+        let user = self.api_level.zip(user.entity_id).and_then(|(level, id)| {
+            Some(mod_api::LivingRef::new(mod_api::EntityRef::new(
+                level.epoch(),
+                mod_api::EntityId::new(id)?,
+                mod_api::Incarnation::ENTITY,
+            )))
+        });
         let mut answer = None;
         self.native_can_place_liquid(pos, state, fluid, user, &mut answer);
         answer
@@ -1206,8 +1209,10 @@ impl LevelAccess for GameLevel<'_> {
     #[inline]
     fn item_frame_analog_output(&self, pos: BlockPos, facing: Direction) -> Option<i32> {
         let mut frames = self
+            .bodies
             .item_frames
             .iter()
+            .map(|(_, f)| f)
             .filter(|f| f.pos == [pos.x, pos.y, pos.z] && f.facing == facing as u8);
         let frame = frames.next().filter(|_| frames.next().is_none())?;
         // ItemFrame.getAnalogOutput.
@@ -1245,7 +1250,7 @@ impl LevelAccess for GameLevel<'_> {
     }
     #[inline]
     fn day_time(&self) -> i64 {
-        self.world.day_time
+        self.day_time
     }
     #[inline]
     fn game_rules(&self) -> sunrise_world::level::GameRules {
@@ -1288,7 +1293,7 @@ impl LevelAccess for GameLevel<'_> {
         }
         let previous = self.world.block(pos.x, pos.y, pos.z);
         self.world
-            .set_with_notification(pos.x, pos.y, pos.z, state, false)
+            .set_watching(pos.x, pos.y, pos.z, state, false, self.sculk_watched)
             .ok()?;
         Some(previous)
     }
@@ -1298,6 +1303,7 @@ impl LevelAccess for GameLevel<'_> {
             && let Some(log) = &mut self.world.block_log
         {
             log.push((pos.x, pos.y, pos.z));
+            self.world.pend_block_change((pos.x, pos.y, pos.z));
         }
         // Vanilla's full chunk status, not the stricter simulation-ticket gate
         // used by the existing network log above. Independent of log presence.
@@ -1319,12 +1325,12 @@ impl LevelAccess for GameLevel<'_> {
         self.world.shape.max_y()
     }
     #[inline]
-    fn random(&mut self) -> &mut sunrise_core::random::LegacyRandom {
-        &mut self.world.random
+    fn random(&mut self) -> &mut sunrise_core::random::LevelRandom {
+        self.world.random.get_mut()
     }
     #[inline]
     fn game_time(&self) -> i64 {
-        self.world.game_time
+        self.game_time
     }
     #[inline]
     fn block_light(&self, pos: BlockPos) -> i32 {
@@ -1342,7 +1348,7 @@ impl LevelAccess for GameLevel<'_> {
     fn sun_angle(&self, _pos: BlockPos) -> f32 {
         self.environment
             .sample(&sunrise_level::environment::Sample {
-                day_time: self.world.day_time,
+                day_time: self.day_time,
                 ..Default::default()
             })
             .sun_angle
@@ -1440,9 +1446,10 @@ impl LevelAccess for GameLevel<'_> {
         };
         let carts = || self.cart_boxes.iter().filter(|b| hit(b)).count();
         let others = || {
-            self.crystals
+            self.bodies
+                .crystals
                 .iter()
-                .map(crate::game::dragon_common::Crystal::bounds)
+                .filter_map(|(key, _)| self.store.bounds(key))
                 .chain(self.trigger_hooks.iter().map(|&(bounds, _)| bounds))
                 .chain(self.trigger_extras.iter().copied())
                 .filter(|b| area.intersects(*b))

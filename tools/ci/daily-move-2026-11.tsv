@@ -107,9 +107,9 @@ sunrise-relay	test:it	tunnel::relayed_bandwidth_is_capped	crates/sunrise-relay/t
 sunrise-relay	test:it	tunnel::wrong_secrets_fail	crates/sunrise-relay/tests/it/tunnel.rs:273	slow
 sunrise-server	lib	lists::tests::edits_the_lists_while_stopped	crates/sunrise-server/src/lists.rs:393	slow
 sunrise-server	lib	management::tests::the_heartbeat_interval_can_change_while_the_server_runs	crates/sunrise-server/src/management.rs:1085	slow
-sunrise-shaders	lib	post::tests::higher_shadowcolor_gives_shadow_programs_eight_buffers	crates/sunrise-shaders/src/post.rs:3110	slow
-sunrise-shaders	lib	post::tests::shadow_programs_load_when_a_shadow_buffer_is_read	crates/sunrise-shaders/src/post.rs:2962	slow
-sunrise-shaders	lib	post::tests::water_falls_back_to_terrain_and_blends	crates/sunrise-shaders/src/post.rs:3826	slow
+sunrise-shaders	lib	post::tests::higher_shadowcolor_gives_shadow_programs_eight_buffers	crates/sunrise-shaders/src/post/tests.rs:1195	slow
+sunrise-shaders	lib	post::tests::shadow_programs_load_when_a_shadow_buffer_is_read	crates/sunrise-shaders/src/post/tests.rs:1049	slow
+sunrise-shaders	lib	post::tests::water_falls_back_to_terrain_and_blends	crates/sunrise-shaders/src/post/tests.rs:1910	slow
 sunrise-shaders	test:it	global_constant_division::lowered_multidimensional_array_preserves_its_type	crates/sunrise-shaders/tests/it/global_constant_division.rs:158	slow
 sunrise-shaders	test:it	legacy_texture_size::modern_size_controls_keep_the_same_results	crates/sunrise-shaders/tests/it/legacy_texture_size.rs:127	slow
 sunrise-shaders	test:it	signed_builtin_indices::signed_ids_accept_signed_expressions_in_each_draw_path	crates/sunrise-shaders/tests/it/signed_builtin_indices.rs:46	slow

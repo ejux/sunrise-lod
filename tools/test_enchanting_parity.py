@@ -58,7 +58,8 @@ def main():
     oracle = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaEnchantingOracle.java'
     sources = [oracle, Path(__file__), lab.ROOT / 'crates/sunrise-client/examples/probe/enchanting_fixture.rs',
                *sorted((lab.ROOT / 'crates/sunrise-client/src').glob('*.rs')),
-               *sorted((lab.ROOT / 'crates/sunrise-client-render/src').glob('*.rs'))]
+               *sorted((lab.ROOT / 'crates/sunrise-client-render/src').glob('*.rs')),
+               *sorted((lab.ROOT / 'crates/sunrise-client-render/src/mod_pipelines').glob('*.rs'))]
     tested = base.source_hashes(sources)
     inputs = build / 'inputs.txt'
     fixtures = list(corpus(items, not args.no_components))

@@ -24,7 +24,7 @@ struct Offer {
     sections: Vec<Weak<Section>>,
 }
 
-static OFFERED: Mutex<Option<FxHashMap<(i32, i32), Offer>>> = Mutex::new(None);
+static OFFERED: Mutex<Option<FxHashMap<(i32, i32), Offer>>> = Mutex::new(None); // LOOKUP
 
 /// The server sends `chunk` to a player on its memory connection.
 pub fn offer(chunk: &Chunk) {

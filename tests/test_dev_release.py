@@ -101,10 +101,13 @@ class NightlyBuildDevTests(unittest.TestCase):
         self.assertEqual(self.workflow["on"]["workflow_dispatch"]["inputs"]["kind"]["default"], "nightly")
 
     def test_every_platform_leg_is_required(self):
+        import json
         game = load("game-build.yml")
         build = game["jobs"]["build"]
         self.assertNotIn("kind", game["on"]["workflow_call"]["inputs"])
-        self.assertEqual({row["name"] for row in build["strategy"]["matrix"]["include"]}, {"linux", "windows", "macos"})
+        rows = json.loads(game["jobs"]["plan"]["steps"][0]["env"]["ALL"])
+        self.assertEqual({row["name"] for row in rows}, {"linux", "windows", "macos"})
+        self.assertEqual(game["on"]["workflow_call"]["inputs"]["include_macos"]["default"], "true")
         self.assertNotIn("continue-on-error", build)
         self.assertEqual(game["jobs"]["linux-smoke"]["needs"], "legs")
         # A reusable workflow that ends failed or cancelled (an optional leg) passes back no outputs: signing and
@@ -153,7 +156,9 @@ class NightlyBuildDevTests(unittest.TestCase):
         self.assertEqual(jobs["sdk-publish"]["needs"], ["pick", "sdk"])
         self.assertEqual(jobs["sdk-publish"]["with"], {"commit": "${{ needs.pick.outputs.sha }}",
                                                        "publish": "${{ needs.pick.outputs.publish == 'true' }}",
-                                                   "draft": "true"})
+                                                       "draft": "true",
+                                                       "without_macos": "${{ vars.DECOUPLE_MACOS == 'on' }}"})
+        self.assertIn("macos-attach.yml", jobs["dispatch-macos"]["steps"][0]["run"])
         self.assertEqual(jobs["sdk-index"]["needs"], ["pick", "sdk", "sdk-publish"])
         for name in ("sdk", "sdk-publish", "sdk-index"):
             self.assertIn("inputs.kind == 'dev'", jobs[name]["if"], name)

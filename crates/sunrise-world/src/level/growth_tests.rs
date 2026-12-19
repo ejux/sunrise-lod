@@ -4,6 +4,7 @@
 use super::*;
 use crate::{chunk::BlockState, worldgen::generator::GeneratorData, worldgen::live::LiveFeatures};
 use std::{collections::HashMap, sync::OnceLock};
+use sunrise_core::random::LegacyRandom;
 
 struct Fixture {
     registry: &'static BlockRegistry,
@@ -39,7 +40,7 @@ fn fixture() -> &'static Fixture {
 struct Level {
     blocks: HashMap<BlockPos, BlockStateId>,
     air: BlockStateId,
-    random: LegacyRandom,
+    random: LevelRandom,
     events: Vec<LevelEvent>,
     biome: &'static str,
     day: i64,
@@ -67,7 +68,7 @@ impl LevelAccess for Level {
     fn is_loaded(&self, _pos: BlockPos) -> bool {
         true
     }
-    fn random(&mut self) -> &mut LegacyRandom {
+    fn random(&mut self) -> &mut LevelRandom {
         &mut self.random
     }
     fn game_time(&self) -> i64 {
@@ -115,7 +116,7 @@ impl World {
             level: Level {
                 blocks: HashMap::new(),
                 air: f.behaviours.air(),
-                random: LegacyRandom::new(seed),
+                random: LevelRandom::for_level(LegacyRandom::new(seed)),
                 events: Vec::new(),
                 biome: "minecraft:plains",
                 day: 6000,
@@ -230,7 +231,7 @@ fn a_tree_with_bees_fills_its_nest() {
         panic!("one block entity: {:?}", w.level.block_entities);
     };
     assert_eq!(w.name(*at), "minecraft:bee_nest");
-    let Some(sunrise_core::nbt::Tag::List(bees)) = nbt.get(&"bees".into()) else {
+    let Some(sunrise_core::nbt::Tag::List(bees)) = nbt.get_str("bees") else {
         panic!("bees: {nbt:?}");
     };
     assert!(
@@ -357,7 +358,7 @@ fn bone_meal_answers_a_mod_blocks_three_questions() {
         fn is_loaded(&self, pos: BlockPos) -> bool {
             self.inner.is_loaded(pos)
         }
-        fn random(&mut self) -> &mut LegacyRandom {
+        fn random(&mut self) -> &mut LevelRandom {
             self.inner.random()
         }
         fn game_time(&self) -> i64 {

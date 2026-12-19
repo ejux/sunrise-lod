@@ -43,6 +43,11 @@ impl<'a> InsideEntityView<'a> {
         self.access.position()
     }
 
+    /// The live world-space box (`Entity.getBoundingBox`) as `[min, max]` in XYZ order.
+    pub fn bounding_box(&self) -> [[f64; 3]; 2] {
+        self.access.bounding_box()
+    }
+
     /// The swept entity's current velocity (`Entity.getDeltaMovement`).
     pub fn delta_movement(&self) -> [f64; 3] {
         self.access.delta_movement()
@@ -147,6 +152,7 @@ pub trait InsideEntityAccess {
     fn kind(&self) -> &str;
     fn is_alive(&self) -> bool;
     fn position(&self) -> [f64; 3];
+    fn bounding_box(&self) -> [[f64; 3]; 2];
     fn delta_movement(&self) -> [f64; 3];
     fn fire_ticks(&self) -> i32;
     fn is_on_fire(&self) -> bool;
@@ -185,9 +191,9 @@ pub enum BuiltinInsideAction {
     /// `LayeredCauldronBlock.entityInside` `runBefore(EXTINGUISH)`: lower a water or powder-snow
     /// cauldron if burning.
     LayeredCauldronExtinguish { pos: [i32; 3], state: u32 },
-    /// `BaseFireBlock.entityInside` `runAfter(FIRE_IGNITE)`: deal `minecraft:in_fire` damage.
+    /// `BaseFireBlock::entityInside` `runAfter(FIRE_IGNITE)`: deal `minecraft:in_fire` damage.
     FireHurt(f32),
-    /// `LavaFluid.entityInside` and `LavaCauldronBlock.entityInside`: run `Entity.lavaHurt` after ignition.
+    /// `LavaFluid.entityInside` and `LavaCauldronBlock::entityInside`: run `Entity.lavaHurt` after ignition.
     LavaHurt,
 }
 
@@ -639,6 +645,9 @@ mod tests {
         fn position(&self) -> [f64; 3] {
             [0.0, 64.0, 0.0]
         }
+        fn bounding_box(&self) -> [[f64; 3]; 2] {
+            [[-0.3, 64.0, -0.3], [0.3, 65.95, 0.3]]
+        }
         fn delta_movement(&self) -> [f64; 3] {
             [0.0, 0.0, 0.0]
         }
@@ -1077,5 +1086,22 @@ mod tests {
         with_callback.advance_step(0);
         with_callback.run_after(InsideEffect::Extinguish, |_| {});
         assert!(with_callback.needs_live_owner());
+    }
+
+    #[test]
+    fn bounding_box_reads_the_swept_entitys_corners() {
+        let mut effects = InsideEffects::default();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let capture = seen.clone();
+        effects.advance_step(0);
+        effects.run_before(InsideEffect::Freeze, move |view| {
+            *capture.lock().unwrap() = Some((view.position(), view.bounding_box()));
+        });
+        let mut access = RecordingAccess::new();
+        effects.apply_and_clear(&mut access);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(([0.0, 64.0, 0.0], [[-0.3, 64.0, -0.3], [0.3, 65.95, 0.3]]))
+        );
     }
 }

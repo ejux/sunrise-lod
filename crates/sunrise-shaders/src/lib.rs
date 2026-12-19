@@ -51,8 +51,12 @@ pub use identity::{IRIS_VERSION, asked as asks_for_identity};
 pub use lang::Lang;
 pub use macros::{MC_VERSION, Macros, RENDER_STAGES, render_stage};
 pub use options::{
-    PackOption, apply as apply_options, choose as choose_option, chosen_file, chosen_text, options,
-    parse_chosen, read_properties, switches_on, value_options, with_options,
+    MAX_OPTION_INCLUDE_BYTES, OptionRead, PackOption, admitted_options_and_switches,
+    apply as apply_options, choose as choose_option, chosen_file, chosen_text, options,
+    options_from_admitted, options_from_sources, parse_chosen, properties_from_admitted,
+    properties_from_sources, properties_macros, read_properties, read_properties_from_sources,
+    source_options_and_switches, switches_on, value_options, walk_included_option_files,
+    with_options,
 };
 pub use pack::{Pack, PackError};
 pub use post::{
@@ -60,10 +64,12 @@ pub use post::{
     Factor, GameInputs, Group, ImageSize, Indirect, ModPackProgram, ModPackProgramRequest,
 };
 pub use post::{
-    Post, PostProgram, STARS_BLEND, ShadowCulling, SkySwitches, TRANSLUCENT_BLEND,
-    dimension_folder, dimension_folder_named, load_post, program_stages,
+    ComputeStageAttempt, LoaderRefusal, Post, PostProgram, STARS_BLEND, ShadowCulling, SkySwitches,
+    TRANSLUCENT_BLEND, dimension_folder, dimension_folder_named, load_post, load_post_with_sizes,
+    post_program_fallback_chains, post_program_supported, program_enabled_from_sources,
+    program_stages,
 };
-pub use preprocess::{Diagnostic, Origin, Preprocessed, preprocess};
+pub use preprocess::{Diagnostic, Origin, Preprocessed, include_targets, preprocess};
 pub use properties::{Entry, Note, Properties, Tonemap};
 pub use reserved::{
     DISPLAY_UNIFORM_NAMES, GBUFFERS_CENTER_DEPTH, GBUFFERS_FOG_MODE, GBUFFERS_FOG_SHAPE,

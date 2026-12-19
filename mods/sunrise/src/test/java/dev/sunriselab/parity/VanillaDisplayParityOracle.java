@@ -308,7 +308,7 @@ public final class VanillaDisplayParityOracle {
 
         JsonObject root = new JsonObject();
         JsonObject meta = new JsonObject();
-        meta.addProperty("game_version", "26.3");
+        meta.addProperty("game_version", net.minecraft.SharedConstants.getCurrentVersion().id());
         meta.addProperty("java_version", Runtime.version().toString());
         meta.addProperty("oracle", "VanillaDisplayParityOracle");
         root.add("meta", meta);

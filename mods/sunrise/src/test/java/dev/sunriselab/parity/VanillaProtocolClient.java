@@ -431,19 +431,28 @@ public final class VanillaProtocolClient {
             } else if (r.packet instanceof ClientboundCustomPayloadPacket p) {
                 record("config", r.type + " " + text(p.payload()));
             } else if (r.packet instanceof net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket p) {
-                // Each registry's tags and what they hold. Vanilla sends the
-                // registries and tags in the order of maps keyed by interned
-                // ResourceKeys (identity hashes), which changes between runs.
+                // Sort registries/tags deterministically and separate minecraft: from built-in extra tags (#7515).
                 var registries = new TreeMap<String, String>();
+                var extraRegistries = new TreeMap<String, String>();
                 for (var e : p.tags().entrySet()) {
-                    var tags = new TreeMap<String, String>();
+                    var vanillaTags = new TreeMap<String, String>();
+                    var extraTags = new TreeSet<String>();
                     for (var t : e.getValue().tags().entrySet()) {
-                        tags.put(t.getKey().toString(), t.getValue().toString());
+                        if (t.getKey().getNamespace().equals("minecraft")) {
+                            vanillaTags.put(t.getKey().toString(), t.getValue().toString());
+                        } else {
+                            extraTags.add(t.getKey().toString());
+                        }
                     }
-                    registries.put(e.getKey().identifier().toString(), tags.size() + " " + sha(tags.toString().getBytes()));
+                    String reg = e.getKey().identifier().toString();
+                    registries.put(reg, vanillaTags.size() + " " + sha(vanillaTags.toString().getBytes()));
+                    if (!extraTags.isEmpty()) {
+                        extraRegistries.put(reg, String.join(" ", extraTags));
+                    }
                 }
                 record("config", r.type + " " + registries.size() + " registries");
                 registries.forEach((k, v) -> record("config-tags", k + " " + v));
+                extraRegistries.forEach((k, v) -> record("config-extra-tags", k + " " + v));
             } else if (r.packet instanceof ClientboundFinishConfigurationPacket) {
                 record("config", r.type);
                 send(ServerboundFinishConfigurationPacket.INSTANCE);

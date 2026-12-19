@@ -456,6 +456,13 @@ jobs:
           vanilla=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import lab; print(" ".join(lab.VANILLA_GAME))')
           python3 tools/ci/check_warnings.py cargo clippy $JOBS --keep-going --target-dir target/server-lint \
             -p sunrise-game --all-targets $vanilla
+      # The released server (sunrise-engine, docs/server.md): no sound or controllers, with Sunrise's extras.
+      - name: Lint the released server with Sunrise's extras
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (needs.changes.outputs.rust_required != 'false') }}
+        id: server-extras-lint
+        run: |
+          python3 tools/ci/check_warnings.py cargo clippy $JOBS --keep-going --target-dir target/server-lint \
+            -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --no-default-features --features sunrise-extras
       # The full boundary audit: the mod API's generated signatures (mod_api_generated*.rs, written by sunrise-mod-vocab's
       # build script during the lint above), which the source-only check cannot see. Only Cargo's build-script outputs
       # are scanned: the persistent target holds far more.
@@ -538,7 +545,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.heavy == 'true') }}
     # Stopgap for sunrise#5839 on the next line: verify alone on dyna-xlarge, back to dyna-large once the gate's peak line shows the sunrise-client lib-test compile at or under 12 GiB.
     runs-on: ${{ needs.changes.outputs.rust_required == 'false' && (needs.changes.outputs.self_hosted == 'true' && needs.changes.outputs.trusted == 'true' && 'dyna-small' || 'ubuntu-latest') || needs.changes.outputs.self_hosted == 'true' && 'dyna-xlarge' || !inputs.github-fallback && needs.changes.outputs.forced_github != 'true' && vars.SELF_HOSTED_CI == 'all' && needs.changes.outputs.trusted == 'true' && fromJSON('["self-hosted", "linux", "playsunrise-ci"]') || needs.changes.outputs.hosted_label || 'ubuntu-latest' }}
-    timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && 50 || 45 }}
+    timeout-minutes: ${{ needs.changes.outputs.self_hosted == 'true' && 60 || 75 }}
     # GPU device tests belong in the daily on lavapipe, not in verify. Hide Vulkan and disallow GL so that
     # a stray plain GPU test fails on every runner rather than running or silently skipping.
     env:
@@ -661,9 +668,12 @@ jobs:
         # Build the exact test graph on green. A workspace proc-macro can have different build/test
         # dependency profiles; cargo build first would make cargo test compile its consumers again.
         run: |
-          # Keep other compiles parallel, but prevent the two large lib tests from exhausting memory together.
+          # Keep other compiles parallel, but prevent the large test and game builds from exhausting memory together.
           export SUNRISE_TEST_RUSTC_WRAPPER="${RUSTC_WRAPPER:-}"
           export RUSTC_WRAPPER="$GITHUB_WORKSPACE/tools/ci/test-compile-lock.sh"
+          if [ "${RUNNER_KIND:-}" = github ] || [ "${RUNNER_KIND:-}" = boat ]; then
+            export SUNRISE_TEST_LOCK_SHARED_OTHERS=1
+          fi
           build_log=$(mktemp)
           trap 'rm -f "$build_log"' EXIT
           if cargo test $JOBS --profile test --workspace --lib --bins --tests --no-run --timings 2>&1 | tee "$build_log"; then
@@ -671,7 +681,7 @@ jobs:
           fi
           # Keep the fast parallel build on green. A killed compile gets one retry of the
           # same test graph, with finished units cached and no overlapping rustc processes.
-          if grep -Eq 'Compile terminated by signal [0-9]+|signal: [0-9]+, SIG[A-Z]+|terminated with signal [0-9]+' "$build_log"; then
+          if grep -Eq 'Compile terminated by signal [0-9]+|signal: [0-9]+, SIG[A-Z]+|terminated with signal [0-9]+|exit status: 137' "$build_log"; then
             failed_units=$(grep 'error: could not compile' "$build_log" | tr '\n' ';' || true)
             echo "::warning::A compile was killed by a signal; retrying the test build with -j1. Failed units: $failed_units"
             if cargo test -j1 --profile test --workspace --lib --bins --tests --no-run --timings; then
@@ -709,6 +719,20 @@ jobs:
         run: |
           cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/ci/network_guard.c -o target/network_guard.so
           python3 tools/ci/run_test_binaries.py --jobs 3 --time-limits 2,5 --network-guard target/network_guard.so --no-data-skips -- cargo test $JOBS --profile test --workspace --lib --bins --tests
+      # The builds without Sunrise's extras (docs/forking.md); child-process switch tests run in daily package shards and NO_EXTRAS.
+      - name: Test the builds without Sunrise's extras
+        id: no-extras-tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (needs.changes.outputs.rust_required != 'false') && steps.core_build.outcome == 'success' }}
+        run: |
+          # Through verify's wrapper: its network guard, hung-test kill, and unit-tier timing guard.
+          cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/ci/network_guard.c -o target/network_guard.so
+          unit="python3 tools/ci/run_test_binaries.py --jobs 3 --time-limits 2,5 --network-guard target/network_guard.so --no-data-skips"
+          crates="-p sunrise-client -p sunrise-client-render -p sunrise-client-gameplay -p sunrise-mod-host -p sunrise-command -p sunrise-gameplay"
+          desktop="--no-default-features --features sunrise-client/client,sunrise-client/audio,sunrise-mod-host/client,sunrise-mod-host/audio,sunrise-client-gameplay/client"
+          $unit -- cargo test $JOBS --profile test $crates $desktop --lib -- extras every_server_build
+          $unit -- cargo test $JOBS --profile test -p sunrise-client-render --test vanilla_settings --test own_store_files
+          $unit -- cargo test $JOBS --profile test -p sunrise-client -p sunrise-mod-host -p sunrise-command -p sunrise-gameplay \
+            --no-default-features --lib -- extras every_server_build
       # Prepared-data content-root tests stay in the existing client-lib data leg.
       # Running them again here without the data only rebuilds targets before they return early.
       # The surface report's tool. The staging pass itself is proven on a clean checkout by the SDK's Linux leg in

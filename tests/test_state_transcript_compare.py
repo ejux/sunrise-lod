@@ -410,6 +410,26 @@ class StateTranscriptHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(compare.InvalidTranscript, 'expected baseline day_time=13000'):
                 harness.check_transcript(output, 'sunrise', ops, 'a' * 64, 'b' * 64)
 
+    def test_vanilla_baseline_player_witness_comes_from_the_scene(self):
+        ops = [{'op': 'state_transcript', 'on': True}, {'op': 'cmd', 'cmd': scenes.BASELINE_PROBE}]
+        player = ('1', 'minecraft:player')
+        _, witness = scenes.baseline('base')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'transcript.txt'
+            for field in witness:
+                with self.subTest(field=field):
+                    data = transcript(point(0, members=(player,), changes={'1': witness}))
+                    data = data.replace('engine=sunrise', 'engine=vanilla').replace('\top=1', '\top=2')
+                    output.write_text(data, encoding='utf-8', newline='\n')
+                    harness.check_transcript(output, 'vanilla', ops, 'a' * 64, 'b' * 64, witness)
+                    original = witness[field]
+                    stale = {'motion': POS, 'ground': '0', 'fire': '0'}[field]
+                    output.write_text(data.replace(f'\t{field}={original}', f'\t{field}={stale}'),
+                                      encoding='utf-8', newline='\n')
+                    harness.check_transcript(output, 'vanilla', ops, 'a' * 64, 'b' * 64)
+                    with self.assertRaisesRegex(compare.InvalidTranscript, f'vanilla player {field}='):
+                        harness.check_transcript(output, 'vanilla', ops, 'a' * 64, 'b' * 64, witness)
+
     def test_requires_entity_ticking_in_readiness_report(self):
         op = {'op': 'chunk_ready', 'chunk': [0, 1], 'entity_ticking': True}
         for results in ([[True, 1]] * 3, [[True, 1]] * 3 + [[True, 0]]):

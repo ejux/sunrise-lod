@@ -25,6 +25,13 @@ pub struct Pack {
     chosen: BTreeMap<String, String>,
 }
 
+pub(crate) enum ReadCapped {
+    Ok(Vec<u8>),
+    Missing,
+    TooLarge,
+    ReadError(usize),
+}
+
 enum Files {
     /// The pack's `shaders` folder.
     Folder(PathBuf),
@@ -139,32 +146,119 @@ impl Pack {
         &self.name
     }
 
-    /// The bytes of a file, by its path inside `shaders` (`lang/en_us.lang`). `None` when it
-    /// doesn't exist, the path leaves the folder, or a zipped file unpacks to more than
-    /// [`MAX_FILE`].
+    /// Bytes of a file under `shaders/` (`None` if missing, escaping, or a zip entry > `MAX_FILE`).
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
-        self.read_capped(path, MAX_FILE)
-    }
-
-    /// [`Pack::read`] with at most `cap` bytes from a zipped file. A zip's sizes are its own claim:
-    /// nothing is allocated from the declared size, and the inflated bytes stop one past `cap`, so
-    /// a deflate bomb in a downloaded pack (1.5 GiB of spaces zip to 1.5 MiB) can't abort the game.
-    fn read_capped(&self, path: &str, cap: u64) -> Option<Vec<u8>> {
         let path = normalize(path)?;
         match &self.files {
-            Files::Folder(root) => fs::read(root.join(&path)).ok(),
-            Files::Zip { archive, entries } => {
-                // A clone shares the bytes and the central directory; reading needs `&mut`.
-                let mut archive = archive.clone();
-                let mut entry = archive.by_index(*entries.get(&path)?).ok()?;
-                if entry.size() > cap {
-                    return None;
+            Files::Folder(root) => fs::read(root.join(path)).ok(),
+            Files::Zip { .. } => self.read_capped(&path, MAX_FILE),
+        }
+    }
+
+    /// Bounded read of up to `cap` bytes from a folder or zip entry without trusting declared size.
+    fn read_capped(&self, path: &str, cap: u64) -> Option<Vec<u8>> {
+        match self.read_capped_result(path, cap) {
+            ReadCapped::Ok(bytes) => Some(bytes),
+            ReadCapped::Missing | ReadCapped::TooLarge | ReadCapped::ReadError(_) => None,
+        }
+    }
+
+    pub(crate) fn read_capped_result(&self, path: &str, cap: u64) -> ReadCapped {
+        let Some(path) = normalize(path) else {
+            return ReadCapped::Missing;
+        };
+        match &self.files {
+            Files::Folder(root) => {
+                let Ok(file) = fs::File::open(root.join(&path)) else {
+                    return ReadCapped::Missing;
+                };
+                if file.metadata().is_ok_and(|meta| meta.len() > cap) {
+                    return ReadCapped::TooLarge;
                 }
                 let mut out = Vec::new();
-                (&mut entry).take(cap + 1).read_to_end(&mut out).ok()?;
-                (out.len() as u64 <= cap).then_some(out)
+                if file
+                    .take(cap.saturating_add(1))
+                    .read_to_end(&mut out)
+                    .is_err()
+                {
+                    return ReadCapped::ReadError(out.len());
+                }
+                if out.len() as u64 > cap {
+                    ReadCapped::TooLarge
+                } else {
+                    ReadCapped::Ok(out)
+                }
+            }
+            Files::Zip { archive, entries } => {
+                // A clone shares the bytes and the central directory; reading needs `&mut`.
+                let Some(&index) = entries.get(&path) else {
+                    return ReadCapped::Missing;
+                };
+                let mut archive = archive.clone();
+                let Ok(mut entry) = archive.by_index(index) else {
+                    return ReadCapped::Missing;
+                };
+                if entry.size() > cap {
+                    return ReadCapped::TooLarge;
+                }
+                let mut out = Vec::new();
+                if (&mut entry)
+                    .take(cap.saturating_add(1))
+                    .read_to_end(&mut out)
+                    .is_err()
+                {
+                    return ReadCapped::ReadError(out.len());
+                }
+                if out.len() as u64 > cap {
+                    ReadCapped::TooLarge
+                } else {
+                    ReadCapped::Ok(out)
+                }
             }
         }
+    }
+
+    /// Read a text file if it fits within `cap` bytes raw, decoded, and after chosen-option apply.
+    pub(crate) fn read_text_capped(
+        &self,
+        path: &str,
+        cap: usize,
+        apply_chosen: bool,
+    ) -> crate::options::OptionRead<(String, usize)> {
+        let effective_cap = (cap as u64).min(MAX_FILE);
+        let bytes = match self.read_capped_result(path, effective_cap) {
+            ReadCapped::Ok(bytes) => bytes,
+            ReadCapped::Missing => return crate::options::OptionRead::Missing,
+            ReadCapped::TooLarge => return crate::options::OptionRead::OverBudget,
+            ReadCapped::ReadError(consumed) => {
+                return crate::options::OptionRead::ReadError(consumed);
+            }
+        };
+        let raw_len = bytes.len();
+        let text = String::from_utf8_lossy(&bytes);
+        let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if stripped.len() > cap {
+            return crate::options::OptionRead::OverBudget;
+        }
+        let owned = if apply_chosen && !self.chosen.is_empty() {
+            let source = !path.ends_with(".properties") && !path.ends_with(".lang");
+            if source {
+                let Some(applied) = crate::options::apply_capped(stripped, &self.chosen, cap)
+                else {
+                    return crate::options::OptionRead::OverBudget;
+                };
+                applied
+            } else {
+                stripped.to_owned()
+            }
+        } else {
+            stripped.to_owned()
+        };
+        let cost = raw_len.max(owned.len());
+        if cost > cap {
+            return crate::options::OptionRead::OverBudget;
+        }
+        crate::options::OptionRead::Ok((owned, cost))
     }
 
     /// A text file, decoded as UTF-8 (invalid bytes replaced) without its byte-order mark, with

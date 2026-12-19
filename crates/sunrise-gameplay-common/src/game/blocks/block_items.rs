@@ -124,8 +124,12 @@ pub(in crate::game) fn picked_item<'a>(
 impl crate::game::CommonGame<'_> {
     /// Plain projection for the existing container-title consumers. The live
     /// `BaseContainerBlockEntity` name remains a Component, not rendered text.
-    pub fn block_name_plain(&self, key: (i32, i32, i32)) -> Option<String> {
-        self.world.block_names.get(&key).map(|name| match name {
+    pub fn block_name_plain(
+        &self,
+        lp: &crate::game::CommonTurn,
+        key: (i32, i32, i32),
+    ) -> Option<String> {
+        lp.lv.world.block_names.get(&key).map(|name| match name {
             Tag::String(text) => text.to_string_lossy(),
             component => sunrise_game_data::component::name_text(component).plain(),
         })
@@ -137,6 +141,7 @@ impl crate::game::CommonGame<'_> {
     /// keep their name themselves. True when the name changed.
     pub fn load_block_name(
         &mut self,
+        lp: &mut crate::game::CommonTurn,
         key: (i32, i32, i32),
         entity: &BlockEntity,
         tag: &Tag,
@@ -149,12 +154,12 @@ impl crate::game::CommonGame<'_> {
         } else {
             tag.get("CustomName").and_then(block_entity_nbt::component)
         };
-        if self.world.block_names.get(&key) == name.as_ref() {
+        if lp.lv.world.block_names.get(&key) == name.as_ref() {
             return false;
         }
         match name {
-            Some(name) => self.world.block_names.insert(key, name),
-            None => self.world.block_names.remove(&key),
+            Some(name) => lp.lv.world.block_names.insert(key, name),
+            None => lp.lv.world.block_names.remove(&key),
         };
         true
     }
@@ -162,19 +167,26 @@ impl crate::game::CommonGame<'_> {
 
 pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// The block entity at `key` as vanilla saves it, with its custom name.
-    fn saved_block_entity(&self, key: (i32, i32, i32), for_save: bool) -> Option<Tag> {
-        let entity = self.world.block_entities.get(&key)?;
+    fn saved_block_entity(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        key: (i32, i32, i32),
+        for_save: bool,
+    ) -> Option<Tag> {
+        let entity = lp.common.lv.world.block_entities.get(&key)?;
         let block = &self
             .res
             .facts()
-            .get(self.world.block(key.0, key.1, key.2))
+            .get(lp.common.lv.world.block(key.0, key.1, key.2))
             .name;
         let mut tag = if for_save {
-            self.side_encode_live_block_entity(key, entity, block)
+            self.side_encode_live_block_entity(lp, key, entity, block)
         } else {
             save::block_entity_encode::encode(key, entity, block, self.res.items())
         };
-        if let (Some(name), Tag::Compound(map)) = (self.world.block_names.get(&key), &mut tag) {
+        if let (Some(name), Tag::Compound(map)) =
+            (lp.common.lv.world.block_names.get(&key), &mut tag)
+        {
             map.insert("CustomName".into(), name.clone());
         }
         if matches!(entity, BlockEntity::Mod(_)) {
@@ -188,10 +200,15 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `BlockState.getCloneItemStack` of the block at `pos`, then, with
     /// `include_data`, `ServerGamePacketListenerImpl.addBlockDataToItem`.
-    fn picked_stack(&self, pos: [i32; 3], include_data: bool) -> Option<ItemStack> {
-        let mut stack = self.clone_stack(pos, include_data)?;
+    fn picked_stack(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack> {
+        let mut stack = self.clone_stack(lp, pos, include_data)?;
         if include_data {
-            self.add_block_data(pos, &mut stack);
+            self.add_block_data(lp, pos, &mut stack);
         }
         Some(stack)
     }
@@ -199,17 +216,27 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// `ServerGamePacketListenerImpl.addBlockDataToItem`: the block entity at
     /// `pos`, if any, onto `stack` (`BlockItem.setBlockEntityData`, then
     /// `ItemStack.applyComponents(collectComponents())`).
-    fn add_block_data(&self, pos: [i32; 3], stack: &mut ItemStack) {
-        if let Some(saved) = self.saved_block_entity((pos[0], pos[1], pos[2]), true) {
+    fn add_block_data(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        pos: [i32; 3],
+        stack: &mut ItemStack,
+    ) {
+        if let Some(saved) = self.saved_block_entity(lp, (pos[0], pos[1], pos[2]), true) {
             apply_patch(stack, block_entity_item::pick(&saved));
         }
     }
 
     /// `BlockState.getCloneItemStack` of the block at `pos`: the item alone,
     /// with what the block itself puts on it; `include_data` as vanilla passes it.
-    fn clone_stack(&self, pos: [i32; 3], include_data: bool) -> Option<ItemStack> {
+    fn clone_stack(
+        &self,
+        lp: &crate::game::Turn<Self::TurnSide>,
+        pos: [i32; 3],
+        include_data: bool,
+    ) -> Option<ItemStack> {
         let key = (pos[0], pos[1], pos[2]);
-        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
         let facts = self.res.facts().get(state);
         // PistonHeadBlock.getCloneItemStack: the piston the head belongs to.
         let head = self
@@ -276,7 +303,7 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         // AbstractBannerBlock.getCloneItemStack: the banner's own item
         // (BannerBlockEntity.getItem), data or not.
         let banner = matches!(
-            self.world.block_entities.get(&key),
+            lp.common.lv.world.block_entities.get(&key),
             Some(BlockEntity::Banner(_))
         );
         // DecoratedPotBlock.getCloneItemStack: createDecoratedPotInstance, the
@@ -285,17 +312,17 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         // CopperGolemStatueBlockEntity.getItem: collectComponents (the golem's
         // custom name), data or not.
         let statue = matches!(
-            self.world.block_entities.get(&key),
+            lp.common.lv.world.block_entities.get(&key),
             Some(BlockEntity::CopperGolemStatue(_))
         );
         // A mod entity contributes only once, to the winning stack in add_block_data.
         let mod_entity = matches!(
-            self.world.block_entities.get(&key),
+            lp.common.lv.world.block_entities.get(&key),
             Some(BlockEntity::Mod(_))
         );
         if !mod_entity
             && (banner || pot || statue)
-            && let Some(saved) = self.saved_block_entity(key, false)
+            && let Some(saved) = self.saved_block_entity(lp, key, false)
         {
             let mut picked = block_entity_item::pick(&saved);
             if pot {
@@ -312,21 +339,22 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// entity was replaced.
     fn apply_placed_item_common(
         &mut self,
+        lp: &mut crate::game::Turn<Self::TurnSide>,
         pos: [i32; 3],
         stack: &ItemStack,
         game_master: bool,
     ) -> Option<bool> {
         let key = (pos[0], pos[1], pos[2]);
         self.pending.clear(pos);
-        let saved = self.saved_block_entity(key, false)?;
+        let saved = self.saved_block_entity(lp, key, false)?;
         let (placed, custom_data_loaded) =
             block_entity_item::place_with_load_result(&saved, &components(stack), game_master);
         if placed == saved {
             return None;
         }
-        let block = self.world.block(pos[0], pos[1], pos[2]);
+        let block = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
         let name = &self.res.facts().get(block).name;
-        let previous = self.world.block_entities.get(&key);
+        let previous = lp.common.lv.world.block_entities.get(&key);
         let (_, mut entity) = save::decode_block_entity_replacing(&placed, name, previous)?;
         // The new crafter's state flag (CrafterBlock.newBlockEntity), which
         // its saved data has no part of.
@@ -335,8 +363,8 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         {
             new.state_triggered = old.state_triggered;
         }
-        self.load_block_name(key, &entity, &placed);
-        self.world.block_entities.insert(key, entity);
+        self.load_block_name(&mut lp.common, key, &entity, &placed);
+        lp.common.lv.world.block_entities.insert(key, entity);
         Some(custom_data_loaded)
     }
 }

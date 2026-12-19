@@ -144,22 +144,8 @@ pub fn components_match(
         .map(|(id, pattern)| (full_id(id), pattern.clone()))
         .collect();
     let predicate = serde_json::json!({ "predicates": predicates });
-    super::item_predicates::matches(&predicate, &component_stack(components), contains_tag)
-}
-
-/// The collected components as the item-predicate evaluator reads a stack: every component
-/// in its patch, its `minecraft:enchantments` levels and whether it has a map id.
-fn component_stack(components: &Compound) -> super::LootStack {
-    let mut stack = super::LootStack::new("minecraft:air");
-    stack.map = components.contains_key(&"minecraft:map_id".into());
-    stack.enchantments = super::item_predicates::enchantment_levels(
-        components.get(&"minecraft:enchantments".into()),
-    );
-    stack.components = components
-        .iter()
-        .map(|(id, value)| (id.to_string_lossy(), Some(value.clone())))
-        .collect();
-    stack
+    let stack = super::item_predicates::ComponentStack::new("minecraft:air", 1, components);
+    super::item_predicates::matches(&predicate, &stack, contains_tag)
 }
 
 fn full_id(id: &str) -> String {

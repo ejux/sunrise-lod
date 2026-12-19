@@ -340,7 +340,7 @@ impl FunctionIndex {
             lines: &lines,
         };
         let krate = function.module.split("::").next().unwrap_or_default();
-        let types = if krate == "sunrise_client" {
+        let types = if source.layout().domain(krate).is_some() {
             None
         } else {
             Some(source.owner_types(krate).map_err(stale)?)

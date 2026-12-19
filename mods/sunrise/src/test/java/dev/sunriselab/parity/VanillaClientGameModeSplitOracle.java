@@ -860,7 +860,7 @@ public final class VanillaClientGameModeSplitOracle {
         allocate = unsafeClass.getMethod("allocateInstance", Class.class);
 
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("version", "26.3");
+        root.put("version", net.minecraft.SharedConstants.getCurrentVersion().id());
         root.put("java_version", System.getProperty("java.version"));
         root.put("oracle", "VanillaClientGameModeSplitOracle");
 

@@ -1421,7 +1421,7 @@ mod tests {
                         schema: 17,
                         load: Box::new(move |fields| {
                             calls.fetch_add(1, Ordering::Relaxed);
-                            let Some(Tag::Int(points)) = fields.get(&"points".into()) else {
+                            let Some(Tag::Int(points)) = fields.get_str("points") else {
                                 return Err("expected points".into());
                             };
                             let mut saved = fields.clone();

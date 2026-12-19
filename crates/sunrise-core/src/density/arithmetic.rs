@@ -139,7 +139,7 @@ impl UnaryOp {
     }
     /// Dispatch once per volume so each loop has one fixed arithmetic operation.
     /// Keep the scalar expression shared, including the bulk min/max behavior.
-    fn apply_bulk(self, buffer: &mut [f32]) {
+    pub(super) fn apply_bulk(self, buffer: &mut [f32]) {
         // Specialization can reverse which NaN operand supplies the payload.
         // Retain the original dispatch for non-finite constant operands.
         let non_finite = match self {
@@ -260,6 +260,13 @@ impl DensitySampler for UnarySampler {
             false,
         ))
     }
+
+    fn fused_node(&self) -> Option<FusedNode<'_>> {
+        Some(FusedNode::Unary {
+            input: &self.input,
+            op: self.operation,
+        })
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
     }
@@ -331,7 +338,7 @@ impl BinaryOp {
             }
         }
     }
-    fn apply_bulk(self, buffer: &mut [f32], right: &[f32]) {
+    pub(super) fn apply_bulk(self, buffer: &mut [f32], right: &[f32]) {
         macro_rules! apply {
             ($operation:expr) => {
                 for (left, &right) in buffer.iter_mut().zip(right) {
@@ -369,6 +376,14 @@ impl DensitySampler for BinarySampler {
         };
         Some(e.push(export::op::BINARY, [left, right, kind, 0, 0, 0], &[left, right], false))
     }
+
+    fn fused_node(&self) -> Option<FusedNode<'_>> {
+        Some(FusedNode::Binary {
+            left: &self.left,
+            right: &self.right,
+            op: self.operation,
+        })
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.left, &self.right])
     }
@@ -395,8 +410,7 @@ impl DensitySampler for BinarySampler {
         volume: DensityVolume,
     ) -> Result<(), SampleError> {
         check_exact_buffer(buffer, volume)?;
-        // Vanilla reads a volume-sized temporary through every output index.
-        // Restrict this API to the valid equal-size case before invoking children.
+        // Vanilla evaluates a volume-sized `right` temporary and never short-circuits on bounds in bulk.
         self.left.sample_volume(context, buffer, volume)?;
         context.with_buffer(volume.size(), |context, right| {
             self.right.sample_volume(context, right, volume)?;

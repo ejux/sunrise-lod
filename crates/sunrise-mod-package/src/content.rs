@@ -230,6 +230,8 @@ pub struct BlockProperties {
     /// `dynamic_light` block's cell light and an outline declared over the template's do not
     /// reach it (see [`SpawnRule::Default`]).
     pub spawn_rule: Option<SpawnRule>,
+    /// Overrides `BlockBehaviour.Properties.isRedstoneConductor` for every state; unset keeps shape or template rules.
+    pub redstone_conductor: Option<bool>,
     /// Opt into `VegetationBlock` survival independently of the template.
     #[serde(default)]
     pub vegetation: bool,

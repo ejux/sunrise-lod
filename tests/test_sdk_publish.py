@@ -32,7 +32,7 @@ class SdkPublishTests(unittest.TestCase):
             with self.subTest(caller=name):
                 self.assertEqual(job["secrets"], "inherit")
                 self.assertEqual(job["permissions"]["contents"], "write")
-                self.assertEqual(set(job["with"]) - {"draft"}, {"commit", "publish"})
+                self.assertEqual(set(job["with"]) - {"draft", "without_macos"}, {"commit", "publish"})
         # Only a Dev build drafts its SDK; the daily run and the hand dispatch publish at once.
         self.assertEqual({name for name, job in callers.items() if "draft" in job["with"]}, {"nightly-build.yml"})
 

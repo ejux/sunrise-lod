@@ -67,6 +67,44 @@ paths, `lan_e2e`, a screenshot for anything visible) before it merges. Risky mea
 
 Unsure? Add `needs-proof`: it costs a few hours, a broken release costs more.
 
+## Run the function replacement check locally
+
+Run this from the committed game revision you want to test. Use the Rust version in
+`tools/ci/rust-version`, the Linux build dependencies in
+[fn-replace-check.yml](../.github/workflows/fn-replace-check.yml), and
+[prepared 26.3 resources](../README.md#build-from-source). Set `FNR_SCRATCH`
+to a fresh absolute directory on your build volume. The launcher and SDK tools
+may download their pinned dependencies. Set `CARGO_BUILD_JOBS` for your machine.
+
+```sh
+(
+  set -eu
+  RUSTUP_TOOLCHAIN=$(cat tools/ci/rust-version)
+  export RUSTUP_TOOLCHAIN
+  scratch=${FNR_SCRATCH:?}
+  python3 tools/prebuilt_game.py build "$scratch/prebuilt" --server
+  python3 tools/prebuilt_game.py pack "$scratch/prebuilt" "$scratch/legs/sdk-leg-server" --with-tool
+  GITHUB_ENV="$scratch/key-env" tools/ci/assemble_sdk_folder.sh \
+    "$scratch/legs" "$scratch/sdk-base" "$(git rev-parse HEAD)"
+  . "$scratch/key-env"
+  export SUNRISE_SDK_TRUSTED_KEY
+  tools/ci/launcher_checkout.sh "$scratch/sunrise-launcher"
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release --locked \
+    --manifest-path "$scratch/sunrise-launcher/Cargo.toml" \
+    --target-dir "$scratch/sunrise-launcher/target"
+  FNR_ROUTE=prebuilt FNR_SIDE=server FNR_MODS='alpha beta' tools/ci/fn_replace_check.sh \
+    "$scratch/sunrise-launcher/target/release/sunrise-launcher" \
+    "$scratch/sdk-base" "$scratch/check" "$PWD/.local/sunrise-client/26.3"
+)
+```
+
+The resource argument enables the dedicated runtime check. The check supplies
+any missing built-in package directories from the verified SDK's runtime slice.
+It boots a scratch world with the default fixtures, sends tick commands and checks that the
+replacement logs `OVERWRITE by fnr_alpha`. The script also verifies that a
+corrupted mod library stops startup before any mod code runs. Allow the
+dedicated server to bind its default port during the run.
+
 ## Parity on main
 
 The [daily run](#daily-run) is the only CI entry point for vanilla parity. It calls `.github/workflows/parity.yml`

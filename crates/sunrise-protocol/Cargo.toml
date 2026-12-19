@@ -8,6 +8,8 @@ description = "Sunrise's Minecraft Java Edition 26.3 network protocol (version 7
 
 [features]
 test-receive-progress = []
+# Named by `prepared_test_root`, which this crate's tests include with `#[path]`.
+test-support = []
 
 [dependencies]
 sunrise-mod-runtime = { path = "../sunrise-mod-runtime" }
@@ -46,6 +48,8 @@ base64 = "0.22"
 # The isolated retained-allocation integration test installs the census allocator
 # explicitly; no alloc-census feature unification with production consumers.
 sunrise-threads = { path = "../sunrise-threads" }
+# The prepared-data tests read the prepared root through `prepared_test_root`.
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 
 [lints]
 workspace = true

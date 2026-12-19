@@ -1065,6 +1065,103 @@ version = \"0.1.0\"
     assert!(staged.slots.contains(named), "{:?}", staged.slots);
 }
 
+#[test]
+fn split_game_domain_bare_impl_method_is_found_by_file_module() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("crates/sunrise-mod-api-gen/source-layout", "split\n");
+    write(
+        "crates/sunrise-gameplay-common/Cargo.toml",
+        "[package]\nname = 'sunrise-gameplay-common'\n",
+    );
+    write(
+        "crates/sunrise-gameplay-common/src/lib.rs",
+        "pub mod game;\n",
+    );
+    write(
+        "crates/sunrise-gameplay-common/src/game/mod.rs",
+        "pub struct CommonGame;\n",
+    );
+    write(
+        "crates/sunrise-gameplay/Cargo.toml",
+        "[package]\nname = 'sunrise-gameplay'\n",
+    );
+    write("crates/sunrise-gameplay/src/lib.rs", "pub mod game;\n");
+    write(
+        "crates/sunrise-gameplay/src/game/mod.rs",
+        "pub struct ServerGame<'a>(pub &'a u32);\npub mod server_side {\n    pub mod ticks;\n}\n",
+    );
+    write(
+        "crates/sunrise-gameplay/src/game/server_side/ticks.rs",
+        "use crate::game::ServerGame;\nimpl ServerGame<'_> {\n    pub fn tick_block_entities(&self) -> u32 {\n        *self.0\n    }\n}\n",
+    );
+    write(
+        "crates/sunrise-client-gameplay/Cargo.toml",
+        "[package]\nname = 'sunrise-client-gameplay'\n",
+    );
+    write(
+        "crates/sunrise-client-gameplay/src/lib.rs",
+        "pub mod game;\n",
+    );
+    write(
+        "crates/sunrise-client-gameplay/src/game/mod.rs",
+        "pub struct ClientGame;\n",
+    );
+    write(
+        "crates/sunrise-low/Cargo.toml",
+        "[package]\nname = 'sunrise-low'\n[lib]\nname = 'low'\n",
+    );
+    write(
+        "crates/sunrise-low/src/lib.rs",
+        "pub mod clock;\npub struct Clock;\n",
+    );
+    write(
+        "crates/sunrise-low/src/clock.rs",
+        "use super::Clock;\nimpl Clock {\n    #[sunrise_mod_api_macros::replaceable]\n    pub fn advance(&self) {}\n}\n",
+    );
+
+    let index = index(root.path(), &BTreeSet::new()).unwrap();
+    let target = "sunrise_gameplay::game::server_side::ticks::ServerGame<'_>::tick_block_entities";
+    let alias = "sunrise_gameplay::game::server_side::ticks::crate::game::ServerGame<'_>::tick_block_entities";
+    let lower = "sunrise_low::Clock::advance";
+
+    assert_eq!(index.check(root.path(), target), Ok(()));
+    assert_eq!(index.check(root.path(), alias), Ok(()));
+    assert_eq!(index.check(root.path(), lower), Ok(()));
+
+    let mut source = Source::new(root.path(), crate::GAMEPLAY_LAYOUT).unwrap();
+    assert_eq!(
+        index.found(&mut source, target).unwrap().module,
+        "sunrise_gameplay::game::server_side::ticks"
+    );
+    assert_eq!(
+        index.found(&mut source, alias).unwrap().module,
+        "sunrise_gameplay::game::server_side::ticks"
+    );
+    assert_eq!(
+        index.found(&mut source, lower).unwrap().module,
+        "sunrise_low::clock"
+    );
+
+    let generated = crate::patch::generate(
+        root.path(),
+        "sunrise_patch",
+        &[target.to_owned()],
+        &Default::default(),
+        &index,
+    )
+    .unwrap();
+    assert_eq!(generated.patched.len(), 1);
+    assert_eq!(
+        generated.patched[0].target,
+        "sunrise_gameplay::game::server_side::ticks::ServerGame<'_>::tick_block_entities"
+    );
+}
+
 /// The motion tables' loader below the game crate takes a replacement (#7161): the workspace's
 /// own markers put `MotionResources::load_with_conditions` in the index, so a mod weave entry
 /// that replaces it (a movement-table library) passes the package check.

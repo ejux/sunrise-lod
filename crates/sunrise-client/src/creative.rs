@@ -14,6 +14,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
+use sunrise_core::fast_hash::FxHashMap;
 use sunrise_hooks::items::engine::CreativeOrder;
 use sunrise_items::{
     creative_catalog::{Catalog, Kind, TabContents},
@@ -98,11 +99,11 @@ pub struct Creative {
     catalog: Arc<Catalog>,
     headers: Vec<Tab>,
     /// Prepared search presentation only, keyed by item and exact components.
-    metadata: HashMap<(Arc<str>, Option<sunrise_core::nbt::Tag>), SearchEntry>,
+    metadata: FxHashMap<(Arc<str>, Option<sunrise_core::nbt::Tag>), SearchEntry>, // LOOKUP
     /// Non-tabbed content items still live at the search UI's tail.
     ungrouped: Vec<ItemStack>,
     /// World item tags, inverted for search and Polytone presentation.
-    item_tags: Option<HashMap<String, Vec<(String, String)>>>,
+    item_tags: Option<FxHashMap<String, Vec<(String, String)>>>, // LOOKUP
     contents: Option<Arc<[Arc<TabContents>]>>,
     /// ItemPickerMenu.items: what the grid shows, filled when the tab or the
     /// search changes (selectTab, refreshSearchResults), not on every frame.
@@ -296,7 +297,7 @@ impl Creative {
     pub fn from_json(raw: &Value) -> Result<Self> {
         let catalog = Arc::new(Catalog::parse(raw)?);
         let mut headers = Vec::new();
-        let mut metadata = HashMap::new();
+        let mut metadata = FxHashMap::default(); // LOOKUP
         let mut ungrouped = Vec::new();
         for (tab, recipe) in raw["tabs"]
             .as_array()
@@ -484,7 +485,7 @@ impl Creative {
     /// Tag reload changes the search UI, not the cached catalog membership.
     pub fn set_item_tags(&mut self, tags: Option<&HashMap<String, Vec<String>>>) {
         self.item_tags = tags.map(|tags| {
-            let mut by_item = HashMap::<String, Vec<_>>::new();
+            let mut by_item = FxHashMap::<String, Vec<_>>::default(); // LOOKUP
             let mut tags: Vec<_> = tags.iter().collect();
             tags.sort_unstable_by_key(|(tag, _)| *tag);
             for (tag, items) in tags {
@@ -518,6 +519,7 @@ impl Creative {
                 };
                 match &self.item_tags {
                     Some(tags) => tags.get(item).is_some_and(|tags| in_tag(tags)),
+                    // ORDER-FREE: any() over every entry
                     None => self
                         .metadata
                         .iter()
@@ -2190,6 +2192,113 @@ mod tests {
         assert_eq!(q("наков", false), [0]);
         assert!(q("anvil", false).is_empty());
         assert_eq!(q("anvil", true), [0]);
+    }
+
+    /// Verifies creative search names mod items with empty `lines` from the active language overlay.
+    #[test]
+    fn search_names_a_mod_item_from_the_active_language_not_prepared_lines() {
+        use std::collections::BTreeMap;
+        use sunrise_assets::resource_source::{Resource, ResourceSource};
+
+        let path = "assets/example/lang/en_us.json";
+        let sheet = |text: &'static str| {
+            ResourceSource::indexed(BTreeMap::from([(
+                path.to_owned(),
+                Resource::bytes(text.as_bytes().to_vec()),
+            )]))
+        };
+        let overlay = ResourceSource::indexed_with_layers(
+            BTreeMap::from([(
+                path.to_owned(),
+                Resource::bytes(br#"{"item.example.ruby":"Overridden Ruby"}"#.to_vec()),
+            )]),
+            BTreeMap::from([(
+                path.to_owned(),
+                vec![
+                    Resource::file(
+                        sheet(r#"{"item.example.ruby":"Mod Ruby"}"#),
+                        path.to_owned(),
+                    ),
+                    Resource::file(
+                        sheet(r#"{"item.example.ruby":"Overridden Ruby"}"#),
+                        path.to_owned(),
+                    ),
+                ],
+            )]),
+            None,
+        );
+        let names = Names::load(&overlay);
+        assert_eq!(names.item("example:ruby"), "Overridden Ruby");
+        let stack = r#"{count:1,id:"example:ruby"}"#;
+        let c = fixture(serde_json::json!([{
+            "id": "minecraft:search", "title": "Search Items", "type": "SEARCH", "build": [],
+            "search_metadata": [{"stack": stack, "lines": [], "ungrouped": true}],
+        }]));
+        let language = lang::Language::load(&[&overlay], lang::DEFAULT);
+        lang::scoped(language, || {
+            assert_eq!(c.search_results("overridden", &names), [0]);
+            assert!(c.search_results("mod ruby", &names).is_empty());
+        });
+    }
+
+    /// Generated mod search rows use a higher-priority pack's English name through `packs::resources`.
+    #[test]
+    fn pack_overriding_mod_english_name_wins_in_generated_creative_search() {
+        use crate::mod_content::test_fixtures::{block_base, build_fixture, folder_mod, manifest};
+        use crate::packs::{Pack, resources};
+        use std::fs;
+        use sunrise_assets::resource_source::{Resource, ResourceSource};
+        use sunrise_level::pack_meta::Source;
+
+        let (base, _) = block_base("creative-pack-lang-override", &[]);
+        let scratch = base.parent().unwrap().to_path_buf();
+        fs::write(
+            base.join("creative-inventory.json"),
+            r#"{"schema":4,"item_features":{},"potion_features":{},"tabs":[{"id":"minecraft:search","title":"Search Items","type":"SEARCH","build":[],"search_metadata":[]}]}"#,
+        )
+        .unwrap();
+        let m = folder_mod(
+            &scratch.join("example"),
+            &[
+                ("sunrise-mod.toml", &manifest("example", "")),
+                (
+                    "data/example/sunrise/item/ruby.json",
+                    r#"{"template":"minecraft:test"}"#,
+                ),
+                (
+                    "assets/example/lang/en_us.json",
+                    r#"{"item.example.ruby":"Mod Ruby"}"#,
+                ),
+            ],
+        );
+        let out = scratch.join("out");
+        build_fixture(&base, &scratch.join("jars"), &[m], &out).unwrap();
+        let tabs_doc: Value =
+            serde_json::from_slice(&fs::read(out.join("creative-inventory.json")).unwrap())
+                .unwrap();
+        let c = fixture(tabs_doc["tabs"].clone());
+        let mod_layer = Pack::mod_layer(
+            "example".into(),
+            Source::Opened(ResourceSource::directory(scratch.join("example"))),
+        );
+        let pack_layer = Pack::mod_layer(
+            "override".into(),
+            Source::Opened(ResourceSource::indexed(
+                [(
+                    "assets/example/lang/en_us.json".to_owned(),
+                    Resource::bytes(br#"{"item.example.ruby":"Overridden Ruby"}"#.to_vec()),
+                )]
+                .into(),
+            )),
+        );
+        let overlay = resources(ResourceSource::directory(base), &[mod_layer, pack_layer]).unwrap();
+        let names = Names::load(&overlay);
+        let language = lang::Language::load(&[&overlay], lang::DEFAULT);
+        lang::scoped(language, || {
+            assert_eq!(c.search_results("overridden", &names), [0]);
+            assert!(c.search_results("mod ruby", &names).is_empty());
+        });
+        let _ = fs::remove_dir_all(&scratch);
     }
 
     #[test]

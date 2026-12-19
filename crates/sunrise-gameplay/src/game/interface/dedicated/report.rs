@@ -64,15 +64,20 @@ impl crate::game::ServerGame<'_> {
     /// Starts a report: the recording the game side needs and the capture beside it.
     pub(super) fn record_report(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         state: &mut super::ServerState,
         plan: &Plan,
     ) -> Option<PathBuf> {
         state.report = Some(Recording::start(plan.seconds));
-        self.start_perf_capture(state, plan)
+        self.start_perf_capture(lp, state, plan)
     }
 
     /// Begins and ends the captures guests asked for, between two ticks.
-    pub(super) fn serve_perf_requests(&mut self, state: &mut super::ServerState) {
+    pub(super) fn serve_perf_requests(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        state: &mut super::ServerState,
+    ) {
         self.pump_perf_files();
         for asked in self.take_perf_asked() {
             match asked {
@@ -95,7 +100,7 @@ impl crate::game::ServerGame<'_> {
                             all_threads: options.threads == Threads::All,
                         },
                     };
-                    match self.record_report(state, &plan) {
+                    match self.record_report(lp, state, &plan) {
                         Some(path) => self.perf_started(conn, name, &wanted, &shown(&path)),
                         None => {
                             state.report = None;
@@ -104,7 +109,7 @@ impl crate::game::ServerGame<'_> {
                         }
                     }
                 }
-                Asked::Stop(reason) => self.finish_perf_capture(state, reason),
+                Asked::Stop(reason) => self.finish_perf_capture(lp, state, reason),
             }
         }
     }
@@ -112,10 +117,12 @@ impl crate::game::ServerGame<'_> {
     /// Opens the `.hzperf` that records beside a report, and logs where it goes.
     pub(super) fn start_perf_capture(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         state: &mut super::ServerState,
         plan: &Plan,
     ) -> Option<PathBuf> {
         let options = self.capture_options(
+            lp,
             plan,
             (state.view, state.max_players, state.compression),
             state.sunrise,
@@ -144,6 +151,7 @@ impl crate::game::ServerGame<'_> {
     /// What a capture of `plan` records of the server as it starts: the typed allowlists, the world and the connections.
     pub fn capture_options(
         &self,
+        lp: &crate::game::server_side::ServerTurn,
         plan: &Plan,
         (view, max_players, compression): ((u32, u32), usize, i32),
         sunrise: SunriseOptions,
@@ -176,7 +184,7 @@ impl crate::game::ServerGame<'_> {
             samples: plan.samples,
             sampler: plan.sampler,
             block_names: self.block_names(),
-            levels: self.level_counts(),
+            levels: self.level_counts(lp),
             wire: self.wire_bytes(),
             gpu: GpuMode::Unspecified,
             timeline: plan.timeline.then(Default::default),
@@ -184,19 +192,26 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    fn active_perf_view(&self) -> super::super::levels::EntityCountView<'_> {
-        super::super::levels::entity_count_view!(self.common.entities, &self.server.others.0)
+    fn active_perf_view<'a>(
+        &self,
+        lp: &'a crate::game::server_side::ServerTurn,
+    ) -> super::super::levels::EntityCountView<'a> {
+        crate::game::levels::entity_counts(&lp.common.lv)
     }
 
     /// All typed entities in the active dimension, without allocating.
-    pub(in crate::game) fn perf_entity_count(&self) -> usize {
-        self.active_perf_view().total()
+    pub(in crate::game) fn perf_entity_count(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+    ) -> usize {
+        self.active_perf_view(lp).total()
     }
 
     /// Health samples count every typed family using lengths only.
-    pub fn perf_world_counts(&self) -> WorldCounts {
-        let (mut chunks, mut entities) = (self.common.world.chunks.len(), self.perf_entity_count());
-        for (_, world, view) in self.server.levels.0.parked_perf_views() {
+    pub fn perf_world_counts(&self, lp: &crate::game::server_side::ServerTurn) -> WorldCounts {
+        let (mut chunks, mut entities) =
+            (lp.common.lv.world.chunks.len(), self.perf_entity_count(lp));
+        for (_, world, view) in self.server.levels.0.home_perf_views() {
             chunks += world.chunks.len();
             entities += view.total();
         }
@@ -214,11 +229,15 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Capture snapshots resolve registry labels; gauges use the same view without labels.
-    pub(in crate::game::server_side) fn level_counts(&self) -> Vec<LevelCounts> {
+    pub(in crate::game::server_side) fn level_counts(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+    ) -> Vec<LevelCounts> {
         let level = |dim: Dim,
                      world: &sunrise_level::world::World,
                      view: super::super::levels::EntityCountView<'_>| {
-            let mut block_entities = BTreeMap::<String, u32>::new();
+            let mut block_entities = BTreeMap::<String, u32>::new(); // LOOKUP
+            // ORDER-FREE: counts summed into a sorted map
             for entity in world.block_entities.values() {
                 *block_entities.entry(entity.id().to_owned()).or_default() += 1;
             }
@@ -226,19 +245,19 @@ impl crate::game::ServerGame<'_> {
                 dimension: dim.id().to_owned(),
                 chunks: world.chunks.len() as u32,
                 entities: view.registry_counts(),
-                block_entities: block_entities.into_iter().collect(),
+                block_entities: block_entities.into_iter().collect(), // ORDER-FREE: sorted keys
             }
         };
         std::iter::once(level(
-            self.common.dim,
-            &self.common.world,
-            self.active_perf_view(),
+            lp.common.lv.dim(),
+            &lp.common.lv.world,
+            self.active_perf_view(lp),
         ))
         .chain(
             self.server
                 .levels
                 .0
-                .parked_perf_views()
+                .home_perf_views()
                 .map(|(dim, world, view)| level(dim, world, view)),
         )
         .collect()
@@ -263,16 +282,25 @@ impl crate::game::ServerGame<'_> {
         })
     }
 
-    fn take_server_memory_snapshot(&self, state: &mut super::ServerState, label: &str) {
+    fn take_server_memory_snapshot(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        state: &mut super::ServerState,
+        label: &str,
+    ) {
         if let Some(cost) = state.perf.memory_cost() {
-            let rows = cost.measure(|| flatten_report(&self.memory_value()));
+            let rows = cost.measure(|| flatten_report(&self.memory_value(lp)));
             let t = state.perf_epoch.elapsed().as_secs_f64();
             state.perf.memory_snapshot(t, label, &rows);
         }
     }
 
     /// A capture's memory snapshots: one as it starts, then every `MEMORY_EVERY_S`.
-    pub(super) fn poll_server_memory_snapshot(&self, state: &mut super::ServerState) {
+    pub(super) fn poll_server_memory_snapshot(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        state: &mut super::ServerState,
+    ) {
         if !state.perf.capturing() {
             state.memory_due = None;
             return;
@@ -280,13 +308,13 @@ impl crate::game::ServerGame<'_> {
         let now = state.perf_epoch.elapsed().as_secs_f64();
         match state.memory_due {
             None => {
-                self.take_server_memory_snapshot(state, "start");
+                self.take_server_memory_snapshot(lp, state, "start");
                 state.memory_due = Some((now + MEMORY_EVERY_S, 0));
             }
             Some((due, taken)) if now >= due => {
                 let taken = taken + 1;
                 let label = format!("{}s", u64::from(taken) * MEMORY_EVERY_S as u64);
-                self.take_server_memory_snapshot(state, &label);
+                self.take_server_memory_snapshot(lp, state, &label);
                 state.memory_due = Some((due + MEMORY_EVERY_S, taken));
             }
             Some(_) => {}
@@ -294,19 +322,28 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Ends the capture and the recording beside it, if they run; `log_saved` reports the file when it is done.
-    pub(super) fn finish_perf_capture(&self, state: &mut super::ServerState, reason: StopReason) {
+    pub(super) fn finish_perf_capture(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        state: &mut super::ServerState,
+        reason: StopReason,
+    ) {
         let recording = state.report.take();
         if !state.perf.capturing() {
             return;
         }
-        self.take_server_memory_snapshot(state, "stop");
-        let end = recording.map_or_else(CaptureEnd::default, |r| self.capture_end(&r));
+        self.take_server_memory_snapshot(lp, state, "stop");
+        let end = recording.map_or_else(CaptureEnd::default, |r| self.capture_end(lp, &r));
         let t = state.perf_epoch.elapsed().as_secs_f64();
         state.perf.begin_stop(t, reason, end);
     }
 
     /// What a finished recording leaves for the capture: the world as it stands, the sampled mob costs and the workers' time.
-    pub fn capture_end(&self, recording: &Recording) -> CaptureEnd {
+    pub fn capture_end(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        recording: &Recording,
+    ) -> CaptureEnd {
         let span_ns = span_cost_nanos();
         let mob_ns = tick_profile::sample_cost_nanos();
         // Release this recording's span request; other recordings or SUNRISE_SPIKES may remain.
@@ -315,7 +352,7 @@ impl crate::game::ServerGame<'_> {
         }
         job_stats::enable(false);
         CaptureEnd {
-            levels: self.level_counts(),
+            levels: self.level_counts(lp),
             mob_costs: MobCosts {
                 costs: tick_profile::take()
                     .into_iter()

@@ -114,6 +114,12 @@ retains the definitions, not the suppliers. Call
 resulting `ModelPart` tree for posing and drawing. Baking again and reloading
 resources reuse the definition.
 
+`BlockEntityDrawContext::model_part` shades each face by its polygon's `normal` turned by
+the posed part, as vanilla's `ModelPart.compile` does, not by the order of its corners. While the
+pose stack has only seen rigid turns and uniform scales, the normal pose stays trusted and keeps
+the length you gave it (so a shorter normal shades dimmer); once a non-uniform scale makes the
+normal pose untrusted, `transformNormal` normalizes even if later scales cancel geometrically.
+
 ## Worn humanoid equipment
 
 An item attaches one `ClientItemExtensions` Part in
@@ -503,6 +509,24 @@ draw.fluid_box(&tank.stack, [0.125, 0.0625, 0.125, 0.875, level, 0.875], options
 - A stack of 0, an empty or unresolved fluid, or reversed or non-finite bounds draws nothing.
   Valid quads are submitted individually up to the device's vertex and index buffer capacity for
   the combined entity batch without artificial coordinate or quad caps.
+
+To read the sprite, tint and block light level `fluid_box` uses without drawing a box — for
+example to scale a fluid's own tint alpha before passing it to `FluidBoxOptions::with_argb`, or
+to build custom blocks-atlas geometry — call `host.fluid_look(&stack)` on `ClientRenderClientHost`
+(and `ClientReloadHost` during `client_setup` or `client_resources_reloaded`). It returns
+`Option<FluidLook>` (`sprite`, `tint` as `0xAARRGGBB`, and `light` in `0..=15`) from the same
+per-resource-load table (mapping flowing fluid IDs such as `minecraft:flowing_water`,
+`minecraft:flowing_lava` and a mod fluid's flowing form to their source fluid's still appearance,
+and ignoring stack components), or `None` for an empty (`amount == 0` or `minecraft:empty`) or
+unresolved fluid, before the blocks atlas is loaded, or on restricted client hosts without
+fluid-render state (such as client-side `entity_entering_section`). `look.sprite` is the stitched
+**blocks-atlas** key (`block/water_still`, a mod look's stitched `sprite` — including checkerboard
+fallback entries stitched under that ID when the texture failed to load — `sunrise:flat_color`, or
+`missingno` when no look or blocks-atlas entry exists), usable directly with
+`host.texture_sprites(&[&look.sprite])` (to obtain a `SpriteRef` for `WorldDrawn::block_sprites`),
+not with `quad` or `cube` (which look up the 2D GUI/HUD atlas). `fluid_look` clones the cached
+sprite name on each call, so callers that draw per frame should cache the look and invalidate it
+when `host.block_sprites_version()` changes.
 
 ## Carried block entities
 

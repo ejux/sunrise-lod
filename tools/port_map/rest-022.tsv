@@ -5,20 +5,20 @@ GsonHelper.isArrayNode	skip:java		Gson presence and type predicate; Sunrise chec
 GsonHelper.isObjectNode	skip:java		Gson presence and type predicate; Sunrise checks the JSON type where it reads the field (item_model.rs)
 GsonHelper.isValidPrimitive	skip:java		Gson presence and type predicate; Sunrise checks the JSON type where it reads the field (item_model.rs)
 GsonHelper.isValidNode	skip:java		Gson presence and type predicate; Sunrise checks the JSON type where it reads the field (item_model.rs)
-GsonHelper.getNonNull	port	crates/sunrise-assets/src/item_model.rs::required	missing field is an error; JSON null counts as absent
-GsonHelper.convertToString	port	crates/sunrise-assets/src/item_model.rs::string
-GsonHelper.getAsString	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the string type check is in string(), not here
+GsonHelper.getNonNull	port	crates/sunrise-assets/src/item_model/json.rs::required	missing field is an error; JSON null counts as absent
+GsonHelper.convertToString	port	crates/sunrise-assets/src/item_model/json.rs::string
+GsonHelper.getAsString	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the string type check is in string(), not here
 GsonHelper.convertToItem	skip:data		datapack item id lookup in recipe and loot JSON; Sunrise reads items from its registry tables
 GsonHelper.getAsItem	skip:data		datapack item id lookup in recipe and loot JSON; Sunrise reads items from its registry tables
-GsonHelper.convertToBoolean	port	crates/sunrise-assets/src/item_model.rs::boolean
-GsonHelper.getAsBoolean	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the boolean type check is in boolean(), not here
-GsonHelper.convertToDouble	port	crates/sunrise-assets/src/item_model.rs::float	gap: minor: reads f32, not f64
-GsonHelper.getAsDouble	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the number check is in float(), not here
-GsonHelper.convertToFloat	port	crates/sunrise-assets/src/item_model.rs::float
+GsonHelper.convertToBoolean	port	crates/sunrise-assets/src/item_model/json.rs::boolean
+GsonHelper.getAsBoolean	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the boolean type check is in boolean(), not here
+GsonHelper.convertToDouble	port	crates/sunrise-assets/src/item_model/json.rs::float	gap: minor: reads f32, not f64
+GsonHelper.getAsDouble	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the number check is in float(), not here
+GsonHelper.convertToFloat	port	crates/sunrise-assets/src/item_model/json.rs::float
 GsonHelper.convertToLong	skip:java		Java long width accessor; Sunrise reads JSON integers with the int reader
 GsonHelper.getAsLong	skip:java		Java long width accessor; Sunrise reads JSON integers with the int reader
-GsonHelper.convertToInt	port	crates/sunrise-assets/src/item_model.rs::int
-GsonHelper.getAsInt	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the integer type check is in int(), not here
+GsonHelper.convertToInt	port	crates/sunrise-assets/src/item_model/json.rs::int
+GsonHelper.getAsInt	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the integer type check is in int(), not here
 GsonHelper.convertToByte	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
 GsonHelper.getAsByte	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
 GsonHelper.convertToCharacter	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
@@ -29,10 +29,10 @@ GsonHelper.convertToBigInteger	skip:java		Java numeric width accessor; Sunrise h
 GsonHelper.getAsBigInteger	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
 GsonHelper.convertToShort	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
 GsonHelper.getAsShort	skip:java		Java numeric width accessor; Sunrise has no byte, char, short or big-number JSON fields
-GsonHelper.convertToJsonObject	port	crates/sunrise-assets/src/item_model.rs::object
-GsonHelper.getAsJsonObject	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the object type check is in object(), not here
-GsonHelper.convertToJsonArray	port	crates/sunrise-assets/src/item_model.rs::list
-GsonHelper.getAsJsonArray	port	crates/sunrise-assets/src/item_model.rs::required	gap: minor: the array type check is in list(), not here
+GsonHelper.convertToJsonObject	port	crates/sunrise-assets/src/item_model/json.rs::object
+GsonHelper.getAsJsonObject	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the object type check is in object(), not here
+GsonHelper.convertToJsonArray	port	crates/sunrise-assets/src/item_model/json.rs::list
+GsonHelper.getAsJsonArray	port	crates/sunrise-assets/src/item_model/json.rs::required	gap: minor: the array type check is in list(), not here
 GsonHelper.convertToObject	skip:java		Gson codec deserialisation through a context; Sunrise decodes typed records field by field
 GsonHelper.getAsObject	skip:java		Gson codec deserialisation through a context; Sunrise decodes typed records field by field
 GsonHelper.getType	skip:other		error-message text for a malformed JSON value; no gameplay effect
@@ -93,7 +93,7 @@ MemoryReserve.release	skip:other		frees a JVM heap reserve for OutOfMemoryError;
 ModCheck.identify	skip:other		brand and jar-signature check for crash reports; Sunrise has no such check
 ModCheck.merge	skip:other		brand and jar-signature check for crash reports; Sunrise has no such check
 Mth.absMax	skip:java		pure math helper; Rust abs and max at each use
-Mth.nextFloat	inline	crates/sunrise-world/src/loot.rs::Context::float	the float range formula; one copy inlined here, others may inline it too
+Mth.nextFloat	inline	crates/sunrise-world/src/loot/providers.rs::apply_float	the float range formula; one copy inlined here, others may inline it too
 Mth.smallestEncompassingPowerOfTwo	skip:java		Rust next_power_of_two at each use; differs only for 0 (vanilla 0, Rust 1)
 Mth.smallestSquareSide	port	crates/sunrise-render-shaderpack/src/pack_atlas.rs::PackAtlas::new	gap: minor: the shader-pack block atlas grid; vanilla's caller is the GUI item atlas, with no Sunrise counterpart found
 Mth.isPowerOfTwo	skip:java		Rust is_power_of_two at each use

@@ -41,7 +41,6 @@ mod pack_tag_id_frame_tests;
 #[cfg(test)]
 #[path = "game/modding/quiet_write_tests.rs"]
 mod quiet_write_tests;
-#[cfg(any(test, not(feature = "client")))]
 #[path = "../server_startup_settings.rs"]
 mod server_startup_settings;
 #[cfg(any(test, feature = "client"))]
@@ -184,6 +183,9 @@ mod fertile_part_tests;
 #[cfg(test)]
 #[path = "game/interface/fluid_interaction_tests.rs"]
 mod fluid_interaction_tests;
+#[cfg(all(test, feature = "client"))]
+#[path = "game/network/remote/frozen_screen_effects_tests.rs"]
+mod frozen_screen_effects_tests;
 #[cfg(test)]
 #[path = "game/items/glide_wear_tests.rs"]
 mod glide_wear_tests;
@@ -277,6 +279,9 @@ mod native_explosion_destroy_tests;
 #[cfg(test)]
 #[path = "game/modding/native_explosion_resistance_tests.rs"]
 mod native_explosion_resistance_tests;
+#[cfg(all(test, feature = "client"))]
+#[path = "game/modding/native_falling_tests.rs"]
+mod native_falling_tests;
 #[cfg(test)]
 #[path = "game/modding/native_fire_odds_tests.rs"]
 mod native_fire_odds_tests;
@@ -368,6 +373,9 @@ mod native_smoke_source_tests;
 #[cfg(test)]
 #[path = "game/modding/native_sound_seed_tests.rs"]
 mod native_sound_seed_tests;
+#[cfg(test)]
+#[path = "game/modding/native_text_json_tests.rs"]
+mod native_text_json_tests;
 #[cfg(test)]
 #[path = "game/modding/native_tnt_renderers_tests.rs"]
 mod native_tnt_renderers_tests;
@@ -491,6 +499,40 @@ fn dedicated_services() -> dedicated::Services {
     }
 }
 
+/// The settings a launch starts with, read once by its role's reader.
+enum StartupSettings {
+    /// A desktop game's (`Settings::load`).
+    #[cfg(feature = "client")]
+    Desktop(Box<Settings>),
+    /// A dedicated server's, read as every server build reads them.
+    Server(
+        sunrise_level::sim_settings::SimSettings,
+        server_startup_settings::Workers,
+    ),
+}
+
+impl StartupSettings {
+    /// A dedicated server reads them as a server build does, in every build; any other role as the desktop does.
+    fn load(role: execution_role::ExecutionRole, path: &std::path::Path) -> Self {
+        #[cfg(feature = "client")]
+        if !role.is_dedicated_server() {
+            return Self::Desktop(Box::new(Settings::load(path)));
+        }
+        #[cfg(not(feature = "client"))]
+        let _ = role;
+        let (settings, workers) = server_startup_settings::load(path);
+        Self::Server(settings, workers)
+    }
+
+    fn mods(&self) -> &sunrise_mod_package::mod_list::ModList {
+        match self {
+            #[cfg(feature = "client")]
+            Self::Desktop(settings) => &settings.mods,
+            Self::Server(settings, _) => &settings.mods,
+        }
+    }
+}
+
 pub(crate) fn run_with(
     options: Options,
     native: sunrise_mod_package::runtime::Runtime,
@@ -499,6 +541,16 @@ pub(crate) fn run_with(
     let read_auth = Some(read_client_auth as fn(&mut Options));
     #[cfg(not(feature = "client"))]
     let read_auth = None;
+    // /pregen is an extra, so without `sunrise-extras` `--pregen` is ignored.
+    #[cfg(not(feature = "sunrise-extras"))]
+    let options = {
+        let mut options = options;
+        if options.pregen {
+            eprintln!("Sunrise: --pregen is a Sunrise extra, and this build has none: ignored.");
+            options.pregen = false;
+        }
+        options
+    };
     let mut options = Options::read(options, read_auth)?;
     #[cfg(feature = "client")]
     {
@@ -586,22 +638,17 @@ pub(crate) fn run_with(
             return Err(error.into());
         }
     };
-    #[cfg(feature = "client")]
-    let mut early_settings = Settings::load(&sunrise_gameplay_common::game::options_path());
-    #[cfg(not(feature = "client"))]
-    let (early_settings, workers) =
-        server_startup_settings::load(&sunrise_gameplay_common::game::options_path());
+    let startup = StartupSettings::load(
+        options.execution_role,
+        &sunrise_gameplay_common::game::options_path(),
+    );
+    options.mods.capture_code_switches(&startup.mods().disabled);
     options
         .mods
-        .capture_code_switches(&early_settings.mods.disabled);
-    options
-        .mods
-        .select(&std::env::current_dir()?, &early_settings.mods.enabled);
+        .select(&std::env::current_dir()?, &startup.mods().enabled);
     // Reconcile again once selected content packages are known so content dependents also keep
     // their required built-ins enabled during startup admission.
-    options
-        .mods
-        .capture_code_switches(&early_settings.mods.disabled);
+    options.mods.capture_code_switches(&startup.mods().disabled);
     mods::validate_startup_packages(&options.mods)?;
     let jar_store = sunrise_level::logging::game_home().join("jars");
     let admission = options.mods.admit_startup_packages(&jar_store)?;
@@ -711,15 +758,21 @@ pub(crate) fn run_with(
         mods::freeze_declarations();
     }
     #[cfg(feature = "client")]
-    if options.execution_role.is_client() {
+    let mut startup = startup;
+    #[cfg(feature = "client")]
+    if let StartupSettings::Desktop(early_settings) = &mut startup
+        && options.execution_role.is_client()
+    {
         let render_overrides = mods_client::register_render_controls(options.execution_role);
         early_settings.apply_render_override_gate(render_overrides);
     }
     // Minecraft.<init>: read the last start's flag, then mark this one as not
     // finished until onGameLoadFinished. A dedicated server has no options.txt.
     #[cfg(feature = "client")]
-    if options.execution_role.is_client() {
-        if unclean_start_recovery(&mut early_settings) {
+    if let StartupSettings::Desktop(early_settings) = &mut startup
+        && options.execution_role.is_client()
+    {
+        if unclean_start_recovery(early_settings) {
             log::warn!(
                 "Detected unexpected shutdown during last game startup: resetting fullscreen mode"
             );
@@ -732,8 +785,10 @@ pub(crate) fn run_with(
     }
     // Minecraft's constructor opens the narrator; a server has none.
     #[cfg(feature = "client")]
-    if options.execution_role.is_client() {
-        narrator::start(&early_settings);
+    if let StartupSettings::Desktop(early_settings) = &startup
+        && options.execution_role.is_client()
+    {
+        narrator::start(early_settings);
     }
     // Someone is playing: the anonymous ping behind the launcher's "N playing now", and the
     // official server in their list (servers.dat in the game folder, the working directory). Not
@@ -751,110 +806,25 @@ pub(crate) fn run_with(
     // shared resources.
     Behaviours::set_cache_dir(std::env::current_dir()?.join(".sunrise-cache"));
     let ticket_activation = crate::entry::ticket_activation();
-    #[cfg(feature = "client")]
-    let serve_integrated: sunrise_gameplay_common::game::integrated_link::Serve =
-        |res, pack, options, settings, launch, flags, tasks, ready, resolver| {
-            serve_with_ticket_activation(
-                res,
-                pack,
-                options,
-                settings,
-                launch,
-                flags,
-                tasks,
-                ready,
-                resolver,
-                crate::entry::ticket_activation(),
-            )
-        };
-    #[cfg(feature = "client")]
-    if !synchronous_startup(&options) {
-        return run_loading(
-            options,
-            early_settings,
-            vanilla_root,
-            None,
-            started,
-            serve_integrated,
-            run_component_harness_on_server,
-            session_verifier(),
-            profile_resolver,
-        );
-    }
-    #[cfg(feature = "client")]
-    if !options.execution_role.is_dedicated_server() {
-        let roots = startup_root(
-            &vanilla_root,
-            &early_settings.resource_packs,
-            &[],
-            &options.mods,
-        )?;
-        let mut loaded = load_resources_sync(
-            roots,
-            data_packs(&options.mods),
-            StartupLoadContext {
-                vanilla_root: &vanilla_root,
-                launch_world: launch_world(&options),
-                started,
-            },
-            &mut early_settings,
-            mods::LoadRole::startup(options.execution_role),
-            &Progress::new(),
-            &options.mods,
-        )?;
-        options.resources = loaded.root.clone();
-        let resources = loaded.resources;
-        let audio = if !options.execution_role.is_client() || options.headless {
-            Audio::silent(&loaded.pack.source)
-        } else {
-            Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
-        };
-        let game = start_client_game(
-            &resources,
-            loaded.client_res.ok_or("missing client resource slot")?,
-            loaded.pack,
-            loaded.client_pack.ok_or("missing client pack")?,
-            loaded.gui.ok_or("missing menu bundle")?,
-            options,
-            loaded.pack_error,
-            audio,
-            vanilla_root,
-            started,
-            loaded.rest_loader,
-            early_settings,
-            None,
-            std::mem::take(&mut loaded.client_applies),
-            loaded.entity_models,
-            None,
-            serve_integrated,
-            run_component_harness_on_server,
-            session_verifier(),
-            profile_resolver,
-        )?;
-        if let Some(game) = game {
-            run_event_loop(game)?;
+    let (settings, workers) = match startup {
+        #[cfg(feature = "client")]
+        StartupSettings::Desktop(early_settings) => {
+            return run_desktop(options, *early_settings, vanilla_root, started);
         }
-        return Ok(());
-    }
+        StartupSettings::Server(settings, workers) => (settings, workers.count()),
+    };
     let base = mods::content_root(&vanilla_root, &options.mods)?;
     let root = match preparation {
         sunrise_core::prepared_profile::Profile::Full => base,
         sunrise_core::prepared_profile::Profile::Server => base.with_server_profile(),
     };
     let prepared_root = root.prepared().to_path_buf();
-    #[cfg(feature = "client")]
-    let settings = early_settings.sim_settings();
-    #[cfg(not(feature = "client"))]
-    let settings = early_settings;
     let (resources, pack) = load_resources_server(
         root,
         data_packs(&options.mods),
         &vanilla_root,
         &settings,
-        #[cfg(feature = "client")]
-        early_settings.sunrise.worker_threads(),
-        #[cfg(not(feature = "client"))]
-        workers.count(),
+        workers,
         started,
         &options.mods,
         &Progress::new(),
@@ -876,6 +846,96 @@ pub(crate) fn run_with(
     )
 }
 
+/// A desktop launch after the shared startup steps: the loading screen, or the synchronous load and the game.
+#[cfg(feature = "client")]
+fn run_desktop(
+    mut options: Options,
+    mut early_settings: Settings,
+    vanilla_root: std::path::PathBuf,
+    started: Instant,
+) -> Result<()> {
+    let serve_integrated: sunrise_gameplay_common::game::integrated_link::Serve =
+        |res, pack, options, settings, launch, flags, tasks, ready, resolver| {
+            serve_with_ticket_activation(
+                res,
+                pack,
+                options,
+                settings,
+                launch,
+                flags,
+                tasks,
+                ready,
+                resolver,
+                crate::entry::ticket_activation(),
+            )
+        };
+    if !synchronous_startup(&options) {
+        return run_loading(
+            options,
+            early_settings,
+            vanilla_root,
+            None,
+            started,
+            serve_integrated,
+            run_component_harness_on_server,
+            session_verifier(),
+            profile_resolver,
+        );
+    }
+    let roots = startup_root(
+        &vanilla_root,
+        &early_settings.resource_packs,
+        &[],
+        &options.mods,
+    )?;
+    let mut loaded = load_resources_sync(
+        roots,
+        data_packs(&options.mods),
+        StartupLoadContext {
+            vanilla_root: &vanilla_root,
+            launch_world: launch_world(&options),
+            started,
+        },
+        &mut early_settings,
+        mods::LoadRole::startup(options.execution_role),
+        &Progress::new(),
+        &options.mods,
+    )?;
+    options.resources = loaded.root.clone();
+    let resources = loaded.resources;
+    let audio = if !options.execution_role.is_client() || options.headless {
+        Audio::silent(&loaded.pack.source)
+    } else {
+        Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
+    };
+    let game = start_client_game(
+        &resources,
+        loaded.client_res.ok_or("missing client resource slot")?,
+        loaded.pack,
+        loaded.client_pack.ok_or("missing client pack")?,
+        loaded.gui.ok_or("missing menu bundle")?,
+        options,
+        loaded.pack_error,
+        audio,
+        vanilla_root,
+        started,
+        loaded.rest_loader,
+        early_settings,
+        None,
+        std::mem::take(&mut loaded.client_applies),
+        loaded.entity_models,
+        None,
+        serve_integrated,
+        run_component_harness_on_server,
+        session_verifier(),
+        profile_resolver,
+    )?;
+    if let Some(game) = game {
+        run_event_loop(game)?;
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "client", not(feature = "test-support")))]
 #[path = "game/modding/native_item_places_test_support.rs"]
 pub(crate) mod native_item_places_test_support;
@@ -893,9 +953,7 @@ pub mod server_side;
 mod sign_use_tests;
 
 #[cfg(test)]
-pub(crate) use server_side::{
-    entity_server, game_tests, native_entity_refs, native_guest_turn_tests,
-};
+pub(crate) use server_side::{game_tests, native_entity_refs, native_guest_turn_tests};
 
 #[path = "game/runtime/transactions.rs"]
 #[doc(hidden)]
