@@ -585,6 +585,15 @@ mod tests {
                 self.0.push((key, value));
                 true
             }
+            fn draw_text_mesh(
+                &mut self,
+                _: mod_api::TextMeshRef,
+                _: [f64; 3],
+                _: [f32; 12],
+                _: u32,
+            ) -> Result<f32, mod_api::DrawError> {
+                Err(mod_api::DrawError::StaleTextMesh)
+            }
         }
 
         let u =
