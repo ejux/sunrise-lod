@@ -731,6 +731,9 @@ fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
 }
 impl DensitySampler for InterpolatedSampler {
     fn export(&self, e: &mut export::Exporter) -> Option<u32> {
+        if let Some(k) = e.slot(&self.input, self.cell_size) {
+            return Some(e.push(export::op::SLOT, [k, 0, 0, 0, 0, 0], &[], true));
+        }
         // Only Y positions on the cell lattice (then the Y blend is the lower corner alone).
         let cy = self.cell_size[1];
         let aligned = match e.fixed_y() {

@@ -1849,6 +1849,17 @@ enum Biomes<'a, 'b> {
     /// Pre-resolved single-block biome for detached surface queries.
     Single(BiomeId),
 }
+/// [`SeededPipeline::final_density_two_set`]'s answer.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct TwoSetCheck {
+    block: usize,
+    lattice: usize,
+    slots: Vec<[i32; 3]>,
+    values: Vec<(f32, f32)>,
+    tops: Vec<Option<i32>>,
+}
+
 /// Resolved biomes by quart (`Biomes::Memo`).
 struct BiomeMemo {
     biomes: FxHashMap<[i32; 3], BiomeId>, // LOOKUP
@@ -2392,6 +2403,19 @@ trait SeededPipeline: Send + Sync {
     fn final_density_export_size(&self) -> Result<[usize; 4], String> {
         Err("no router".into())
     }
+    /// `final_density` exported as two sets (PLAN-exact-near-lod.md 8.1: the `interpolated`
+    /// inputs on the lattice, the rest per block) and evaluated by `export_eval`'s twin at
+    /// `positions`: (block nodes, lattice nodes, slots, the twin's value and `sample_value`'s
+    /// at each position, and the column walk's top at each of `columns`: the block above the
+    /// first `d > 0` going down), or the sampler that failed.
+    #[cfg(test)]
+    fn final_density_two_set(
+        &self,
+        _positions: &[[i32; 3]],
+        _columns: &[(i32, i32)],
+    ) -> Result<TwoSetCheck, String> {
+        Err("no router".into())
+    }
     fn surface_samples(
         &self,
         worker: &mut WorkerState,
@@ -2892,6 +2916,55 @@ where
         let interp = heads.filter(|w| w & 255 == op::INTERP).count();
         let total = end - start;
         Ok([total, outside, (total - outside) / 4, interp])
+    }
+    #[cfg(test)]
+    fn final_density_two_set(
+        &self,
+        positions: &[[i32; 3]],
+        columns: &[(i32, i32)],
+    ) -> Result<TwoSetCheck, String> {
+        use sunrise_core::density::export::Exporter;
+        use sunrise_core::density::export_eval::Tables;
+        let final_density = self.router.get(RouterField::FinalDensity);
+        let mut e = Exporter::new();
+        e.begin_set();
+        e.begin_slots();
+        let root = e.child(final_density);
+        let block = e.end_set();
+        let slots = e.take_slots();
+        e.begin_set();
+        let roots: Option<Vec<u32>> = slots.iter().map(|s| e.child(&s.input)).collect();
+        let lattice = e.end_set();
+        let (Some(root), Some(roots)) = (root, roots) else {
+            return Err(format!("{:?}", e.failure));
+        };
+        let cells: Vec<[i32; 3]> = slots.iter().map(|s| s.cell).collect();
+        let words = e.finish();
+        let tables = Tables { words: &words };
+        let mut context = sunrise_core::density::SamplerContext::default();
+        let mut corners = std::collections::HashMap::new();
+        let mut value = |pos: [i32; 3]| {
+            tables.two_set_value(lattice, &roots, &cells, block, root, pos, 0.0, &mut corners)
+        };
+        let values = positions
+            .iter()
+            .map(|&pos| {
+                let want = final_density.sample_value(&mut context, pos).unwrap_or(f32::NAN);
+                (value(pos), want)
+            })
+            .collect();
+        let (min, height) = (self.settings.noise_min_y, self.settings.noise_height as i32);
+        let tops = columns
+            .iter()
+            .map(|&(x, z)| (min..min + height).rev().find(|&y| value([x, y, z]) > 0.0).map(|y| y + 1))
+            .collect();
+        Ok(TwoSetCheck {
+            block: (block[1] - block[0]) as usize,
+            lattice: (lattice[1] - lattice[0]) as usize,
+            slots: cells,
+            values,
+            tops,
+        })
     }
     fn climate_fields_at(&self, pos: [i32; 3]) -> Option<[f32; 6]> {
         let mut context = sunrise_core::density::SamplerContext::default();
@@ -5702,6 +5775,66 @@ mod tests {
         let size = worker.pipeline.final_density_export_size();
         eprintln!("final_density [nodes, outside interpolated, per corner, INTERP]: {size:?}");
         assert!(size.is_ok());
+    }
+
+    /// Step 2 of PLAN-exact-near-lod.md 8.1, CPU twin: `final_density` as a lattice set (the
+    /// `interpolated` inputs) and a per-block set, against `sample_value` off the lattice.
+    #[test]
+    #[ignore = "daily"]
+    fn final_density_two_set_matches_sample_value() {
+        let generator = OverworldGenerator::without_structures(prepared_data(), 1234).unwrap();
+        let worker = generator.worker();
+        let mut positions = Vec::new();
+        for (x0, z0) in [(0, 0), (1001, -37), (-40000, 40000), (123_457, 98_765)] {
+            for (dx, dz) in [(0, 0), (1, 2), (3, 3), (6, 1)] {
+                positions.extend((-64..320).step_by(5).map(|y| [x0 + dx, y, z0 + dz]));
+            }
+        }
+        let columns: Vec<(i32, i32)> = [(0, 0), (-250, 173), (211, -77)]
+            .into_iter()
+            .flat_map(|(cx, cz)| (0..256).map(move |i| (cx * 16 + (i & 15), cz * 16 + (i >> 4))))
+            .collect();
+        let check = worker.pipeline.final_density_two_set(&positions, &columns).unwrap();
+        let errors: Vec<f32> = check.values.iter().map(|(t, w)| (t - w).abs()).collect();
+        let worst = errors.iter().cloned().fold(0.0f32, f32::max);
+        let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        let over = |e: f32| errors.iter().filter(|&&x| x > e).count();
+        let sign = check.values.iter().filter(|(t, w)| (*t > 0.0) != (*w > 0.0)).count();
+        eprintln!(
+            "two sets: block {} nodes, lattice {} nodes, slots {:?}; {} positions, worst {worst:e}, \
+             mean {mean:e}, over 1e-4 {}, over 1e-3 {}, sign flips {sign}",
+            check.block,
+            check.lattice,
+            check.slots,
+            errors.len(),
+            over(1e-4),
+            over(1e-3),
+        );
+        // The walk against the chunk's Noise stage: equal, or the chunk higher where an
+        // aquifer barrier made stone of `d <= 0` (D11-D13, step 5).
+        let mut worker = generator.worker();
+        let mut cache = ExactColumnCache::default();
+        let (mut equal, mut chunk_higher, mut walk_higher) = (0, 0, Vec::new());
+        for (&(x, z), &top) in columns.iter().zip(&check.tops) {
+            let exact = worker.exact_column(x, z, ProtoStage::Noise, &mut cache).unwrap();
+            let exact = exact.map(|s| s.height);
+            match (top, exact) {
+                (a, b) if a == b => equal += 1,
+                (Some(a), Some(b)) if b > a => chunk_higher += 1,
+                _ => walk_higher.push((x, z, top, exact)),
+            }
+        }
+        eprintln!(
+            "column walk vs Noise stage: {} columns, equal {equal}, chunk higher {chunk_higher}, \
+             walk higher {} {:?}",
+            columns.len(),
+            walk_higher.len(),
+            &walk_higher[..walk_higher.len().min(5)]
+        );
+        assert!(walk_higher.is_empty(), "the walk found ground the chunk does not have");
+        assert!(check.lattice <= 256 && check.block <= 256, "kernel holds v[256] a set");
+        assert!(errors.iter().all(|e| e.is_finite()), "NaN in the twin");
+        assert!(worst < 1e-2, "worst {worst}");
     }
 
     #[test]

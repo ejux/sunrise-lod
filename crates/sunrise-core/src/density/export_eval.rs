@@ -213,10 +213,25 @@ impl<'a> Tables<'a> {
     /// Evaluates the nodes `set` at `pos` (X, Y, Z), with the Y-dependent ones only when
     /// `y_pass`. Values land in `v` (indexed from the set start).
     pub fn run(&self, set: [u32; 2], pos: [i32; 3], limit: f32, v: &mut [f32], only_y: Option<bool>) {
-        self.run_in(set, set[0], pos, limit, v, only_y);
+        self.run_in(set, set[0], pos, limit, v, only_y, &[]);
     }
 
-    fn run_in(&self, set: [u32; 2], base: u32, pos: [i32; 3], limit: f32, v: &mut [f32], only_y: Option<bool>) {
+    /// [`Tables::run`] for a slot-mode set: `slots` are this block's interpolated slot values.
+    pub fn run_slots(&self, set: [u32; 2], pos: [i32; 3], limit: f32, v: &mut [f32], slots: &[f32]) {
+        self.run_in(set, set[0], pos, limit, v, None, slots);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_in(
+        &self,
+        set: [u32; 2],
+        base: u32,
+        pos: [i32; 3],
+        limit: f32,
+        v: &mut [f32],
+        only_y: Option<bool>,
+        slots: &[f32],
+    ) {
         let nodes = self.section(0);
         let aux = self.section(2);
         for n in set[0]..set[1] {
@@ -363,7 +378,7 @@ impl<'a> Tables<'a> {
                     let mut above: Option<f32> = None;
                     if y > lower {
                         while y >= lower && !(refine && y == lower) {
-                            self.run_in([start, n], base, [pos[0], y, pos[2]], limit, v, Some(true));
+                            self.run_in([start, n], base, [pos[0], y, pos[2]], limit, v, Some(true), slots);
                             let d = v[(density - base) as usize];
                             if d > 0.0 {
                                 found = match above.filter(|_| refine) {
@@ -378,10 +393,58 @@ impl<'a> Tables<'a> {
                     }
                     found
                 }
+                op::SLOT => slots.get(node[1] as usize).copied().unwrap_or(f32::NAN),
                 _ => f32::NAN,
             };
             v[(n - base) as usize] = value;
         }
+    }
+
+    /// A two-set export's value at block `pos`: each slot `k` (cell `cells[k]`) is the lattice
+    /// set's root `lattice_roots[k]` at the 8 corners of the block's cell, blended X, then Y, then
+    /// Z as `InterpolatedSampler::sample_value` does; then the block set's `root` with them.
+    /// `corners` keeps the lattice set's values by corner (the lattice pass): reuse it while the
+    /// tables and `limit` stay the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn two_set_value(
+        &self,
+        lattice: [u32; 2],
+        lattice_roots: &[u32],
+        cells: &[[i32; 3]],
+        block: [u32; 2],
+        root: u32,
+        pos: [i32; 3],
+        limit: f32,
+        corners: &mut std::collections::HashMap<[i32; 3], Vec<f32>>,
+    ) -> f32 {
+        let mut slots = Vec::with_capacity(cells.len());
+        for (k, cell) in cells.iter().enumerate() {
+            let rem: [i32; 3] = std::array::from_fn(|i| pos[i].rem_euclid(cell[i]));
+            let corner0: [i32; 3] = std::array::from_fn(|i| pos[i] - rem[i]);
+            // Y innermost, as the sampler's corner volume: index z * 4 + x * 2 + y.
+            let mut c = [0.0f32; 8];
+            for (i, value) in c.iter_mut().enumerate() {
+                let (dx, dy, dz) = ((i >> 1) & 1, i & 1, i >> 2);
+                let at = [
+                    corner0[0] + dx as i32 * cell[0],
+                    corner0[1] + dy as i32 * cell[1],
+                    corner0[2] + dz as i32 * cell[2],
+                ];
+                let lv = corners.entry(at).or_insert_with(|| {
+                    let mut lv = vec![0.0f32; (lattice[1] - lattice[0]) as usize];
+                    self.run(lattice, at, limit, &mut lv, None);
+                    lv
+                });
+                *value = lv[(lattice_roots[k] - lattice[0]) as usize];
+            }
+            let a: [f32; 3] = std::array::from_fn(|i| rem[i] as f32 / cell[i] as f32);
+            let xy0 = lerp(a[1], lerp(a[0], c[0], c[2]), lerp(a[0], c[1], c[3]));
+            let xy1 = lerp(a[1], lerp(a[0], c[4], c[6]), lerp(a[0], c[5], c[7]));
+            slots.push(lerp(a[2], xy0, xy1));
+        }
+        let mut v = vec![0.0f32; (block[1] - block[0]) as usize];
+        self.run_slots(block, pos, limit, &mut v, &slots);
+        v[(root - block[0]) as usize]
     }
 
     /// The surface level at block `(x, z)` (the root of `set`).

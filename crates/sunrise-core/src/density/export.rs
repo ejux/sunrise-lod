@@ -30,6 +30,8 @@ pub mod op {
     pub const POWER: u32 = 10;
     pub const INTERP: u32 = 12;
     pub const FINDTOP: u32 = 11;
+/// The current block's value of interpolated slot `args[0]` ([`Exporter::begin_slots`]).
+pub const SLOT: u32 = 13;
 }
 
 /// Noise node flags.
@@ -64,6 +66,15 @@ pub struct Exporter {
     set_start: usize,
     /// The first sampler type that could not be exported.
     pub failure: Option<&'static str>,
+    /// Slot mode ([`Exporter::begin_slots`]): the `interpolated` inputs met so far, by sampler,
+    /// with their cell sizes.
+    slots: Option<Vec<(usize, Arc<dyn DensitySampler>, [i32; 3])>>,
+}
+
+/// One `interpolated` node of a slot-mode export: its input and cell size.
+pub struct Slot {
+    pub input: Arc<dyn DensitySampler>,
+    pub cell: [i32; 3],
 }
 
 /// `value * 2^48` modulo 2^64, as (high, low) words.
@@ -112,6 +123,34 @@ impl Exporter {
         }
         self.ctxs.push(entry);
         (self.ctxs.len() - 1) as u32
+    }
+    /// From now on an `interpolated` node exports as [`op::SLOT`] (its value interpolated
+    /// per block by the caller) instead of its 4 corner copies; [`Exporter::take_slots`] gives
+    /// the inputs, to export as another set evaluated on the lattice.
+    pub fn begin_slots(&mut self) {
+        self.slots = Some(Vec::new());
+    }
+    /// Ends slot mode; the slots met, in slot order.
+    pub fn take_slots(&mut self) -> Vec<Slot> {
+        self.slots
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, input, cell)| Slot { input, cell })
+            .collect()
+    }
+    /// In slot mode, the slot of the `interpolated` node with `input` and `cell`.
+    pub fn slot(&mut self, input: &Arc<dyn DensitySampler>, cell: [i32; 3]) -> Option<u32> {
+        let slots = self.slots.as_mut()?;
+        let key = Arc::as_ptr(input) as *const () as usize;
+        let k = match slots.iter().position(|s| s.0 == key && s.2 == cell) {
+            Some(k) => k,
+            None => {
+                slots.push((key, Arc::clone(input), cell));
+                slots.len() - 1
+            }
+        };
+        Some(k as u32)
     }
     /// Starts a set of nodes evaluated together (one program); node ids stay global.
     pub fn begin_set(&mut self) {

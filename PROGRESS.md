@@ -264,12 +264,27 @@ median), ring full = last frame with `g_ring_missing > 0`.
     only, never densities. Step 2's lattice pass is the first to output them, and its VERIFY
     leg will measure that error and set epsilon (PLAN 8.1).
 
+14. Step 2, CPU half (PLAN 8.1 items 1 and 4). `Exporter::begin_slots` / `take_slots`: in slot
+    mode an `interpolated` node exports as `op::SLOT k` (13), the current block's interpolated
+    value of slot k, and its input is kept; the caller exports the inputs as a second set
+    evaluated on the lattice. `Tables::run_slots` and `Tables::two_set_value` (export_eval.rs)
+    are the CPU twin: the lattice set at a slot's 8 cell corners (cached by corner, the lattice
+    pass), blended X, Y, Z as `InterpolatedSampler::sample_value`, then the block set.
+    Test `final_density_two_set_matches_sample_value` (`#[ignore = "daily"]`, release, 1.5 s):
+    block set 16 nodes, lattice set 173, 5 slots all cell [4, 8, 4]; 1,232 positions off the
+    lattice at 4 places from y -64 to 316: worst |diff| 2.0e-6, mean 5e-8, 0 sign flips (not
+    bit-equal: `sample_value` blends its corner volume, the twin evaluates each corner alone).
+    Column walk (first `d > 0` from the top, per block) against `exact_column(.., Noise ..)`
+    over 3 chunks (768 columns): equal 768, no aquifer-barrier cases among them.
+    The kernel (lattice and column passes, item 5 of 8.1) is next; the real chunk walk is
+    `fill_cell` (Z, then X, then Y by repeated addition), which the shader should follow.
+
 ## Next
 
-1. Exact near LOD, plan build order 2, as PLAN 8.1 lays it out: two-set export (lattice inputs
-   of all 5 `interpolated` nodes; per-block remainder with an interpolated-slot op), CPU twin in
-   `export_eval.rs` tested against `final_density` and `exact_column(.., Noise ..)` first, then
-   the lattice and column passes in the kernel. Then step 3 (certification margins, flag buffer,
+1. Exact near LOD, plan build order 2: the two-set export and its CPU twin are done (item 14);
+   next the lattice and column passes in the kernel (PLAN 8.1 items 2, 3, 5): upload both sets,
+   lattice pass with the sound bound, column pass through `fill_cell`'s order, integer tops,
+   and a CPU walk in `fill_cell` order in export_eval.rs to compare the shader with. Then step 3 (certification margins, flag buffer,
    CPU fallback), and the rest of the plan in order.
 2. Measure the GPU's `final_density` error at lattice corners once step 2's lattice pass
    exists (the VERIFY plumbing of item 13 carries it) and set epsilon.
