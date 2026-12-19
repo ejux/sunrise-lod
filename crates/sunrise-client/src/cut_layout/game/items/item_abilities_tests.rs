@@ -112,7 +112,7 @@ fn click_sheep(
     stack: &ItemStack,
 ) -> bool {
     game.common.inventory[game.common.selected] = Some(stack.clone());
-    let id = game.entities.mobs[index].id as i32;
+    let id = game.entities.mobs[index].core.id as i32;
     game.interact_mob(Some(sunrise_gameplay_common::game::InteractTarget {
         id,
         location: [0.0; 3],

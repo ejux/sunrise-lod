@@ -13,6 +13,84 @@ fn enchantment(description: &str) -> Value {
 }
 
 #[test]
+fn enchantment_provider_binds_builtin_convention_enchantment_tag() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("items.json"), r#"{"minecraft:stick":{}}"#).unwrap();
+    let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+    let provider = json!({
+        "type": "minecraft:by_cost",
+        "enchantments": "#c:weapon_damage_enhancements",
+        "cost": 10
+    })
+    .to_string()
+    .into_bytes();
+    let files = [
+        (
+            "enchantment/minecraft:sharpness".into(),
+            vec![enchantment("Sharpness").to_string().into_bytes()],
+        ),
+        (
+            "enchantment/minecraft:smite".into(),
+            vec![enchantment("Smite").to_string().into_bytes()],
+        ),
+        (
+            "enchantment/minecraft:bane_of_arthropods".into(),
+            vec![enchantment("Bane").to_string().into_bytes()],
+        ),
+        (
+            "enchantment/minecraft:power".into(),
+            vec![enchantment("Power").to_string().into_bytes()],
+        ),
+        (
+            "enchantment/minecraft:impaling".into(),
+            vec![enchantment("Impaling").to_string().into_bytes()],
+        ),
+        (
+            "enchantment_provider/test:by_convention".into(),
+            vec![provider.clone()],
+        ),
+    ];
+    let overlay = PackOverlay::new(&files);
+    let packed = PackRegistryDefinitions::load(
+        root.path(),
+        &defaults,
+        &overlay,
+        &Default::default(),
+        &Default::default(),
+        |_| true,
+    )
+    .expect("built-in convention enchantment tag binds");
+    let mut items = Items::tags_only(root.path(), &overlay, &defaults).unwrap();
+    packed
+        .install_items(&mut items, root.path(), &overlay, &defaults)
+        .unwrap();
+    assert!(items.enchantments.provider("test:by_convention").is_some());
+
+    let missing = [
+        (
+            "enchantment/minecraft:sharpness".into(),
+            vec![enchantment("Sharpness").to_string().into_bytes()],
+        ),
+        (
+            "enchantment_provider/test:by_convention".into(),
+            vec![provider],
+        ),
+    ];
+    let error = PackRegistryDefinitions::load(
+        root.path(),
+        &defaults,
+        &PackOverlay::new(&missing),
+        &Default::default(),
+        &Default::default(),
+        |_| true,
+    )
+    .err()
+    .expect("missing required enchantments must leave the tag unbound");
+    assert!(error.contains("test:by_convention"), "{error}");
+    assert!(error.contains("unbound enchantment tag"), "{error}");
+}
+
+#[test]
 fn enchantment_provider_is_unsynced_validates_references_and_installs_pack_overrides() {
     assert!(
         REGISTRY_KINDS

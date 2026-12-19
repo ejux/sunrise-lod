@@ -193,10 +193,10 @@ impl ServerGame<'_> {
             return;
         };
         let fully = outcome.fully_blocked;
-        let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
-        let (mx, mz) = (m.position.x, m.position.z);
+        let (mx, mz) = (m.core.position.x, m.core.position.z);
         // LivingEntity.getSecondsToDisableBlocking: the held weapon's value;
         // Warden overrides it with a flat 5 seconds.
         let disable = if m.species() == sunrise_sim::mobs::Species::Warden {
@@ -217,7 +217,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| sunrise_sim::mobs::ravager::blocked(m, &mut events));
             if !roaring && let Some(p) = self.common.player.as_mut() {
                 let (xd, zd) = (p.position.x - mx, p.position.z - mz);

@@ -446,7 +446,7 @@ fn spawn_protector(
         if liquid_in(w, m.bounds()) {
             continue;
         }
-        let id = m.id;
+        let id = m.core.id;
         // SpawnUtil: addFreshEntityWithPassengers, then playAmbientSound.
         let mut events = Vec::new();
         if !creaking::is_active(&m) {
@@ -454,7 +454,7 @@ fn spawn_protector(
         }
         // spawnProtector: ENTITY_PLACE at the creaking and entity event 60
         // (the poof cloud), then setTransient.
-        let spawned_at = [m.position.x, m.position.y, m.position.z];
+        let spawned_at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::GameEvent {
             event: "minecraft:entity_place",
             at: spawned_at,

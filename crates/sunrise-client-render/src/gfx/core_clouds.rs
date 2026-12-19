@@ -237,17 +237,9 @@ impl Draw {
             )
         }));
         for &(binding, _) in &samplers {
-            entries.push(entry(
+            entries.extend(super::oit::sample_layout(
                 binding,
-                wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-            ));
-            entries.push(entry(
-                binding + 1,
-                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
             ));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -332,16 +324,7 @@ impl Draw {
             resource: faces.as_entire_binding(),
         }));
         if let Some((views, sampler)) = samples {
-            for &(binding, i) in &self.samplers {
-                entries.push(wgpu::BindGroupEntry {
-                    binding,
-                    resource: wgpu::BindingResource::TextureView(views[i]),
-                });
-                entries.push(wgpu::BindGroupEntry {
-                    binding: binding + 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                });
-            }
+            entries.extend(super::oit::sample_entries(&self.samplers, views, sampler));
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Resource pack clouds"),

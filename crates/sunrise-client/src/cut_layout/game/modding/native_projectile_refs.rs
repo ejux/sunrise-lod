@@ -52,8 +52,8 @@ mod tests {
             let boat = game.entity(boat_id).unwrap();
             let id = game.take_entity_id();
             let mut p = Projectile::new(ProjectileKind::Snowball, Vec3::new(-1.1, 0.2, 0.0), None);
-            p.id = id;
-            p.velocity = Vec3::new(1.0, 0.0, 0.0);
+            p.core.id = id;
+            p.core.velocity = Vec3::new(1.0, 0.0, 0.0);
             game.entities.projectiles.push(p);
             let entity = game.entity(id).unwrap();
             let projectile = game.projectile(entity).unwrap();
@@ -110,7 +110,7 @@ mod tests {
                 Vec3::new(3.0, 0.0, 0.0),
                 None,
             ));
-            let id = game.entities.projectiles[0].id;
+            let id = game.entities.projectiles[0].core.id;
             let projectile = game.projectile(game.entity(id).unwrap()).unwrap();
             assert!(game.projectile_set_owner(projectile, Some(boat)));
             let p = game.entities.projectiles[0].clone();
@@ -134,7 +134,7 @@ mod tests {
             effect: None,
         };
         let mut p = Projectile::new(kind, Vec3::new(0.0, 64.0, 0.0), Some(owner));
-        p.velocity = Vec3::new(1.0, 2.0, 3.0);
+        p.core.velocity = Vec3::new(1.0, 2.0, 3.0);
         p
     }
 
@@ -153,7 +153,7 @@ mod tests {
             game.entities.mobs.push(Mob::new(99, kind, Vec3::ZERO, 0.0));
             let mob = game.entity(99).unwrap();
             game.add_projectile(arrow(Who::Mob(99)));
-            let id = game.entities.projectiles[0].id;
+            let id = game.entities.projectiles[0].core.id;
             let entity = game.entity(id).unwrap();
             assert!(game.projectile(mob).is_none());
             let handle = game.projectile(entity).unwrap();
@@ -221,7 +221,7 @@ mod tests {
             assert!(handle.deflect(game, Deflection::Reverse, None, None, false, [0.2; 3]));
             let p = &game.entities.projectiles[0];
             assert_eq!(
-                p.velocity,
+                p.core.velocity,
                 Vec3::new(1.0 * (-0.2 * 0.5), 2.0 * (-0.2 * 0.5), 3.0 * (-0.2 * 0.5))
             );
             assert_eq!(p.yaw, yaw + (170.0 + draw * 20.0));
@@ -240,7 +240,7 @@ mod tests {
             ));
             let p = &game.entities.projectiles[0];
             assert_eq!(
-                p.velocity,
+                p.core.velocity,
                 Vec3::new(look[0] * 2.0, look[1] * 2.0, look[2] * 2.0)
             );
             assert_eq!(p.owner, Some(Who::Mob(99)));
@@ -254,7 +254,7 @@ mod tests {
                 false,
                 [1.0; 3]
             ));
-            assert_eq!(game.entities.projectiles[0].velocity, Vec3::ZERO);
+            assert_eq!(game.entities.projectiles[0].core.velocity, Vec3::ZERO);
 
             // A hurting projectile's acceleration: 0.1 by an attack, else halved.
             let mut ball = Projectile::fireball(
@@ -265,7 +265,7 @@ mod tests {
             );
             ball.acceleration = 0.1;
             game.add_projectile(ball);
-            let ball_id = game.entities.projectiles[1].id;
+            let ball_id = game.entities.projectiles[1].core.id;
             let ball = game.projectile(game.entity(ball_id).unwrap()).unwrap();
             assert_eq!(ball.pierce_level(game), Err(PierceLevelError::NotArrow));
             assert_eq!(
@@ -314,21 +314,21 @@ mod tests {
             let player = player(game);
             let id = game.take_entity_id();
             let mut trident = ThrownTrident::remote(id, Vec3::new(0.0, 64.0, 0.0), 10.0, 0.0);
-            trident.velocity = Vec3::new(1.0, 2.0, 3.0);
+            trident.core.velocity = Vec3::new(1.0, 2.0, 3.0);
             let mut expect = trident.random.clone();
             game.entities.tridents.push(trident);
             let id = game.take_entity_id();
             let mut rocket =
                 Rocket::remote(id, Vec3::new(0.0, 70.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
             let mut rocket_random = rocket.random.clone();
-            rocket.velocity = Vec3::new(2.0, 4.0, 6.0);
+            rocket.core.velocity = Vec3::new(2.0, 4.0, 6.0);
             game.entities.rockets.push(rocket);
 
             let trident = game
-                .projectile(game.entity(game.entities.tridents[0].id).unwrap())
+                .projectile(game.entity(game.entities.tridents[0].core.id).unwrap())
                 .unwrap();
             let rocket = game
-                .projectile(game.entity(game.entities.rockets[0].id).unwrap())
+                .projectile(game.entity(game.entities.rockets[0].core.id).unwrap())
                 .unwrap();
             // A trident or rocket has no arrow state: those reads are None.
             assert_eq!(trident.pickup(game), None);
@@ -363,7 +363,7 @@ mod tests {
                 [0.02, 0.2, 0.02]
             ));
             assert_eq!(
-                game.entities.tridents[0].velocity,
+                game.entities.tridents[0].core.velocity,
                 Vec3::new(1.0 * (-0.02 * 0.5), 2.0 * (-0.2 * 0.5), 3.0 * (-0.02 * 0.5))
             );
             assert_eq!(game.entities.tridents[0].yaw, 10.0 + (170.0 + draw * 20.0));
@@ -373,9 +373,9 @@ mod tests {
             );
             assert_eq!(game.world.random.clone().next_float(), level);
             // No owner for a trident a player threw: refused, nothing changed.
-            let velocity = game.entities.tridents[0].velocity;
+            let velocity = game.entities.tridents[0].core.velocity;
             assert!(!trident.deflect(game, Deflection::Reverse, None, None, false, [1.0; 3]));
-            assert_eq!(game.entities.tridents[0].velocity, velocity);
+            assert_eq!(game.entities.tridents[0].core.velocity, velocity);
 
             // A rocket: owner, then REVERSE, then an owner of none.
             assert_eq!(rocket.owner(game), None);
@@ -385,7 +385,7 @@ mod tests {
             let _ = rocket_random.next_float();
             assert!(rocket.deflect(game, Deflection::Reverse, None, None, false, [0.5; 3]));
             assert_eq!(
-                game.entities.rockets[0].velocity,
+                game.entities.rockets[0].core.velocity,
                 Vec3::new(-0.5, -1.0, -1.5)
             );
             assert_eq!(
@@ -438,10 +438,10 @@ mod tests {
             // A wind charge refuses for its first five ticks, with no change and no draw.
             let mut charge =
                 Projectile::new(ProjectileKind::WindCharge, Vec3::ZERO, Some(Who::Mob(99)));
-            charge.velocity = Vec3::new(0.0, 1.0, 0.0);
+            charge.core.velocity = Vec3::new(0.0, 1.0, 0.0);
             game.add_projectile(charge);
             let charge = game
-                .projectile(game.entity(game.entities.projectiles[0].id).unwrap())
+                .projectile(game.entity(game.entities.projectiles[0].core.id).unwrap())
                 .unwrap();
             let random = game.entities.projectiles[0].random.0.clone().next_float();
             for left in 1..=5 {
@@ -450,7 +450,7 @@ mod tests {
                     .update(0, |p| p.no_deflect_ticks = left);
                 assert!(!charge.deflect(game, Deflection::Reverse, None, None, true, [1.0; 3]));
                 let p = &game.entities.projectiles[0];
-                assert_eq!(p.velocity, Vec3::new(0.0, 1.0, 0.0));
+                assert_eq!(p.core.velocity, Vec3::new(0.0, 1.0, 0.0));
                 assert_eq!(p.owner, Some(Who::Mob(99)));
                 assert_eq!(p.random.0.clone().next_float(), random);
             }
@@ -473,10 +473,10 @@ mod tests {
             // Setting a disallowed arrow's owner to a player allows pickup; `deflect`
             // takes the other overload and does not.
             let mut shot = arrow(Who::Mob(99));
-            shot.velocity = Vec3::new(0.0, 0.0, 1.0);
+            shot.core.velocity = Vec3::new(0.0, 0.0, 1.0);
             game.add_projectile(shot);
             let arrow_ref = game
-                .projectile(game.entity(game.entities.projectiles[1].id).unwrap())
+                .projectile(game.entity(game.entities.projectiles[1].core.id).unwrap())
                 .unwrap();
             assert_eq!(arrow_ref.pickup(game), Some(ArrowPickup::Disallowed));
             assert!(arrow_ref.deflect(
@@ -493,8 +493,8 @@ mod tests {
 
             // MOMENTUM_DEFLECT normalizes the known speed (the last move), not the velocity.
             game.entities.mobs[0].previous = Vec3::new(0.0, 0.0, -3.0);
-            game.entities.mobs[0].position = Vec3::ZERO;
-            game.entities.mobs[0].velocity = Vec3::new(5.0, 0.0, 0.0);
+            game.entities.mobs[0].core.position = Vec3::ZERO;
+            game.entities.mobs[0].core.velocity = Vec3::new(5.0, 0.0, 0.0);
             assert!(arrow_ref.deflect(
                 game,
                 Deflection::MomentumDeflect,
@@ -504,7 +504,7 @@ mod tests {
                 [2.0; 3]
             ));
             assert_eq!(
-                game.entities.projectiles[1].velocity,
+                game.entities.projectiles[1].core.velocity,
                 Vec3::new(0.0, 0.0, 2.0)
             );
         });
@@ -525,8 +525,8 @@ mod tests {
                 0.0,
             );
             boat.previous = Vec3::new(0.0, 0.0, -2.0);
-            boat.position = Vec3::ZERO;
-            boat.velocity = Vec3::new(5.0, 0.0, 0.0);
+            boat.core.position = Vec3::ZERO;
+            boat.core.velocity = Vec3::new(5.0, 0.0, 0.0);
             game.entities.boats.push(boat);
             let boat = game.entity(id).unwrap();
             assert_eq!(
@@ -534,10 +534,10 @@ mod tests {
                 Some(Vec3::new(0.0, 0.0, 2.0))
             );
             let mut shot = arrow(Who::Mob(99));
-            shot.velocity = Vec3::new(1.0, 0.0, 0.0);
+            shot.core.velocity = Vec3::new(1.0, 0.0, 0.0);
             game.add_projectile(shot);
             let arrow_ref = game
-                .projectile(game.entity(game.entities.projectiles[0].id).unwrap())
+                .projectile(game.entity(game.entities.projectiles[0].core.id).unwrap())
                 .unwrap();
             assert!(arrow_ref.deflect(
                 game,
@@ -548,7 +548,7 @@ mod tests {
                 [3.0; 3]
             ));
             assert_eq!(
-                game.entities.projectiles[0].velocity,
+                game.entities.projectiles[0].core.velocity,
                 Vec3::new(0.0, 0.0, 3.0)
             );
 
@@ -556,14 +556,14 @@ mod tests {
             // charge resets and nothing about the charge changes.
             let mut charge =
                 Projectile::new(ProjectileKind::WindCharge, Vec3::ZERO, Some(Who::Mob(99)));
-            charge.velocity = Vec3::new(0.0, 1.0, 0.0);
+            charge.core.velocity = Vec3::new(0.0, 1.0, 0.0);
             game.add_projectile(charge);
             let i = game.entities.projectiles.len() - 1;
             game.server.attack_ticks = 50;
             assert!(!game.deflect(i));
             assert_eq!(game.server.attack_ticks, 0);
             assert_eq!(
-                game.entities.projectiles[i].velocity,
+                game.entities.projectiles[i].core.velocity,
                 Vec3::new(0.0, 1.0, 0.0)
             );
             assert_eq!(game.entities.projectiles[i].owner, Some(Who::Mob(99)));

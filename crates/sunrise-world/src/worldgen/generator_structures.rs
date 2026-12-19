@@ -269,6 +269,9 @@ impl crate::holder_set::HolderLookup for StructureBiomes<'_> {
     fn what(&self) -> &str {
         "biome"
     }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:worldgen/biome")
+    }
     fn entry(&self, id: &str) -> Result<Vec<BiomeId>, String> {
         Ok(self.0.biome_id(id).into_iter().collect())
     }
@@ -280,6 +283,25 @@ impl crate::holder_set::HolderLookup for StructureBiomes<'_> {
         Ok((0..self.0.biome_names().len() as u32)
             .map(BiomeId)
             .collect())
+    }
+    fn entry_keys(&self) -> Option<Result<Vec<String>, String>> {
+        Some(Ok(self
+            .0
+            .biome_names()
+            .iter()
+            .map(|name| name.to_string())
+            .collect()))
+    }
+    fn contains_key(&self, id: &str) -> bool {
+        self.0.biome_id(id).is_some()
+    }
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, String>> {
+        let members = self.0.biome_tags.get(tag)?;
+        Some(Ok(members
+            .iter()
+            .filter(|biome| self.0.biome_id(biome).is_some())
+            .cloned()
+            .collect()))
     }
 }
 impl GeneratorData {

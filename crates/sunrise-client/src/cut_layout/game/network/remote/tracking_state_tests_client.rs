@@ -132,6 +132,7 @@ fn tracking_emitters_follow_the_packet_target() {
         .mob_index
         .get_mut(&mut game.common.entities.mobs, target as u32)
         .unwrap()
+        .core
         .position = Vec3::new(last[0], last[1], last[2]);
     game.handle_packet(C::RemoveEntities(play::RemoveEntities {
         ids: vec![target],

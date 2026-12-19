@@ -52,7 +52,7 @@ fn charging_zombie(game: &ServerGame<'_>, speed: f64) -> Mob {
         .delay_ticks
         + 1;
     attacker.previous = Vec3::new(0.5, 80.0, 0.5 - speed);
-    attacker.velocity = Vec3::new(0.0, 0.0, speed);
+    attacker.core.velocity = Vec3::new(0.0, 0.0, speed);
     attacker.ai.goals = Default::default();
     attacker.ai.targets = Default::default();
     attacker
@@ -80,16 +80,16 @@ fn a_mob_stab_slows_the_attacker_before_it_moves() {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
                         .clone()
                 };
                 let (attacker, target) = (mob(game, 71), mob(game, 72));
                 assert!(target.health < 20.0, "the stab hurt the villager");
                 assert!(
-                    (attacker.position.z - (0.5 + 0.1 * 0.6)).abs() < 1e-9,
+                    (attacker.core.position.z - (0.5 + 0.1 * 0.6)).abs() < 1e-9,
                     "moved {} after the slowdown",
-                    attacker.position.z - 0.5
+                    attacker.core.position.z - 0.5
                 );
             });
         },
@@ -184,13 +184,13 @@ fn discard_on_dismount_case(game: &mut ServerGame<'_>, discard: bool) {
     game.entities.mobs.push(pig);
     assert!(game.try_mount_mob(72, 73));
     let seated = game.mob_object_mut(72).unwrap();
-    seated.previous = seated.position;
+    seated.previous = seated.core.position;
     game.tick_mobs().unwrap();
     let target = game.mob_object(72).unwrap();
     assert!(target.health < 20.0, "the stab hurt the villager");
     assert_eq!(target.extra.mount, None, "the stab unseated the villager");
     assert_eq!(
-        game.entities.mobs.iter().any(|m| m.id == 71),
+        game.entities.mobs.iter().any(|m| m.core.id == 71),
         !discard,
         "a discarded attacker leaves the level"
     );

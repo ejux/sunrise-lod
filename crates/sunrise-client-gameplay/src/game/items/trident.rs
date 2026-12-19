@@ -22,9 +22,9 @@ pub(in crate::game) mod tests {
     fn remote_trident_waits_for_a_non_self_move_to_leave_its_block() {
         let mut trident = ThrownTrident::remote(1, Vec3::new(0.5, 100.0, 0.5), 0.0, 0.0);
         trident.in_ground = true;
-        trident.velocity = Vec3::new(1.0, -2.0, 3.0);
+        trident.core.velocity = Vec3::new(1.0, -2.0, 3.0);
         remote_tick(&mut trident, &Air, None);
         assert!(trident.in_ground);
-        assert_eq!(trident.velocity, Vec3::new(1.0, -2.0, 3.0));
+        assert_eq!(trident.core.velocity, Vec3::new(1.0, -2.0, 3.0));
     }
 }

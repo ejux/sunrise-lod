@@ -285,6 +285,31 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         Ok(scan.map(|hit| hit.map(|hit| hit.position)))
     }
 
+    /// Collect every accepted block into `out`, representing full 1×1×1 solid
+    /// blocks as [`sunrise_core::geometry::MovementCollider::UnitCube`] so
+    /// movement resolution avoids translating, caching, cloning, and dropping
+    /// full-cube [`VoxelShape`]s.
+    pub fn collect_colliders(
+        world: &'w mut W,
+        context: CollisionContext<'c>,
+        bounds: Aabb,
+        candidate_budget: usize,
+        out: &mut Vec<sunrise_core::geometry::MovementCollider>,
+    ) -> Result<(), CollisionScanError<W::Error>> {
+        let mut scan = Self::new(world, context, bounds, false, candidate_budget)?;
+        scan.skip_full_cube_translation = true;
+        while let Some(hit) = scan.find_next()? {
+            if hit.shape.is_block() {
+                out.push(sunrise_core::geometry::MovementCollider::UnitCube(
+                    hit.position,
+                ));
+            } else {
+                out.push(sunrise_core::geometry::MovementCollider::Voxel(hit.shape));
+            }
+        }
+        Ok(())
+    }
+
     /// The cells after the current one (cell `x` of its row, block x `block_x`) that are in the
     /// same row and chunk, never more than the budget has left: what can be passed at once.
     fn rest_in_chunk(&self, x: usize, block_x: i32) -> usize {

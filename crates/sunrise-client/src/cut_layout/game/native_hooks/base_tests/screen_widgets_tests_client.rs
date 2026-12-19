@@ -2359,8 +2359,6 @@ fn separate_input_pre_post_parity_and_receiving_screen() {
                 .keys
                 .set("key.hotbar.1", "key.keyboard.1");
             game.client.settings.keys.set("key.drop", "key.keyboard.k");
-            game.client.settings.extras.sort = true;
-            game.client.settings.extras.sort_key = "key.keyboard.q".into();
             game.open_player_inventory();
             let batch = game.gui_batch().unwrap();
             let layout = game.built_container(&batch).unwrap();
@@ -2377,11 +2375,6 @@ fn separate_input_pre_post_parity_and_receiving_screen() {
                     "key_press_post:inventory:key.keyboard.k"
                 ]
             );
-            game.dispatch_window_keyboard(&NoLoop, Some(KeyCode::KeyQ), true, false, None, None)
-                .unwrap();
-            assert_eq!(game.slot_view(300).unwrap().count, 1);
-            assert!(game.slot_view(301).is_none());
-            assert_eq!(take_log(&log), ["key_press_pre:inventory:key.keyboard.q"]);
         });
     });
 }
@@ -2897,7 +2890,7 @@ fn sub_page_switch_clears_mounted_widgets_and_refires_init_post() {
     #[mod_api::__subscriptions]
     impl Hooks for SubPageProbe {
         fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
-            if event.screen.id != "options" {
+            if !matches!(event.screen.id, "options" | "video_settings") {
                 return;
             }
             self.inits.fetch_add(1, Ordering::SeqCst);
@@ -2930,8 +2923,8 @@ fn sub_page_switch_clears_mounted_widgets_and_refires_init_post() {
             assert_eq!(inits.load(Ordering::SeqCst), 1);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-            // Switching OptionsUi sub-page keeps ScreenView.id == "options", yet clears
-            // mounted widgets and re-fires screen_init_post.
+            // Switching OptionsUi to Page::Video announces ScreenView.id == "video_settings",
+            // clears mounted widgets, and re-fires screen_init_post.
             game.client
                 .chat_ui
                 .options
@@ -5419,4 +5412,133 @@ fn closing_overlay_preserves_revealed_screen_widgets_without_reinit() {
             );
         });
     });
+}
+
+/// #7385: a mounted text field's formatter (`EditBox.addFormatter`) draws in place of the value
+/// and never reaches narration (`EditBox.updateWidgetNarration` reads the raw value). A field
+/// holding `hunter2` behind a one-`*`-per-character mask draws exactly as the stock edit box
+/// holding `*******` and keeps `hunter2` as its value. Each case runs in its own process:
+/// - `masked`: the caret at the end, one run at offset 0.
+/// - `caret`: the caret inside the value, the second run starts at the caret's offset.
+/// - `panics`: a formatter that panics draws nothing of the value, is contained, and is reported.
+#[test]
+#[ignore = "daily"]
+fn a_text_field_formatter_draws_in_place_of_the_value() {
+    if run_fresh_cases(
+        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::a_text_field_formatter_draws_in_place_of_the_value",
+        "SUNRISE_WIDGET_FORMATTER_CHILD",
+        &["masked", "caret", "panics"],
+    ) {
+        return;
+    }
+    use std::time::{Duration, Instant};
+    use sunrise_client::widgets;
+    use sunrise_client::widgets::What;
+    use sunrise_client_gameplay::game::screen_widgets::MountedWidgetKind;
+    let case = std::env::var("SUNRISE_WIDGET_FORMATTER_CHILD").unwrap();
+    let runs: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+    struct Secret {
+        case: String,
+        runs: Arc<Mutex<Vec<(String, usize)>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for Secret {
+        fn screen_init_post(&self, _: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            if event.screen.id != "paused" {
+                return;
+            }
+            let case = self.case.clone();
+            let runs = self.runs.clone();
+            let field = event.widgets.add_text_field(
+                TextField::new([10.0, 40.0, 120.0, 20.0], 32)
+                    .value("hunter2")
+                    .formatter(move |run, at| {
+                        runs.lock().unwrap().push((run.to_owned(), at));
+                        if case == "panics" {
+                            panic!("the formatter fails");
+                        }
+                        ApiText::literal("*".repeat(run.chars().count()))
+                    }),
+            );
+            event.widgets.set_initial_focus(field);
+        }
+    }
+    let secret = Secret {
+        case: case.clone(),
+        runs: runs.clone(),
+    };
+    with_mods(
+        vec![ModEntry::new("secret_field", Box::new(secret))].into(),
+        || {
+            with_client_game(|game| {
+                game.set_screen(Screen::Paused);
+                game.client.cursor = (1.0, 1.0);
+                let focus_time = Instant::now();
+                game.with_mounted_widget(0, |_, entry| {
+                    let MountedWidgetKind::TextField { edit_box, .. } = &mut entry.kind else {
+                        panic!("expected the secret text field")
+                    };
+                    assert_eq!(edit_box.value, "hunter2", "the value is untouched");
+                    if case == "caret" {
+                        edit_box.set_cursor(3, false);
+                    }
+                    edit_box.reset_blink_at(focus_time);
+                });
+                let visible_at = focus_time + Duration::from_millis(299);
+                widgets::set_narrating(true);
+                widgets::begin_screen(|| widgets::ScreenInfo::new("paused", ""));
+                let mut ours = HudBatch::scratch([320, 240]);
+                game.draw_mounted_screen_widgets_at(&mut ours, visible_at);
+                widgets::end_frame(1);
+                widgets::set_narrating(false);
+                let narration = widgets::take_last_narration();
+
+                let drawn_in_place = matches!(case.as_str(), "masked" | "caret");
+                let mut stock = HudBatch::scratch([320, 240]);
+                let mut stock_field = sunrise_client::ui::EditBox::new(10.0, 40.0, 120.0, 20.0);
+                stock_field.max_length = 32;
+                stock_field.set_value(if drawn_in_place { "*******" } else { "hunter2" });
+                if case == "caret" {
+                    stock_field.set_cursor(3, false);
+                }
+                stock_field.focused = true;
+                stock_field.reset_blink_at(focus_time);
+                stock_field.draw_at(&mut stock, &game.client.gui.atlas, None, visible_at);
+                assert!(!stock.vertices.is_empty());
+                if drawn_in_place {
+                    assert_eq!(
+                        bytemuck::cast_slice::<_, u8>(&ours.vertices),
+                        bytemuck::cast_slice::<_, u8>(&stock.vertices),
+                        "the mask draws as the stock field holding the masked text"
+                    );
+                } else {
+                    assert!(
+                        ours.vertices.len() < stock.vertices.len(),
+                        "a failing formatter draws nothing of the value: {} vertices against {}",
+                        ours.vertices.len(),
+                        stock.vertices.len()
+                    );
+                    let notices = mod_api::__private::take_hook_panics();
+                    assert_eq!(notices.len(), 1, "{notices:?}");
+                    assert_eq!(notices[0].hook, "text_field_format");
+                    assert_eq!(notices[0].mod_id, "secret_field");
+                }
+                if case == "caret" {
+                    let runs = runs.lock().unwrap();
+                    assert!(
+                        runs.contains(&("hun".to_owned(), 0))
+                            && runs.contains(&("ter2".to_owned(), 3)),
+                        "the second run starts at the caret's offset: {runs:?}"
+                    );
+                }
+                assert!(
+                    narration.items.iter().any(
+                        |item| matches!(&item.what, What::EditBox { value, .. } if value == "hunter2")
+                    ),
+                    "narration reads the raw value: {:?}",
+                    narration.items.iter().map(|item| &item.what).collect::<Vec<_>>()
+                );
+            });
+        },
+    );
 }

@@ -28,12 +28,13 @@ fn a_bound_cart_survives_the_parked_level_swap() {
                 .unwrap()
                 .entities
                 .carts[0]
+                .core
                 .id,
             71
         );
         game.enter_level(sunrise_gameplay_common::game::Dim::Overworld)
             .unwrap();
-        assert_eq!(game.entities.carts[0].id, 71);
+        assert_eq!(game.entities.carts[0].core.id, 71);
     });
 }
 
@@ -73,7 +74,7 @@ pub(crate) fn bound_cart_case(
         game.server.next_entity = game.server.next_entity.max(72);
         game.summon_with_nbt("minecraft:minecart", [8.5, 70.0, 0.5], "{}")
             .unwrap();
-        let spawned = game.entities.carts[0].id;
+        let spawned = game.entities.carts[0].core.id;
         assert_ne!(spawned, 71);
         let spawned_holder = game.entity(spawned).unwrap();
         let mut spawned_values = Attachments::default();
@@ -86,7 +87,7 @@ pub(crate) fn bound_cart_case(
             cart.attachment_lifetime().registration().unwrap()
         });
         game.restore_entities(taken);
-        assert_eq!(game.entities.carts.last().unwrap().id, spawned);
+        assert_eq!(game.entities.carts.last().unwrap().core.id, spawned);
         for (i, expected) in [
             (0, original),
             (game.entities.carts.len() - 1, spawned_registration),
@@ -118,7 +119,7 @@ pub(crate) fn bound_cart_case(
         let clone = game.entities.carts[0].clone();
         assert!(!game.store_cart_back(0, clone));
         game.native_removals_flush();
-        assert!(!game.entities.carts.iter().any(|cart| cart.id == 71));
+        assert!(!game.entities.carts.iter().any(|cart| cart.core.id == 71));
         assert_eq!(index.lock().unwrap().snapshot(&key).len(), 1);
         VALUE.set(&mut values, Holder::Entity(71), 30).unwrap();
         let surviving = index.lock().unwrap().snapshot(&key);
@@ -128,7 +129,7 @@ pub(crate) fn bound_cart_case(
             .entities
             .carts
             .iter()
-            .position(|cart| cart.id == spawned)
+            .position(|cart| cart.core.id == spawned)
             .unwrap();
         drop(game.entities.carts.remove(i));
         assert!(index.lock().unwrap().snapshot(&key).is_empty());
@@ -184,7 +185,7 @@ fn destroyed_carts_retain_authoritative_state_and_retire_their_registration() {
                     },
                     start,
                 );
-                cart.velocity = Vec3::new(0.4, 0.0, 0.0);
+                cart.core.velocity = Vec3::new(0.4, 0.0, 0.0);
                 cart.no_gravity = true;
                 cart.in_water = true;
                 cart.tick_count = 9;
@@ -214,7 +215,7 @@ fn destroyed_carts_retain_authoritative_state_and_retire_their_registration() {
                     cart.attachment_lifetime().bind(&mut values, &index, holder);
                     cart.attachment_lifetime().registration().unwrap()
                 });
-                let join = game.entities.carts[0].join;
+                let join = game.entities.carts[0].core.join;
                 let mut expected_random = game.entities.carts[0].random.clone();
                 if mode != 2 {
                     expected_random.next_double();
@@ -234,16 +235,19 @@ fn destroyed_carts_retain_authoritative_state_and_retire_their_registration() {
                 }
                 assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
                 assert!(game.entity(71).is_none());
-                assert!(!game.entities.carts.iter().any(|cart| cart.id == 71));
+                assert!(!game.entities.carts.iter().any(|cart| cart.core.id == 71));
                 assert_vehicle_residency_retired(game, 71);
                 assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
-                assert_eq!(game.entities.carts[0].velocity, Vec3::new(7.0, 8.0, 9.0));
+                assert_eq!(
+                    game.entities.carts[0].core.velocity,
+                    Vec3::new(7.0, 8.0, 9.0)
+                );
                 let Some(sunrise_gameplay_common::game::entity_memory::RemovedVehicle::Cart(cart)) =
                     game.persist.removed_vehicles.get(&71)
                 else {
                     panic!("the canceled passenger must retain the removed cart");
                 };
-                assert_eq!(cart.join, join);
+                assert_eq!(cart.core.join, join);
                 assert!(
                     registration
                         .same_registration(&cart.attachment_lifetime.registration().unwrap())
@@ -263,13 +267,13 @@ fn destroyed_carts_retain_authoritative_state_and_retire_their_registration() {
                     assert!(!cart.first_tick);
                     assert!(!cart.in_water);
                     assert_eq!(cart.previous, start);
-                    assert_ne!(cart.position, start);
-                    assert_ne!(cart.velocity, Vec3::new(0.4, 0.0, 0.0));
+                    assert_ne!(cart.core.position, start);
+                    assert_ne!(cart.core.velocity, Vec3::new(0.4, 0.0, 0.0));
                 } else {
                     assert_eq!(cart.tick_count, 9);
                     assert_eq!(cart.hurt_time, if mode == 2 { 10 } else { 3 });
                     assert_eq!(cart.damage, if mode == 2 { 57.0 } else { 7.0 });
-                    assert_eq!(cart.position, start);
+                    assert_eq!(cart.core.position, start);
                 }
                 game.mob_object_mut(72).unwrap().extra.mount = None;
                 game.release_removed_vehicle(71);
@@ -307,7 +311,7 @@ fn disabled_tnt_rule_discards_primed_carts_but_keeps_unprimed_ticks() {
                 game.world.set(0, 63, 0, stone).unwrap();
                 let mut cart = Minecart::new(71, CartKind::Tnt, start);
                 cart.no_gravity = true;
-                cart.velocity = Vec3::new(0.4, -1.0, 0.0);
+                cart.core.velocity = Vec3::new(0.4, -1.0, 0.0);
                 cart.tick_count = 9;
                 cart.fuse = if primed { 0 } else { -1 };
                 // MinecartTNT.causeFallDamage attempts a blast on this landing.
@@ -331,7 +335,7 @@ fn disabled_tnt_rule_discards_primed_carts_but_keeps_unprimed_ticks() {
                 } else {
                     assert_eq!(game.entities.carts.len(), 1);
                     assert_eq!(game.entities.carts[0].tick_count, 10);
-                    assert_ne!(game.entities.carts[0].position, start);
+                    assert_ne!(game.entities.carts[0].core.position, start);
                     assert_eq!(
                         game.entities.carts[0].fall_distance.to_bits(),
                         0.0_f64.to_bits()
@@ -373,9 +377,9 @@ fn terminal_vehicle_damage_and_native_removal_retire_residency() {
                 )
                 .unwrap();
                 let id = if cart {
-                    game.entities.carts[0].id
+                    game.entities.carts[0].core.id
                 } else {
-                    game.entities.boats[0].id
+                    game.entities.boats[0].core.id
                 };
                 assert!(matches!(
                     game.with_resident_slot(

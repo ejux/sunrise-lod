@@ -157,7 +157,7 @@ pub(crate) fn with_two_items(
                     [0.0; 3],
                     32767,
                 );
-                items[i] = game.entities.dropped.last().unwrap().id;
+                items[i] = game.entities.dropped.last().unwrap().core.id;
             }
             let (a, b) = (&readers[0], &readers[1]);
             run(
@@ -276,7 +276,7 @@ fn starts_and_stops_are_heard_at_their_packets() {
             .entities
             .dropped
             .iter()
-            .position(|d| d.id == near)
+            .position(|d| d.core.id == near)
             .unwrap();
         let _ = game.entities.dropped.remove(index);
         assert_eq!(

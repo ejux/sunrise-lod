@@ -41,7 +41,7 @@ zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 
 [features]
-test-support = []
+test-support = ["sunrise-game-data/test-block-entity-types"]
 
 [lints]
 workspace = true
@@ -50,6 +50,6 @@ workspace = true
 tempfile = "3"
 mod_platform = { package = "sunrise-mod-api", path = "../sunrise-mod-api", features = ["testing"] }
 sunrise-items = { path = "../sunrise-items", features = ["test-support"] }
-sunrise-game-data = { path = "../sunrise-game-data", features = ["test-effect-registry"] }
+sunrise-game-data = { path = "../sunrise-game-data", features = ["test-effect-registry", "test-block-entity-types"] }
 sunrise-perf = { path = "../sunrise-perf" }
 sunrise-threads = { path = "../sunrise-threads", features = ["sampling-test-support"] }

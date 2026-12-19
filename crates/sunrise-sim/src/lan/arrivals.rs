@@ -463,8 +463,11 @@ pub fn export_record(
     }
     let id = freeze.then(new_handover_id).transpose()?;
     let g = &hub.guests[i];
-    let tag = super::playerdata::try_player_tag(g, &hub.encoder.items)
-        .map_err(|error| error.to_string())?;
+    let tag = super::playerdata::player_tag_with_context(
+        g,
+        &hub.encoder.items,
+        hub.attachment_codec_context.as_ref(),
+    );
     let bytes = write_named(
         &NamedTag {
             name: "".into(),

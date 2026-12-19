@@ -172,7 +172,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .and_then(|m| m.extra.owner)
                     // A guest owner too, not only the player in place.
                     .and_then(|u| self.target_by_uuid(sunrise_sim::lan::playerdata::ints_uuid(u)))
@@ -199,14 +199,14 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .and_then(|m| m.extra.leash.map(|holder| (holder, m.extra.leash_player))),
                     Target::Boat(id) => self
                         .common
                         .entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .and_then(|b| b.leash.map(|holder| (holder, b.leash_player))),
                     _ => None,
                 };
@@ -232,7 +232,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .and_then(|p| {
                         // Projectile.getOwner resolves EntityReference<Entity>,
                         // including loaded owners that cannot be a Who.
@@ -262,7 +262,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .find(|d| d.id == id)
+                    .find(|d| d.core.id == id)
                     .and_then(|d| d.thrower)
                     .and_then(|words| {
                         let uuid = words
@@ -277,7 +277,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.kind.id == "minecraft:vex")
+                    .find(|m| m.core.id == id && m.kind.id == "minecraft:vex")
                     .map(|m| m.extra.counter2 as u32)
                     .filter(|owner| *owner != 0)
                     .map(Target::Mob)
@@ -297,7 +297,7 @@ impl crate::game::ServerGame<'_> {
                             .mobs
                             .iter()
                             .filter(|m| m.extra.mount == Some(id) && m.alive() && !m.removed)
-                            .map(|m| Target::Mob(m.id)),
+                            .map(|m| Target::Mob(m.core.id)),
                     );
                 }
                 if let Some(id) = self.resident_target_id(entity) {
@@ -319,7 +319,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .any(|m| m.id == id && m.rider.is_some()) =>
+                        .any(|m| m.core.id == id && m.rider.is_some()) =>
                 {
                     vec![Target::Player]
                 }
@@ -333,7 +333,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .and_then(|m| {
                             use sunrise_sim::mobs::{Species, Who, ai::brain_target};
                             if !attacker && m.species() == Species::Warden {

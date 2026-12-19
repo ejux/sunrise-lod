@@ -326,7 +326,7 @@ pub(super) fn others_tickets(
 ) -> crate::fast_hash::FxHashMap<[i32; 3], usize> {
     let mut taken = crate::fast_hash::FxHashMap::default();
     for o in w.others {
-        if o.id != m.id && o.alive && o.species == Species::Villager {
+        if o.id != m.core.id && o.alive && o.species == Species::Villager {
             for q in [o.job, o.bed, o.potential_job, o.meeting]
                 .into_iter()
                 .flatten()
@@ -373,7 +373,7 @@ fn pois_in_range(
     radius: i32,
     mut accept: impl FnMut([i32; 3]) -> bool,
 ) -> Vec<(Poi, [i32; 3])> {
-    let c = block_of(m.position);
+    let c = block_of(m.core.position);
     let mut found = Vec::new();
     // Every candidate asks how taken it is: count the others' once.
     let mut taken = None;
@@ -638,9 +638,9 @@ fn farmland_around(m: &Mob, w: &MobWorld) -> Vec<[i32; 3]> {
         for y in -1..=1 {
             for z in -1..=1 {
                 let p = [
-                    (m.position.x + f64::from(x)).floor() as i32,
-                    (m.position.y + f64::from(y)).floor() as i32,
-                    (m.position.z + f64::from(z)).floor() as i32,
+                    (m.core.position.x + f64::from(x)).floor() as i32,
+                    (m.core.position.y + f64::from(y)).floor() as i32,
+                    (m.core.position.z + f64::from(z)).floor() as i32,
                 ];
                 if farmland_valid(w, p) {
                     valid.push(p);
@@ -703,7 +703,7 @@ fn harvest_tick(
             pos: p,
             drop: true,
             by: None,
-            breaker: Some(m.id),
+            breaker: Some(m.core.id),
         });
     }
     if air && farmland(w, [p[0], p[1] - 1, p[2]]) {
@@ -726,7 +726,7 @@ fn harvest_tick(
             cx.events.push(MobEvent::GameEvent {
                 event: "minecraft:block_place",
                 at: p.map(|v| f64::from(v) + 0.5),
-                source: m.id,
+                source: m.core.id,
                 state: crop,
             });
             cx.events.push(MobEvent::Sound(
@@ -755,7 +755,7 @@ fn bonemeal_valid(w: &MobWorld, p: [i32; 3]) -> bool {
 /// `UseBonemeal.pickNextTarget`: one of the valid blocks around the villager,
 /// each equally likely (reservoir sampling with the level random).
 fn pick_bonemeal_crop(m: &Mob, cx: &mut Bx) -> Option<[i32; 3]> {
-    let c = block_of(m.position);
+    let c = block_of(m.core.position);
     let mut result = None;
     let mut count = 0;
     for x in -1..=1 {
@@ -815,7 +815,7 @@ fn dist_sqr(a: [i32; 3], b: [i32; 3]) -> i64 {
 /// Every bed head within `radius` (`PoiManager.getInRange(HOME, ..., ANY)`),
 /// in the order of a scan of the cube: y, then z, then x.
 fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]> {
-    let c = block_of(m.position);
+    let c = block_of(m.core.position);
     let r2 = i64::from(radius) * i64::from(radius);
     let mut out = Vec::new();
     let y0 = (c[1] - radius).max(w.world.bottom_y());
@@ -835,7 +835,7 @@ fn homes_in_range(m: &Mob, w: &MobWorld, radius: i32) -> Vec<[i32; 3]> {
 /// `MoveToSkySeeingSpot.hasNoBlocksAbove`.
 fn no_blocks_above(m: &Mob, w: &MobWorld, p: [i32; 3]) -> bool {
     w.can_see_sky(p[0], p[1], p[2])
-        && f64::from(w.motion_blocking_height(p[0], p[2])) <= m.position.y
+        && f64::from(w.motion_blocking_height(p[0], p[2])) <= m.core.position.y
 }
 /// `VillagerMakeLove.isBreedingPossible`.
 fn breeding_possible(m: &mut Mob, w: &MobWorld) -> bool {
@@ -853,11 +853,11 @@ fn take_bed_for_child(m: &mut Mob, w: &MobWorld) -> Option<[i32; 3]> {
     let claimed: Vec<[i32; 3]> = w
         .others
         .iter()
-        .filter(|s| s.species == Species::Villager && s.id != m.id)
+        .filter(|s| s.species == Species::Villager && s.id != m.core.id)
         .filter_map(|s| s.bed)
         .chain(m.extra.bed)
         .collect();
-    let from = block_of(m.position);
+    let from = block_of(m.core.position);
     let mut beds: Vec<[i32; 3]> = homes_in_range(m, w, 48)
         .into_iter()
         .filter(|p| {
@@ -880,7 +880,7 @@ fn lock_gaze(m: &mut Mob, target: Who, cx: &mut Bx) {
     if let Who::Mob(other) = target {
         cx.events.push(MobEvent::LockGaze {
             mob: other,
-            partner: m.id,
+            partner: m.core.id,
         });
     }
 }
@@ -915,7 +915,7 @@ fn walk_to_block_memory(
         return false;
     };
     let since = mem(m).cant_reach_walk_target_since.value();
-    let here = block_of(m.position);
+    let here = block_of(m.core.position);
     if since.is_none_or(|s| cx.w.game_time - s <= too_long) {
         if manhattan(target, here) > too_far {
             let to = [
@@ -938,7 +938,7 @@ fn walk_to_block_memory(
                         s[1].floor() as i32,
                         s[2].floor() as i32,
                     ];
-                    if manhattan(b, block_of(m.position)) <= too_far {
+                    if manhattan(b, block_of(m.core.position)) <= too_far {
                         mem(m).walk_target.set(WalkTarget::point(s, speed, close));
                         break;
                     }
@@ -1009,7 +1009,7 @@ fn close_doors(m: &mut Mob, cx: &mut Bx, from: Option<[i32; 3]>, to: Option<[i32
             kept.push(door);
             continue;
         }
-        if !closer_to_center(door, m.position, 3.0) || door_open(cx.w, door) != Some(true) {
+        if !closer_to_center(door, m.core.position, 3.0) || door_open(cx.w, door) != Some(true) {
             continue;
         }
         let passing = near.iter().any(|&who| {
@@ -1042,10 +1042,10 @@ fn pois_scan_order(_m: &Mob, found: &[(Poi, [i32; 3])]) -> Vec<usize> {
 /// `AbstractVillager.addParticlesAroundSelf(HAPPY_VILLAGER)` on the client.
 fn happy_particles(m: &Mob, cx: &mut Bx) {
     cx.events.push(MobEvent::AroundSelf {
-        mob: m.id,
+        mob: m.core.id,
         event: 14,
         kind: "happy_villager",
-        feet: [m.position.x, m.position.y, m.position.z],
+        feet: [m.core.position.x, m.core.position.y, m.core.position.z],
         width: f64::from(m.width()),
         height: f64::from(m.height()),
         burst: sunrise_level::particle_options::Burst::VILLAGER,

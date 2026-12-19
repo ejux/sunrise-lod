@@ -12,6 +12,8 @@
 //! (under `python3 tools/ci/with_xvfb.py` without a display) gives each its own. On a Wayland
 //! desktop, unset `WAYLAND_DISPLAY` as `with_xvfb.py` does: the child's own `XDG_RUNTIME_DIR`
 //! has no Wayland socket.
+#[path = "common/daily_child.rs"]
+mod daily_child;
 use client::{
     gfx::{Frame, Renderer, ScreenshotRequest},
     graphics::GraphicsApi,
@@ -30,14 +32,14 @@ use winit::{
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals() {
-    run_daily("pack_terrain_normals", &[], fixture);
+    run_daily(daily_child::test_name!(), &[], fixture);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_without_flat_draws() {
     run_daily(
-        "pack_terrain_normals_without_flat_draws",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_without_flat,
     );
@@ -47,7 +49,7 @@ fn pack_terrain_normals_without_flat_draws() {
 #[ignore = "daily"]
 fn pack_terrain_normals_without_vertex_storage() {
     run_daily(
-        "pack_terrain_normals_without_vertex_storage",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -60,7 +62,7 @@ fn pack_terrain_normals_without_vertex_storage() {
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_from_start() {
     run_daily(
-        "pack_terrain_normals_stream_from_start",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -72,24 +74,20 @@ fn pack_terrain_normals_stream_from_start() {
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_flat_from_start() {
-    run_daily("pack_terrain_normals_flat_from_start", &[], fixture_pending);
+    run_daily(daily_child::test_name!(), &[], fixture_pending);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_packed() {
-    run_daily(
-        "pack_terrain_normals_pending_packed",
-        &[],
-        fixture_pending_packed,
-    );
+    run_daily(daily_child::test_name!(), &[], fixture_pending_packed);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_post_only() {
     run_daily(
-        "pack_terrain_normals_pending_post_only",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -102,7 +100,7 @@ fn pack_terrain_normals_pending_post_only() {
 #[ignore = "daily"]
 fn pack_terrain_normals_water_only() {
     run_daily(
-        "pack_terrain_normals_water_only",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -115,7 +113,7 @@ fn pack_terrain_normals_water_only() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_refused() {
     run_daily(
-        "pack_terrain_normals_pending_refused",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -128,7 +126,7 @@ fn pack_terrain_normals_pending_refused() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pages_from_start() {
     run_daily(
-        "pack_terrain_normals_pages_from_start",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_pending,
     );
@@ -138,7 +136,7 @@ fn pack_terrain_normals_pages_from_start() {
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_in_the_shadow_pass() {
     run_daily(
-        "pack_terrain_normals_stream_in_the_shadow_pass",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -150,18 +148,14 @@ fn pack_terrain_normals_stream_in_the_shadow_pass() {
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_after_flat_draws() {
-    run_daily(
-        "pack_terrain_normals_stream_after_flat_draws",
-        &[],
-        fixture_stream_after_flat,
-    );
+    run_daily(daily_child::test_name!(), &[], fixture_stream_after_flat);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_stream_where_pages_dont_fit() {
     run_daily(
-        "pack_terrain_normals_stream_where_pages_dont_fit",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_pages_dont_fit,
     );
@@ -170,14 +164,14 @@ fn pack_terrain_normals_stream_where_pages_dont_fit() {
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_final_only() {
-    run_daily("pack_terrain_normals_final_only", &[], fixture_final_only);
+    run_daily(daily_child::test_name!(), &[], fixture_final_only);
 }
 
 #[test]
 #[ignore = "daily"]
 fn pack_terrain_normals_final_only_pages() {
     run_daily(
-        "pack_terrain_normals_final_only_pages",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_final_only,
     );
@@ -187,7 +181,7 @@ fn pack_terrain_normals_final_only_pages() {
 #[ignore = "daily"]
 fn pack_terrain_normals_final_only_stream() {
     run_daily(
-        "pack_terrain_normals_final_only_stream",
+        daily_child::test_name!(),
         &[
             ("SUNRISE_FLAT_DRAWS", "0"),
             ("SUNRISE_SHADER_PACK_WITHOUT", "vertex-storage"),
@@ -200,7 +194,7 @@ fn pack_terrain_normals_final_only_stream() {
 #[ignore = "daily"]
 fn pack_terrain_normals_final_only_pages_from_start() {
     run_daily(
-        "pack_terrain_normals_final_only_pages_from_start",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_final_only_from_start,
     );
@@ -210,7 +204,7 @@ fn pack_terrain_normals_final_only_pages_from_start() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pending_post_only_pages() {
     run_daily(
-        "pack_terrain_normals_pending_post_only_pages",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_pending_post_only,
     );
@@ -220,7 +214,7 @@ fn pack_terrain_normals_pending_post_only_pages() {
 #[ignore = "daily"]
 fn pack_terrain_normals_water_only_pages() {
     run_daily(
-        "pack_terrain_normals_water_only_pages",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_water_only,
     );
@@ -230,7 +224,7 @@ fn pack_terrain_normals_water_only_pages() {
 #[ignore = "daily"]
 fn pack_terrain_normals_pages_in_the_shadow_pass() {
     run_daily(
-        "pack_terrain_normals_pages_in_the_shadow_pass",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_shadow,
     );
@@ -240,7 +234,7 @@ fn pack_terrain_normals_pages_in_the_shadow_pass() {
 #[ignore = "daily"]
 fn pack_terrain_normals_external_shadow_pages() {
     run_daily(
-        "pack_terrain_normals_external_shadow_pages",
+        daily_child::test_name!(),
         &[("SUNRISE_FLAT_DRAWS", "0")],
         fixture_external_shadow,
     );
@@ -863,6 +857,9 @@ fn fixture_pending_packed(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
     let mut renderer = renderer(window, (false, false))?;
+    // The compact layout needs flat draws on the device, though these frames draw per section:
+    // refused by name where it has none.
+    renderer.set_flat_draws(true)?;
     renderer.set_flat_draws(false)?;
     let hud = HudBatch::scratch([320, 180]);
     let mut result = serde_json::Map::new();
@@ -1508,52 +1505,14 @@ fn run(out: &Path, fixture: Fixture) {
 }
 
 /// Runs `fixture` in a child process of this test binary that runs only `test`, with `env` set
-/// and throwaway homes.
+/// and throwaway homes (`daily_child`).
 fn run_daily(test: &str, env: &[(&str, &str)], fixture: Fixture) {
-    const OUTPUT: &str = "SUNRISE_TERRAIN_NORMALS_FIXTURE_OUTPUT";
-    if let Some(output) = std::env::var_os(OUTPUT) {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(descriptor);
-        pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("pack_terrain_normals refused: no Vulkan adapter");
-        run(Path::new(&output), fixture);
-        return;
-    }
-
-    // Keep the event loop and every writable home in a fresh process.
-    let scratch = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", test, "--ignored", "--nocapture"])
-        .current_dir(scratch.path())
-        .env(OUTPUT, scratch.path().join("output"))
-        .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("SUNRISE_NO_AUDIO", "1")
-        .env("SUNRISE_TELEMETRY_URL", "off")
-        .envs(env.iter().copied());
-    for name in [
-        "SUNRISE_HOME",
-        "SUNRISE_LAUNCHER_HOME",
-        "XDG_DATA_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_RUNTIME_DIR",
-        "SUNRISE_LAUNCHER_TRASH",
-        "SUNRISE_LAUNCHER_CLIPBOARD",
-        "SUNRISE_LAUNCHER_DESKTOP",
-    ] {
-        let home = scratch.path().join(name);
-        std::fs::create_dir(&home).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        command.env(name, home);
-    }
-    assert!(
-        command.status().unwrap().success(),
-        "terrain normal fixture {test} failed"
+    daily_child::run_daily(
+        test,
+        "SUNRISE_TERRAIN_NORMALS_FIXTURE_OUTPUT",
+        env,
+        "pack_terrain_normals",
+        |out| run(out, fixture),
     );
 }
 

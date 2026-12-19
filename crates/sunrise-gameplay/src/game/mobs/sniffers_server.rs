@@ -12,7 +12,12 @@ impl ServerGame<'_> {
             f64::from(pos[2]) + 0.5,
         ];
         if let Some(id) = self.spawn_mob_raw("minecraft:sniffer", at, true)
-            && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+            && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
         {
             m.extra.age = sniffer::BABY_START_AGE;
             let yaw = self.common.world.random.next_float() * 360.0 - 180.0;
@@ -24,7 +29,11 @@ impl ServerGame<'_> {
     /// The egg item at the parent (`Sniffer.spawnChildFromBreeding`; the
     /// brain already played the plop and dropped the experience).
     pub fn lay_sniffer_egg(&mut self, parent: &Mob) {
-        let at = [parent.position.x, parent.position.y, parent.position.z];
+        let at = [
+            parent.core.position.x,
+            parent.core.position.y,
+            parent.core.position.z,
+        ];
         // new ItemEntity(level, x, y, z, stack): the little push is the item's
         // own random's, not the level's.
         self.spawn_item_own(ItemStack::new("minecraft:sniffer_egg", 1), at, 10);
@@ -46,15 +55,15 @@ impl ServerGame<'_> {
                 || !m.alive()
                 || !players
                     .iter()
-                    .any(|p| m.position.distance_squared(p.position) <= 32.0 * 32.0)
+                    .any(|p| m.core.position.distance_squared(p.position) <= 32.0 * 32.0)
             {
                 continue;
             }
             if !sniffer::digging(m) {
                 continue;
             }
-            let id = m.id;
-            let at = [m.position.x, m.position.y, m.position.z];
+            let id = m.core.id;
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             let age = m.age;
             if let Some(ms) = m.anim.states[3].millis(age as f32)
                 && ms == 0

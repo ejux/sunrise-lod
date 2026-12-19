@@ -60,7 +60,7 @@ impl ItemTables<'_> {
     ) -> Option<ItemStep> {
         // Entity.baseTick splashes before moving, except on the first tick, at
         // the motion before the currents push it.
-        let before = item.velocity;
+        let before = item.core.velocity;
         let heights = item.push_by_fluid(self.world, &self.motion.fluids, self.context);
         item.water_entry(heights.0 > 0.0, item.ticks == 0, before, splash);
         item.lava_fall(item.ticks > 0 && heights.1 > 0.0);
@@ -105,7 +105,7 @@ impl ItemTables<'_> {
             if response.bounce.is_some() {
                 return None;
             }
-            item.velocity = response.velocity;
+            item.core.velocity = response.velocity;
         }
         Some(step)
     }
@@ -140,7 +140,7 @@ impl ItemTables<'_> {
             &self.side,
         );
         // ItemEntity.tick refreshes immersion and splashes on water entry.
-        let before = item.velocity;
+        let before = item.core.velocity;
         let (water, _) = item.push_by_fluid(self.world, &self.motion.fluids, self.context);
         item.water_entry(water > 0.0, false, before, splash);
         alive
@@ -150,7 +150,7 @@ impl ItemTables<'_> {
 /// `getEntityCollisions(entity, bounds.expandTowards(movement))`: the box around an item that its
 /// move reads others' boxes in (a block of slack for the next velocity).
 pub(in crate::game::server_side) fn reach(item: &ItemEntity) -> Aabb {
-    let v = item.velocity;
+    let v = item.core.velocity;
     item.bounds()
         .inflate(Vec3::new(v.x.abs() + 1.0, v.y.abs() + 1.0, v.z.abs() + 1.0))
 }
@@ -196,7 +196,7 @@ fn move_alone(
     if !no_physics {
         let area = item
             .bounds()
-            .expand_towards(item.previous.subtract(item.position));
+            .expand_towards(item.previous.subtract(item.core.position));
         if !sunrise_sim::block_contact::box_cells(area, |pos| {
             let state = tables.world.block(pos.x, pos.y, pos.z);
             !matches!(
@@ -266,7 +266,7 @@ impl Moves {
                 ticks(&items[i])
                     && !game
                         .common
-                        .persist_raw(items[i].id)
+                        .persist_raw(items[i].core.id)
                         .is_some_and(|t| sunrise_sim::entity_nbt::flag(t, "HasVisualFire"))
             })
             .collect();
@@ -321,7 +321,7 @@ impl Moves {
         if sunrise_sim::parallel::parallel_tick() == 2 {
             let mut serial = item.clone();
             let expected = again(&mut serial);
-            check(item.id, &serial, &expected, &a.moved, &a.result);
+            check(item.core.id, &serial, &expected, &a.moved, &a.result);
         }
         *item = a.moved;
         Some(a.result)

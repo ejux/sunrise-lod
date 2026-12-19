@@ -38,6 +38,7 @@ pub fn reconcile(home: &Path) -> Result<(), String> {
 }
 
 fn reconcile_locked(home: &Path) -> Result<(), String> {
+    durable::remove_abandoned(home).map_err(|e| format!("{}: {e}", home.display()))?;
     let path = home.join(PENDING);
     let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     match fs::symlink_metadata(&path) {
@@ -260,6 +261,20 @@ impl Installed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `reconcile` runs under the home lock, so it clears the temporary a dead writer left beside
+    /// real data and keeps the data. The process id is above any real one (Linux caps at 2^22).
+    #[test]
+    fn reconcile_removes_a_dead_writers_temporary_and_keeps_the_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let stale = home.join(".sunrise-write-2147483646-0.tmp");
+        fs::write(&stale, b"partial").unwrap();
+        fs::write(home.join("keep.json"), b"data").unwrap();
+        reconcile(home).unwrap();
+        assert!(!stale.exists());
+        assert_eq!(fs::read(home.join("keep.json")).unwrap(), b"data");
+    }
 
     #[test]
     fn interrupted_publication_recovers_the_row_only_for_the_published_bytes() {

@@ -12,14 +12,69 @@ pub(in crate::game) use sunrise_gameplay::lan::mob_players::{
 use sunrise_gameplay_common::lan::mob_players::GuestViews;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
 use sunrise_sim::{
-    mobs::{MobEvent, Who},
+    mobs::{MobEvent, PlayerView, Who},
     projectiles::{Hit, Projectile},
 };
 
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum ViewLoan {
+    First,
+    Border,
+    Attachments,
+    NestedBuildingCache,
+    PendingEffect,
+    ArmourCallback,
+    Other,
+}
+
+fn publish_view_counts(counts: impl IntoIterator<Item = u64>) {
+    use std::sync::OnceLock;
+    use sunrise_perf_format::Counter;
+    static COUNTERS: OnceLock<[Counter; 9]> = OnceLock::new();
+    let counters = COUNTERS.get_or_init(|| {
+        let registry = sunrise_perf_format::counter_registry();
+        [
+            "first",
+            "border",
+            "attachments",
+            "nested_building_cache",
+            "pending_effect",
+            "armour_callback",
+            "other",
+            "parked",
+            "refused",
+        ]
+        .map(|path| registry.counter("mob_guest_views", &[("path", path)]))
+    });
+    for (counter, count) in counters.iter().zip(counts) {
+        if count != 0 {
+            counter.add(count);
+        }
+    }
+}
+
 impl ServerGame<'_> {
-    /// How mobs see each guest in play (`player_view` with the guest swapped
-    /// in).
+    /// How mobs see each guest in play with the guest swapped in.
+    #[inline(always)]
     pub fn lan_guest_views(&mut self) -> GuestViews {
+        self.collect_guest_views::<false>()
+    }
+
+    #[inline(always)]
+    pub(in crate::game) fn resume_guest_views(&mut self) -> GuestViews {
+        #[cfg(feature = "state-digest")]
+        if crate::game::state_transcript::is_recording() {
+            return self.lan_guest_views();
+        }
+        #[cfg(test)]
+        if FORCE_GUEST_VIEW_LOAN.get() {
+            return self.lan_guest_views();
+        }
+        self.collect_guest_views::<true>()
+    }
+
+    fn collect_guest_views<const PARKED: bool>(&mut self) -> GuestViews {
         let Some(host) = self.server.lan.as_ref() else {
             return Vec::new();
         };
@@ -33,13 +88,274 @@ impl ServerGame<'_> {
                 (g.conn, g.uuid, moved)
             })
             .collect();
-        let mut views = Vec::new();
+        if conns.is_empty() {
+            return Vec::new();
+        }
+        if crate::tick_profile::guest_views_captured() {
+            self.project_guest_views::<true>(conns, PARKED)
+        } else {
+            self.project_guest_views::<false>(conns, PARKED)
+        }
+    }
+
+    fn project_guest_views<const CAPTURE: bool>(
+        &mut self,
+        conns: Vec<(u32, u128, [f64; 3])>,
+        parked: bool,
+    ) -> GuestViews {
+        let mut views = Vec::with_capacity(conns.len());
+        let mut counts = [0; 9];
         for (conn, uuid, moved) in conns {
-            if let Some(Some(v)) = self.as_guest(conn, |g| g.player_view()) {
+            let view = if parked {
+                self.parked_guest_view(conn, uuid, moved)
+            } else {
+                Err(ViewLoan::First)
+            };
+            let reason = match view {
+                Ok(view) => {
+                    if CAPTURE {
+                        counts[7] += 1;
+                    }
+                    views.push((conn, view));
+                    continue;
+                }
+                Err(reason) => reason,
+            };
+            #[cfg(test)]
+            GUEST_VIEW_LOANS.set(GUEST_VIEW_LOANS.get() + 1);
+            let lent = self.as_guest(conn, |g| g.player_view());
+            if CAPTURE {
+                counts[if lent.is_some() { reason as usize } else { 8 }] += 1;
+            }
+            if let Some(Some(v)) = lent {
                 views.push((conn, guest_view(v, uuid, moved)));
             }
         }
+        if CAPTURE {
+            publish_view_counts(counts);
+        }
         views
+    }
+
+    #[expect(
+        clippy::needless_arbitrary_self_type,
+        reason = "Exclude the helper from replacement without forcing inlining"
+    )]
+    fn parked_guest_view(
+        self: &Self,
+        conn: u32,
+        uuid: u128,
+        moved: [f64; 3],
+    ) -> Result<PlayerView, ViewLoan> {
+        use sunrise_core::geometry::border::BorderStatus;
+        use sunrise_gameplay_common::game::{held_items::OFFHAND_SLOT, view_vector};
+        use sunrise_sim::{
+            first_person_sim::Hand,
+            join_seq::residency::{Kind, Source},
+        };
+
+        if self.server.lan_acting.is_some()
+            || !self.server.lan_guest_swaps.is_empty()
+            || !self.server.lan_displaced_players.0.is_empty()
+            || super::lan_actions_server::BUILDING_CACHE.with_borrow(Option::is_some)
+        {
+            return Err(ViewLoan::NestedBuildingCache);
+        }
+        let host = self.server.lan.as_ref().ok_or(ViewLoan::Other)?;
+        let g = host.hub.guest(conn).ok_or(ViewLoan::Other)?;
+        if g.attachments.registration().is_some() {
+            return Err(ViewLoan::Attachments);
+        }
+        let p = g.motion.as_deref().ok_or(ViewLoan::Other)?;
+        let play = host.play.get(&conn).ok_or(ViewLoan::Other)?;
+        let combat = self
+            .server
+            .guest_combat
+            .0
+            .get(&conn)
+            .ok_or(ViewLoan::Other)?;
+        let member = g.residency.identity().ok_or(ViewLoan::Other)?;
+        let owner = g.residency.location().ok_or(ViewLoan::Other)?.owner;
+        let border = p.border.as_ref().ok_or(ViewLoan::Border)?;
+        let level_border = self.common.border.geometry();
+        if border.status() != BorderStatus::Stationary
+            || level_border.status() != BorderStatus::Stationary
+            || border.center().map(f64::to_bits) != level_border.center().map(f64::to_bits)
+            || border.absolute_max() != level_border.absolute_max()
+            || border.size().to_bits() != level_border.size().to_bits()
+        {
+            return Err(ViewLoan::Border);
+        }
+        if g.uuid != uuid
+            || member.id.get() != g.entity_id as u32
+            || member.source != Source::Guest(conn)
+            || owner.kind != Kind::Player
+            || owner.dimension != self.common.dim.key()
+            || !g.participates_online()
+            || !host.hub.here(g)
+            || !g.placed
+            || !g.loaded
+            || g.dead
+            || g.released
+            || g.respawning
+            || g.handover.is_some()
+            || !matches!(g.game_mode, 0..=3)
+            || g.previous_game_mode.is_some_and(|id| !matches!(id, 0..=3))
+        {
+            return Err(ViewLoan::Other);
+        }
+        // The acting copy can compare unequal to the parked values when they contain NaN.
+        let acting_rotation = [g.yaw, g.pitch];
+        let acting_abilities = g.abilities;
+        if (g.vehicle.is_none() && acting_rotation != [g.yaw, g.pitch])
+            || acting_abilities != g.abilities
+            || !self.server.interrupted_turns.is_empty()
+            || self.server.ender_open.is_some()
+            || self.common.hook.is_some()
+            || play.hook.is_some()
+            || (self.common.adv.remote_tree.is_none() && self.common.adv.tree.list.is_empty())
+            || play.craft_grid.len() != 9
+            || play.craft_grid.iter().any(Option::is_some)
+            || !play.stats.events.is_empty()
+            || g.respawn_elsewhere.is_some()
+            || g.sleeping != g.bed.is_some()
+            || (g.vehicle.is_none() && g.vehicle_good.is_some())
+            || self.server.rotation_forced
+            || !self.server.teleport_notes.is_empty()
+            || self.server.menu_publications.contains_key(&conn)
+            || self.server.lan_ender_menus.iter().any(|(c, _)| *c == conn)
+            || sunrise_sim::block_contact::has_pending()
+            || !p.events.is_empty()
+            || p.health.indicated_dir.is_some()
+            || p.teleported
+            || p.teleported_delta != [false; 3]
+        {
+            return Err(ViewLoan::PendingEffect);
+        }
+        if p.health.health().to_bits() != g.health.to_bits()
+            || p.health.food.food != g.food
+            || p.health.food.saturation.to_bits() != g.saturation.to_bits()
+            || p.position.components().map(f64::to_bits) != g.position.map(f64::to_bits)
+            || p.entity_id != g.entity_id
+            || p.ground.on_ground != g.on_ground
+            || p.yaw.to_bits() != g.yaw.to_bits()
+            || p.pitch.to_bits() != g.pitch.to_bits()
+            || p.sprinting
+            || p.spectator != g.spectator()
+            || p.local_spectator != g.spectator()
+            || p.may_fly != g.abilities.may_fly
+            || p.flying != g.abilities.flying
+            || p.flying_speed.to_bits() != g.abilities.flying_speed.to_bits()
+            || p.fall_flying != g.fall_flying
+            || p.invulnerable != g.abilities.invulnerable
+            || p.client_loaded != g.client_loaded()
+            || p.is_passenger != g.vehicle.is_some()
+            || !p.collision_exclusions.is_empty()
+            || !g.collision_exclusions.is_empty()
+        {
+            return Err(ViewLoan::Other);
+        }
+        let selected = g.inventory.get(g.selected).and_then(Option::as_ref);
+        if p.main_hand.as_deref() != selected.filter(|s| s.count > 0).map(|s| s.item.as_ref())
+            || [
+                "minecraft:entity_interaction_range",
+                "minecraft:block_interaction_range",
+            ]
+            .iter()
+            .any(|name| {
+                p.attributes
+                    .key_ref(name)
+                    .and_then(|key| p.attributes.lookup(Some(key)))
+                    .is_some_and(|handle| {
+                        !p.attributes.instance(&handle).is_ok_and(|a| !a.is_dirty())
+                    })
+            })
+            || {
+                let table = self
+                    .common
+                    .resident_entities
+                    .table
+                    .try_borrow()
+                    .map_err(|_| ViewLoan::Other)?;
+                table.membership_enabled() || !table.is_settled_player(&g.residency)
+            }
+            || self
+                .common
+                .resident_entities
+                .local_player
+                .identity()
+                .is_some()
+        {
+            return Err(ViewLoan::Other);
+        }
+
+        if self.common.native_lifecycle.epoch().is_some()
+            && g.armor.iter().flatten().any(|stack| {
+                mod_api::__private::item_listens(mod_api::HookId::MakesPiglinsNeutral, &stack.item)
+            })
+        {
+            return Err(ViewLoan::ArmourCallback);
+        }
+        let position = p.position;
+        let width = f64::from(p.dimensions.width) / 2.0;
+        let bounds = Aabb::new(
+            Vec3::new(position.x - width, position.y, position.z - width),
+            Vec3::new(
+                position.x + width,
+                position.y + f64::from(p.dimensions.height),
+                position.z + width,
+            ),
+        );
+        Ok(PlayerView {
+            position,
+            bounds,
+            eye: [
+                position.x,
+                position.y + f64::from(p.dimensions.eye_height),
+                position.z,
+            ],
+            alive: !p.health.dead_or_dying(),
+            invulnerable: p.invulnerable
+                || p.health.permanently_invulnerable
+                || p.health.invulnerable_time > 0,
+            creative: g.creative() || g.spectator(),
+            sneaking: g.sneaking,
+            swimming: p.swimming,
+            look: view_vector(g.yaw, g.pitch),
+            main_hand: if self.common.hand == Hand::Off || g.selected == OFFHAND_SLOT {
+                g.offhand.as_ref()
+            } else {
+                selected
+            }
+            .map(|s| s.item.clone()),
+            off_hand: g.offhand.as_ref().map(|s| s.item.clone()),
+            head: g.armor[0].as_ref().map(|s| s.item.clone()),
+            chest: g.armor[1].as_ref().map(|s| s.item.clone()),
+            legs: g.armor[2].as_ref().map(|s| s.item.clone()),
+            feet: g.armor[3].as_ref().map(|s| s.item.clone()),
+            armor_cover: g.armor.iter().filter(|slot| slot.is_some()).count() as f32 / 4.0,
+            invisible: g.effects.get("invisibility").is_some(),
+            spectator: g.spectator(),
+            gold_armor: self.piglin_safe_armor(&g.armor, |_, tagged| tagged),
+            hurt_by: combat.last_hurt_by.as_ref().and_then(|((id, _), at)| {
+                (self.common.world.game_time - at <= 100).then_some((Who::Mob(*id), *at))
+            }),
+            last_hurt: p.health.last_hurt_mob,
+            velocity: Vec3::new(moved[0], moved[1], moved[2]),
+            yaw: g.yaw,
+            sprinting: g.sprinting,
+            riding: g.vehicle.is_some(),
+            hero: false,
+            effects: g.effects.list.iter().map(|e| e.id).collect(),
+            uuid: sunrise_sim::lan::playerdata::uuid_ints(uuid),
+            allies: Default::default(),
+            remote: true,
+            sleeping: g.bed.is_some(),
+            sleep_timer: g.sleep_timer,
+            passenger: g.vehicle.is_some(),
+            riding_vehicle: g.vehicle,
+            vehicle: g.vehicle.and_then(|id| self.mob_player_vehicle(id)),
+        })
     }
 
     /// The guest `conn`'s real identity — the uuid its lent view carries and
@@ -295,6 +611,18 @@ impl ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;
+
+#[cfg(test)]
+#[inline(always)]
+pub(in crate::game) fn set_pending_guest_view_rotation(game: &mut ServerGame<'_>) {
+    game.server.rotation_forced = true;
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::game) static FORCE_GUEST_VIEW_LOAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::game) static GUEST_VIEW_LOANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 mod tests {

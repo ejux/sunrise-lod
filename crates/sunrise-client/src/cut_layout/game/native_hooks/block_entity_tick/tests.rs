@@ -208,7 +208,7 @@ fn a_scope_transaction_aborts_subject_and_dropped_item_edits_together() {
             [0.0; 3],
             0,
         );
-        let drop_id = game.entities.dropped[0].id;
+        let drop_id = game.entities.dropped[0].core.id;
         let item = game.item_entity(game.entity(drop_id).unwrap()).unwrap();
         let count = item.with_stack(game, |stack| stack.count()).unwrap();
         game.world.modified.clear();
@@ -1031,11 +1031,16 @@ pub(crate) struct Effects {
     pub(crate) loaded_items: Arc<Mutex<Option<Tag>>>,
     pub(crate) saved_items: Arc<Mutex<Option<Tag>>>,
     pub(crate) retake: Arc<Mutex<Retake>>,
+    /// The ticker panics after counting its tick.
+    pub(crate) panics: Arc<std::sync::atomic::AtomicBool>,
 }
 #[mod_api::sunrise_part]
 impl BlockEntityPart for Effects {
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
         self.ticks.fetch_add(1, Ordering::Relaxed);
+        if self.panics.load(Ordering::Relaxed) {
+            panic!("the ticker panics");
+        }
         if *self.retake.lock().unwrap() == Retake::Requested {
             let (handle, before) = event
                 .subject
@@ -1123,14 +1128,25 @@ pub(crate) fn with_ticker_mods(
     let effects = Effects::default();
     let mut entries = vec![ModEntry::new("view_tick", Box::new(effects.clone()))];
     entries.extend(observer);
+    with_mods_game(entries, || {}, |game| test(game, &effects));
+}
+
+/// `entries` installed and a game on the fixture's content root. `before_content` runs once the
+/// parts are installed, before the content root is made.
+pub(crate) fn with_mods_game(
+    entries: Vec<ModEntry>,
+    before_content: impl FnOnce(),
+    test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
+) {
     let mods: mod_api::Mods = entries.into();
     mod_platform::testing::with_mods(mods.clone(), || {
         sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
         mod_api::__private::mark_game_thread();
+        before_content();
         let base = sunrise_gameplay::game::native_entity_refs::tests::fixture_root();
         let root =
             sunrise_gameplay_common::game::mods::content_root(&base, &Default::default()).unwrap();
-        with_game_at(root.prepared().to_owned(), |game| test(game, &effects));
+        with_game_at(root.prepared().to_owned(), test);
     });
 }
 
@@ -1268,6 +1284,54 @@ fn an_invalid_resident_block_entity_is_not_dispatched() {
         assert_eq!(slots.1.visited, [POS]);
         assert_eq!(effects.ticks.load(Ordering::Relaxed), 1);
         assert_eq!(subject.data_slots(game).unwrap(), [1]);
+    });
+}
+
+/// A ticker that panics is switched off for the session: its block entity is not ticked again,
+/// and `block_entities.tick` calls no after-slot for it from then on, as for a mod that is off
+/// (#7314). The tick that panicked had started, so it keeps its after-slot.
+#[test]
+#[ignore = "daily"]
+fn a_poisoned_ticker_has_no_after_slot() {
+    use sunrise_gameplay::game::block_entity_ticks::{BlockEntityTick, BlockEntityTickSlot};
+
+    #[derive(Default)]
+    struct ObserveAfter {
+        visited: Vec<Pos>,
+    }
+    impl BlockEntityTickSlot for ObserveAfter {
+        fn after(&mut self, tick: &mut BlockEntityTick<'_, '_>) {
+            self.visited.push(tick.pos);
+        }
+    }
+
+    const NAME: &str = "cut_layout::game::server_side::native_hooks_server::block_entity_tick::tick_tests::a_poisoned_ticker_has_no_after_slot";
+    if run_fresh_cases(NAME, "SUNRISE_POISONED_TICKER_AFTER", &["run"]) {
+        return;
+    }
+    with_ticker(|game, effects| {
+        place_subject(game, KIND);
+        enable_block_ticks(game);
+        let mut after = ObserveAfter::default();
+        effects.panics.store(true, Ordering::Relaxed);
+        game.tick_block_entities_with(&mut after).unwrap();
+        assert_eq!(effects.ticks.load(Ordering::Relaxed), 1);
+        assert_eq!(after.visited, [POS], "the tick that panicked had started");
+        let reports = mod_api::__private::take_hook_panics();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+
+        effects.panics.store(false, Ordering::Relaxed);
+        game.tick_block_entities_with(&mut after).unwrap();
+        assert_eq!(
+            effects.ticks.load(Ordering::Relaxed),
+            1,
+            "the poisoned ticker is skipped"
+        );
+        assert_eq!(
+            after.visited,
+            [POS],
+            "and its block entity has no after-slot"
+        );
     });
 }
 

@@ -29,6 +29,22 @@ fn pos([x, y, z]: [i32; 3]) -> BlockPos {
     BlockPos::new(x, y, z)
 }
 
+/// `RandomizableContainer.setBlockEntityLootTable` on a live level: a
+/// randomizable container takes the table and a seed drawn from `random`;
+/// any other block draws nothing.
+fn set_container_loot_table<L: LevelAccess + ?Sized>(
+    level: &mut L,
+    registry: &crate::registry::BlockRegistry,
+    at: BlockPos,
+    state: BlockStateId,
+    table: &str,
+    random: &mut impl RandomSource,
+) {
+    if let Some(nbt) = crate::worldgen::loot_table_nbt(registry, state, table, random) {
+        level.load_block_entity(at, nbt);
+    }
+}
+
 impl<L: LevelAccess + ?Sized> LevelFeatureWorld<'_, '_, L> {
     fn sea(&self) -> i32 {
         self.sim.level.sea_level()
@@ -161,6 +177,9 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         Ok(self.sim.level.world_seed())
     }
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        Ok(self.sim.level.level_key())
+    }
     fn state_collision_empty(
         &mut self,
         state: BlockStateId,
@@ -190,6 +209,11 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         }
         Ok(())
     }
+    fn monster_room_mobs(
+        &self,
+    ) -> Option<std::sync::Arc<crate::worldgen::weighted::OptionalWeightedList<String>>> {
+        self.sim.b.monster_room_mobs().current()
+    }
     /// BeehiveDecorator's bees go into the nest's block entity (the tree
     /// checked the nest is there).
     fn store_beehive_occupants(
@@ -201,13 +225,23 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         self.sim.level.load_block_entity(pos(position), nbt);
         Ok(())
     }
-    /// Live levels hold no loot-table containers placed by these features.
+    /// `RandomizableContainer.setBlockEntityLootTable`, as generation does it.
     fn set_block_entity_loot_table(
         &mut self,
-        _position: [i32; 3],
-        _table: &str,
-        _random: &mut impl RandomSource,
+        position: [i32; 3],
+        table: &str,
+        random: &mut impl RandomSource,
     ) -> Result<(), PlacementQueryError> {
+        let at = pos(position);
+        let state = self.sim.state(at);
+        set_container_loot_table(
+            &mut *self.sim.level,
+            self.features.registry(),
+            at,
+            state,
+            table,
+            random,
+        );
         Ok(())
     }
     fn block_brightness(&mut self, position: [i32; 3]) -> Result<i32, PlacementQueryError> {
@@ -444,5 +478,129 @@ mod dungeon_spawner_default_tests {
         );
         assert_eq!(level.loads, 0);
         assert_eq!(level.random.next_long(), before);
+    }
+}
+#[cfg(test)]
+mod container_loot_table_tests {
+    use super::*;
+    use crate::registry::BlockRegistry;
+    use sunrise_core::{
+        nbt::Tag,
+        random::{LegacyRandom, RandomSource},
+    };
+
+    struct Recording {
+        random: LegacyRandom,
+        loads: Vec<(BlockPos, sunrise_core::nbt::Compound)>,
+    }
+
+    impl crate::level::BlockEntityNeighbors for Recording {}
+
+    impl LevelAccess for Recording {
+        fn block_state(&self, _: BlockPos) -> BlockStateId {
+            BlockStateId(0)
+        }
+        fn set_raw(&mut self, _: BlockPos, _: BlockStateId) -> Option<BlockStateId> {
+            panic!("container loot table must not write a block state")
+        }
+        fn is_loaded(&self, _: BlockPos) -> bool {
+            true
+        }
+        fn random(&mut self) -> &mut LegacyRandom {
+            &mut self.random
+        }
+        fn game_time(&self) -> i64 {
+            0
+        }
+        fn load_block_entity(&mut self, pos: BlockPos, nbt: sunrise_core::nbt::Compound) {
+            self.loads.push((pos, nbt));
+        }
+    }
+
+    fn registry() -> &'static BlockRegistry {
+        let names = ["minecraft:air", "minecraft:chest", "minecraft:furnace"];
+        let rows: Vec<serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                serde_json::json!([name, name.ends_with("air"), false, "", {"id": name, "properties": {}}])
+            })
+            .collect();
+        let defaults: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| ((*name).to_owned(), serde_json::json!(index)))
+            .collect();
+        let facts = serde_json::json!({"states": rows, "defaults": defaults});
+        Box::leak(Box::new(
+            BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_live_chest_takes_the_table_and_one_seed_draw() {
+        let registry = registry();
+        let at = BlockPos::new(1, 2, 3);
+        let mut level = Recording {
+            random: LegacyRandom::new(9),
+            loads: Vec::new(),
+        };
+        let mut random = LegacyRandom::new(9);
+        set_container_loot_table(
+            &mut level,
+            registry,
+            at,
+            registry.default_state("minecraft:chest").unwrap(),
+            "minecraft:chests/simple_dungeon",
+            &mut random,
+        );
+
+        assert_eq!(level.loads.len(), 1);
+        assert_eq!(level.loads[0].0, at);
+        let nbt = &level.loads[0].1;
+        assert_eq!(
+            nbt.get(&"id".into()),
+            Some(&Tag::String("minecraft:chest".into()))
+        );
+        assert_eq!(
+            nbt.get(&"LootTable".into()),
+            Some(&Tag::String("minecraft:chests/simple_dungeon".into()))
+        );
+        let mut expected = LegacyRandom::new(9);
+        assert_eq!(
+            nbt.get(&"LootTableSeed".into()),
+            Some(&Tag::Long(expected.next_long()))
+        );
+        let mut advanced = LegacyRandom::new(9);
+        advanced.next_long();
+        assert_eq!(random.next_long(), advanced.next_long());
+    }
+
+    #[test]
+    fn a_live_non_container_draws_no_seed() {
+        let registry = registry();
+        for name in ["minecraft:furnace", "minecraft:air"] {
+            let mut level = Recording {
+                random: LegacyRandom::new(9),
+                loads: Vec::new(),
+            };
+            let mut random = LegacyRandom::new(9);
+            set_container_loot_table(
+                &mut level,
+                registry,
+                BlockPos::new(1, 2, 3),
+                registry.default_state(name).unwrap(),
+                "minecraft:chests/simple_dungeon",
+                &mut random,
+            );
+            assert!(
+                level.loads.is_empty(),
+                "{name} should not load a block entity"
+            );
+            assert_eq!(
+                random.next_long(),
+                LegacyRandom::new(9).next_long(),
+                "{name}"
+            );
+        }
     }
 }

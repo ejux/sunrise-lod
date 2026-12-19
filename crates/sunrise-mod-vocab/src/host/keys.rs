@@ -146,4 +146,9 @@ pub trait KeysBackend {
     /// Pins the canonical enchantment id without borrowing the host.
     /// Returns `None` if the host has no backend or no name for the slot.
     fn enchantment_key_id(&self, key: EnchantmentKey) -> Option<RegistryName>;
+    /// Side: both.
+    /// Borrows the canonical villager profession id from the installed profession table.
+    /// Returns [`crate::DataMapError::Unavailable`] if no profession table is installed,
+    /// or [`crate::DataMapError::InvalidKey`] if the profession is not registered there.
+    fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError>;
 }

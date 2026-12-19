@@ -54,9 +54,43 @@ pub struct EntityRenderState {
     /// Typed per-frame render data attached by `register_render_state_modifiers` after vanilla
     /// extraction.
     pub(crate) render_data: crate::RenderStateData,
+    /// Worn humanoid armour equipment stacks (`[head, chest, legs, feet]`), matching vanilla
+    /// 26.3's `HumanoidRenderState` equipment fields (`headEquipment`, `chestEquipment`,
+    /// `legsEquipment`, `feetEquipment`). `None` when no slot is worn or for non-humanoid entities.
+    pub(crate) equipment: Option<Box<[Option<crate::ItemStack>; 4]>>,
 }
 
 impl EntityRenderState {
+    /// Read-only stack worn in the head slot (`HumanoidRenderState.headEquipment`), if any.
+    pub fn head_equipment(&self) -> Option<&crate::ItemStack> {
+        self.equipment.as_deref().and_then(|e| e[0].as_ref())
+    }
+
+    /// Read-only stack worn in the chest slot (`HumanoidRenderState.chestEquipment`), if any.
+    pub fn chest_equipment(&self) -> Option<&crate::ItemStack> {
+        self.equipment.as_deref().and_then(|e| e[1].as_ref())
+    }
+
+    /// Read-only stack worn in the legs slot (`HumanoidRenderState.legsEquipment`), if any.
+    pub fn legs_equipment(&self) -> Option<&crate::ItemStack> {
+        self.equipment.as_deref().and_then(|e| e[2].as_ref())
+    }
+
+    /// Read-only stack worn in the feet slot (`HumanoidRenderState.feetEquipment`), if any.
+    pub fn feet_equipment(&self) -> Option<&crate::ItemStack> {
+        self.equipment.as_deref().and_then(|e| e[3].as_ref())
+    }
+
+    /// Read-only stack worn in `slot` (`HumanoidRenderState` head/chest/legs/feet equipment).
+    pub fn worn_equipment(&self, slot: crate::ArmorLayerSlot) -> Option<&crate::ItemStack> {
+        match slot {
+            crate::ArmorLayerSlot::Head => self.head_equipment(),
+            crate::ArmorLayerSlot::Chest => self.chest_equipment(),
+            crate::ArmorLayerSlot::Legs => self.legs_equipment(),
+            crate::ArmorLayerSlot::Feet => self.feet_equipment(),
+        }
+    }
+
     /// Read typed render data attached during extraction via [`Self::set_render_data`].
     pub fn render_data<T: Send + Sync + 'static>(
         &self,
@@ -400,6 +434,7 @@ mod tests {
             painting: None,
             item_frame: None,
             attachments: None,
+            equipment: None,
             render_data: crate::RenderStateData::default(),
         };
         let (mut bolt, mut dart) = (Light::default(), Light::default());

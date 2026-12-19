@@ -55,7 +55,7 @@ fn drop_stack(
     game.spawn_item(stack(input), position, [0.0; 3], 100);
     let item = game.entities.dropped.last_mut().unwrap();
     item.no_gravity = true;
-    let id = item.id;
+    let id = item.core.id;
     game.server.ticked_entities_through = game.server.next_entity;
     id
 }
@@ -133,11 +133,11 @@ fn removed_netherite_resistance_dies_on_the_second_lava_hurt() {
         let id = drop_stack(game, "netherite_sword[!damage_resistant]", [4.5, 64.0, 4.5]);
         assert_eq!(game.entities.dropped[0].health, 5);
         game.tick_items();
-        assert_eq!(game.entities.dropped[0].id, id);
+        assert_eq!(game.entities.dropped[0].core.id, id);
         assert_eq!(game.entities.dropped[0].health, 1);
         assert_eq!(game.entities.dropped[0].age, 1);
         game.tick_items();
-        assert!(game.entities.dropped.iter().all(|item| item.id != id));
+        assert!(game.entities.dropped.iter().all(|item| item.core.id != id));
     });
 }
 
@@ -154,7 +154,7 @@ fn environmental_tag_stone_keeps_five_health_for_forty_lava_ticks() {
         );
         for _ in 0..40 {
             game.tick_items();
-            assert_eq!(game.entities.dropped[0].id, id);
+            assert_eq!(game.entities.dropped[0].core.id, id);
             assert_eq!(game.entities.dropped[0].health, 5);
         }
         assert_eq!(game.entities.dropped[0].age, 40);
@@ -175,18 +175,23 @@ fn tnt_destroys_an_unprotected_star_and_spares_an_explosion_resistant_diamond() 
         game.spawn_primed_tnt(BlockPos::new(4, 64, 4), false, None, None);
         game.entities.tnts[0].fuse = 1;
         game.entities.tnts[0].no_gravity = true;
-        game.entities.tnts[0].velocity = Vec3::ZERO;
+        game.entities.tnts[0].core.velocity = Vec3::ZERO;
         game.tick_one_tnt(0, &[]).unwrap();
         assert!(
             game.entities.tnts.is_empty(),
             "the primed TNT actually detonated"
         );
-        assert!(game.entities.dropped.iter().all(|item| item.id != star));
+        assert!(
+            game.entities
+                .dropped
+                .iter()
+                .all(|item| item.core.id != star)
+        );
         let survivor = game
             .entities
             .dropped
             .iter()
-            .find(|item| item.id == diamond)
+            .find(|item| item.core.id == diamond)
             .unwrap();
         assert_eq!(survivor.health, 5);
     });
@@ -253,10 +258,10 @@ fn a_mod_items_default_cactus_resistance_keeps_five_health_for_ten_ticks() {
         );
         for _ in 0..10 {
             // Keep the item touching the cactus block while outside its inset collision box.
-            game.entities.dropped[0].position = Vec3::new(5.08, 64.0, 4.5);
-            game.entities.dropped[0].velocity = Vec3::ZERO;
+            game.entities.dropped[0].core.position = Vec3::new(5.08, 64.0, 4.5);
+            game.entities.dropped[0].core.velocity = Vec3::ZERO;
             game.tick_items();
-            assert_eq!(game.entities.dropped[0].id, id);
+            assert_eq!(game.entities.dropped[0].core.id, id);
             assert_eq!(game.entities.dropped[0].health, 5);
         }
         assert_eq!(game.entities.dropped[0].age, 10);

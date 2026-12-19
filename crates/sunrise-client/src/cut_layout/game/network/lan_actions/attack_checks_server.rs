@@ -173,7 +173,7 @@ pub(crate) mod tests {
             g.entities
                 .mobs
                 .iter()
-                .find(|m| m.id as i32 == pig)
+                .find(|m| m.core.id as i32 == pig)
                 .unwrap()
                 .health
         };

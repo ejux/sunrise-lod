@@ -147,9 +147,9 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
             );
         }
         assert_eq!(pending.len(), 3);
-        assert_eq!(pending[0].mob.id, 71);
+        assert_eq!(pending[0].mob.core.id, 71);
         assert_eq!(pending[0].mob.yaw, 90.0);
-        assert_eq!(pending[0].mob.position, Vec3::new(1.25, 65.0, -2.5));
+        assert_eq!(pending[0].mob.core.position, Vec3::new(1.25, 65.0, -2.5));
         assert!(pending[0].mob.is_baby());
         assert_eq!(pending[0].mob.extra.spawn_tags, ["test:kept"]);
         assert!(
@@ -160,7 +160,7 @@ fn direct_edits_and_raii_drop_preserve_actual_mob_without_publishing() {
                 .entries()
                 .any(|(_, name, _)| name == "NeverClone")
         );
-        assert_eq!(pending[1].mob.id, 73);
+        assert_eq!(pending[1].mob.core.id, 73);
         assert_eq!(pending[2].mob.kind.id, "minecraft:slime");
         assert_eq!(pending[2].mob.extra.size, 4);
         assert_eq!(pending[2].mob.extra.spawn_tags, ["test:detached_edit"]);
@@ -450,7 +450,7 @@ fn scoped_editors_coexist_with_mutable_server_host() {
             );
         }
         assert_eq!(pending[0].mob.yaw, 90.0);
-        assert_eq!(pending[0].mob.position, Vec3::new(9.25, 65.0, 4.5));
+        assert_eq!(pending[0].mob.core.position, Vec3::new(9.25, 65.0, 4.5));
         assert_eq!(slot.unwrap().mob.yaw, 45.0);
     });
 }
@@ -498,6 +498,9 @@ fn nested_pending_editors_use_independent_stack_frames() {
                 .unwrap();
         }
         assert_eq!(outer_children[0].mob.yaw, 30.0);
-        assert_eq!(outer_children[0].mob.position, Vec3::new(5.0, 65.0, 5.0));
+        assert_eq!(
+            outer_children[0].mob.core.position,
+            Vec3::new(5.0, 65.0, 5.0)
+        );
     });
 }

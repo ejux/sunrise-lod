@@ -797,10 +797,10 @@ mod tests {
     fn samples_inside_a_span_carry_its_id() {
         use sunrise_threads::sampler::test_support::{ensure, first_passing_run};
         use sunrise_threads::{sampler, work};
-        let minimum = sampler::test_support::cpu_count(30) as usize;
         // A loaded runner can starve one run of its samples: judged on the first of five runs
         // whose checks all hold. A span left on, or samples filed under it outside, fail every run.
         first_passing_run(|| {
+            let minimum = sampler::test_support::cpu_count(30) as usize;
             let worker = std::thread::spawn(|| {
                 assert!(sampler::sampled_thread("spans-id-test"));
                 let config = sampler::Config {

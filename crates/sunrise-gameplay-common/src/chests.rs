@@ -1,7 +1,11 @@
-use sunrise_level::containers::{ChestHalf, is_chest_block};
+use sunrise_level::containers::{ChestHalf, is_chest_block, stock_factory};
 
+/// A shulker box of any colour: a vanilla one, or a block (or the block item of the same id)
+/// on a vanilla shulker box template, as `Item.canFitInsideContainerItems` and
+/// `ShulkerBoxBlock` key on the block class. `false` for a mod block on no such template,
+/// whatever its id ends in.
 pub fn is_shulker_box(name: &str) -> bool {
-    name.ends_with("shulker_box")
+    stock_factory(name).is_some_and(|name| name.ends_with("shulker_box"))
 }
 
 /// A chest block state's half: its block, `type` and `facing`.

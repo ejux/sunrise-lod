@@ -37,7 +37,7 @@ pub(crate) fn run_gateway_counters_match_actual_vanilla_methods() {
         game.entities.boats.push(boat);
         game.entities.carts.push(cart);
         let mut arrow = arrow;
-        arrow.id = 3;
+        arrow.core.id = 3;
         game.entities.projectiles.push(arrow);
         delays = [
             game.dimension_changing_delay(1),

@@ -31,7 +31,7 @@ pub fn contact_part(
     teams_allow: bool,
     part: usize,
 ) -> bool {
-    if f.recently_hurt || m.removed || m.id == f.dragon_id {
+    if f.recently_hurt || m.removed || m.core.id == f.dragon_id {
         return false;
     }
     let bounds = m.bounds();
@@ -40,16 +40,17 @@ pub fn contact_part(
         attacker: Some(Who::Mob(f.dragon_id)),
         from: Some([f.origin.x, f.origin.y, f.origin.z]),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     if part < 2 {
         if f.wings[part].intersects(bounds) {
-            let dx = m.position.x - f.center.0;
-            let dz = m.position.z - f.center.1;
+            let dx = m.core.position.x - f.center.0;
+            let dz = m.core.position.z - f.center.1;
             let dd = (dx * dx + dz * dz).max(0.1);
-            m.velocity.x += dx / dd * 4.0;
-            m.velocity.y += f64::from(0.2_f32);
-            m.velocity.z += dz / dd * 4.0;
+            m.core.velocity.x += dx / dd * 4.0;
+            m.core.velocity.y += f64::from(0.2_f32);
+            m.core.velocity.z += dz / dd * 4.0;
             if !f.sitting
                 && teams_allow
                 && m.ai.last_hurt_by_time < (m.age as i32).saturating_sub(2)
@@ -108,7 +109,7 @@ mod tests {
         f.sitting = true;
         contact(level, &mut m, &f, true);
         assert_eq!(m.health, 40.0);
-        assert_eq!(m.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
+        assert_eq!(m.core.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
     }
     #[test]
     fn team_protection_keeps_push_but_blocks_damage() {
@@ -117,7 +118,7 @@ mod tests {
         let (mut m, f) = setup();
         contact(level, &mut m, &f, false);
         assert_eq!(m.health, 40.0);
-        assert_eq!(m.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
+        assert_eq!(m.core.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
     }
     #[test]
     fn hurt_dragon_does_not_contact_mobs() {
@@ -127,7 +128,7 @@ mod tests {
         f.recently_hurt = true;
         contact(level, &mut m, &f, true);
         assert_eq!(m.health, 40.0);
-        assert_eq!(m.velocity, Vec3::ZERO);
+        assert_eq!(m.core.velocity, Vec3::ZERO);
     }
     #[test]
     fn head_hurts_even_when_perched() {
@@ -148,7 +149,7 @@ mod tests {
         m.ai.last_hurt_by_time = 99;
         contact(level, &mut m, &f, true);
         assert_eq!(m.health, 40.0);
-        assert_eq!(m.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
+        assert_eq!(m.core.velocity, Vec3::new(4.0, f64::from(0.2_f32), 0.0));
     }
 }
 
@@ -201,7 +202,7 @@ mod parity {
                 m.ai.last_hurt_by_time = 99;
             }
             contact(level, &mut m, &f, name != "team");
-            rows.push(serde_json::json!({"case":name,"health":m.health,"velocity":[m.velocity.x,m.velocity.y,m.velocity.z],"revenge":m.ai.last_hurt_by==Some(Who::Mob(99))}));
+            rows.push(serde_json::json!({"case":name,"health":m.health,"velocity":[m.core.velocity.x,m.core.velocity.y,m.core.velocity.z],"revenge":m.ai.last_hurt_by==Some(Who::Mob(99))}));
         }
         let path = std::env::var_os("SUNRISE_DRAGON_CONTACT_OUTPUT").expect("parity output path");
         std::fs::write(path, serde_json::to_vec_pretty(&rows).unwrap()).unwrap();

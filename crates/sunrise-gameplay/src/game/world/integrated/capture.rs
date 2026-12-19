@@ -287,6 +287,7 @@ impl crate::game::ServerGame<'_> {
         tick_profile::set_sampling(sampled);
         let mut detail = None;
         let started = Instant::now();
+        let guest_views = capturing.then(tick_profile::capture_guest_views);
         let result = self.tick_server_spans(paused, |timing| {
             if capturing || timing.wall_ms > slow_ms {
                 detail = Some(TickDetail {
@@ -295,6 +296,7 @@ impl crate::game::ServerGame<'_> {
                 });
             }
         });
+        drop(guest_views);
         let wall_ms = started.elapsed().as_secs_f32() * 1000.0;
         tick_profile::set_sampling(false);
         if let Some(recording) = &mut side.recording {

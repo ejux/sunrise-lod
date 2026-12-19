@@ -153,7 +153,7 @@ fn stop_in_place(m: &mut Mob) {
     m.ai.yya = 0.0;
     m.ai.zza = 0.0;
     m.ai.speed = 0.0;
-    m.velocity = Vec3::ZERO;
+    m.core.velocity = Vec3::ZERO;
 }
 /// `Ghast.GhastMoveControl(careful)`: held still on a still timeout, else
 /// a push toward the wanted point every 2 to 6 ticks while the way there
@@ -174,7 +174,11 @@ pub fn move_control(m: &mut Mob, w: &MobWorld) {
     }
     m.extra.counter2 += m.random.next_int_bound(5).unwrap_or(0) + 2;
     let [wx, wy, wz] = m.ai.mov.wanted;
-    let travel = Vec3::new(wx - m.position.x, wy - m.position.y, wz - m.position.z);
+    let travel = Vec3::new(
+        wx - m.core.position.x,
+        wy - m.core.position.y,
+        wz - m.core.position.z,
+    );
     if can_reach(m, w, travel) {
         // travel.normalize().scale(getAttributeValue(FLYING_SPEED) * 5 / 3)
         let len = (travel.x * travel.x + travel.y * travel.y + travel.z * travel.z).sqrt();
@@ -184,8 +188,9 @@ pub fn move_control(m: &mut Mob, w: &MobWorld) {
             Vec3::new(travel.x / len, travel.y / len, travel.z / len)
         };
         let speed = flying_speed(m) * 5.0 / 3.0;
-        m.velocity =
-            m.velocity
+        m.core.velocity =
+            m.core
+                .velocity
                 .add_vector(Vec3::new(unit.x * speed, unit.y * speed, unit.z * speed));
     } else {
         m.ai.mov.operation = Operation::Wait;
@@ -217,7 +222,7 @@ fn can_reach(m: &Mob, w: &MobWorld, travel: Vec3) -> bool {
         }
     }
     let (water, lava) = (m.fluids.in_water, m.fluids.in_lava);
-    let start = m.position;
+    let start = m.core.position;
     let end = start.add_vector(travel);
     sunrise_core::geometry::sweep_intersected_blocks(start, end, dest, 1 << 22, |p, _| {
         let at = [p.x, p.y, p.z];
@@ -305,11 +310,11 @@ pub fn look_control(m: &mut Mob) {
     } else if m.ai.look.cooldown > 0 {
         m.ai.look.cooldown -= 1;
         let [wx, _, wz] = m.ai.look.wanted;
-        m.yaw = -(trig::atan2(wx - m.position.x, wz - m.position.z) as f32) * to_deg;
+        m.yaw = -(trig::atan2(wx - m.core.position.x, wz - m.core.position.z) as f32) * to_deg;
         m.body_yaw = m.yaw;
         m.head_yaw = m.body_yaw;
     } else if m.ai.target.is_none() {
-        let v = m.velocity;
+        let v = m.core.velocity;
         m.yaw = -(trig::atan2(v.x, v.z) as f32) * to_deg;
         m.body_yaw = m.yaw;
     }
@@ -418,7 +423,7 @@ impl Goal for GhastTempt {
             return false;
         }
         let visibility =
-            cx.w.player_visibility(p, m.id, p.visibility_percent(m.species()));
+            cx.w.player_visibility(p, m.core.id, p.visibility_percent(m.species()));
         let range = (16.0_f64 * visibility).max(2.0);
         m.distance_sqr(p.position) <= range * range
     }
@@ -440,9 +445,9 @@ impl Goal for GhastTempt {
         } else {
             let f = m.random.next_double();
             let at = [
-                (p.eye[0] - m.position.x) * f + m.position.x,
-                (p.eye[1] - m.position.y) * f + m.position.y,
-                (p.eye[2] - m.position.z) * f + m.position.z,
+                (p.eye[0] - m.core.position.x) * f + m.core.position.x,
+                (p.eye[1] - m.core.position.y) * f + m.core.position.y,
+                (p.eye[2] - m.core.position.z) * f + m.core.position.z,
             ];
             m.ai.mov.set_wanted(at[0], at[1], at[2], 1.0);
         }
@@ -500,8 +505,9 @@ impl Goal for FloatAround {
             return true;
         }
         let [x, y, z] = m.ai.mov.wanted;
-        let d =
-            (x - m.position.x).powi(2) + (y - m.position.y).powi(2) + (z - m.position.z).powi(2);
+        let d = (x - m.core.position.x).powi(2)
+            + (y - m.core.position.y).powi(2)
+            + (z - m.core.position.z).powi(2);
         !(1.0..=3600.0).contains(&d)
     }
     #[inline]
@@ -513,7 +519,7 @@ impl Goal for FloatAround {
     /// below the motion-blocking surface.
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        let c = m.position;
+        let c = m.core.position;
         let choose = |m: &mut Mob| {
             let r = &mut m.random;
             Vec3::new(
@@ -537,7 +543,7 @@ impl Goal for FloatAround {
         let top =
             cx.w.motion_blocking_height(t.x.floor() as i32, t.z.floor() as i32);
         if top < t.y.floor() as i32 && top > cx.w.world.bottom_y() {
-            t.y = m.position.y - (m.position.y - t.y).abs();
+            t.y = m.core.position.y - (m.core.position.y - t.y).abs();
         }
         m.ai.mov.set_wanted(t.x, t.y, t.z, 1.0);
     }
@@ -591,9 +597,9 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld) {
     if m.extra.leash.is_none() && m.rider.is_none() {
         let radius = restriction_radius(m);
         let here = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         // !hasHome || !home.closerThan(blockPosition, radius + 16) || radius changed
         let stale = match m.ai.home {
@@ -612,11 +618,11 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld) {
     // (`isInClouds`) or in rain or snow (`Level.precipitationAt`).
     if m.alive() && m.death_time == 0 && m.health < m.attrs.max_health {
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
-        let wet = w.in_clouds(m.position.y, f64::from(m.height()))
+        let wet = w.in_clouds(m.core.position.y, f64::from(m.height()))
             || w.precipitation_at(x, y, z).is_some();
         let interval = if wet { 20 } else { 600 };
         if m.age.is_multiple_of(interval) {

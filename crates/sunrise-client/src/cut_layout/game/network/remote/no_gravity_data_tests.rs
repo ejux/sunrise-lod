@@ -82,7 +82,7 @@ fn a_client_follows_an_items_and_a_mobs_no_gravity() {
             game.entities
                 .dropped
                 .iter()
-                .find(|d| d.id == 30)
+                .find(|d| d.core.id == 30)
                 .expect("the item was made")
                 .no_gravity
         };
@@ -90,7 +90,7 @@ fn a_client_follows_an_items_and_a_mobs_no_gravity() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == 31)
+                .find(|m| m.core.id == 31)
                 .expect("the pig")
                 .no_gravity
         };

@@ -168,7 +168,7 @@ pub(crate) mod entity_tick_tests {
                     game.entities
                         .projectiles
                         .iter()
-                        .map(|p| [p.position.x, p.position.y, p.position.z]),
+                        .map(|p| [p.core.position.x, p.core.position.y, p.core.position.z]),
                 );
             });
         });
@@ -217,8 +217,8 @@ pub(crate) mod entity_tick_tests {
                 let _server = sunrise_client_gameplay::game::client_side::native_client_session::tests::logged_client(game);
                 add_arrow(game, 71, [3.5, 80.0, 3.5]);
                 game.tick_remote_projectiles(|_, at| at);
-                let arrow = game.entities.projectiles.iter().find(|p| p.id == 71);
-                let p = arrow.unwrap().position;
+                let arrow = game.entities.projectiles.iter().find(|p| p.core.id == 71);
+                let p = arrow.unwrap().core.position;
                 after = [p.x, p.y, p.z];
                 assert!(after[0] > 3.5, "the arrow flew on");
             });
@@ -301,8 +301,8 @@ pub(crate) mod entity_tick_tests {
                     game.tick_remote_projectiles(|_, at| at);
                     handbacks =
                         sunrise_client_gameplay::game::ClientGame::remote_projectile_handbacks();
-                    arrow_x = game.entities.projectiles[0].position.x;
-                    trident_x = game.entities.tridents[0].position.x;
+                    arrow_x = game.entities.projectiles[0].core.position.x;
+                    trident_x = game.entities.tridents[0].core.position.x;
                 });
             });
             assert_eq!(

@@ -28,6 +28,7 @@ impl PartRegistrar {
         let custom_registry_count = self.custom_registries.len();
         let data_map_count = self.data_maps.len();
         let load_condition_count = self.load_conditions.len();
+        let holder_set_type_count = self.holder_set_types.len();
         let custom_registry_entry_counts: Vec<usize> = self
             .custom_registries
             .iter()
@@ -64,6 +65,8 @@ impl PartRegistrar {
                     let rejected_data_maps = registrar.data_maps.split_off(data_map_count);
                     let rejected_load_conditions =
                         registrar.load_conditions.split_off(load_condition_count);
+                    let rejected_holder_set_types =
+                        registrar.holder_set_types.split_off(holder_set_type_count);
                     let mut rejected_custom_entries = Vec::new();
                     for (registry, old_len) in registrar
                         .custom_registries
@@ -88,6 +91,7 @@ impl PartRegistrar {
                     discard_startup_registrations(owner, rejected_custom_entries);
                     discard_data_maps(rejected_data_maps);
                     discard_load_conditions(rejected_load_conditions);
+                    discard_holder_set_types(rejected_holder_set_types);
                     discard_startup_registrations(owner, rejected_tags.blocks);
                     discard_startup_registrations(owner, rejected_tags.items);
                     discard_startup_registrations(owner, rejected_transforms.into_values());
@@ -160,6 +164,13 @@ pub(crate) fn discard_load_conditions(
 ) {
     for entry in conditions {
         discard_startup_registrations(entry.owner_mod, [entry.condition]);
+    }
+}
+
+/// Drop each custom holder set kind in its own startup panic fence under its owner.
+pub(crate) fn discard_holder_set_types(kinds: Vec<mod_vocab::__private::RegisteredHolderSetKind>) {
+    for entry in kinds {
+        discard_startup_registrations(entry.owner_mod, [entry]);
     }
 }
 

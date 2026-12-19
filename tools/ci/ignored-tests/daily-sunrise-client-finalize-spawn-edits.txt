@@ -1,0 +1,2 @@
+# finalize_spawn: NoAI, silent, baby, health and fire set on the unspawned mob (#6043).
+sunrise-client cut_layout::game::server_side::native_unspawned_mob::tests::flags_and_values_set_through_the_editor_are_on_the_mob_that_joins lib daily resources

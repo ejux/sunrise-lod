@@ -16,10 +16,11 @@ use {
 
 fn game(
     resources: &mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-) -> sunrise_gameplay::game::ServerGame<'_> {
-    let mut game = server_game(resources);
-    set_up(&mut game);
-    game
+) -> sunrise_gameplay::game::game_tests::tests::TestServerGame<'_> {
+    let mut fixture = server_game(resources);
+    let game = fixture.game_mut();
+    set_up(game);
+    fixture
 }
 
 fn set_up(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
@@ -115,12 +116,13 @@ fn stack(meal: bool) -> Option<ItemStack> {
 #[ignore = "daily"]
 fn block_drops_off_stops_the_pop_of_bone_meal_and_harvests() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     assert!(game.run_command("gamerule block_drops false"));
     for (block, _, _, meal, off, _) in CASES {
-        place(&mut game, off, block);
+        place(game, off, block);
         let before = game.world.random.clone();
-        assert!(use_block(&mut game, off, stack(meal)), "{block} was used");
+        assert!(use_block(game, off, stack(meal)), "{block} was used");
         assert!(
             game.entities.dropped.is_empty(),
             "{block} drops nothing with block_drops off"
@@ -146,8 +148,8 @@ fn block_drops_off_stops_the_pop_of_bone_meal_and_harvests() {
     // is read per use, not taken once when the level is built.
     assert!(game.run_command("gamerule block_drops true"));
     let (block, item, _, meal, _, on) = CASES[0];
-    place(&mut game, on, block);
-    assert!(use_block(&mut game, on, stack(meal)));
+    place(game, on, block);
+    assert!(use_block(game, on, stack(meal)));
     assert_eq!(
         game.entities.dropped.len(),
         1,
@@ -160,16 +162,17 @@ fn block_drops_off_stops_the_pop_of_bone_meal_and_harvests() {
 #[ignore = "daily"]
 fn block_drops_on_keeps_the_pop() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     assert!(
         game.ui
             .rules
             .bool_at(sunrise_game_data::gamerules::vanilla::BLOCK_DROPS)
     );
     for (block, item, drops, meal, _, on) in CASES {
-        place(&mut game, on, block);
+        place(game, on, block);
         let mut expected = game.world.random.clone();
-        assert!(use_block(&mut game, on, stack(meal)), "{block} was used");
+        assert!(use_block(game, on, stack(meal)), "{block} was used");
         assert_eq!(
             game.entities.dropped.len(),
             drops,
@@ -181,7 +184,7 @@ fn block_drops_on_keeps_the_pop() {
         if meal {
             // `Block.popResource`'s own offsets from the level random.
             let at = sunrise_gameplay_common::game::spill_common::pop_position(&mut expected, on);
-            let p = game.entities.dropped[0].position;
+            let p = game.entities.dropped[0].core.position;
             assert_eq!([p.x, p.y, p.z], at, "{block} pops where vanilla pops it");
         }
     }
@@ -347,7 +350,7 @@ fn a_harvest_reads_the_vehicle_the_player_rides() {
     let (_published, mut game) = harvest_game(&mut resources, table);
     assert!(harvest(&mut game).is_empty(), "no vehicle, no drop");
     assert!(game.run_command("summon minecraft:pig 12.5 100 2.5 {NoAI:1b}"));
-    game.riding = Some(game.entities.mobs.last().unwrap().id);
+    game.riding = Some(game.entities.mobs.last().unwrap().core.id);
     assert_eq!(harvest(&mut game), ["minecraft:apple"]);
 }
 

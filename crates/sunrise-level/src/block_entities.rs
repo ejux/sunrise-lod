@@ -170,8 +170,9 @@ pub struct BlockEntities {
     /// an empty slice means the declarations have not yet been compiled.
     stateful_entities: Arc<[bool]>,
     /// The energy buffers of mod blocks' block entities, by block state id;
-    /// built with `states`, like the containers.
-    mod_energy: FxHashMap<u32, Arc<ModEnergyBuffer>>,
+    /// built with `states`, like the containers. `None` until the game builds it: the
+    /// declared-buffer table is built only by the server's block entity pass.
+    mod_energy: Option<FxHashMap<u32, Arc<ModEnergyBuffer>>>,
     /// The positions of the mod block entities (`BlockEntity::Mod`) by chunk,
     /// for the renderer: the mesher lists block entities by their template,
     /// which leaves out a mod block whose template has none. One taken out
@@ -198,6 +199,9 @@ pub struct BlockEntities {
     /// The API snapshots a client's mod block entities are ticked with
     /// (`take_client_snapshots`), by position.
     client_snapshots: FxHashMap<Pos, ClientSnapshot>,
+    /// Push-invalidated capability listeners notified whenever a block entity at `pos` is
+    /// inserted (with new identity), removed, replaced, or cleared.
+    capability_listeners: sunrise_mod_runtime::capability_generations::CapabilityListeners,
 }
 
 /// Split borrows used by a resident editor and its lazy before-image.
@@ -428,6 +432,7 @@ impl BlockEntities {
     }
     fn new_generation(&mut self, pos: Pos) {
         self.generations.insert(pos, next_token());
+        self.capability_listeners.invalidate_pos(pos);
     }
     /// Bind this dimension's authoritative maps, including saved entries not yet read.
     pub fn observe_attachments(
@@ -523,11 +528,17 @@ impl BlockEntities {
             .unwrap_or(false)
     }
     pub fn set_mod_energy(&mut self, energy: FxHashMap<u32, Arc<ModEnergyBuffer>>) {
-        self.mod_energy = energy;
+        self.mod_energy = Some(energy);
+    }
+    /// Whether the energy buffer table is built (`set_mod_energy`), even an empty one: until
+    /// then (always on a client, and on a server before its first block entity pass),
+    /// [`Self::mod_energy`] cannot tell a block with no buffer.
+    pub fn has_mod_energy_table(&self) -> bool {
+        self.mod_energy.is_some()
     }
     /// The energy buffer of a mod block's block entity in block state `state`.
     pub fn mod_energy(&self, state: u32) -> Option<&Arc<ModEnergyBuffer>> {
-        self.mod_energy.get(&state)
+        self.mod_energy.as_ref()?.get(&state)
     }
 
     fn next(&mut self) -> u32 {
@@ -994,6 +1005,7 @@ impl BlockEntities {
         self.out.remove(pos);
         self.retire(*pos);
         self.generations.remove(pos);
+        self.capability_listeners.invalidate_pos(*pos);
         self.wake_at(pos);
         self.cancel(pos);
         let removed = self.map.remove(pos);
@@ -1062,6 +1074,7 @@ impl BlockEntities {
         assert!(!self.map.contains_key(&pos));
         self.replaced.remove(&pos);
         self.generations.insert(pos, snapshot.generation);
+        self.capability_listeners.invalidate_pos(pos);
         self.out.insert(pos, snapshot.taken);
         if snapshot.is_mod {
             self.mods.entry(chunk_of(pos)).or_default().insert(pos);
@@ -1079,6 +1092,7 @@ impl BlockEntities {
             return false;
         }
         self.out.remove(&pos);
+        self.capability_listeners.invalidate_pos(pos);
         self.wake_at(&pos);
         if matches!(entity, BlockEntity::Mod(_)) {
             list(&mut self.mods, pos);
@@ -1109,6 +1123,7 @@ impl BlockEntities {
     /// the positions `gone` names and changes none it keeps, so those that
     /// sleep stay asleep (a moving player unloads chunks most ticks).
     pub fn unload(&mut self, mut gone: impl FnMut(&Pos) -> bool) {
+        self.capability_listeners.invalidate_matching(&mut gone);
         self.carried.retain(|_, payloads| {
             payloads.retain(|p, _| !gone(p));
             !payloads.is_empty()
@@ -1186,6 +1201,7 @@ impl BlockEntities {
             &pos,
         );
         self.generations.remove(&pos);
+        self.capability_listeners.invalidate_pos(pos);
         self.freed |= self.live.remove(&pos).is_some();
         self.pending.remove(&pos);
         self.wake_at(&pos);
@@ -1215,6 +1231,7 @@ impl BlockEntities {
         self.replaced.clear();
         self.carried.clear();
         self.client_snapshots.clear();
+        self.capability_listeners.invalidate_all();
         self.freed = false;
     }
     /// A loaded or generated chunk's block entities, in the order the chunk
@@ -1342,6 +1359,28 @@ impl BlockEntities {
             .is_some_and(|ticker| ticker.slot == slot)
             && self.map.contains_key(&pos)
     }
+    /// The live block entity and its runtime generation for a slot from `tickers`,
+    /// reading each table once instead of repeating `is_live` + `get` + `generation`.
+    pub fn live_entity(&self, (pos, slot): (Pos, u32)) -> Option<(&BlockEntity, u64)> {
+        if !self
+            .live
+            .get(&pos)
+            .is_some_and(|ticker| ticker.slot == slot)
+        {
+            return None;
+        }
+        Some((self.map.get(&pos)?, *self.generations.get(&pos)?))
+    }
+    /// Register a `BlockCapabilityCache` validity flag to be cleared if the block entity at `pos`
+    /// is added, replaced, removed, or cleared.
+    pub fn register_capability_listener(
+        &mut self,
+        pos: Pos,
+        flag: &Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.capability_listeners.register(pos, flag);
+    }
+
     /// Record an invalid visit of the bound mod ticker. Returns the type name on
     /// the first such visit so the caller can log the incompatible block state.
     pub fn record_invalid_mod_tick(&mut self, pos: Pos, generation: u64) -> Option<&str> {
@@ -1878,6 +1917,120 @@ mod tests {
         b.insert(r, test_block());
         b.clear();
         assert!(b.boxes.is_empty());
+    }
+
+    #[test]
+    fn live_entity_returns_entry_and_generation_only_for_live_slot() {
+        let mut b = level();
+        let p = (3, 64, -2);
+        let mut s = std::collections::HashMap::from([(p, 1u32)]);
+        b.insert(p, hopper());
+        let tickers = b.tickers(|pos| s.get(&pos).copied().unwrap_or(0));
+        assert_eq!(tickers.len(), 1);
+        let slot = tickers[0];
+        let expected_gen = b.generation(&p).unwrap();
+        let (entity, generation) = b.live_entity(slot).expect("live ticker returns entry");
+        assert!(matches!(entity, BlockEntity::Chest(items) if items.len() == 5));
+        assert_eq!(generation, expected_gen);
+        // Removing and re-inserting allocates a new slot and generation; the old slot is stale.
+        b.remove(&p);
+        assert!(b.live_entity(slot).is_none());
+        b.insert(p, hopper());
+        let new_tickers = b.tickers(|pos| s.get(&pos).copied().unwrap_or(0));
+        assert_eq!(new_tickers.len(), 1);
+        assert!(b.live_entity(slot).is_none());
+        let (_, new_gen) = b.live_entity(new_tickers[0]).expect("new slot is live");
+        assert_ne!(new_gen, expected_gen);
+        // Removed entity is no longer live.
+        s.remove(&p);
+        b.remove(&p);
+        assert!(b.live_entity(new_tickers[0]).is_none());
+    }
+
+    #[test]
+    fn capability_listeners_invalidate_on_every_block_entity_and_bulk_write() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let arm = |b: &mut BlockEntities, pos: Pos| -> Arc<AtomicBool> {
+            let flag = Arc::new(AtomicBool::new(true));
+            b.register_capability_listener(pos, &flag);
+            flag
+        };
+        let mut b = level();
+        let (p, q) = ((1, 64, 1), (2, 64, 1));
+
+        // 1. Block entity created via get_or_insert_with after cache filled with None.
+        let f_p = arm(&mut b, p);
+        let f_q = arm(&mut b, q);
+        b.get_or_insert_with(p, hopper);
+        assert!(
+            !f_p.load(Ordering::Acquire),
+            "get_or_insert_with must invalidate"
+        );
+        assert!(
+            f_q.load(Ordering::Acquire),
+            "untouched position stays valid"
+        );
+
+        // 2. put after take invalidates.
+        let (lease, taken) = b.take(&p).unwrap();
+        let f_p = arm(&mut b, p);
+        assert!(b.put(lease, taken));
+        assert!(!f_p.load(Ordering::Acquire), "put must invalidate");
+
+        // 3. restore_taken_lease invalidates.
+        let (_lease, _taken) = b.take(&p).unwrap();
+        let snap = b.taken_lease_snapshot(&p).unwrap();
+        b.remove(&p);
+        let f_p = arm(&mut b, p);
+        b.restore_taken_lease(p, snap);
+        assert!(
+            !f_p.load(Ordering::Acquire),
+            "restore_taken_lease must invalidate"
+        );
+
+        // 4. load_chunk invalidates.
+        let f_q = arm(&mut b, q);
+        b.load_chunk(vec![(q, hopper())]);
+        assert!(!f_q.load(Ordering::Acquire), "load_chunk must invalidate");
+
+        // 5. unload_column_where invalidates.
+        let f_q = arm(&mut b, q);
+        b.unload_column_where((0, 0), |pos| *pos == q);
+        assert!(
+            !f_q.load(Ordering::Acquire),
+            "unload_column_where must invalidate"
+        );
+
+        // 6. Bulk World::edit_runs invalidates touched positions and leaves others valid.
+        let mut world = crate::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
+        world
+            .chunks
+            .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+        let f_touched = Arc::new(AtomicBool::new(true));
+        let f_other = Arc::new(AtomicBool::new(true));
+        world
+            .capability_generations
+            .register_listener((3, 64, 3), &f_touched);
+        world
+            .capability_generations
+            .register_listener((4, 64, 3), &f_other);
+        let runs = [crate::block_edit::Run {
+            x: 3,
+            z: 3,
+            y0: 64,
+            y1: 64,
+            state: 1,
+            only: None,
+        }];
+        let _ = world.edit_runs(&runs, |_, _| true, |_| false);
+        assert!(
+            !f_touched.load(Ordering::Acquire),
+            "bulk edit_blocks must invalidate touched position"
+        );
+        assert!(
+            f_other.load(Ordering::Acquire),
+            "bulk edit_blocks must leave untouched position valid"
+        );
     }
 }
 

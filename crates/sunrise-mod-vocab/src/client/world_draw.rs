@@ -77,6 +77,9 @@ pub enum DrawError {
     NoRenderPass,
     /// A name tag's [`NameTagOptions::scale`] is not finite, or is zero or negative.
     InvalidScale,
+    /// [`WorldDrawContext::draw_text_mesh`](crate::WorldDrawContext::draw_text_mesh) of a stale
+    /// mesh ([`crate::TextMeshError::Stale`]).
+    StaleTextMesh,
 }
 
 // no wire: a draw handle only names a batch in the current in-process render view.
@@ -684,7 +687,17 @@ mod tests {
     mod_api::impl_host_areas!(Empty);
     impl ClientHost for Empty {}
     mod_api::impl_client_host_areas!(Empty);
-    impl WorldDrawContext for Empty {}
+    impl WorldDrawContext for Empty {
+        fn draw_text_mesh(
+            &mut self,
+            _: crate::TextMeshRef,
+            _: [f64; 3],
+            _: [f32; 12],
+            _: u32,
+        ) -> Result<f32, DrawError> {
+            Err(DrawError::StaleTextMesh)
+        }
+    }
     impl RenderLevelStageContext for Empty {}
     impl PrepareRenderBuffersContext for Empty {
         fn lines(

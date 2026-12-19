@@ -177,7 +177,7 @@ fn thrown_frame(
     for (i, kind) in kinds.iter().enumerate() {
         let t = thrown_type(kind).unwrap();
         let mut p = Projectile::new(ProjectileKind::Thrown(t), feet(), None);
-        p.id = 90 + i as u32;
+        p.core.id = 90 + i as u32;
         game.entities.projectiles.push(p);
     }
     let mut out = Vec::new();

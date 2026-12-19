@@ -222,8 +222,8 @@ pub trait ModapiModdingSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_entity_residency(self, entity)
     }
 
-    fn side_entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
-        <Self::State as SideOps>::side_entity_velocity(self, entity)
+    fn side_entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        <Self::State as SideOps>::side_entity_delta_movement(self, entity)
     }
 
     fn side_item_combat_actor(&self, actor: LivingRef) -> Option<(bool, bool, f64, bool)> {
@@ -579,7 +579,7 @@ pub trait SideOps: Sized {
     fn side_entity_level(game: &Self::Game<'_>, entity: EntityRef) -> Option<LevelRef>;
     fn side_entity_main_arm(game: &Self::Game<'_>, entity: EntityRef) -> Option<MainHand>;
     fn side_entity_residency(game: &Self::Game<'_>, entity: EntityRef) -> EntityResidency;
-    fn side_entity_velocity(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]>;
+    fn side_entity_delta_movement(game: &Self::Game<'_>, entity: EntityRef) -> Option<[f64; 3]>;
     fn side_item_combat_actor(
         game: &Self::Game<'_>,
         actor: LivingRef,

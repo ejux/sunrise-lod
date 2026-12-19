@@ -42,14 +42,14 @@ pub(super) fn update_fall_flying(m: &mut Mob, w: &MobWorld, events: &mut Vec<Mob
     if (ticks / 10) % 2 == 0 {
         let pick = m.random.next_int_bound(gliders.len() as i32).unwrap_or(0) as usize;
         events.push(MobEvent::GliderWear {
-            mob: m.id,
+            mob: m.core.id,
             slot: gliders[pick],
         });
     }
     events.push(MobEvent::GameEvent {
         event: "minecraft:elytra_glide",
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
 }

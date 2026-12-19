@@ -75,7 +75,7 @@ pub(crate) mod tests {
                                     mob.ai.goals = Default::default();
                                     mob.ai.targets = Default::default();
                                     mob.ground.on_ground = walking;
-                                    mob.velocity = velocity;
+                                    mob.core.velocity = velocity;
                                     let mut trample = None;
                                     let progress = ai::tick_until_consumption(
                                         &mut mob,
@@ -90,9 +90,9 @@ pub(crate) mod tests {
                                         "walking={walking}: {progress:?}"
                                     );
                                     assert!(mob.ground.on_ground);
-                                    assert_eq!(mob.position.y, LANDING_Y);
+                                    assert_eq!(mob.core.position.y, LANDING_Y);
                                     assert_eq!(mob.fall_distance, 0.0);
-                                    assert_eq!(mob.position.x > 1.5, walking);
+                                    assert_eq!(mob.core.position.x > 1.5, walking);
                                 }
                             }
                             lent.give_back(&mut game.world);

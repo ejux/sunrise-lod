@@ -55,6 +55,7 @@ impl crate::game::ClientGame<'_> {
             .as_mut()
             .and_then(|r| r.heard_level.take())
         {
+            self.notify_all_remote_entities_leave(&dimension);
             self.native_client_level_unload(&dimension);
         }
     }

@@ -1044,15 +1044,27 @@ pub fn encode_stack(value: &ApiStack, item: Arc<str>) -> Result<EngineStack, Sta
 
 /// Decode the record's component overrides without changing their saved keys.
 pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
-    let mut patch = value.components().map(|patch| patch.as_nbt().clone());
-    // Let the existing component codec preserve explicit zero versus prototype inheritance.
-    if value.damage_component() == Some(0) {
-        patch
-            .get_or_insert_with(Default::default)
-            .insert(JavaString::from("minecraft:damage"), Tag::Int(0));
+    if value.components().is_none() && value.damage_component() != Some(0) {
+        return EngineStack {
+            item,
+            count: value.count(),
+            damage: value.damage(),
+            extra: None,
+        };
     }
-    let patch = patch.map(Tag::Compound);
-    let (_, extra) = sunrise_items::item_data::decode_components(patch.as_ref());
+    let (_, extra) = if value.damage_component() == Some(0) {
+        let mut patch = value
+            .components()
+            .map(|patch| patch.as_nbt().clone())
+            .unwrap_or_default();
+        // Let the existing component codec preserve explicit zero versus prototype inheritance.
+        patch.insert(JavaString::from("minecraft:damage"), Tag::Int(0));
+        sunrise_items::item_data::decode_components_compound(&patch)
+    } else if let Some(patch) = value.components() {
+        sunrise_items::item_data::decode_components_compound(patch.as_nbt())
+    } else {
+        (0, None)
+    };
     EngineStack {
         item,
         count: value.count(),
@@ -2248,7 +2260,10 @@ pub mod stack_limit_tests {
     fn active_registry_limits_survive_world_replacement_and_owner_drop() {
         fn catalog_with(maximum: u32) -> Items {
             let mut items = catalog();
-            items.items.get_mut("minecraft:stick").unwrap().max_stack = maximum;
+            Arc::make_mut(&mut items.items)
+                .get_mut("minecraft:stick")
+                .unwrap()
+                .max_stack = maximum;
             items
         }
 

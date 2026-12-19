@@ -82,11 +82,11 @@ impl mod_api::ItemEntityServerAccess for ItemEntityTickAccess<'_, '_> {
 
 impl mod_api::ResidentItemEntity for ResidentDroppedItem<'_, '_> {
     fn position(&self) -> [f64; 3] {
-        let p = self.game.entities.dropped[self.index].position;
+        let p = self.game.entities.dropped[self.index].core.position;
         [p.x, p.y, p.z]
     }
-    fn velocity(&self) -> [f64; 3] {
-        let v = self.game.entities.dropped[self.index].velocity;
+    fn delta_movement(&self) -> [f64; 3] {
+        let v = self.game.entities.dropped[self.index].core.velocity;
         [v.x, v.y, v.z]
     }
     fn with_stack(&self, call: &mut dyn for<'a> FnMut(mod_api::ItemStackView<'a>)) {
@@ -132,15 +132,15 @@ impl mod_api::ResidentItemEntity for ResidentDroppedItem<'_, '_> {
         );
         true
     }
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
         let (item, kept) = self.game.journal_item_fields(self.index);
         if let Some(kept) = kept {
-            kept.velocity.get_or_insert(item.velocity);
+            kept.velocity.get_or_insert(item.core.velocity);
         }
-        item.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        item.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
 }
@@ -159,12 +159,13 @@ impl crate::game::ServerGame<'_> {
         let Some(epoch) = self.common.native_lifecycle.epoch() else {
             return false;
         };
-        let subject = mod_api::ItemEntityRef::new(mod_api::EntityRef::new(epoch, item.id));
+        let subject = mod_api::ItemEntityRef::new(mod_api::EntityRef::new(epoch, item.core.id));
         let Some(index) = self.native_item_entity_index(subject, Some(index)) else {
             return false;
         };
         // Hold the entry's routing identity across callbacks, even if a part changes the stack.
         let item_id = self.common.entities.dropped[index].stack.item.clone();
+        let item_key = mod_api::__private::item_key(&item_id);
         let mut canceled = false;
         let mut access = ItemEntityTickAccess {
             game: self,
@@ -172,7 +173,7 @@ impl crate::game::ServerGame<'_> {
             index,
         };
         native_on_entity_item_update(mod_api::__private::OnEntityItemUpdateCall {
-            subject: mod_api::ItemEntityServerScope::new(&mut access, &item_id),
+            subject: mod_api::ItemEntityServerScope::with_key(&mut access, &item_id, item_key),
             canceled: &mut canceled,
         });
         canceled
@@ -190,9 +191,9 @@ impl crate::game::ServerGame<'_> {
             let mut i = 0;
             while let Some(item) = self.common.entities.dropped.get(i) {
                 let (id, x, z) = (
-                    item.id,
-                    item.position.x.floor() as i32,
-                    item.position.z.floor() as i32,
+                    item.core.id,
+                    item.core.position.x.floor() as i32,
+                    item.core.position.z.floor() as i32,
                 );
                 if !(merging && self.joined_during_entity_pass(id))
                     && ticking(x, z)
@@ -215,7 +216,7 @@ pub mod on_entity_item_update_tests {
     pub fn rest(game: &mut crate::game::ServerGame<'_>, item: &str, x: f64, z: f64) -> u32 {
         game.spawn_item(ItemStack::new(item, 1), [x, 64.0, z], [0.0; 3], 20);
         game.server.ticked_entities_through = game.server.next_entity;
-        game.entities.dropped.last().unwrap().id
+        game.entities.dropped.last().unwrap().core.id
     }
 }
 

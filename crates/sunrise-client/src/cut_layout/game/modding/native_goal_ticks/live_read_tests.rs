@@ -9,7 +9,7 @@ use sunrise_sim::mobs::Mob;
 struct OneMob<'a>(&'a Mob);
 impl mobs::LiveMobs for OneMob<'_> {
     fn find(&self, id: u32) -> Option<&Mob> {
-        (self.0.id == id).then_some(self.0)
+        (self.0.core.id == id).then_some(self.0)
     }
 
     fn for_each(&self, visitor: &mut dyn FnMut(&Mob)) {
@@ -33,7 +33,7 @@ pub(crate) fn read_borrowed_target(
     let mut loan = game.entities.mobs.lift();
     let index = loan
         .iter()
-        .position(|mob| mob.id == warden.entity().id())
+        .position(|mob| mob.core.id == warden.entity().id())
         .unwrap();
     let result = loan
         .with_one_and_rest(index, |actor, before, after| {
@@ -41,7 +41,7 @@ pub(crate) fn read_borrowed_target(
                 before
                     .iter()
                     .chain(after)
-                    .find(|mob| mob.id == other)
+                    .find(|mob| mob.core.id == other)
                     .unwrap(),
             );
             let mut world = game.mob_world_base(&[]);
@@ -103,8 +103,8 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
         world.goal_host = Some(game);
         world.live_mobs = Some(&live);
         let epoch = game.native_lifecycle.epoch().unwrap();
-        let entity = EntityRef::new(epoch, other.id);
-        let own = LivingRef::new(EntityRef::new(epoch, actor.id));
+        let entity = EntityRef::new(epoch, other.core.id);
+        let own = LivingRef::new(EntityRef::new(epoch, actor.core.id));
         let context = GoalCx {
             m: &mut actor,
             w: &world,
@@ -158,13 +158,13 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
                 AttributeOperation::AddMultipliedTotal
             )]
         );
-        let stale_living = LivingRef::new(EntityRef::new(epoch, stale.id));
+        let stale_living = LivingRef::new(EntityRef::new(epoch, stale.core.id));
         assert_eq!(
             stale_living.visit_effects(&context, &mut |_| panic!("unloaned effects visited")),
             Err(EntityReadError::Stale)
         );
-        assert!(context.lookup_entity(other.id).is_some());
-        assert!(context.lookup_entity(stale.id).is_none());
+        assert!(context.lookup_entity(other.core.id).is_some());
+        assert!(context.lookup_entity(stale.core.id).is_none());
         assert!(context.lookup_entity(9999).is_none());
     });
 }
@@ -454,7 +454,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == 40)
+            .find(|mob| mob.core.id == 40)
             .expect("the mob row");
         let snapshot = [sunrise_gameplay_common::game::creatures::seen(
             other,
@@ -464,7 +464,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
         let live = OneMob(other);
         let mut actor = Mob::new(9001, kind, Vec3::ZERO, 0.0);
         actor.body_yaw = 815.25;
-        let own = EntityRef::new(entity.epoch(), actor.id);
+        let own = EntityRef::new(entity.epoch(), actor.core.id);
         let mut world = game.mob_world_base(&snapshot);
         world.goal_host = Some(game);
         world.live_mobs = Some(&live);
@@ -495,7 +495,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
         game.entities
             .mobs
             .iter_mut()
-            .find(|mob| mob.id == 40)
+            .find(|mob| mob.core.id == 40)
             .unwrap()
             .removed = true;
         assert_eq!(entity.body_yaw(game), None);
@@ -548,7 +548,7 @@ fn a_players_last_hurt_mob_resolves_the_mob_lent_to_its_tick() {
         assert_eq!(player.last_hurt_mob(game), Some((zombie, 39)));
 
         let mut loan = game.entities.mobs.lift();
-        let index = loan.iter().position(|mob| mob.id == 72).unwrap();
+        let index = loan.iter().position(|mob| mob.core.id == 72).unwrap();
         let reads = loan
             .with_one_and_rest(index, |actor, _, _| {
                 let mut world = game.mob_world_base(&[]);

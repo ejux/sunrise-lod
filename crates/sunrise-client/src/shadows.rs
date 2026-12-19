@@ -120,7 +120,7 @@ pub fn mob_casters<'a>(
         .filter(|m| !m.is_invisible())
         .filter_map(move |m| {
             let visual = models.get(&m.kind.id)?;
-            let (p, q) = (m.previous, m.position);
+            let (p, q) = (m.previous, m.core.position);
             let pos = DVec3::new(
                 p.x + (q.x - p.x) * alpha,
                 p.y + (q.y - p.y) * alpha,

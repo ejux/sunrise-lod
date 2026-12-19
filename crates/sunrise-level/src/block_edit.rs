@@ -4,7 +4,7 @@
 //! told (as `fill ... strict`); the light of each chunk changed is worked out
 //! again whole, off the game thread, rather than block by block, and each
 //! section changed is remeshed once.
-use crate::chunk::index;
+use crate::chunk::{ConnectionCell, index};
 use crate::fast_hash::FxHashMap;
 use crate::world::World;
 use sunrise_world::registry::BlockStateId;
@@ -81,14 +81,14 @@ impl World {
     }
 
     /// The same bulk storage write without publishing; `keep` records each transition
-    /// (including whether it replaces the group and what group it replaces) in the
+    /// (including whether it replaces the cell and what cell it replaces) in the
     /// caller's transaction.
     pub fn stage_edit_runs(
         &mut self,
         runs: &[Run],
         matches: impl FnMut(usize, u32) -> bool,
         tracked: impl FnMut(u32) -> bool,
-        keep: impl FnMut((i32, i32, i32), u32, u32, bool, Option<u64>),
+        keep: impl FnMut((i32, i32, i32), u32, u32, bool, Option<ConnectionCell>),
     ) -> (Outcome, BulkPublication) {
         self.write_runs::<true>(runs, matches, tracked, keep)
     }
@@ -98,7 +98,7 @@ impl World {
         runs: &[Run],
         mut matches: impl FnMut(usize, u32) -> bool,
         mut tracked: impl FnMut(u32) -> bool,
-        mut keep: impl FnMut((i32, i32, i32), u32, u32, bool, Option<u64>),
+        mut keep: impl FnMut((i32, i32, i32), u32, u32, bool, Option<ConnectionCell>),
     ) -> (Outcome, BulkPublication) {
         let mut out = Outcome::default();
         let mut publication = BulkPublication::default();
@@ -189,6 +189,7 @@ impl World {
                         vals[at] = r.state;
                         changed[s] = true;
                         any += 1;
+                        self.capability_generations.invalidate_pos((r.x, yy, r.z));
                         if tracked_memo.get(old, &mut tracked)
                             || tracked_memo.get(r.state, &mut tracked)
                         {
@@ -214,7 +215,7 @@ impl World {
             }
             for (x, y, z) in group_clears.drain(..) {
                 if STAGED {
-                    self.set_connection_group_stored(x, y, z, None);
+                    self.set_connection_cell_stored(x, y, z, ConnectionCell::default());
                 } else {
                     self.invalidate_replaced_group((x, y, z));
                 }

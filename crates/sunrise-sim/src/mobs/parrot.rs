@@ -88,7 +88,11 @@ pub fn ai_step(
 ) {
     if let Some(at) = m.extra.party_jukebox {
         let d = |i: usize, v: f64| f64::from(at[i]) + 0.5 - v;
-        let (x, y, z) = (d(0, m.position.x), d(1, m.position.y), d(2, m.position.z));
+        let (x, y, z) = (
+            d(0, m.core.position.x),
+            d(1, m.core.position.y),
+            d(2, m.core.position.z),
+        );
         let jukebox = &*w.facts.get(w.world.block(at[0], at[1], at[2])).name == "minecraft:jukebox";
         if x * x + y * y + z * z >= 3.46 * 3.46 || !jukebox {
             m.extra.party_jukebox = None;
@@ -129,7 +133,7 @@ fn imitate_nearby_mobs(
         .parrot_imitation(&mob.kind.id)
         .filter(|s| !s.is_empty())
     {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::Sound(sound, at, 0.7, pitch(random)));
     }
 }
@@ -236,8 +240,8 @@ pub fn flap(m: &mut Mob) {
 /// parrot falling through the air glides down at 0.6 of the speed.
 pub fn calculate_flapping(m: &mut Mob) {
     flap(m);
-    if !m.ground.on_ground && m.velocity.y < 0.0 {
-        m.velocity.y *= 0.6;
+    if !m.ground.on_ground && m.core.velocity.y < 0.0 {
+        m.core.velocity.y *= 0.6;
     }
 }
 
@@ -246,7 +250,7 @@ pub fn calculate_flapping(m: &mut Mob) {
 pub fn process_flapping(m: &mut Mob, events: &mut Vec<MobEvent>) -> bool {
     if m.ai.steps.fly_dist > m.ai.steps.next_flap {
         if !m.silent {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             events.push(MobEvent::Sound("entity.parrot.fly", at, 0.15, 1.0));
         }
         m.ai.steps.next_flap = m.ai.steps.fly_dist + m.anim.flap_speed / 2.0;
@@ -275,7 +279,7 @@ pub fn wander_pos(m: &mut Mob, w: &MobWorld) -> Option<[f64; 3]> {
 /// down (x fastest, then y, then z, as `BlockPos.betweenClosed` walks), the
 /// first empty block with an empty one above over leaves or a log.
 fn tree_pos(m: &Mob, w: &MobWorld) -> Option<[f64; 3]> {
-    let (x, y, z) = (m.position.x, m.position.y, m.position.z);
+    let (x, y, z) = (m.core.position.x, m.core.position.y, m.core.position.z);
     let at = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
     let air = |p: [i32; 3]| {
         matches!(
@@ -371,17 +375,17 @@ mod tests {
     fn a_falling_parrot_flaps_and_glides() {
         let mut m = parrot();
         m.ground.on_ground = false;
-        m.velocity = Vec3::new(0.1, -0.5, 0.0);
+        m.core.velocity = Vec3::new(0.1, -0.5, 0.0);
         calculate_flapping(&mut m);
-        assert!((m.velocity.y + 0.3).abs() < 1.0e-12);
-        assert_eq!(m.velocity.x, 0.1);
+        assert!((m.core.velocity.y + 0.3).abs() < 1.0e-12);
+        assert_eq!(m.core.velocity.x, 0.1);
         assert_eq!(m.anim.flap_speed, 1.0);
         assert_eq!(m.anim.flapping, 0.9);
         assert_eq!(m.anim.flap, 1.8);
         // Rising is not slowed.
-        m.velocity = Vec3::new(0.0, 0.2, 0.0);
+        m.core.velocity = Vec3::new(0.0, 0.2, 0.0);
         calculate_flapping(&mut m);
-        assert_eq!(m.velocity.y, 0.2);
+        assert_eq!(m.core.velocity.y, 0.2);
         assert_eq!(m.anim.flap_o, 1.8);
         // On a shoulder (a passenger), flapSpeed falls by 0.3 a tick.
         m.extra.mount = Some(7);
@@ -389,10 +393,10 @@ mod tests {
         assert!((m.anim.flap_speed - 0.7).abs() < 1.0e-6);
         m.extra.mount = None;
         m.ground.on_ground = true;
-        m.velocity = Vec3::new(0.0, -0.0784, 0.0);
+        m.core.velocity = Vec3::new(0.0, -0.0784, 0.0);
         calculate_flapping(&mut m);
         assert!((m.anim.flap_speed - 0.4).abs() < 1.0e-6);
-        assert_eq!(m.velocity.y, -0.0784, "no glide on the ground");
+        assert_eq!(m.core.velocity.y, -0.0784, "no glide on the ground");
     }
 
     /// `Parrot.onFlap`: a wing beat (`entity.parrot.fly`, 0.15) each half

@@ -75,7 +75,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .falling
             .iter()
-            .any(|block| block.id as i32 == id)
+            .any(|block| block.core.id as i32 == id)
         {
             return true;
         }

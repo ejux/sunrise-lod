@@ -173,7 +173,7 @@ fn rolls_live_death_context_without_dropping() {
             [0.0; 3],
             0,
         );
-        let item = game.entity(game.entities.dropped[0].id).unwrap();
+        let item = game.entity(game.entities.dropped[0].core.id).unwrap();
         game.entities.mobs[0].extra.death_table_seed = 0;
         *game.world.random = LegacyRandom::new(741);
         let expected_next = game.world.random.clone().next_long();

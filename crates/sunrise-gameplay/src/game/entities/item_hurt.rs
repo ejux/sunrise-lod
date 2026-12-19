@@ -21,62 +21,64 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .position(|item| item.id == id)
+            .position(|item| item.core.id == id)
         else {
             return false;
         };
-        let mut items = self.common.entities.dropped.lift();
-        let hurt = self.hurt_lent_item_entity(
-            &mut items[index],
-            amount,
-            damage_type,
-            direct,
-            causing,
-            position,
-        );
-        if items[index].health <= 0 {
-            let at = items[index].position;
-            let deferred = self
-                .server
-                .item_destroyed_damage
-                .take_if(|(destroyed_id, _)| *destroyed_id == id)
-                .map(|(_, ty)| ty);
-            if let Some(ty) = deferred {
-                self.common.put_back_dropped(items);
-                let contents = if let Some(k) = self
-                    .common
-                    .entities
-                    .dropped
-                    .iter()
-                    .position(|item| item.id == id)
-                {
-                    self.destroy_item_entity_drops(k, &ty)
+        let (hurt, deferred) = self.with_lifted_dropped(|game, items| {
+            let hurt = game.hurt_lent_item_entity(
+                &mut items[index],
+                amount,
+                damage_type,
+                direct,
+                causing,
+                position,
+            );
+            let mut deferred = None;
+            if items[index].health <= 0 {
+                let at = items[index].core.position;
+                let pending = game
+                    .server
+                    .item_destroyed_damage
+                    .take_if(|(destroyed_id, _)| *destroyed_id == id)
+                    .map(|(_, ty)| ty);
+                if let Some(ty) = pending {
+                    deferred = Some((ty, at));
                 } else {
-                    Vec::new()
-                };
-                if let Some(k) = self
-                    .common
-                    .entities
-                    .dropped
-                    .iter()
-                    .position(|item| item.id == id)
-                {
-                    self.common.entities.dropped.remove(k);
-                    crate::game::record_departure!(
-                        self.common.dim,
-                        id,
-                        "minecraft:item",
-                        Some("killed")
-                    );
+                    items.remove(index);
                 }
-                self.spawn_destroyed_contents(
-                    contents.into_iter().map(|stack| (stack, at)).collect(),
-                );
-                return hurt;
             }
-            items.remove(index);
+            (hurt, deferred)
+        });
+        if let Some((ty, at)) = deferred {
+            let contents = if let Some(k) = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .position(|item| item.core.id == id)
+            {
+                self.destroy_item_entity_drops(k, &ty)
+            } else {
+                Vec::new()
+            };
+            if let Some(k) = self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .position(|item| item.core.id == id)
+            {
+                self.common.entities.dropped.remove(k);
+                crate::game::record_departure!(
+                    self.common.dim,
+                    id,
+                    "minecraft:item",
+                    Some("killed")
+                );
+            }
+            self.spawn_destroyed_contents(contents.into_iter().map(|stack| (stack, at)).collect());
         }
-        self.common.put_back_dropped(items);
         hurt
     }
 
@@ -92,7 +94,7 @@ impl crate::game::ServerGame<'_> {
         if item.health <= 0 || !amount.is_finite() || amount < 0.0 {
             return false;
         }
-        let id = item.id;
+        let id = item.core.id;
         let entity_id = |target| match target {
             Some(Target::Player) => self.own_entity_id(),
             Some(Target::Guest(conn)) => self.command_guest(conn).map_or(0, |g| g.entity_id),
@@ -114,11 +116,11 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         mark_item_hurt(item, amount);
-        let at = item.position;
+        let at = item.core.position;
         self.post_item_damage(at, causing);
         if item.health <= 0 {
             if mod_api::__private::item_listens(mod_api::HookId::ItemDestroyed, &item.stack.item) {
-                self.server.item_destroyed_damage = Some((item.id, damage_type.to_owned()));
+                self.server.item_destroyed_damage = Some((item.core.id, damage_type.to_owned()));
             } else {
                 let contents = item.hurt(self.common.res.items(), 0).unwrap_or_default();
                 self.spawn_destroyed_contents(

@@ -202,7 +202,7 @@ pub use place::{
 };
 pub use portal::PortalShape;
 pub use states::{BlockId, PropKey, StateTable};
-pub use tick::{Precipitation, PrecipitationKind, RandomTickMask, RandomTickMaskUpdate};
+pub use tick::{Precipitation, PrecipitationKind, RandomTickMask};
 pub use ticks::Ticks;
 
 /// `Block.UPDATE_*` flags accepted by [`Behaviours::set_block`].
@@ -1071,6 +1071,19 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn before_smoke_source(&self, _state: BlockStateId, _smoke: &mut Option<bool>) {}
     /// `getBlockState`. Unloaded or out-of-bounds positions read as air.
     fn block_state(&self, pos: BlockPos) -> BlockStateId;
+    /// The six cardinal neighbour states around `pos` in `Direction::ALL` order
+    /// (`Down`, `Up`, `North`, `South`, `West`, `East`).
+    #[inline]
+    fn cardinal_blocks(&self, pos: BlockPos) -> [BlockStateId; 6] {
+        [
+            self.block_state(BlockPos::new(pos.x, pos.y - 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y + 1, pos.z)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z - 1)),
+            self.block_state(BlockPos::new(pos.x, pos.y, pos.z + 1)),
+            self.block_state(BlockPos::new(pos.x - 1, pos.y, pos.z)),
+            self.block_state(BlockPos::new(pos.x + 1, pos.y, pos.z)),
+        ]
+    }
     /// Storage write (`LevelChunkSection.setBlockState`). Returns the previous
     /// state, or None when nothing could be stored (unloaded chunk).
     fn set_raw(&mut self, pos: BlockPos, state: BlockStateId) -> Option<BlockStateId>;
@@ -2509,7 +2522,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lava_bucket_fills_a_solid_non_template_container() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let stone = fixture.registry.default_state("minecraft:stone").unwrap();
         let emerald = fixture
@@ -2545,7 +2558,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn refusing_container_stays_where_water_would_wash_it_away() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let plant = fixture
             .registry
@@ -2579,7 +2592,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lateral_flow_does_not_destroy_a_target_changed_by_an_earlier_container() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let state = |name| fixture.registry.default_state(name).unwrap();
         let source = BlockPos::new(0, 65, 0);
@@ -2609,7 +2622,7 @@ mod liquid_container_tests {
     #[test]
     #[ignore = "daily"]
     fn lateral_flow_still_spreads_to_a_target_changed_to_another_washable_block() {
-        let fixture = tests::fixture().expect("prepared block facts for daily fixture");
+        let fixture = tests::fixture();
         let b = &fixture.behaviours;
         let state = |name| fixture.registry.default_state(name).unwrap();
         let source = BlockPos::new(0, 65, 0);

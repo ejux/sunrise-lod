@@ -157,15 +157,15 @@ fn expected_cube(
     let scale = cube_scale(remaining);
     let lit = cube_flashing(remaining);
     let base = glam::DVec3::new(
-        tnt.previous.x + (tnt.position.x - tnt.previous.x) * alpha,
-        tnt.previous.y + (tnt.position.y - tnt.previous.y) * alpha + 0.5,
-        tnt.previous.z + (tnt.position.z - tnt.previous.z) * alpha,
+        tnt.previous.x + (tnt.core.position.x - tnt.previous.x) * alpha,
+        tnt.previous.y + (tnt.core.position.y - tnt.previous.y) * alpha + 0.5,
+        tnt.previous.z + (tnt.core.position.z - tnt.previous.z) * alpha,
     ) - camera;
     let o = base.as_vec3();
     let light = game.world.light(
-        tnt.position.x.floor() as i32,
-        (tnt.position.y + 0.5).floor() as i32,
-        tnt.position.z.floor() as i32,
+        tnt.core.position.x.floor() as i32,
+        (tnt.core.position.y + 0.5).floor() as i32,
+        tnt.core.position.z.floor() as i32,
     );
     let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
     let v = |x: f32, y: f32, z: f32| o + glam::Vec3::new(x - 0.5, y - 0.5, z - 0.5) * scale;
@@ -224,11 +224,8 @@ fn primed(id: u32, fuse: i32) -> sunrise_gameplay_common::game::tnt_common::Prim
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: [90.0, -10.0],
-        join: Default::default(),
-        id,
-        position: at,
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         previous: at,
-        velocity: Vec3::ZERO,
         fuse,
         ticks: 0,
         ground: Default::default(),
@@ -381,7 +378,7 @@ fn a_registered_tnt_draws_its_renderer_in_place_of_the_cube() {
             // Previous and current differ so the pose is the interpolated position, not the feet.
             let mut tnt = primed(91, FUSE);
             tnt.previous = Vec3::new(0.5, 64.0, 0.5);
-            tnt.position = Vec3::new(1.5, 65.0, 2.5);
+            tnt.core.position = Vec3::new(1.5, 65.0, 2.5);
             tnt.ticks = 6;
             game.entities.tnts.clear();
             game.entities.tnts.push(tnt);

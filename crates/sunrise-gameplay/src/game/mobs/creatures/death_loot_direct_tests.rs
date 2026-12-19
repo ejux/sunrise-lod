@@ -151,7 +151,7 @@ fn a_blast_records_the_entity_that_went_off() {
             game.common.entities.mobs.push(target);
             game.server_explode_from([0.5, 64.5, 2.0], 4.0, BlockInteraction::Keep, false, source)
                 .unwrap();
-            let hit = game.entities.mobs.iter().find(|m| m.id == 70).unwrap();
+            let hit = game.entities.mobs.iter().find(|m| m.core.id == 70).unwrap();
             let (damage, _) = hit.last_damage.expect("the blast hurt the pig");
             seen(damage, None)
         };

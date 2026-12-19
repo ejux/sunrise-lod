@@ -89,7 +89,7 @@ pub(crate) fn breathing_tick(meddle: bool) -> (Vec<i32>, i32, i32) {
                     )));
                 game.entities.mobs.push(mob);
                 game.tick_creature_entities().unwrap();
-                let mob = game.entities.mobs.iter().find(|m| m.id == 72).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == 72).unwrap();
                 left = (mob.air, mob.extra.main_hand_stack().unwrap().damage);
             });
         },
@@ -138,7 +138,7 @@ fn retained_breathing_tail() {
                 game.entities.mobs.push(mob);
                 game.tick_creature_entities().unwrap();
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
-                let mob = game.entities.mobs.iter().find(|m| m.id == 72).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == 72).unwrap();
                 assert_eq!(mob.air, 100);
                 assert_eq!(mob.extra.main_hand_stack().unwrap().damage, 0);
                 assert_eq!(
@@ -151,7 +151,7 @@ fn retained_breathing_tail() {
                 // Next tick skips the poisoned listener and applies vanilla breathing (+4 air).
                 game.tick_creature_entities().unwrap();
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
-                let mob = game.entities.mobs.iter().find(|m| m.id == 72).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == 72).unwrap();
                 assert_eq!(mob.air, 104);
                 assert_eq!(mob.extra.main_hand_stack().unwrap().damage, 0);
             });
@@ -184,7 +184,7 @@ fn retained_stale_push_target() {
         game.entities.mobs.push(mob);
         game.tick_creature_entities().unwrap();
         assert_eq!(
-            game.entities.mobs[0].velocity.x, 0.0,
+            game.entities.mobs[0].core.velocity.x, 0.0,
             "obsolete target push reached a later occupant"
         );
     });
@@ -283,7 +283,7 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
             };
             game.entities
                 .mobs
-                .bind_residency(&journal, owner, |m| (m.id, m.join));
+                .bind_residency(&journal, owner, |m| (m.core.id, m.core.join));
             let ids: &[u32] = match output {
                 Output::Push => &[70, 71, 72],
                 Output::Mixed => &[71, 72, 73],
@@ -310,7 +310,12 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
                 71,
                 sunrise_gameplay_common::game::combat_common::PlayerCredit(99),
             );
-            let rows: Vec<_> = game.entities.mobs.iter().map(|m| (m.id, m.join)).collect();
+            let rows: Vec<_> = game
+                .entities
+                .mobs
+                .iter()
+                .map(|m| (m.core.id, m.core.join))
+                .collect();
             VALUE
                 .set(&mut game.world.attachments, Holder::Level, 42)
                 .unwrap();
@@ -344,7 +349,7 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
             game.world.random =
                 sunrise_core::random::LevelRandom::for_level(LegacyRandom::new(LEVEL_SEED));
             let guest_before = guests.then(|| guest_health(game));
-            let push_before = game.entities.mobs[0].velocity.x;
+            let push_before = game.entities.mobs[0].core.velocity.x;
             let target = ids.iter().position(|&id| id == 72).unwrap();
             let health_before = game.entities.mobs[target].health;
 
@@ -441,7 +446,7 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
                 game.entities
                     .mobs
                     .iter()
-                    .map(|m| (m.id, m.join))
+                    .map(|m| (m.core.id, m.core.join))
                     .collect::<Vec<_>>(),
                 rows
             );
@@ -481,8 +486,8 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
                 let found = table.entity_lookup(&owner.dimension, id, |at| {
                     let m = &game.entities.mobs[game.entities.mobs.locate(at.join)?];
                     Some(SourceEntity {
-                        id: m.id,
-                        value: m.join,
+                        id: m.core.id,
+                        value: m.core.join,
                     })
                 });
                 assert!(
@@ -575,14 +580,14 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
             });
             if output == Output::Push {
                 assert!(
-                    game.entities.mobs[0].velocity.x > push_before,
+                    game.entities.mobs[0].core.velocity.x > push_before,
                     "completed push was lost"
                 );
                 game.entities.mobs[1].no_ai = true;
-                game.entities.mobs[1].position.x = 8.0;
+                game.entities.mobs[1].core.position.x = 8.0;
                 // Isolate the old impulse from carry-over velocity and other contacts.
-                game.entities.mobs[0].velocity.x = 0.0;
-                game.entities.mobs[target].position.x = 4.0;
+                game.entities.mobs[0].core.velocity.x = 0.0;
+                game.entities.mobs[target].core.position.x = 4.0;
             }
 
             prime_hook(&mut game.entities.mobs[target], family);
@@ -619,7 +624,7 @@ pub(crate) fn run_fixture(family: Family, output: Output, dim: Dim) {
                 assert_eq!(guest_health(game), health, "guest action replayed");
             }
             if output == Output::Push {
-                assert_eq!(game.entities.mobs[0].velocity.x, 0.0, "push replayed");
+                assert_eq!(game.entities.mobs[0].core.velocity.x, 0.0, "push replayed");
             }
         });
     });

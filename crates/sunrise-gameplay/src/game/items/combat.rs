@@ -288,15 +288,17 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
-            .map_or([0.0; 3], |m| [m.velocity.x, m.velocity.y, m.velocity.z]);
+            .find(|m| m.core.id == mob)
+            .map_or([0.0; 3], |m| {
+                [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z]
+            });
         if self.drown_bubbles(at, v, bubbles) {
             self.lan_entity_event(mob as i32, DROWN_EVENT, at);
         }
     }
     /// The display name of a mob: its custom name or its type's name.
     pub(in crate::game::server_side) fn mob_display_name(&self, id: u32) -> Option<Text> {
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(match &m.custom_name {
             Some(name) => Text::literal(name.clone()),
             None => Text::translate(&format!("entity.{}", m.kind.id.replace(':', ".")), &[]),
@@ -305,6 +307,7 @@ impl crate::game::ServerGame<'_> {
     /// `getLastHurtByMob`: the last mob to hurt the player, for 100 ticks. The id is a
     /// player's too when a player dealt the hit (`Who::Mob` names any entity id), which
     /// `OwnerHurtByTargetGoal` resolves through the tick's player selection.
+    #[inline(always)]
     pub(in crate::game::server_side) fn player_hurt_by(
         &self,
     ) -> Option<(sunrise_sim::mobs::Who, i64)> {
@@ -380,7 +383,7 @@ impl crate::game::ServerGame<'_> {
         captured_player: Option<[i32; 4]>,
     ) {
         let now = self.common.world.game_time;
-        match self.common.entities.mobs.iter().find(|m| m.id == id) {
+        match self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             None => {
                 let uuid = captured_player
                     .map(sunrise_sim::lan::playerdata::ints_uuid)
@@ -629,7 +632,7 @@ impl crate::game::ServerGame<'_> {
     }
     /// The display component of a custom-named held stack.
     pub(in crate::game::server_side) fn mob_main_hand_name(&self, id: u32) -> Option<Text> {
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         let mut stack = m.extra.main_hand_stack()?.clone();
         if !has_custom_name(&stack) {
             return None;
@@ -796,7 +799,7 @@ impl crate::game::ServerGame<'_> {
         }
         let mut built = Some(self.mob_death_message(m, killer));
         let kind = sunrise_gameplay_common::game::native_hooks::mob_kind(m);
-        self.native_living_death_message(m.id, &kind, &mut built);
+        self.native_living_death_message(m.core.id, &kind, &mut built);
         // A native mod may have changed the message, or set it to None to tell the owner nothing.
         let Some(message) = built else {
             return;
@@ -1109,9 +1112,13 @@ impl crate::game::ServerGame<'_> {
         };
         self.server.combat.0.hit_landed = landed;
         if !landed {
-            if let Some(b) =
-                mob.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
-            {
+            if let Some(b) = mob.and_then(|id| {
+                self.common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+            }) {
                 sunrise_sim::mobs::bee::sting_refused(b);
             }
             return;
@@ -1136,7 +1143,12 @@ impl crate::game::ServerGame<'_> {
         let Some(mob) = mob else {
             return;
         };
-        if let Some(b) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob)
+        if let Some(b) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == mob)
             && sunrise_sim::mobs::bee::sting_landed(b)
         {
             self.server_play_sound("minecraft:entity.bee.sting", from, 1.0, 1.0);
@@ -1167,7 +1179,13 @@ impl crate::game::ServerGame<'_> {
         }
         // The mobs added during the tick come first in `self.entities.mobs`; the
         // ticked ones keep their tick order after them.
-        let at = |id: u32| self.common.entities.mobs.iter().position(|m| m.id == id);
+        let at = |id: u32| {
+            self.common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+        };
         matches!((at(attacker), at(target)), (Some(a), Some(t)) if a < t)
     }
 }

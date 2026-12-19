@@ -13,6 +13,11 @@ use {
     sunrise_gameplay::game::native_entity_refs::tests::with_game,
 };
 
+/// The client's `WestFace` asks: the state's position, the face asked for and the square west
+/// and south of it that the Part read (where the placement's predicted stone lands).
+static CLIENT_ASKS: std::sync::Mutex<Vec<(BlockPos, Direction, Option<mod_api::BlockState>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Glass that ignites from its west face only while the square south of the fire is air.
 struct WestFace {
     pub client: bool,
@@ -22,14 +27,20 @@ struct WestFace {
 impl BlockPart for WestFace {
     fn fire_odds(&self, host: LevelSide<'_>, event: &mut FireOddsEvent) -> Option<(i32, i32)> {
         assert_eq!(matches!(host, LevelSide::Client(_)), self.client);
-        if event.face != Direction::West {
-            return None;
-        }
         let level = match host {
             LevelSide::Client(level) | LevelSide::Server(level) => level,
         };
         let pos = event.pos;
         let neighbor = level.block_state([pos.x - 1, pos.y, pos.z + 1]);
+        if self.client {
+            CLIENT_ASKS
+                .lock()
+                .unwrap()
+                .push((pos, event.face, neighbor));
+        }
+        if event.face != Direction::West {
+            return None;
+        }
         let air = level.block_state_id("minecraft:air").expect("air state");
         (neighbor == Some(air)).then_some((5, 0))
     }
@@ -99,10 +110,20 @@ fn a_block_part_answers_fire_odds_for_one_face() {
             let fire = registry.default_state("minecraft:fire").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let air = game.res.facts().air;
-            // Putting stone beside the fire forces a dry neighbour shape update.
-            // The glass is the only possible support. The west face keeps fire when
-            // the placement is north of it, but loses it when stone goes to its south.
-            for (x, glass_x, z, stands) in [(2, 3, 1, true), (6, 5, 3, false), (10, 11, 3, false)] {
+            // Putting stone beside the fire forces a dry neighbour shape update. The glass is
+            // the only possible support: its west face answers when the fire is west of it, and
+            // the Part reads the square west and south of the glass, where the placement's
+            // predicted stone lands. A client's shape update leaves the fire in place either
+            // way (`Block.updateOrDestroy` destroys only on a server).
+            use sunrise_gameplay_common::game::api_values::TryIntoApi;
+            let stone_api = stone.try_into_api().unwrap();
+            let air_api = air.try_into_api().unwrap();
+            for (x, glass_x, z, stands, sees_stone) in [
+                (2, 3, 1, true, false),
+                (6, 5, 3, false, false),
+                (10, 11, 3, false, true),
+            ] {
+                CLIENT_ASKS.lock().unwrap().clear();
                 game.world.set(glass_x, 65, 2, glass).unwrap();
                 game.world.set(x, 65, 2, fire).unwrap();
                 game.world.set(x, 64, z, stone).unwrap();
@@ -116,20 +137,30 @@ fn a_block_part_answers_fire_odds_for_one_face() {
                     .remote_can_place(&hit, &ItemStack::new("minecraft:stone", 1))
                     .expect("stone placement prediction");
                 assert_eq!(placed.pos, BlockPos::new(x, 65, z));
+                // The fire's survival asks the glass from its side that faces the fire, and the
+                // Part's answer reads the prediction's own stone.
+                let face = if glass_x > x {
+                    Direction::West
+                } else {
+                    Direction::East
+                };
+                let seen = Some(if sees_stone { stone_api } else { air_api });
+                let asks = std::mem::take(&mut *CLIENT_ASKS.lock().unwrap());
+                assert!(
+                    asks.contains(&(BlockPos::new(glass_x, 65, 2), face, seen)),
+                    "the client Part answers the fire's face over the predicted writes: {asks:?}"
+                );
                 let pos = BlockPos::new(x, 65, 2);
                 let predicted = placed
                     .changes
                     .iter()
                     .find(|(at, _)| *at == pos)
                     .map_or(fire, |(_, state)| *state);
-                if stands {
-                    assert_eq!(registry.state(predicted).unwrap().name, "minecraft:fire");
-                } else {
-                    assert_eq!(
-                        predicted, air,
-                        "non-flammable face loses the fire at {pos:?}"
-                    );
-                }
+                assert_eq!(
+                    predicted, fire,
+                    "a client's shape update leaves fire in place (supported: {stands}) at \
+                     {pos:?}; the server's update removes it"
+                );
                 assert_eq!(game.world.block(x, 65, 2), fire, "fire stays live");
                 assert_eq!(game.world.block(x, 65, z), air, "placement stays dry");
             }

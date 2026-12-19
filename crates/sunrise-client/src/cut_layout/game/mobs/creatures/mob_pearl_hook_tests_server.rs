@@ -39,7 +39,7 @@ pub(crate) fn run_player_pearl_keeps_acting_context_cancellation_and_mutable_dam
             );
             let hit = || Hit::Block {
                 pos: [6, 75, 6],
-                at: pearl.position,
+                at: pearl.core.position,
                 face: [0, 1, 0],
             };
             let mut expected_random = game.world.random.clone();

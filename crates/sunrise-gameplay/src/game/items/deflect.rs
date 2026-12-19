@@ -51,7 +51,7 @@ impl ServerGame<'_> {
             } else {
                 p.bounds().inflate(Vec3::new(radius, radius, radius))
             };
-            if pick.consider_box(self, p.id, from, to, bb) {
+            if pick.consider_box(self, p.core.id, from, to, bb) {
                 best = Some((i, pick.hovered.unwrap().distance_sq.sqrt()));
             }
         }
@@ -93,11 +93,11 @@ impl ServerGame<'_> {
         let ((_, _, _, magic), admitted) = self.melee_damage_with_admission(
             "minecraft:shulker_bullet",
             false,
-            Some(self.common.entities.projectiles[i].id),
+            Some(self.common.entities.projectiles[i].core.id),
         );
         let sweep = self.sweep_before_hit("minecraft:shulker_bullet", false);
         let p = self.destroy_shulker_bullet(i);
-        self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.id as i32));
+        self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.core.id as i32));
         if admitted {
             self.remember_player_target(None);
         }
@@ -112,11 +112,11 @@ impl ServerGame<'_> {
         let (id, at, owner, owner_uuid, silent) = {
             let p = &self.common.entities.projectiles[i];
             (
-                p.id,
-                [p.position.x, p.position.y, p.position.z],
+                p.core.id,
+                [p.core.position.x, p.core.position.y, p.core.position.z],
                 p.owner,
                 p.owner_uuid,
-                self.entity_silent(p.id),
+                self.entity_silent(p.core.id),
             )
         };
         let ctx = sunrise_level::sculk::Context {
@@ -167,7 +167,7 @@ impl ServerGame<'_> {
                 (self.common.pitch, self.common.yaw)
             }
             (Who::Mob(id), _) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 (m.head_pitch, m.yaw)
             }
         };
@@ -308,7 +308,7 @@ pub(in crate::game) mod tests {
             Vec3::new(0.0, 70.0, 0.0),
             Some(Who::Mob(7)),
         );
-        p.velocity = Vec3::new(0.0, 1.5, 0.0);
+        p.core.velocity = Vec3::new(0.0, 1.5, 0.0);
         // Past `WindCharge.noDeflectTicks`.
         p.no_deflect_ticks = 0;
         p
@@ -326,7 +326,7 @@ pub(in crate::game) mod tests {
             None,
             None
         ));
-        assert_eq!(p.velocity, Vec3::new(0.0, 1.5, 0.0));
+        assert_eq!(p.core.velocity, Vec3::new(0.0, 1.5, 0.0));
         assert_eq!(p.owner, Some(Who::Mob(7)));
         assert!(!p.needs_sync);
         p.no_deflect_ticks = 0;
@@ -337,7 +337,7 @@ pub(in crate::game) mod tests {
             None,
             None
         ));
-        assert_eq!(p.velocity, look);
+        assert_eq!(p.core.velocity, look);
     }
 
     /// A player's blow sends it along `Entity.calculateViewVector(0, 0.001)`, on HotSpot 25.0.4.1
@@ -347,7 +347,7 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         assert!(attack_deflect(&mut p, 0.0, 0.001, None, None));
         assert_eq!(
-            [p.velocity.x, p.velocity.y, p.velocity.z].map(f64::to_bits),
+            [p.core.velocity.x, p.core.velocity.y, p.core.velocity.z].map(f64::to_bits),
             [0, 0x8000_0000_0000_0000, 0x3ff0_0000_0000_0000]
         );
     }
@@ -357,7 +357,7 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         let look = Vec3::new(0.0, -1.0, 0.0);
         aim_deflect(&mut p, Some(look), Some(Who::Player), Some([4; 4]), Some(3));
-        assert_eq!(p.velocity, look);
+        assert_eq!(p.core.velocity, look);
         assert_eq!((p.owner, p.owner_uuid), (Some(Who::Player), Some([4; 4])));
         assert_eq!(p.guest, Some(3));
         assert_eq!(p.acceleration, 0.1);
@@ -512,7 +512,7 @@ pub(in crate::game) mod tests {
         let mut p = wind_charge();
         p.owner_uuid = Some([7; 4]);
         aim_deflect(&mut p, None, None, None, None);
-        assert_eq!(p.velocity, Vec3::new(0.0, 1.5, 0.0));
+        assert_eq!(p.core.velocity, Vec3::new(0.0, 1.5, 0.0));
         assert_eq!((p.owner, p.owner_uuid), (None, None));
         assert_eq!(p.acceleration, 0.1);
         assert!(!p.needs_sync);

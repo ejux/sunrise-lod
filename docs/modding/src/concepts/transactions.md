@@ -54,9 +54,11 @@ restoring the storage does not rewind their movement or death.
 
 Default engine-managed storage defers its implicit change notices. Explicit changed, comparator,
 neighbour and data-send notices are immediate and survive abort. Rollback writes do not issue
-notices. Mod-owned memory, live level random draws, and direct operations such as non-player
+notices. Mod-owned stores that enlist via `SnapshotJournal` (or schedule post-commit work via
+`RootCommitJournal`) participate in the same transaction stack and roll back on abort; arbitrary
+unenlisted mod memory, live level random draws, and direct operations such as non-player
 `LivingRef::set_equipment` are not made reversible by a transaction. Use journaled
-[capabilities](capabilities.md) instead when an operation must be reversible.
+[capabilities](capabilities.md) or `SnapshotJournal` when an operation must be reversible.
 
 Ordinary block and fluid writes expose tentative states before publishing replacement effects.
 Bulk block edits have their own publication rules; `destroy_block` prepares loot and experience

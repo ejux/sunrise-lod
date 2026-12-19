@@ -307,7 +307,7 @@ mod_api::impl_backend_areas!(
         entity_position,
         entity_residency,
         entity_on_ground,
-        entity_velocity
+        entity_delta_movement
     )
 );
 
@@ -371,7 +371,7 @@ impl LiveSectionHost {
         Some(player.on_ground)
     }
 
-    pub(in crate::game) fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+    pub(in crate::game) fn entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
         let player = self
             .writer
             .filter(|writer| writer.entity == entity)?
@@ -578,7 +578,7 @@ pub trait EntitySectionsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     self.entities
                         .mobs
                         .get(index)
-                        .is_some_and(|mob| mob.join == write.join)
+                        .is_some_and(|mob| mob.core.join == write.join)
                 })
                 .or_else(|| self.entities.mobs.locate(write.join))
             else {
@@ -600,12 +600,12 @@ pub trait EntitySectionsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             if !crossed || sections.busy {
                 continue;
             }
-            let final_position = self.entities.mobs[index].position;
+            let final_position = self.entities.mobs[index].core.position;
             let staged = final_position != write.to;
             if staged {
                 self.entities
                     .mobs
-                    .update(index, |mob| mob.position = write.to);
+                    .update(index, |mob| mob.core.position = write.to);
             }
             let staged_stamp = self.entities.mobs.stamp();
             self.tell_entity_sections();
@@ -615,7 +615,7 @@ pub trait EntitySectionsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .get(index)
-                    .is_some_and(|mob| mob.join == write.join)
+                    .is_some_and(|mob| mob.core.join == write.join)
                 {
                     Some(index)
                 } else {
@@ -624,11 +624,11 @@ pub trait EntitySectionsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 if let Some(index) = restore {
                     hint = Some(index);
                     if !self.entities.mobs[index].removed
-                        && self.entities.mobs[index].position == write.to
+                        && self.entities.mobs[index].core.position == write.to
                     {
                         self.entities
                             .mobs
-                            .update(index, |mob| mob.position = final_position);
+                            .update(index, |mob| mob.core.position = final_position);
                     }
                 }
             }

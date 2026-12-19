@@ -96,13 +96,9 @@ impl CartKind {
 #[derive(Clone, Debug)]
 pub struct Minecart {
     pub attachment_lifetime: sunrise_mod_runtime::attachments::AttachmentLifetime,
-    /// When it joined its list (`sunrise_client::join_seq`); set by the list.
-    pub join: sunrise_sim::join_seq::JoinSeq,
-    pub id: u32,
+    pub core: sunrise_sim::entity_core::EntityCore,
     pub kind: CartKind,
-    pub position: Vec3,
     pub previous: Vec3,
-    pub velocity: Vec3,
     pub yaw: f32,
     pub previous_yaw: f32,
     pub pitch: f32,
@@ -248,10 +244,10 @@ pub fn forget_unreadable_display(
 /// with hundreds of mineshaft chest carts asked this of every cart several
 /// times a tick.
 pub fn cart_at(carts: &[Minecart], id: u32, hint: usize) -> Option<usize> {
-    if carts.get(hint).is_some_and(|c| c.id == id) {
+    if carts.get(hint).is_some_and(|c| c.core.id == id) {
         return Some(hint);
     }
-    carts.iter().position(|c| c.id == id)
+    carts.iter().position(|c| c.core.id == id)
 }
 /// `AbstractMinecart.push(entity)` for a non-cart `entity` at `feet`:
 /// the push the cart loses (the entity gets a quarter of it back).
@@ -407,13 +403,10 @@ impl Minecart {
     pub fn new(id: u32, kind: CartKind, position: Vec3) -> Self {
         Self {
             size_answer: None,
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(id, position, Vec3::ZERO),
             attachment_lifetime: Default::default(),
-            id,
             kind,
-            position,
             previous: position,
-            velocity: Vec3::ZERO,
             yaw: 0.0,
             previous_yaw: 0.0,
             pitch: 0.0,
@@ -458,7 +451,7 @@ impl Minecart {
     /// `EntityType.MINECART & co`'s `getDimensions()`: width, height and eye height.
     pub(in crate::game) const DIMENSIONS: [f32; 3] = [0.98, 0.7, 0.595];
     pub fn bounds(&self) -> Aabb {
-        self.bounds_at(self.position)
+        self.bounds_at(self.core.position)
     }
     /// The box of this cart were its position `p`.
     pub fn bounds_at(&self, p: Vec3) -> Aabb {
@@ -490,12 +483,12 @@ impl crate::game::CommonGame<'_> {
     /// passenger attachment, less its own vehicle attachment.
     pub fn seat_cart_mobs(&mut self, riding: &crate::game::passengers_common::Riders) {
         for i in 0..self.entities.carts.len() {
-            let id = self.entities.carts[i].id;
+            let id = self.entities.carts[i].core.id;
             let Some(js) = riding.get(&id) else {
                 continue;
             };
             let (pos, prev) = (
-                self.entities.carts[i].position,
+                self.entities.carts[i].core.position,
                 self.entities.carts[i].previous,
             );
             let cart_box = self.entities.carts[i].bounds();
@@ -511,12 +504,12 @@ impl crate::game::CommonGame<'_> {
             for (j, attachment, offset) in seats {
                 let m = &mut self.entities.mobs[j];
                 m.seated(id, attachment, cart_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, cart_seat(pos, offset));
                 m.previous = cart_seat(prev, offset);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }
@@ -526,7 +519,7 @@ impl crate::game::CommonGame<'_> {
         !self
             .persist
             .removals
-            .contains(&crate::game::commands_common::Target::Cart(cart.id))
+            .contains(&crate::game::commands_common::Target::Cart(cart.core.id))
             && self.entities.carts.store_back(index, cart)
     }
 
@@ -558,14 +551,14 @@ impl crate::game::CommonGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id as i32 == key.2)
+            .position(|c| c.core.id as i32 == key.2)
         {
             self.entities.carts.update(i, |c| c.items = items);
         } else if let Some(i) = self
             .entities
             .boats
             .iter()
-            .position(|b| b.id as i32 == key.2)
+            .position(|b| b.core.id as i32 == key.2)
         {
             self.entities.boats.update(i, |b| {
                 b.items = items;
@@ -579,13 +572,13 @@ impl crate::game::CommonGame<'_> {
         self.entities
             .carts
             .iter()
-            .find(|c| c.id as i32 == key.2)
+            .find(|c| c.core.id as i32 == key.2)
             .map(|c| c.kind)
             .or_else(|| {
                 self.entities
                     .boats
                     .iter()
-                    .any(|b| b.chest && b.id as i32 == key.2)
+                    .any(|b| b.chest && b.core.id as i32 == key.2)
                     .then_some(CartKind::Chest)
             })
     }
@@ -604,8 +597,8 @@ impl Minecart {
         use sunrise_core::nbt::{JavaString, Tag};
         let mut tag = sunrise_sim::entity_nbt::vehicle_to_nbt(
             self.kind.id(),
-            self.position,
-            self.velocity,
+            self.core.position,
+            self.core.velocity,
             [self.yaw, self.pitch],
             (self.ground.on_ground, self.fall_distance),
             uuid,
@@ -726,9 +719,9 @@ impl Minecart {
         let (position, velocity, yaw) = sunrise_sim::entity_nbt::boat_from_nbt(tag)?;
         let kind = self.kind;
         let c = self;
-        c.position = position;
+        c.core.position = position;
         c.previous = position;
-        c.velocity = velocity;
+        c.core.velocity = velocity;
         c.yaw = yaw;
         c.previous_yaw = yaw;
         c.no_gravity = sunrise_sim::entity_nbt::flag(tag, "NoGravity");
@@ -842,7 +835,7 @@ pub fn furnace_speed(c: &Minecart, base: f64) -> f64 {
         base
     }
 }
-sunrise_sim::impl_joined!(Minecart);
+sunrise_sim::impl_joined_core!(Minecart);
 sunrise_mod_runtime::impl_attachment_lifetime!(Minecart);
 
 #[cfg(test)]
@@ -960,9 +953,9 @@ pub trait CartDismountGameExt<'g>: crate::game::SideGame<'g> {
     fn cart_player_dismount_target(&self, i: usize) -> Vec3 {
         let c = &self.entities.carts[i];
         let (bx, by, bz) = (
-            c.position.x.floor() as i32,
-            c.position.y.floor() as i32,
-            c.position.z.floor() as i32,
+            c.core.position.x.floor() as i32,
+            c.core.position.y.floor() as i32,
+            c.core.position.z.floor() as i32,
         );
         let mut target = None;
         let face = cart_motion_face(c.yaw, c.flipped, self.minecart_improvements());
@@ -987,7 +980,7 @@ pub trait CartDismountGameExt<'g>: crate::game::SideGame<'g> {
             }
         }
         let top = c.bounds().max_position().y;
-        target.unwrap_or(Vec3::new(c.position.x, top, c.position.z))
+        target.unwrap_or(Vec3::new(c.core.position.x, top, c.core.position.z))
     }
 }
 impl<'g, G: crate::game::SideGame<'g>> CartDismountGameExt<'g> for G {}

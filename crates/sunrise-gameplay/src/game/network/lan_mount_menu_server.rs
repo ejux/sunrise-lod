@@ -9,7 +9,9 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
-            .is_some_and(|m| m.alive() && guest_within_entity_range(g, &m.bounds(), 4.0))
+            .find(|m| m.core.id == mob)
+            .is_some_and(|m| {
+                m.alive() && guest_within_entity_range(&self.live_guest_view(g), &m.bounds(), 4.0)
+            })
     }
 }

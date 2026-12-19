@@ -840,7 +840,7 @@ impl BlockBindings {
 /// normal worlds load their catalog from the resource snapshot.
 #[derive(Clone, Default)]
 pub struct Items {
-    pub items: HashMap<Arc<str>, ItemInfo>,
+    pub items: Arc<HashMap<Arc<str>, ItemInfo>>,
     /// Shared Block.getItem snapshot, including blocks sharing another block's item.
     pub block_items: Arc<HashMap<String, String>>,
     // The item -> its BlockItem block -> effect holder lookup, resolved once at load.
@@ -851,11 +851,11 @@ pub struct Items {
     pub component_defaults: Arc<HashMap<String, sunrise_core::nbt::Compound>>,
     /// Default `minecraft:mob_visibility` by item id, with the `equippable`
     /// slot it applies in (`LivingEntity.getVisibilityPercent`).
-    mob_visibility: HashMap<Arc<str>, (String, MobVisibility)>,
-    pub order: Vec<Arc<str>>,
+    mob_visibility: Arc<HashMap<Arc<str>, (String, MobVisibility)>>,
+    pub order: Arc<Vec<Arc<str>>>,
     /// The same items in item registry (network id) order, as vanilla lists
     /// them; sorted by name when the registry export is missing.
-    pub registry_order: Vec<Arc<str>>,
+    pub registry_order: Arc<Vec<Arc<str>>>,
     /// Block tag name (without '#') -> member block names.
     pub block_tags: HashMap<String, HashSet<String>>,
     /// The tags of `block_tags` the mob code asks about, as a bit per block
@@ -876,17 +876,17 @@ pub struct Items {
     /// Fluid tags in the same order.
     pub fluid_tag_order: HashMap<String, Vec<String>>,
     /// Biome tags in `TagLoader` order (`worldgen/biome`).
-    pub biome_tag_order: HashMap<String, Vec<String>>,
+    pub biome_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// Enchantment tags in `TagLoader` order (`enchantment`).
-    pub enchantment_tag_order: HashMap<String, Vec<String>>,
+    pub enchantment_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// Structure tags in `TagLoader` order (`worldgen/structure`).
-    pub structure_tag_order: HashMap<String, Vec<String>>,
+    pub structure_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// Potion tags in `TagLoader` order (`potion`).
-    pub potion_tag_order: HashMap<String, Vec<String>>,
+    pub potion_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// Damage type tags in `TagLoader` order (`damage_type`).
-    pub damage_type_tag_order: HashMap<String, Vec<String>>,
+    pub damage_type_tag_order: Arc<HashMap<String, Vec<String>>>,
     /// World clock tags in `TagLoader` order (`world_clock`).
-    pub world_clock_tag_order: HashMap<String, Vec<String>>,
+    pub world_clock_tag_order: Arc<HashMap<String, Vec<String>>>,
     pub entity_type_tags: Arc<EntityTypeTags>,
     /// The bound `game_event` tags (`GameEventTags`), which the vibration listeners read.
     pub game_event_tags: Arc<HashMap<String, HashSet<String>>>,
@@ -898,9 +898,9 @@ pub struct Items {
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
     predicates: Arc<HashMap<String, Value>>,
     /// The `jukebox_song` registry.
-    pub songs: HashMap<String, Song>,
+    pub songs: Arc<HashMap<String, Song>>,
     /// The `instrument` registry (goat horns).
-    pub instruments: HashMap<String, Instrument>,
+    pub instruments: Arc<HashMap<String, Instrument>>,
     /// The enchantment registry: loot functions enchant the items they roll
     /// (`EnchantWithLevelsFunction`, `EnchantRandomlyFunction`), and the
     /// station menus share this copy.
@@ -915,25 +915,113 @@ impl Items {
         block_tags: Option<HashMap<String, Vec<String>>>,
         item_tags: Option<HashMap<String, Vec<String>>>,
     ) -> Self {
-        let mut items = self.clone();
+        self.with_synced_tags(block_tags, item_tags, None)
+    }
+
+    /// This table with a server's block, item and fluid tags in place of its own
+    /// (`ClientboundUpdateTagsPacket`): each tag's members in the order sent,
+    /// which is `TagLoader`'s. `None` keeps this table's tags of that kind.
+    /// Immutable item definitions and prototype tables are shared with `self`.
+    pub fn with_synced_tags(
+        &self,
+        block_tags: Option<HashMap<String, Vec<String>>>,
+        item_tags: Option<HashMap<String, Vec<String>>>,
+        fluid_tags: Option<HashMap<String, Vec<String>>>,
+    ) -> Self {
+        let mut items = Self {
+            items: Arc::clone(&self.items),
+            block_items: Arc::clone(&self.block_items),
+            suspicious_stew_effects: Arc::clone(&self.suspicious_stew_effects),
+            component_registry: Arc::clone(&self.component_registry),
+            component_defaults: Arc::clone(&self.component_defaults),
+            mob_visibility: Arc::clone(&self.mob_visibility),
+            order: Arc::clone(&self.order),
+            registry_order: Arc::clone(&self.registry_order),
+            block_tags: if block_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.block_tags.clone()
+            },
+            block_tag_flags: Arc::clone(&self.block_tag_flags),
+            item_tags: if item_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.item_tags.clone()
+            },
+            fluid_tags: if fluid_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.fluid_tags.clone()
+            },
+            item_tag_order: if item_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.item_tag_order.clone()
+            },
+            item_tag_names: if item_tags.is_some() {
+                None
+            } else {
+                self.item_tag_names.clone()
+            },
+            tags_loaded: self.tags_loaded,
+            block_tag_order: if block_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.block_tag_order.clone()
+            },
+            fluid_tag_order: if fluid_tags.is_some() {
+                HashMap::new()
+            } else {
+                self.fluid_tag_order.clone()
+            },
+            biome_tag_order: Arc::clone(&self.biome_tag_order),
+            enchantment_tag_order: Arc::clone(&self.enchantment_tag_order),
+            structure_tag_order: Arc::clone(&self.structure_tag_order),
+            potion_tag_order: Arc::clone(&self.potion_tag_order),
+            damage_type_tag_order: Arc::clone(&self.damage_type_tag_order),
+            world_clock_tag_order: Arc::clone(&self.world_clock_tag_order),
+            entity_type_tags: Arc::clone(&self.entity_type_tags),
+            game_event_tags: Arc::clone(&self.game_event_tags),
+            loot: Arc::clone(&self.loot),
+            loot_bindings: self.loot_bindings.clone(),
+            loot_modifiers: Arc::clone(&self.loot_modifiers),
+            global_modifiers: Arc::clone(&self.global_modifiers),
+            predicates: Arc::clone(&self.predicates),
+            songs: Arc::clone(&self.songs),
+            instruments: Arc::clone(&self.instruments),
+            enchantments: Arc::clone(&self.enchantments),
+        };
         if let Some(tags) = block_tags {
             items.set_tags(TagRegistry::Block, tags);
         }
         if let Some(tags) = item_tags {
             items.set_tags(TagRegistry::Item, tags);
         }
+        if let Some(tags) = fluid_tags {
+            items.set_tags(TagRegistry::Fluid, tags);
+        }
         items
     }
 
     /// Replace the generation seen by both entity queries and enchantment effects.
     pub fn set_entity_type_tags(&mut self, tags: EntityTypeTags) {
-        let ids = Arc::make_mut(&mut self.component_registry)
+        let mut sorted_tags: Vec<String> = tags.ordered().keys().cloned().collect();
+        sorted_tags.sort();
+        let registry_matches = self
+            .component_registry
             .by_registry
-            .entry(EntityTypeTags::REGISTRY.into())
-            .or_default();
-        ids.tags = tags.ordered().keys().cloned().collect();
-        ids.tags.sort();
-        Arc::make_mut(&mut self.enchantments).entity_tags = tags.members().clone();
+            .get(EntityTypeTags::REGISTRY)
+            .is_some_and(|ids| ids.tags == sorted_tags);
+        if !registry_matches {
+            let ids = Arc::make_mut(&mut self.component_registry)
+                .by_registry
+                .entry(EntityTypeTags::REGISTRY.into())
+                .or_default();
+            ids.tags = sorted_tags;
+        }
+        if *self.enchantments.entity_tags != **tags.members() {
+            Arc::make_mut(&mut self.enchantments).entity_tags = Arc::clone(tags.members());
+        }
         self.entity_type_tags = Arc::new(tags);
         self.tags_loaded[TagRegistry::EntityType as usize] = true;
     }
@@ -1258,7 +1346,7 @@ impl Items {
             defaults,
             LoadEntityTags::Prepared,
         )?;
-        items.songs = load_songs(root)?;
+        items.songs = Arc::new(load_songs(root)?);
         items.load_resource_registries(root, overlay, defaults)?;
         items.load_table_loot(root, overlay, defaults)?;
         Ok(items)
@@ -1313,12 +1401,12 @@ impl Items {
             Ok(bytes) => {
                 let mappings: HashMap<String, String> = serde_json::from_slice(&bytes)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
+                let item_map = Arc::make_mut(&mut items.items);
                 for (item, block) in mappings {
                     let state = registry
                         .default_state(&block)
                         .ok_or_else(|| format!("{item}: block {block:?} is not a block"))?;
-                    let info = items
-                        .items
+                    let info = item_map
                         .get_mut(item.as_str())
                         .ok_or_else(|| format!("{item}: not an item"))?;
                     info.block = Some(state);
@@ -1346,6 +1434,22 @@ impl Items {
         ingredient_defaults::load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
     }
+
+    /// The item tags and prototypes used by mob finalization and stack saves.
+    pub fn catalog_for_mob_saves(
+        root: &Path,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+    ) -> Result<Self> {
+        let (catalog, _) = Self::catalog_base(root, overlay, defaults)?;
+        Ok(Self {
+            items: catalog.items,
+            item_tags: catalog.item_tags,
+            component_defaults: ingredient_defaults::component_defaults(defaults)?,
+            ..Self::default()
+        })
+    }
+
     /// Build the item catalog for recipe sync against the world's loaded damage
     /// registry. The world loads loot separately; loading it here would reopen
     /// damage definitions instead of respecting the frozen registry on reload.
@@ -1369,9 +1473,21 @@ impl Items {
         defaults: &ItemDefaults,
         load_registries: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<Self> {
+        let (mut items, block_items) = Self::catalog_base(root, overlay, defaults)?;
+        items.songs = Arc::new(load_songs(root)?);
+        load_registries(&mut items)?;
+        items.block_items = Arc::new(block_items);
+        Ok(items)
+    }
+
+    fn catalog_base(
+        root: &Path,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+    ) -> Result<(Self, HashMap<String, String>)> {
         let block_items = ingredient_defaults::block_items(root)?;
         let bindings = BlockBindings::load(root)?;
-        let mut items = Self::load_with(
+        let items = Self::load_with(
             root,
             &HashMap::new(),
             &bindings,
@@ -1380,10 +1496,7 @@ impl Items {
             LoadEntityTags::Prepared,
             |id| block_items.contains_key(id),
         )?;
-        items.songs = load_songs(root)?;
-        load_registries(&mut items)?;
-        items.block_items = Arc::new(block_items);
-        Ok(items)
+        Ok((items, block_items))
     }
 
     fn load_with(
@@ -1623,14 +1736,14 @@ impl Items {
         }
         let registry_order = registry_order(root, &order);
         let mut table = Self {
-            items,
+            items: Arc::new(items),
             block_items: Default::default(),
             suspicious_stew_effects: Arc::new(bindings.stew_effects_by_item()),
             component_registry,
             entity_type_tags,
-            mob_visibility,
-            order,
-            registry_order,
+            mob_visibility: Arc::new(mob_visibility),
+            order: Arc::new(order),
+            registry_order: Arc::new(registry_order),
             ..Self::default()
         };
         table.bind_tags(root, overlay, defaults, contains_block)?;
@@ -1748,7 +1861,7 @@ impl Items {
         Arc::make_mut(&mut self.component_registry)
             .set_enchantment_ids(enchantments.list.iter().map(|entry| entry.id.to_string()));
         self.enchantments = Arc::new(enchantments);
-        self.instruments = instruments;
+        self.instruments = Arc::new(instruments);
     }
 
     fn load_table_loot(
@@ -1843,40 +1956,41 @@ impl Items {
         if self.fluid_tag_order.is_empty() {
             self.set_tags(TagRegistry::Fluid, previous.fluid_tag_order.clone());
         }
-        for (registry, current, prev) in [
+        for (registry, slot, prev) in [
             (
                 TagRegistry::Biome,
-                self.biome_tag_order.is_empty(),
+                &mut self.biome_tag_order,
                 &previous.biome_tag_order,
             ),
             (
                 TagRegistry::Enchantment,
-                self.enchantment_tag_order.is_empty(),
+                &mut self.enchantment_tag_order,
                 &previous.enchantment_tag_order,
             ),
             (
                 TagRegistry::Structure,
-                self.structure_tag_order.is_empty(),
+                &mut self.structure_tag_order,
                 &previous.structure_tag_order,
             ),
             (
                 TagRegistry::Potion,
-                self.potion_tag_order.is_empty(),
+                &mut self.potion_tag_order,
                 &previous.potion_tag_order,
             ),
             (
                 TagRegistry::DamageType,
-                self.damage_type_tag_order.is_empty(),
+                &mut self.damage_type_tag_order,
                 &previous.damage_type_tag_order,
             ),
             (
                 TagRegistry::WorldClock,
-                self.world_clock_tag_order.is_empty(),
+                &mut self.world_clock_tag_order,
                 &previous.world_clock_tag_order,
             ),
         ] {
-            if current && previous.tags_loaded(registry) {
-                self.set_tags(registry, prev.clone());
+            if slot.is_empty() && previous.tags_loaded(registry) {
+                *slot = Arc::clone(prev);
+                self.tags_loaded[registry as usize] = true;
             }
         }
     }
@@ -1922,27 +2036,27 @@ impl Items {
                 ));
             }
             TagRegistry::Biome => {
-                self.biome_tag_order = tags;
+                self.biome_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
             TagRegistry::Enchantment => {
-                self.enchantment_tag_order = tags;
+                self.enchantment_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
             TagRegistry::Structure => {
-                self.structure_tag_order = tags;
+                self.structure_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
             TagRegistry::Potion => {
-                self.potion_tag_order = tags;
+                self.potion_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
             TagRegistry::DamageType => {
-                self.damage_type_tag_order = tags;
+                self.damage_type_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
             TagRegistry::WorldClock => {
-                self.world_clock_tag_order = tags;
+                self.world_clock_tag_order = Arc::new(tags);
                 self.tags_loaded[registry as usize] = true;
             }
         }
@@ -1961,7 +2075,16 @@ impl Items {
     }
     /// A loaded tag's members in `TagLoader` order, or `None` for a tag that isn't loaded.
     pub fn tag_members(&self, registry: TagRegistry, tag: &str) -> Option<&[String]> {
-        let order = match registry {
+        self.tag_order(registry).get(tag).map(Vec::as_slice)
+    }
+    /// The names of every tag bound in `registry`, including empty ones, each once in no
+    /// specified order (`HolderLookup.RegistryLookup.listTagIds`). Empty when its tags are not
+    /// loaded: check [`Self::tags_loaded`] first.
+    pub fn tag_names(&self, registry: TagRegistry) -> impl Iterator<Item = &str> {
+        self.tag_order(registry).keys().map(String::as_str)
+    }
+    fn tag_order(&self, registry: TagRegistry) -> &HashMap<String, Vec<String>> {
+        match registry {
             TagRegistry::Block => &self.block_tag_order,
             TagRegistry::Item => &self.item_tag_order,
             TagRegistry::Fluid => &self.fluid_tag_order,
@@ -1972,8 +2095,7 @@ impl Items {
             TagRegistry::Potion => &self.potion_tag_order,
             TagRegistry::DamageType => &self.damage_type_tag_order,
             TagRegistry::WorldClock => &self.world_clock_tag_order,
-        };
-        order.get(tag).map(Vec::as_slice)
+        }
     }
     /// Whether an item belongs to a loaded item tag.
     pub fn item_in_tag(&self, tag: &str, item: &str) -> bool {
@@ -2480,6 +2602,37 @@ impl Items {
             target_entity: None,
             interacting_entity: interacting,
             location,
+            keep_empty: false,
+        };
+        ctx.roll_root(Some(id), table, random)
+    }
+    fn entity_interact_roll<R: RandomSource>(
+        &self,
+        id: &str,
+        table: &Value,
+        target: EntityTarget<'_>,
+        interacting: Option<EntityTarget<'_>>,
+        held: Option<&ItemStack>,
+        random: &mut R,
+    ) -> Vec<ItemStack> {
+        let empty = sunrise_world::chunk::BlockProperties::new();
+        let ctx = LootContext {
+            query: sunrise_world::loot::query::current_query(),
+            place: sunrise_world::loot::current_native_loot_place(),
+            items: self,
+            local_bindings: None,
+            block: "",
+            properties: &empty,
+            held,
+            killed_by_player: false,
+            explosion_radius: None,
+            this_entity: false,
+            entity_levels: None,
+            block_levels: None,
+            target: None,
+            target_entity: Some(target),
+            interacting_entity: interacting,
+            location: None,
             keep_empty: false,
         };
         ctx.roll_root(Some(id), table, random)
@@ -6709,5 +6862,196 @@ mod villager_food_tests {
         });
         assert_eq!(answers(&vanilla), [Some(4), Some(0), None]);
         assert_eq!(answers(&starved), [Some(0), Some(0), None]);
+    }
+
+    #[test]
+    fn remote_tag_view_shares_definitions_across_connect_change_disconnect_and_reload() {
+        let make_gen = |tag: &str, apple_stack: u32| -> Items {
+            let root = std::env::temp_dir()
+                .join(format!("sunrise-remote-tags-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("data/minecraft/loot_table")).unwrap();
+            let json = format!(
+                r#"{{"minecraft:apple": {{"minecraft:max_stack_size": {apple_stack}}}, "minecraft:stick": {{"minecraft:max_stack_size": 64}}}}"#
+            );
+            fs::write(root.join("items.json"), json).unwrap();
+            let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+            let mut items = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            items.set_tags(
+                TagRegistry::Block,
+                HashMap::from([(
+                    "minecraft:climbable".into(),
+                    vec!["minecraft:ladder".into()],
+                )]),
+            );
+            items.set_tags(
+                TagRegistry::Item,
+                HashMap::from([(
+                    "minecraft:planks".into(),
+                    vec!["minecraft:oak_planks".into()],
+                )]),
+            );
+            items.set_tags(
+                TagRegistry::Fluid,
+                HashMap::from([("minecraft:water".into(), vec!["minecraft:water".into()])]),
+            );
+            items.set_tags(
+                TagRegistry::Biome,
+                HashMap::from([(
+                    "minecraft:is_forest".into(),
+                    vec!["minecraft:forest".into()],
+                )]),
+            );
+            items.set_entity_type_tags(EntityTypeTags::from_ordered(
+                HashMap::from([("minecraft:undead".into(), vec!["minecraft:zombie".into()])]),
+                Arc::from([
+                    "minecraft:zombie".to_owned(),
+                    "minecraft:skeleton".to_owned(),
+                ]),
+            ));
+            items
+        };
+
+        let gen1 = make_gen("gen1", 16);
+        // Connect: synced block/item/fluid tags differ from local, entity tags match.
+        let mut remote = gen1.with_synced_tags(
+            Some(HashMap::from([(
+                "minecraft:climbable".into(),
+                vec!["minecraft:stone".into(), "minecraft:ladder".into()],
+            )])),
+            Some(HashMap::from([(
+                "minecraft:planks".into(),
+                vec!["minecraft:stick".into(), "minecraft:apple".into()],
+            )])),
+            Some(HashMap::from([(
+                "minecraft:water".into(),
+                vec!["minecraft:lava".into()],
+            )])),
+        );
+        remote.set_entity_type_tags(EntityTypeTags::from_ordered(
+            gen1.entity_type_tags.ordered().clone(),
+            gen1.entity_type_tags.ids().clone(),
+        ));
+        assert!(Arc::ptr_eq(&gen1.items, &remote.items));
+        assert!(Arc::ptr_eq(&gen1.order, &remote.order));
+        assert!(Arc::ptr_eq(&gen1.registry_order, &remote.registry_order));
+        assert!(Arc::ptr_eq(&gen1.songs, &remote.songs));
+        assert!(Arc::ptr_eq(&gen1.instruments, &remote.instruments));
+        assert!(Arc::ptr_eq(&gen1.biome_tag_order, &remote.biome_tag_order));
+        assert!(Arc::ptr_eq(
+            &gen1.component_defaults,
+            &remote.component_defaults
+        ));
+        assert!(Arc::ptr_eq(
+            &gen1.component_registry,
+            &remote.component_registry
+        ));
+        assert!(Arc::ptr_eq(&gen1.enchantments, &remote.enchantments));
+        assert!(!Arc::ptr_eq(
+            &gen1.entity_type_tags,
+            &remote.entity_type_tags
+        ));
+        assert!(remote.block_in_tag("minecraft:climbable", "minecraft:stone"));
+        assert!(!gen1.block_in_tag("minecraft:climbable", "minecraft:stone"));
+        assert_eq!(
+            remote.item_tag_order["minecraft:planks"],
+            vec!["minecraft:stick", "minecraft:apple"]
+        );
+        assert_eq!(
+            gen1.item_tag_order["minecraft:planks"],
+            vec!["minecraft:oak_planks"]
+        );
+        assert!(remote.fluid_in_tag("minecraft:water", "minecraft:lava"));
+        assert!(!gen1.fluid_in_tag("minecraft:water", "minecraft:lava"));
+
+        // Changed tags: server updates block/item order and sends custom entity-type tags.
+        let mut remote_changed = gen1.with_synced_tags(
+            Some(HashMap::from([(
+                "minecraft:climbable".into(),
+                vec!["minecraft:dirt".into()],
+            )])),
+            Some(HashMap::from([(
+                "minecraft:planks".into(),
+                vec!["minecraft:apple".into(), "minecraft:stick".into()],
+            )])),
+            None,
+        );
+        remote_changed.set_entity_type_tags(EntityTypeTags::from_ordered(
+            HashMap::from([(
+                "test:custom_undead".into(),
+                vec!["minecraft:skeleton".into()],
+            )]),
+            gen1.entity_type_tags.ids().clone(),
+        ));
+        assert!(Arc::ptr_eq(&gen1.items, &remote_changed.items));
+        assert!(Arc::ptr_eq(
+            &gen1.enchantments.props,
+            &remote_changed.enchantments.props
+        ));
+        assert!(!Arc::ptr_eq(
+            &gen1.component_registry,
+            &remote_changed.component_registry
+        ));
+        assert!(!Arc::ptr_eq(
+            &gen1.enchantments,
+            &remote_changed.enchantments
+        ));
+        assert!(
+            remote_changed.component_registry.by_registry[EntityTypeTags::REGISTRY]
+                .tags
+                .contains(&"test:custom_undead".to_owned())
+        );
+        assert!(
+            !gen1.component_registry.by_registry[EntityTypeTags::REGISTRY]
+                .tags
+                .contains(&"test:custom_undead".to_owned())
+        );
+        assert!(
+            remote_changed
+                .enchantments
+                .entity_tags
+                .get("test:custom_undead")
+                .is_some_and(|s| s.contains("minecraft:skeleton"))
+        );
+        assert!(
+            !gen1
+                .enchantments
+                .entity_tags
+                .contains_key("test:custom_undead")
+        );
+        assert_eq!(
+            remote_changed.item_tag_order["minecraft:planks"],
+            vec!["minecraft:apple", "minecraft:stick"]
+        );
+
+        // Disconnect: dropping remote views releases extra references and leaves local intact.
+        drop(remote);
+        drop(remote_changed);
+        assert_eq!(Arc::strong_count(&gen1.items), 1);
+        assert!(gen1.block_in_tag("minecraft:climbable", "minecraft:ladder"));
+        assert!(!gen1.block_in_tag("minecraft:climbable", "minecraft:dirt"));
+
+        // Resource reload: a new generation owns fresh definitions and shares them with its own remote view.
+        let gen2 = make_gen("gen2", 32);
+        assert!(!Arc::ptr_eq(&gen1.items, &gen2.items));
+        assert_eq!(gen1.get("minecraft:apple").unwrap().max_stack, 16);
+        assert_eq!(gen2.get("minecraft:apple").unwrap().max_stack, 32);
+        let remote_gen2 = gen2.with_synced_tags(
+            Some(HashMap::from([(
+                "minecraft:climbable".into(),
+                vec!["minecraft:glass".into()],
+            )])),
+            Some(HashMap::from([(
+                "minecraft:planks".into(),
+                vec!["minecraft:stick".into()],
+            )])),
+            None,
+        );
+        assert!(Arc::ptr_eq(&gen2.items, &remote_gen2.items));
+        assert!(!Arc::ptr_eq(&gen1.items, &remote_gen2.items));
+        assert_eq!(remote_gen2.get("minecraft:apple").unwrap().max_stack, 32);
+        assert!(remote_gen2.block_in_tag("minecraft:climbable", "minecraft:glass"));
+        assert!(!gen2.block_in_tag("minecraft:climbable", "minecraft:glass"));
     }
 }

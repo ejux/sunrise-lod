@@ -107,7 +107,7 @@ pub trait CommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         if self.score.board.teams.is_empty() {
             return None;
         }
-        self.team_with_owner(m.id, || tame_owner(m))
+        self.team_with_owner(m.core.id, || tame_owner(m))
     }
 
     /// A mob's own team, else its tamed owner's (`owner` is asked only then).
@@ -138,7 +138,7 @@ pub trait CommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             self.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pet && m.extra.tame)?
+                .find(|m| m.core.id == pet && m.extra.tame)?
                 .extra
                 .owner
         };

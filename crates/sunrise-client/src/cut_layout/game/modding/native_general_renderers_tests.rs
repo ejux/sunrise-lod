@@ -3,8 +3,8 @@
 //! by its type's renderer at the frame's interpolated pose, with its synced attachments; a renderer that fails is dropped until resources reload; a type
 //! with no renderer draws nothing.
 use mod_api::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    EntityRenderState, EntityRenderer,
+    AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
+    BlockEntityDrawContext, EntityRenderState, EntityRenderer,
 };
 use std::{
     collections::BTreeMap,
@@ -75,9 +75,9 @@ fn a_general_types_renderer_resolves_to_its_slot_and_a_type_without_one_is_named
     assert_eq!(table.unrendered_general(&catalog), ["test:plain"]);
 }
 
-const FUEL_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |c| match c.get(&"n".into()) {
+const FUEL_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+    encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -480,7 +480,8 @@ fn general_submission_keeps_lookup_order_across_removal_and_reentry() {
                 passengers: vec![12],
             }))
             .unwrap();
-            game.position_remote_general_passengers();
+            use sunrise_gameplay_common::game::passengers_common::PassengersCommonGameExt1 as _;
+            game.position_riders();
             assert_eq!(
                 game.client.remote.as_ref().unwrap().passenger_vehicle(12),
                 Some(42)

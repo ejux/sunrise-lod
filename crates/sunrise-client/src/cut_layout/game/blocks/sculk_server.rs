@@ -42,7 +42,7 @@ pub(crate) mod tests {
                     .entities
                     .mobs
                     .iter_mut()
-                    .filter_map(|m| heard(m).map(|_| m.id))
+                    .filter_map(|m| heard(m).map(|_| m.core.id))
                     .collect();
                 ids.sort_unstable();
                 ids
@@ -71,7 +71,7 @@ pub(crate) mod tests {
                 .restore(level, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
             assert_eq!(post(game), [2, 3], "this level's again");
 
-            game.entities.mobs.retain(|m| m.id != 3);
+            game.entities.mobs.retain(|m| m.core.id != 3);
             assert_eq!(post(game), [2], "one that left");
 
             // A write that keeps every slot and makes the zombie's a listener.
@@ -175,6 +175,7 @@ pub(crate) mod command_damage_listener_tests {
                 .mobs
                 .last()
                 .expect("actual summon must create pig")
+                .core
                 .id;
             assert_eq!(game.uuid_for(id), [113, 0, 0, index as i32 + 1]);
             assert!(game.run_command("setblock 7 200 4 sculk_sensor strict"));
@@ -187,16 +188,16 @@ pub(crate) mod command_damage_listener_tests {
             assert!(selected(&game, origin).is_none());
             assert!(selected(&game, destination).is_none());
             let before = game.world.game_time;
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             assert_eq!(mob.species(), Species::Pig);
             assert_eq!(mob.health, 10.0);
             assert!(mob.no_ai && mob.no_gravity);
-            assert_eq!(mob.position, Vec3::new(4.5, 200.0, 4.5));
+            assert_eq!(mob.core.position, Vec3::new(4.5, 200.0, 4.5));
             assert_eq!(
                 game.run_command(&format!("damage {uuid} 2 minecraft:cactus")),
                 accepted
             );
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             assert_eq!(mob.health, if accepted { 8.0 } else { 10.0 });
             if accepted {
                 let (event, tick) =
@@ -222,8 +223,9 @@ pub(crate) mod command_damage_listener_tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
+                    .core
                     .position,
                 Vec3::new(36.5, 200.0, 4.5)
             );

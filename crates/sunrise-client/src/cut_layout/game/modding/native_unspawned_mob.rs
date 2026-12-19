@@ -90,7 +90,12 @@ pub(crate) mod tests {
             || {
                 with_game(|game| {
                     let spawned = spawn_pig(game).unwrap();
-                    let m = game.entities.mobs.iter().find(|m| m.id == spawned).unwrap();
+                    let m = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == spawned)
+                        .unwrap();
                     let head = &m.equipment_stacks()[EquipmentSlot::Head as usize];
                     assert_eq!(
                         head.as_ref().map(|s| &*s.item),
@@ -105,6 +110,44 @@ pub(crate) mod tests {
                 assert_eq!(kind, Ok(id("minecraft:pig")));
                 assert_eq!(base, Ok(20.0));
                 assert_eq!(head, Ok(Some(pumpkin())));
+            },
+        );
+    }
+    /// NoAI, silent, baby, health and fire set through the editor (#6043) are on the pig that
+    /// joins: a pack's first pig rolls no baby state of its own, so the listener's stays.
+    #[test]
+    #[ignore = "daily"]
+    fn flags_and_values_set_through_the_editor_are_on_the_mob_that_joins() {
+        listening(
+            |_, event| {
+                let mob = &mut event.mob;
+                mob.set_no_ai(true).unwrap();
+                mob.set_silent(true).unwrap();
+                mob.set_baby(true).unwrap();
+                mob.set_health(4.0).unwrap();
+                mob.set_fire_ticks(100).unwrap();
+                assert_eq!(mob.set_health(f32::NAN), Err(UnspawnedMobError::Invalid));
+                Flow::Continue
+            },
+            || {
+                with_game(|game| {
+                    let spawned = spawn_pig(game).unwrap();
+                    let m = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == spawned)
+                        .unwrap();
+                    assert!(m.no_ai, "NoAI");
+                    assert!(m.silent, "Silent");
+                    assert!(m.is_baby(), "a baby");
+                    assert_eq!(m.health, 4.0);
+                    assert!(
+                        (1..=100).contains(&m.fire_ticks),
+                        "burning: {}",
+                        m.fire_ticks
+                    );
+                });
             },
         );
     }
@@ -125,7 +168,12 @@ pub(crate) mod tests {
             || {
                 with_game(|game| {
                     let spawned = spawn_pig(game).unwrap();
-                    let m = game.entities.mobs.iter().find(|m| m.id == spawned).unwrap();
+                    let m = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == spawned)
+                        .unwrap();
                     assert_eq!(finalize::base_value(m, Attr::MaxHealth), 1024.0);
                 });
                 assert_eq!(seen.lock().unwrap().take(), Some(Ok(1024.0)));
@@ -146,7 +194,12 @@ pub(crate) mod tests {
             || {
                 with_game(|game| {
                     let spawned = spawn_pig(game).expect("a skipped finalization still spawns");
-                    let m = game.entities.mobs.iter().find(|m| m.id == spawned).unwrap();
+                    let m = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == spawned)
+                        .unwrap();
                     assert_eq!(finalize::base_value(m, Attr::MaxHealth), 20.0);
                     assert!(
                         !finalize::has_modifier(
@@ -186,7 +239,12 @@ pub(crate) mod tests {
     fn the_group_a_listener_leaves_is_what_finalization_reads() {
         with_game(|game| {
             let alone = spawn_pig(game).unwrap();
-            let m = game.entities.mobs.iter().find(|m| m.id == alone).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == alone)
+                .unwrap();
             assert!(!m.is_baby(), "a pack's first member is never a baby");
         });
         let given = Arc::new(Mutex::new(Vec::new()));
@@ -202,7 +260,12 @@ pub(crate) mod tests {
             || {
                 with_game(|game| {
                     let spawned = spawn_pig(game).unwrap();
-                    let m = game.entities.mobs.iter().find(|m| m.id == spawned).unwrap();
+                    let m = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .find(|m| m.core.id == spawned)
+                        .unwrap();
                     assert!(m.is_baby());
                 });
             },
@@ -246,7 +309,7 @@ pub(crate) mod tests {
                     panicked.unwrap_err().downcast_ref::<&str>(),
                     Some(&"unspawned mob fixture fault")
                 );
-                assert_eq!(zombie.id, 70);
+                assert_eq!(zombie.core.id, 70);
                 assert_eq!(zombie.custom_name.as_deref(), Some("Lent"));
                 let back = goals(&zombie);
                 assert!(

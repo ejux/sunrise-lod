@@ -27,7 +27,7 @@ impl crate::game::ServerGame<'_> {
         let (damage_type, attacker) = source.unwrap_or(("minecraft:generic", 0));
         let kind = namespaced(&m.kind.id);
         self.native_living_death_post(mod_api::__private::LivingDeathPostCall {
-            entity: m.id,
+            entity: m.core.id,
             kind: &kind,
             damage_type,
             attacker,

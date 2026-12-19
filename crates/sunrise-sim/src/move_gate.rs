@@ -129,24 +129,6 @@ pub fn arm_with_controlled<'k>(
     }
 }
 
-/// The pre-existing finite, per-axis range on direct `move_by` requests from mods.
-/// It is not a limit on `Entity.move` or `entity_move` listener proposals.
-pub fn valid_mod_move_delta(delta: [f64; 3]) -> bool {
-    delta.iter().all(|v| v.is_finite() && v.abs() <= 64.0)
-}
-
-#[test]
-fn mod_move_deltas_use_an_inclusive_finite_bound_on_every_axis() {
-    assert!(valid_mod_move_delta([-64.0, 0.0, 64.0]));
-    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -64.5, 64.5] {
-        for axis in 0..3 {
-            let mut delta = [0.0; 3];
-            delta[axis] = invalid;
-            assert!(!valid_mod_move_delta(delta));
-        }
-    }
-}
-
 /// [`arm_with`] for a mover whose type name is already a borrowed `&str`.
 #[inline]
 pub fn arm(

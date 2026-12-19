@@ -1,5 +1,9 @@
 //! The transaction journal fake: what a host keeps on each transaction it opens.
-use crate::item::transaction::TransactionFrame;
+use crate::item::transaction::{
+    InvalidTransactionContext, SnapshotCoordinatorAccess, SnapshotEntry,
+    SnapshotJournalCoordinator, SnapshotJournalFrame, SnapshotJournalId, TransactionFrame,
+    drain_root_commits, resume_settlement_panic,
+};
 use crate::{ServerHost, TransactionContext, TransactionScopeError, TransactionUnavailable};
 
 // no wire: in-process testing harness state, not a mod boundary payload.
@@ -13,8 +17,10 @@ use crate::{ServerHost, TransactionContext, TransactionScopeError, TransactionUn
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct FakeJournal<S> {
-    /// Each open transaction's frame identity and starting state, outermost first.
-    kept: Vec<(TransactionFrame, S)>,
+    /// Each open transaction's frame identity, starting state, and enlisted mod snapshot journals,
+    /// outermost first.
+    kept: Vec<(TransactionFrame, S, SnapshotJournalFrame)>,
+    snapshots: SnapshotJournalCoordinator,
     closed: Vec<(usize, bool)>,
     /// Live 1-byte allocation whose address uniquely identifies this journal instance.
     tag: Option<Box<u8>>,
@@ -25,6 +31,7 @@ impl<S> Default for FakeJournal<S> {
     fn default() -> Self {
         Self {
             kept: Vec::new(),
+            snapshots: SnapshotJournalCoordinator::default(),
             closed: Vec::new(),
             tag: None,
             next: 0,
@@ -37,6 +44,7 @@ impl<S> Clone for FakeJournal<S> {
         // A cloned host does not inherit live journal frames or identity from the original.
         Self {
             kept: Vec::new(),
+            snapshots: SnapshotJournalCoordinator::default(),
             closed: self.closed.clone(),
             tag: None,
             next: 0,
@@ -45,6 +53,26 @@ impl<S> Clone for FakeJournal<S> {
 }
 
 impl<S> FakeJournal<S> {
+    /// Enlists a mod [`SnapshotJournal`](crate::SnapshotJournal) participant in the innermost
+    /// open frame on this journal.
+    // hidden: test-support hook that enlists a journal in the open frame; not a mod surface.
+    #[doc(hidden)]
+    pub fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: SnapshotJournalId,
+        capture: &mut dyn FnMut() -> SnapshotEntry,
+    ) -> Result<(), InvalidTransactionContext> {
+        let Some((frame, _, participants)) = self.kept.last_mut() else {
+            return Err(InvalidTransactionContext);
+        };
+        if !frame.matches(tx) {
+            return Err(InvalidTransactionContext);
+        }
+        participants.enlist(id, capture);
+        Ok(())
+    }
+
     /// Runs `callback` inside one scoped transaction on `host`, committing on `true` and
     /// restoring the snapshot from `snapshot` on `false` or unwind.
     pub fn with_scope<H: ServerHost>(
@@ -83,28 +111,47 @@ impl<S> FakeJournal<S> {
                 let Some(at) = journal
                     .kept
                     .iter()
-                    .rposition(|(frame, _)| *frame == self.frame)
+                    .rposition(|(frame, _, _)| *frame == self.frame)
                 else {
                     return;
                 };
                 let mut back = None;
+                let mut aborted_participants = Vec::new();
                 while journal.kept.len() > at + 1 {
-                    let Some((_, was)) = journal.kept.pop() else {
+                    let Some((_, was, participants)) = journal.kept.pop() else {
                         break;
                     };
                     journal.closed.push((journal.kept.len() + 1, false));
                     back = Some(was);
+                    aborted_participants.push(participants);
                 }
-                let Some((_, was)) = journal.kept.pop() else {
+                let Some((_, was, participants)) = journal.kept.pop() else {
                     return;
                 };
                 journal.closed.push((at + 1, self.commit));
                 if !self.commit {
                     back = Some(was);
+                    aborted_participants.push(participants);
+                } else if let Some((_, _, parent)) = journal.kept.last_mut() {
+                    parent.merge_child(participants);
+                } else {
+                    journal.snapshots.enqueue_root_commit(participants);
                 }
-                if let Some(was) = back {
-                    (self.restore)(self.host, was);
+                // A panicking host restore must not skip the participants' reverts.
+                let mut first_panic = back.and_then(|was| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (self.restore)(self.host, was);
+                    }))
+                    .err()
+                });
+                for frame in aborted_participants {
+                    if let Some(payload) = frame.abort()
+                        && first_panic.is_none()
+                    {
+                        first_panic = Some(payload);
+                    }
                 }
+                resume_settlement_panic(first_panic);
             }
         }
         let saved = snapshot(host);
@@ -117,7 +164,7 @@ impl<S> FakeJournal<S> {
                 .checked_add(1)
                 .expect("transaction frame sequence exhausted");
             let frame = TransactionFrame::new(journal_id, j.next, j.kept.len());
-            j.kept.push((frame, saved));
+            j.kept.push((frame, saved, SnapshotJournalFrame::default()));
             frame
         };
         let mut scope = Scope {
@@ -130,6 +177,18 @@ impl<S> FakeJournal<S> {
         let commit = frame.lend(|tx| run(&mut *scope.host, tx));
         scope.commit = commit;
         drop(scope);
+        if commit && journal(host).kept.is_empty() {
+            struct Access<H, S>(fn(&mut H) -> &mut FakeJournal<S>);
+            impl<H, S> SnapshotCoordinatorAccess<H> for Access<H, S> {
+                fn coordinator<'a>(
+                    &'a mut self,
+                    host: &'a mut H,
+                ) -> &'a mut SnapshotJournalCoordinator {
+                    &mut (self.0)(host).snapshots
+                }
+            }
+            drain_root_commits(host, Access(journal));
+        }
         Ok(commit)
     }
 
@@ -139,7 +198,7 @@ impl<S> FakeJournal<S> {
         journal: fn(&H) -> &Self,
         callback: &mut dyn for<'loan> FnMut(&'loan mut dyn ServerHost, &'loan TransactionContext),
     ) -> Result<(), TransactionUnavailable> {
-        let &(frame, _) = journal(host).kept.last().ok_or(TransactionUnavailable)?;
+        let &(frame, _, _) = journal(host).kept.last().ok_or(TransactionUnavailable)?;
         frame.lend(|tx| callback(host, tx));
         Ok(())
     }
@@ -147,7 +206,7 @@ impl<S> FakeJournal<S> {
     /// Whether `tx` names the innermost open transaction (`None` matching when none is open).
     pub fn matches(&self, tx: Option<&TransactionContext>) -> bool {
         match (self.kept.last(), tx) {
-            (Some((frame, _)), Some(tx)) => frame.matches(tx),
+            (Some((frame, _, _)), Some(tx)) => frame.matches(tx),
             (None, None) => true,
             _ => false,
         }

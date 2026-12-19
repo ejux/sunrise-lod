@@ -61,9 +61,9 @@ pub fn pre_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         )
     };
     let inside = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     let in_warm = warm(inside) || warm(m.block_on_legacy(w)) || m.fluids.lava > 0.0;
     let on_warm_strider = m
@@ -80,18 +80,18 @@ pub fn float(m: &mut Mob, w: &MobWorld) {
         return;
     }
     let (x, y, z) = (
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
     // `CollisionContext.isAbove(getLiquidCollisionShape(), blockPosition())`:
     // the column is half a block tall.
-    let above = m.position.y > f64::from(y) + 0.5 - f64::from(1.0e-5_f32);
+    let above = m.core.position.y > f64::from(y) + 0.5 - f64::from(1.0e-5_f32);
     if above && w.fluid(x, y + 1, z) != Fluid::Lava {
         m.ground.on_ground = true;
     } else {
-        let v = m.velocity;
-        m.velocity = sunrise_core::geometry::Vec3::new(v.x * 0.5, v.y * 0.5 + 0.05, v.z * 0.5);
+        let v = m.core.velocity;
+        m.core.velocity = sunrise_core::geometry::Vec3::new(v.x * 0.5, v.y * 0.5 + 0.05, v.z * 0.5);
     }
 }
 /// `Strider.getWalkTargetValue`.
@@ -160,9 +160,9 @@ impl Goal for GoToLava {
             f64::from(b[1]) + 0.5,
             f64::from(b[2]) + 0.5,
         ];
-        let d2 = (m.position.x - center[0]).powi(2)
-            + (m.position.y - center[1]).powi(2)
-            + (m.position.z - center[2]).powi(2);
+        let d2 = (m.core.position.x - center[0]).powi(2)
+            + (m.core.position.y - center[1]).powi(2)
+            + (m.core.position.z - center[2]).powi(2);
         if d2 >= 1.0 {
             self.0.reached = false;
             self.0.try_ticks += 1;

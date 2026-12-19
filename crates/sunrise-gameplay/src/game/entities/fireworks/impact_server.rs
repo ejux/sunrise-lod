@@ -19,7 +19,8 @@ impl crate::game::ServerGame<'_> {
         }
         #[cfg(any(test, feature = "test-support"))]
         ROCKET_IMPACT_PREPARES.with(|count| count.set(count.get() + 1));
-        let (id, join, position, velocity) = (r.id, r.join, r.position, r.velocity);
+        let (id, join, position, velocity) =
+            (r.core.id, r.core.join, r.core.position, r.core.velocity);
         let owner = self.rocket_owner(&r);
         let target = self.native_impact_target(hit);
         // The resident owner keeps its slot during the tick: publish the advanced
@@ -47,8 +48,8 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let r = self.common.entities.rockets[at].clone();
-        let changed = r.position != position
-            || r.velocity != velocity
+        let changed = r.core.position != position
+            || r.core.velocity != velocity
             || target != self.native_impact_target(hit);
         Some((r, canceled || changed))
     }

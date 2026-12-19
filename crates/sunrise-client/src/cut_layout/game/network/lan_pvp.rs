@@ -187,10 +187,10 @@ pub(crate) mod arrow_hit_sound_tests {
                 Some(Who::Player),
             );
             arrow.guest = Some(shooter);
-            arrow.velocity = Vec3::new(0.0, -1.0, 0.0);
+            arrow.core.velocity = Vec3::new(0.0, -1.0, 0.0);
             if case.silent {
                 game.persist.raw.insert(
-                    arrow.id,
+                    arrow.core.id,
                     sunrise_core::nbt::Tag::compound([("Silent", sunrise_core::nbt::Tag::Byte(1))]),
                 );
             }
@@ -389,9 +389,9 @@ mod tests {
                     at,
                     Some(Who::Player),
                 );
-                arrow.id = 90;
+                arrow.core.id = 90;
                 arrow.previous = start;
-                arrow.velocity = Vec3::new(2.0, 0.0, 0.0);
+                arrow.core.velocity = Vec3::new(2.0, 0.0, 0.0);
                 game.projectile_hits_player(
                     &arrow,
                     Hit::Entity {

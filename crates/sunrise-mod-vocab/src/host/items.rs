@@ -53,7 +53,9 @@ pub trait ItemsHost {
     fn hover_name(&self, stack: &ItemStack) -> Result<Text, TextFormError>;
     /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
-    /// component, the data pack's context int provider resolved), None where it is no fuel. API
+    /// component, the data pack's context int provider resolved), None where it is no fuel. Every
+    /// condition in the provider reads false here, while the furnace evaluates `block/fast_cooking`
+    /// against the real block, so an item with a fast-cooking condition reads its non-fast time. API
     /// @API:item_components@.
     fn item_burn_time(&self, item: ItemKey) -> Option<i32>;
     /// Side: both.

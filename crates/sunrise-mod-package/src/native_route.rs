@@ -9,6 +9,26 @@ pub const INTERNALS_PACKAGE: &str = "sunrise-internals";
 /// SDK packages a mod may link and the names of their libraries.
 pub const PACKAGES: [(&str, &str); 2] =
     [(API_PACKAGE, "mod_api"), (INTERNALS_PACKAGE, "internals")];
+/// Path prefix for built-in library crates exported by the SDK (`builtin = true`, `library = true`).
+pub const BUILTIN_SDK_PREFIX: &str = ".sunrise/sdk/api/builtin/";
+
+/// Extract the built-in library folder/package name if `path` is a valid `.sunrise/sdk/api/builtin/<name>` path.
+pub fn builtin_sdk_package(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(BUILTIN_SDK_PREFIX)?;
+    if rest.is_empty() || rest.contains(['/', '\\']) || rest == "." || rest == ".." {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Whether a Cargo dependency entry references a built-in library exported by the SDK.
+pub fn is_builtin_sdk_dependency(value: &toml::Value) -> bool {
+    value
+        .get("path")
+        .and_then(toml::Value::as_str)
+        .and_then(builtin_sdk_package)
+        .is_some()
+}
 
 /// Whether selecting `candidate` for the same registry crate would move the game's pin.
 /// Cargo unifies versions on the same major line, `0.minor` line, or exact `0.0.patch` line.
@@ -38,7 +58,11 @@ pub enum Requirement<'a> {
 /// as well as Cargo's build.
 pub fn requirement<'a>(manifest: &Manifest, cargo: &'a toml::Table, dir: &Path) -> Requirement<'a> {
     if let Some(package) = dependency_tables(cargo)
-        .flat_map(|(_, deps)| deps.iter().map(|(key, value)| package_name(key, value)))
+        .flat_map(|(_, deps)| {
+            deps.iter()
+                .filter(|(_, value)| !is_builtin_sdk_dependency(value))
+                .map(|(key, value)| package_name(key, value))
+        })
         .find(|name| !PACKAGES.iter().any(|(package, _)| package == name))
     {
         Requirement::Registry(package)

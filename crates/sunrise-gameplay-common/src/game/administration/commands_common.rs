@@ -759,50 +759,15 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `Entity.getYRot` and `getXRot`: the entity's angles, not the direction its model faces.
     fn target_rotation(&self, t: Target) -> [f32; 2] {
-        use crate::game::entity::Entity;
+        use crate::game::entity::{EntityProjection, with_common_entity_projection};
         use sunrise_sim::entity_nbt::loaded_rotation;
         let saved_rotation = |id| self.persist.raw.get(&id).map_or([0.0; 2], loaded_rotation);
         match t {
             Target::Player => [self.yaw, self.pitch],
             Target::Guest(conn) => self
                 .command_guest(conn)
-                .map_or([0.0; 2], |g| [g.yaw, g.pitch]),
-            Target::Mob(id) => self
-                .entities
-                .mobs
-                .iter()
-                .find(|m| m.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Item(id) => self
-                .entities
-                .dropped
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Orb(id) => self
-                .entities
-                .orbs
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Projectile(id) => self
-                .entities
-                .projectiles
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Stand(id) => self
-                .entities
-                .armor_stands
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Frame(id) => self
-                .entities
-                .item_frames
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], sunrise_sim::entities::ItemFrame::entity_rotation),
+                .and_then(EntityProjection::projected_rotation)
+                .unwrap_or([0.0; 2]),
             Target::Painting(id) => self
                 .entities
                 .paintings
@@ -811,18 +776,6 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .map_or([0.0; 2], |a| {
                     [f32::from(a.facing) * 90.0, saved_rotation(id)[1]]
                 }),
-            Target::Boat(id) => self
-                .entities
-                .boats
-                .iter()
-                .find(|b| b.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Cart(id) => self
-                .entities
-                .carts
-                .iter()
-                .find(|c| c.id == id)
-                .map_or([0.0; 2], Entity::rotation),
             Target::Fangs(id) => self
                 .entities
                 .fangs
@@ -830,62 +783,13 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .iter()
                 .find(|f| f.id == id)
                 .map_or([0.0; 2], |f| [f.yaw, saved_rotation(id)[1]]),
-            Target::Crystal(id) => self
-                .entities
-                .crystals
-                .iter()
-                .find(|c| c.id == id)
-                .map_or([0.0; 2], |c| c.rotation),
             Target::Cloud(id) => saved_rotation(id),
-            Target::Bolt(id) => self
-                .entities
-                .bolts
-                .iter()
-                .find(|b| b.id == id)
-                .map_or([0.0; 2], |b| b.rotation),
-            Target::Dragon(id) => self
-                .entities
-                .dragon
-                .as_ref()
-                .filter(|a| a.id == id)
-                .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
-            Target::Tnt(id) => self
-                .entities
-                .tnts
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
             Target::Cushion(id) => self
                 .entities
                 .cushions
                 .iter()
                 .find(|a| a.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, saved_rotation(id)[1]]),
-            Target::Falling(id) => self
-                .entities
-                .falling
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Rocket(id) => self
-                .entities
-                .rockets
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Trident(id) => self
-                .entities
-                .tridents
-                .iter()
-                .find(|a| a.id == id)
-                .map_or([0.0; 2], Entity::rotation),
-            Target::Spawner(id) => self
-                .entities
-                .ominous_spawners
-                .iter()
-                .find(|a| a.id == id)
-                .and_then(|a| a.raw.as_deref())
-                .map_or([0.0; 2], sunrise_sim::entity_nbt::rotation),
             Target::Hook(id) => {
                 <Self::State as crate::game::side_ops::items::SideOps>::side_command_hook_rotation(
                     self, id,
@@ -903,7 +807,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .general
                 .row(id)
-                .map(|row| row.rotation)
+                .and_then(EntityProjection::projected_rotation)
                 .or_else(|| {
                     crate::game::side_ops::mobs_rest::SideOps::side_remote_general_rotation(
                         self.side_state(),
@@ -913,6 +817,11 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .unwrap_or([0.0; 2]),
             // Dragon parts aren't admitted by UUID. Natural fence knots never turn.
             Target::DragonPart(_) | Target::Knot(_) => [0.0; 2],
+            other => with_common_entity_projection(self.common(), other, |entity| {
+                entity.projected_rotation()
+            })
+            .flatten()
+            .unwrap_or([0.0; 2]),
         }
     }
 
@@ -1050,7 +959,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or_else(String::new, |m| {
                     sunrise_command::args::normalize(&m.kind.id)
                 }),
@@ -1060,7 +969,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .map_or_else(String::new, |p| p.entity_type().into()),
             Target::Stand(_) => "minecraft:armor_stand".into(),
             Target::General(id) => self
@@ -1083,13 +992,13 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map_or_else(|| "minecraft:oak_boat".into(), |b| b.entity_type()),
             Target::Cart(id) => self
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map_or_else(|| "minecraft:minecart".into(), |c| c.kind.id().into()),
             Target::Other(id) => crate::game::side_ops::player::SideOps::side_other_entity_kind(
                 self.side_state(),
@@ -1125,7 +1034,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or_else(|| Text::translate("entity.", &[]), |m| m.command_name()),
             // ItemEntity.getName: its CustomName, else the stack's item name
             // (`getItemName`: a mod item's Part, else the item's own `getName`).
@@ -1133,7 +1042,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 if let Some(name) = self.custom_name_of(id) {
                     return name;
                 }
-                match self.entities.dropped.iter().find(|i| i.id == id) {
+                match self.entities.dropped.iter().find(|i| i.core.id == id) {
                     Some(item) => self.stack_item_name_text(&item.stack),
                     None => Text::literal(self.pack.names.display_item("")),
                 }
@@ -1145,7 +1054,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)
+                    .find(|f| f.core.id == id)
                     .and_then(|f| f.saved.as_ref())
                     .and_then(|saved| saved.1.get("CustomName"))
                     .or_else(|| self.persist_raw(id).and_then(|r| r.get("CustomName")))
@@ -1158,7 +1067,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)
+                    .find(|f| f.core.id == id)
                     .map(|f| self.res.facts().get(f.state).name.replace(':', "."))
                     .unwrap_or_default();
                 let block = Text::translate(&format!("block.{block}"), &[]);
@@ -1194,7 +1103,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `Entity.getDisplayName` for the mob `id`.
     fn mob_command_name(&self, id: u32) -> Text {
-        let Some(m) = self.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.entities.mobs.iter().find(|m| m.core.id == id) else {
             return Text::translate("entity.", &[]);
         };
         self.decorate_entity_display_name(id, &m.kind.id, self.mob_team_of(m), m.command_name())

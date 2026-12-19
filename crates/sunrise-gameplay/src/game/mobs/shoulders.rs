@@ -35,11 +35,9 @@ impl ServerGame<'_> {
     /// `ServerPlayer.setEntityOnShoulder` for a parrot that touched its
     /// owner: stored in the first free slot, the parrot gone from the world.
     pub fn parrot_to_shoulder(&mut self, mob: u32) {
-        let Some(i) =
-            self.common.entities.mobs.iter().position(|m| {
-                m.id == mob && m.alive() && !m.removed && m.species() == Species::Parrot
-            })
-        else {
+        let Some(i) = self.common.entities.mobs.iter().position(|m| {
+            m.core.id == mob && m.alive() && !m.removed && m.species() == Species::Parrot
+        }) else {
             return;
         };
         let Some(p) = self.common.player.as_ref() else {
@@ -74,7 +72,7 @@ impl ServerGame<'_> {
         }
         let (uuid, now) = (self.acting_uuid(), self.common.world.game_time);
         self.common.creatures.shoulder_time.insert(uuid, now);
-        self.remove_mob_now(self.common.entities.mobs[i].id, false);
+        self.remove_mob_now(self.common.entities.mobs[i].core.id, false);
     }
 
     /// `ServerPlayer.handleShoulderEntities`: the parrots leave the shoulder

@@ -128,7 +128,7 @@ mod tests {
             let stone = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
             game.spawn_item(stone, [0.5, 70.0, 0.5], [0.0; 3], 0);
             let item = game
-                .entity(game.entities.dropped.last().unwrap().id)
+                .entity(game.entities.dropped.last().unwrap().core.id)
                 .unwrap();
             assert_eq!(item.custom_name(game).unwrap(), None);
             assert!(item.set_custom_name(game, Some(name.clone())).unwrap());
@@ -138,7 +138,7 @@ mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 15)
+                .find(|m| m.core.id == 15)
                 .unwrap()
                 .custom_name = Some("Plain".into());
             assert_eq!(
@@ -166,7 +166,7 @@ mod tests {
 
             // An experience orb, a kind whose name only its saved `CustomName` holds.
             game.spawn_orbs([0.5, 70.0, 0.5], 3);
-            let orb_id = game.entities.orbs.last().unwrap().id;
+            let orb_id = game.entities.orbs.last().unwrap().core.id;
             let orb = game.entity(orb_id).unwrap();
             assert_eq!(orb.custom_name(game).unwrap(), None);
             game.put_saved(orb_id, "CustomName", Some(Tag::String("Shiny".into())));
@@ -214,7 +214,7 @@ mod tests {
             // The saved data loads back with the styled name and the flag.
             let t = game.native_entity_target(mob).unwrap();
             game.apply_entity_nbt(t, Tag::Compound(saved)).unwrap();
-            let m = game.entities.mobs.iter().find(|m| m.id == 12).unwrap();
+            let m = game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap();
             assert_eq!(m.custom_name_text.as_ref(), Some(&name));
             assert_eq!(mob.name(game).as_deref(), Some("Grumbles"));
             assert_eq!(mob.custom_name_visible(game), Some(true));

@@ -42,12 +42,17 @@ fn client_base_tick_preserves_previous_eye_sample() {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 15)
+                .find(|m| m.core.id == 15)
                 .unwrap()
                 .fluids
                 .eye_in_water = true;
             game.tick_remote_entities(true);
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == 15).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 15)
+                .unwrap();
             assert!(m.was_eye_in_water);
             assert!(!m.fluids.eye_in_water);
             game.tick_remote_entities(true);
@@ -56,7 +61,7 @@ fn client_base_tick_preserves_previous_eye_sample() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 15)
+                    .find(|m| m.core.id == 15)
                     .unwrap()
                     .was_eye_in_water
             );

@@ -40,6 +40,7 @@ fn render_state(
         painting: None,
         item_frame: None,
         attachments: Some(row.render_attachments.clone()),
+        equipment: None,
     }
     .into()
 }

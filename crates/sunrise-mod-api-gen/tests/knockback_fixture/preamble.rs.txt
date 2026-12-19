@@ -91,6 +91,10 @@ impl KnockbackCreditPlan { fn lend(&self, _: &mut ()) {} }
 struct ServerState { last_hurt_by_player: () }
 struct CommonGame { player: Option<motion::PlayerMotion> }
 struct ServerGame<'a> { common: CommonGame, level: DamageLevel<'a>, server: ServerState }
+impl std::ops::Deref for ServerGame<'_> {
+    type Target = CommonGame;
+    fn deref(&self) -> &Self::Target { &self.common }
+}
 impl ServerGame<'_> {
     fn prepare_knockback_credit(&self, _: i32, _: Option<()>, _: &Attack) -> KnockbackCreditPlan { KnockbackCreditPlan }
     fn player_hurt_by(&self) -> Option<(Who, ())> { None }
@@ -103,6 +107,7 @@ mod game {
     pub mod server_side {
         pub mod entity_server { pub(crate) use crate::damage_level_of; }
     }
+    pub use server_side::entity_server;
     pub mod creatures {
         pub mod knockback { pub(crate) use crate::player_entries::apply_player_knockback; }
     }

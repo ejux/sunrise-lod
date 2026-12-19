@@ -21,6 +21,9 @@ cargo sunrise-mod new glowing-blocks
 cd glowing-blocks
 ```
 
+You can also fill in the [mod generator](https://playsunrise.net/mods/generator) on the website: it makes the
+same project as a `.zip` in your browser. Unzip it and `cd` into the folder.
+
 Open `glowing-blocks` in your editor. The tool gave you a complete mod, not a blank folder. Here's where
 its block, assets and crafting recipe live:
 

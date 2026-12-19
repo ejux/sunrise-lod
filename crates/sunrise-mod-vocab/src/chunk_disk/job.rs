@@ -1,6 +1,7 @@
 //! Captured disk job and its once-only, recoverable completion.
 use super::*;
 use std::sync::OnceLock;
+use sunrise_mod_runtime::attachments::SharedCodecContext;
 
 // no wire: engine-owned recovery snapshot and once-only owner dispatch.
 /// One captured disk record. The dirty mark was consumed before capture; the
@@ -11,6 +12,7 @@ use std::sync::OnceLock;
 pub struct ChunkDiskJob {
     context: ChunkDiskContext,
     captured: Compound,
+    codec_context: SharedCodecContext,
     completed: OnceLock<Compound>,
 }
 
@@ -20,19 +22,26 @@ impl ChunkDiskJob {
     pub fn capture(
         context: &ChunkDiskContext,
         store: &Attachments,
-    ) -> Result<Option<Self>, AttachmentEncodeError> {
+        codec_context: SharedCodecContext,
+    ) -> Option<Self> {
         let hook = match context.phase {
             ChunkDiskPhase::Load => HookId::ChunkDataLoad,
             ChunkDiskPhase::Save => HookId::ChunkDataSave,
         };
         if !crate::listened(hook) {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(Self {
+        let holder = Holder::Chunk(context.pos);
+        let captured =
+            store.to_nbt_for_save(codec_context.as_ref(), |owner, namespace, name, error| {
+                crate::parts::report_attachment_save_error(holder, owner, namespace, name, error);
+            });
+        Some(Self {
             context: context.clone(),
-            captured: store.try_to_nbt()?,
+            captured,
+            codec_context,
             completed: OnceLock::new(),
-        }))
+        })
     }
 
     /// Run on the owning server thread. Repeated inspection or recovery
@@ -43,7 +52,8 @@ impl ChunkDiskJob {
         upgrade_nbt: fn(NbtDataType, i32, Compound) -> Result<Compound, NbtUpgradeError>,
     ) -> &Compound {
         self.completed.get_or_init(|| {
-            let mut data = ChunkDiskData::from_nbt(self.captured.clone());
+            let mut data =
+                ChunkDiskData::from_nbt(self.captured.clone(), self.codec_context.clone());
             let context = OwningChunkDisk::new(&self.context, resources, upgrade_nbt);
             match self.context.phase {
                 ChunkDiskPhase::Load => native_chunk_data_load(&context, &mut data),

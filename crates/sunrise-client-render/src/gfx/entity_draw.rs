@@ -161,7 +161,11 @@ pub(super) fn entity_pipeline_factory<'a>(
             layout: Some(if clouds { cloud_layout } else { entity_layout }),
             vertex: wgpu::VertexState {
                 module: entity_shader,
-                entry_point: Some(if clouds { "vs_cloud" } else { vertex }),
+                entry_point: Some(if clouds && vertex == "vs_entity" {
+                    "vs_cloud"
+                } else {
+                    vertex
+                }),
                 compilation_options: Default::default(),
                 buffers: entity_vertex,
             },

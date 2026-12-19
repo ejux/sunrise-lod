@@ -204,7 +204,7 @@ fn scenario(interruption: Interruption) {
             "the interrupted player keeps the last saved files"
         );
         assert!(
-            game.entities.boats.iter().any(|b| b.id == boat),
+            game.entities.boats.iter().any(|b| b.core.id == boat),
             "the interrupted player's boat stays in the world, not in a file nobody writes"
         );
         if matches!(

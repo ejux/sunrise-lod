@@ -1,8 +1,10 @@
 //! The handlers and their codecs, against the fixture host: literal amounts on writes, the
 //! hostile saved shapes refused, and the journal's nested snapshots.
 use super::*;
+use crate::content::registry_keys::item_key_by_identifier;
 use crate::{
-    AttachmentDescriptor, Capability, HostTransaction, ItemKey, resource_util, testing::FakeHost,
+    AttachmentDescriptor, Capability, CodecContext, HostTransaction, ItemKey, resource_util,
+    testing::FakeHost,
 };
 use std::cell::RefCell;
 
@@ -109,8 +111,10 @@ fn a_fluid_tank_round_trips_through_its_codec_and_moves() {
             .get_existing(server, CHUNK, |value| value.cloned())
             .unwrap()
             .unwrap();
-        let saved = (FLUID_STACKS.encode)(&held).unwrap();
-        let reloaded = (FLUID_STACKS.decode)(&saved).unwrap();
+        let saved = (FLUID_STACKS.encode)(&held, &CodecContext::empty())
+            .unwrap()
+            .unwrap();
+        let reloaded = (FLUID_STACKS.decode)(&saved, &CodecContext::empty()).unwrap();
         assert_eq!(reloaded, StackList::from([(5999, (water.clone(), 250))]));
         // A transfer takes the same amount out again.
         let came = host.transaction(|host, tx| tanks.extract_at(host, tx, 5999, &water, 250));
@@ -283,7 +287,9 @@ fn a_large_item_handler_keeps_the_saved_slot_format() {
             })
             .unwrap()
             .unwrap();
-        let saved = (ITEM_STACKS.encode)(&held).unwrap();
+        let saved = (ITEM_STACKS.encode)(&held, &CodecContext::empty())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             saved.get(&"stacks".into()),
             Some(&Tag::List(vec![Tag::compound([
@@ -293,7 +299,7 @@ fn a_large_item_handler_keeps_the_saved_slot_format() {
             ])]))
         );
         assert_eq!(
-            (ITEM_STACKS.decode)(&saved),
+            (ITEM_STACKS.decode)(&saved, &CodecContext::empty()),
             Ok(StackList::from([(5000, (dirt, 1))]))
         );
     });
@@ -406,21 +412,21 @@ fn install_slot_one_only() -> AttachmentKey<StackList<Pebble>> {
         "attached_storage_test",
         AttachmentDescriptor::new("attached_storage_test:slot_one_only", StackList::new).serialize(
             AttachmentCodec {
-                encode: |list: &StackList<Pebble>| {
+                encode: |list: &StackList<Pebble>, _| {
                     if list.contains_key(&0) {
                         Err(AttachmentError::StackEncoding { index: 0 })
                     } else {
-                        Ok(Compound::new())
+                        Ok(Some(Compound::new()))
                     }
                 },
-                decode: |_| Ok(StackList::new()),
+                decode: |_, _| Ok(StackList::new()),
             },
         ),
     )
 }
 
 #[test]
-fn a_custom_codec_refusing_the_first_slot_still_takes_the_next() {
+fn in_memory_insert_defers_codec_errors_to_save_time() {
     in_world(|| {
         let slot_one_only = install_slot_one_only();
         let mut host = FakeHost::new();
@@ -433,19 +439,19 @@ fn a_custom_codec_refusing_the_first_slot_still_takes_the_next() {
                 &Pebble::Slate,
                 1
             ))),
-            Ok(Ok(0))
+            Ok(Ok(1))
         );
-        assert_eq!(
-            host.transaction(|host, tx| slots.insert(host, tx, &Pebble::Slate, 3)),
-            Ok(3)
-        );
-        assert_eq!(slots.amount(&mut host, 0), 0);
-        assert_eq!(slots.amount(&mut host, 1), 3);
+        assert_eq!(slots.amount(&mut host, 0), 1);
+        let err = host
+            .attachments
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap_err();
+        assert_eq!(err.error, AttachmentError::StackEncoding { index: 0 });
     });
 }
 
 #[test]
-fn bulk_insert_refuses_a_view_beyond_the_stock_codec() {
+fn stock_codec_reports_slot_past_i32_max_at_save_time() {
     let fluids = install_fluids();
     resolve(&[], &["minecraft:water"]);
     let mut host = FakeHost::new();
@@ -459,12 +465,17 @@ fn bulk_insert_refuses_a_view_beyond_the_stock_codec() {
     assert_eq!(view.capacity(&mut host, 0, Some(&water)), 1000);
     assert_eq!(
         host.transaction(|host, tx| view.insert(host, tx, &water, 1)),
-        Ok(0)
+        Ok(1)
     );
+    let err = host
+        .attachments
+        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+        .unwrap_err();
     assert_eq!(
-        fluids.get_existing(&mut host as &mut dyn ServerHost, CHUNK, |value| value
-            .cloned()),
-        Ok(None)
+        err.error,
+        AttachmentError::StackEncoding {
+            index: first_unencodable
+        }
     );
 }
 

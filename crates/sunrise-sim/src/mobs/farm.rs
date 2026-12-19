@@ -72,8 +72,8 @@ pub fn register(m: &mut Mob) {
 /// Chicken.aiStep: wing flapping, slowed falling and laying eggs.
 pub fn chicken_ai_step(m: &mut Mob, _w: &MobWorld, events: &mut Vec<MobEvent>) {
     chicken_flap(m);
-    if !m.ground.on_ground && m.velocity.y < 0.0 {
-        m.velocity.y *= 0.6;
+    if !m.ground.on_ground && m.core.velocity.y < 0.0 {
+        m.core.velocity.y *= 0.6;
     }
     chicken_egg_step(m, events);
 }
@@ -83,10 +83,10 @@ pub fn chicken_egg_step(m: &mut Mob, events: &mut Vec<MobEvent>) {
         m.extra.egg_time -= 1;
         if m.extra.egg_time <= 0 {
             let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             // The sound and `entity_place` follow only a drop (`LayEgg`).
             events.push(MobEvent::LayEgg {
-                mob: m.id,
+                mob: m.core.id,
                 at,
                 pitch,
             });

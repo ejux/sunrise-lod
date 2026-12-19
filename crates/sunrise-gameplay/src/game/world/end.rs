@@ -10,8 +10,10 @@ use sunrise_core::{
 };
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::end_state::{Arriving, END_SPAWN, GatewayArrival, GatewayJob};
+use sunrise_gameplay_common::game::entity_memory::{ExceptionalMembership, exceptional_location};
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
+use sunrise_sim::join_seq::residency::{IdentityDetails, Kind, table::MembershipRecord};
 #[cfg(test)]
 use sunrise_sim::projectiles::Projectile;
 use sunrise_sim::{mobs::Who, projectiles::ProjectileKind, world_spawn::PlayerSpawnFinder};
@@ -870,26 +872,26 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .filter(|e| ticks(e.position))
-            .map(|e| (e.id, e.position, 0.25, 0.25))
+            .filter(|e| ticks(e.core.position))
+            .map(|e| (e.core.id, e.core.position, 0.25, 0.25))
             .collect();
         let mobs: Vec<(u32, Vec3, f32, f32)> = self
             .common
             .entities
             .mobs
             .iter()
-            .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
-            .map(|m| (m.id, m.position, m.width(), m.height()))
+            .filter(|m| ticks(m.core.position) && self.mob_portal_eligible(m))
+            .map(|m| (m.core.id, m.core.position, m.width(), m.height()))
             .chain(
                 self.common
                     .entities
                     .boats
                     .iter()
-                    .filter(|b| ticks(b.position) && self.vehicle_can_use_portal(b.id))
+                    .filter(|b| ticks(b.core.position) && self.vehicle_can_use_portal(b.core.id))
                     .map(|b| {
                         (
-                            b.id,
-                            b.position,
+                            b.core.id,
+                            b.core.position,
                             sunrise_gameplay_common::game::boats_common::WIDTH as f32,
                             sunrise_gameplay_common::game::boats_common::HEIGHT as f32,
                         )
@@ -900,11 +902,11 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .filter(|c| ticks(c.position) && self.vehicle_can_use_portal(c.id))
+                    .filter(|c| ticks(c.core.position) && self.vehicle_can_use_portal(c.core.id))
                     .map(|c| {
                         (
-                            c.id,
-                            c.position,
+                            c.core.id,
+                            c.core.position,
                             super::minecarts::WIDTH as f32,
                             super::minecarts::HEIGHT as f32,
                         )
@@ -927,10 +929,10 @@ impl crate::game::ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .filter(|p| ticks(p.position))
+            .filter(|p| ticks(p.core.position))
             .filter_map(|p| {
                 let pos = sunrise_sim::end_gateway::pearl_gateway(p, |b| is_gateway(self, b))?;
-                Some((p.id, p.owner, p.guest, pos))
+                Some((p.core.id, p.owner, p.guest, pos))
             })
             .collect();
         for (id, owner, guest, pos) in pearls {
@@ -1010,42 +1012,42 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .map(|e| (e.id, true, ticks(e.position)))
-            .chain(
-                self.common
-                    .entities
-                    .mobs
-                    .iter()
-                    .map(|m| (m.id, self.mob_portal_eligible(m), ticks(m.position))),
-            )
-            .chain(
-                self.common
-                    .entities
-                    .boats
-                    .iter()
-                    .map(|b| (b.id, self.vehicle_can_use_portal(b.id), ticks(b.position))),
-            )
-            .chain(
-                self.common
-                    .entities
-                    .carts
-                    .iter()
-                    .map(|c| (c.id, self.vehicle_can_use_portal(c.id), ticks(c.position))),
-            )
+            .map(|e| (e.core.id, true, ticks(e.core.position)))
+            .chain(self.common.entities.mobs.iter().map(|m| {
+                (
+                    m.core.id,
+                    self.mob_portal_eligible(m),
+                    ticks(m.core.position),
+                )
+            }))
+            .chain(self.common.entities.boats.iter().map(|b| {
+                (
+                    b.core.id,
+                    self.vehicle_can_use_portal(b.core.id),
+                    ticks(b.core.position),
+                )
+            }))
+            .chain(self.common.entities.carts.iter().map(|c| {
+                (
+                    c.core.id,
+                    self.vehicle_can_use_portal(c.core.id),
+                    ticks(c.core.position),
+                )
+            }))
             .chain(
                 self.common
                     .entities
                     .projectiles
                     .iter()
                     .filter(|p| matches!(p.kind, ProjectileKind::EnderPearl))
-                    .map(|p| (p.id, true, ticks(p.position))),
+                    .map(|p| (p.core.id, true, ticks(p.core.position))),
             )
             .collect();
         let mut present: std::collections::HashSet<u32> =
             ids.iter().map(|(id, _, _)| *id).collect();
         // A pearl waiting for its exit keeps its portal cooldown.
         present.extend(self.common.end.arrivals.iter().map(|a| match &a.traveller {
-            Arriving::Pearl(p) => p.id,
+            Arriving::Pearl(p) => p.core.id,
             Arriving::Live(id) => *id,
         }));
         self.common
@@ -1067,7 +1069,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .any(|p| p.id == id && matches!(p.kind, ProjectileKind::EnderPearl));
+                .any(|p| p.core.id == id && matches!(p.kind, ProjectileKind::EnderPearl));
             if is_pearl != after_move {
                 continue;
             }
@@ -1107,6 +1109,7 @@ impl crate::game::ServerGame<'_> {
             let (job, target) = self.gateway_job([gateway.x, gateway.y, gateway.z]);
             let arrival = GatewayArrival {
                 traveller: Arriving::Live(id),
+                membership: Default::default(),
                 job,
                 target,
             };
@@ -1120,13 +1123,32 @@ impl crate::game::ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == id)
+            .position(|p| p.core.id == id)
         {
             let pearl = Box::new(self.common.entities.projectiles.remove(i));
+            let location =
+                exceptional_location(self.common.dim.key(), Kind::Projectile, pearl.core.join);
+            let membership = ExceptionalMembership::publish(
+                self.common.persist.membership_journal(),
+                std::num::NonZeroU32::new(id).map(|id| {
+                    MembershipRecord::transferred(
+                        location,
+                        id,
+                        IdentityDetails {
+                            known_uuid: pearl
+                                .uuid
+                                .or_else(|| self.common.persist.uuids.get(&id.get()).copied()),
+                            ..IdentityDetails::default()
+                        },
+                        Some(location),
+                    )
+                }),
+            );
             self.native_leave_skip(id);
             let (job, target) = self.gateway_job([gateway.x, gateway.y, gateway.z]);
             let arrival = GatewayArrival {
                 traveller: Arriving::Pearl(pearl),
+                membership,
                 job,
                 target,
             };
@@ -1195,6 +1217,7 @@ impl crate::game::ServerGame<'_> {
                 // ThrownEnderpearl.teleport: placePortalTicket where it came out.
                 self.common.end.tickets.retain(|(c, _)| *c != key);
                 self.common.end.tickets.push((key, PORTAL_TICKET));
+                drop(arrival.membership);
                 self.add_projectile(*pearl);
             }
         }
@@ -1334,7 +1357,7 @@ pub(in crate::game) mod tests {
                 Vec3::ZERO,
                 None,
             ));
-            let id = game.entities.projectiles[0].id;
+            let id = game.entities.projectiles[0].core.id;
             let pearl = game.entity(id).unwrap();
             assert_eq!(pearl.portal_cooldown(game), Some(0));
             // The write refuses a pearl by name: its cooldown is the End

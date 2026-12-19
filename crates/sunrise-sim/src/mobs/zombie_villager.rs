@@ -33,7 +33,7 @@ pub fn cure_sound(m: &mut Mob) -> Option<MobEvent> {
     let pitch = m.random.next_float() * 0.7 + 0.3;
     Some(MobEvent::Sound(
         "entity.zombie_villager.cure",
-        [m.position.x, m.eye_y(), m.position.z],
+        [m.core.position.x, m.eye_y(), m.core.position.z],
         volume,
         pitch,
     ))
@@ -68,9 +68,9 @@ pub fn start_converting(
     // Strength amplifier: min(difficulty id - 1, 0), always 0 with monsters.
     m.add_effect("minecraft:strength", time, 0);
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 16,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
 }
 
@@ -82,9 +82,9 @@ fn progress(m: &mut Mob, w: &MobWorld) -> i32 {
         let mut special = 0;
         // `(int) getX()` truncates toward zero.
         let (bx, by, bz) = (
-            m.position.x as i32,
-            m.position.y as i32,
-            m.position.z as i32,
+            m.core.position.x as i32,
+            m.core.position.y as i32,
+            m.core.position.z as i32,
         );
         'scan: for x in bx - RADIUS..bx + RADIUS {
             for y in by - RADIUS..by + RADIUS {
@@ -116,7 +116,8 @@ pub fn step(m: &mut Mob, cx: &mut Cx) {
     };
     c.time -= amount;
     if c.time <= 0 {
-        cx.events.push(MobEvent::CureZombieVillager { mob: m.id });
+        cx.events
+            .push(MobEvent::CureZombieVillager { mob: m.core.id });
     }
 }
 

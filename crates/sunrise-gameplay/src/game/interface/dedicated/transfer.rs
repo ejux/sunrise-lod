@@ -347,13 +347,15 @@ impl crate::game::ServerGame<'_> {
         // An autosave of this player still in flight must not land after this write.
         // Its completion fires save hooks, so the Host must still see the server.
         let _ = self.finish_player_autosaves(true);
+        let encode_context = self.attachment_codec_context();
         let host = self.server.lan.as_mut().expect("server host is present");
         let i = host.hub.imported_arrival(uuid, id)?;
         let g = host.hub.guests.take_for_save(i);
-        let written = sunrise_sim::lan::playerdata::save_now(
+        let written = sunrise_sim::lan::playerdata::save_now_with_context(
             &g,
             &self.server.world_root,
             self.common.res.items(),
+            encode_context.as_ref(),
         )
         .and_then(|()| {
             self.write_arrival_records(

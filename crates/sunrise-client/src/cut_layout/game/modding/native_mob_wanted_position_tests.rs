@@ -50,11 +50,11 @@ fn wanted_position_moves_and_navigation_replaces_the_wish() {
             taken[0].travel(&w, &mut level, input, &mut events);
         }
         assert!(
-            taken[0].position.x > 3.55,
+            taken[0].core.position.x > 3.55,
             "position: {:?}",
-            taken[0].position
+            taken[0].core.position
         );
-        assert!((10.5 - taken[0].position.x).abs() < 6.95);
+        assert!((10.5 - taken[0].core.position.x).abs() < 6.95);
         game.entities
             .mobs
             .restore(taken, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);

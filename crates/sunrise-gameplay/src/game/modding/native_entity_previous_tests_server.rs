@@ -46,7 +46,7 @@ fn mob<'a>(game: &'a mut ServerGame<'_>, id: u32) -> &'a mut Mob {
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .expect("the mob")
 }
 
@@ -68,7 +68,7 @@ fn a_walking_villagers_previous_tick_on_the_server() {
             game.tick_mobs().unwrap();
             // Its walk this tick, as its travel leaves it.
             let m = mob(game, id);
-            m.position = Vec3::new(1.75, 70.0, 1.25);
+            m.core.position = Vec3::new(1.75, 70.0, 1.25);
             m.yaw = 40.0;
             m.head_pitch = 5.0;
             let host = &*game as &dyn mod_api::Host;
@@ -125,7 +125,7 @@ fn position_at_eases_from_the_previous_position() {
             );
             let entity = game.entity(id).expect("its handle");
             game.tick_mobs().unwrap();
-            mob(game, id).position = Vec3::new(2.25, 70.5, 1.0);
+            mob(game, id).core.position = Vec3::new(2.25, 70.5, 1.0);
             let host = &*game as &dyn mod_api::Host;
             // 1.5 + 0.5 * (2.25 - 1.5), 70 + 0.5 * 0.5, 1.5 + 0.5 * (1.0 - 1.5).
             assert_eq!(entity.position_at(host, 0.5), Some([1.875, 70.25, 1.25]));

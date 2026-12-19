@@ -158,7 +158,8 @@ def main():
     binary = args.binary
     if not args.reference_only:
         if binary is None:
-            oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
+            oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client',
+                           *lab.VANILLA_GAME],
                           build, 'compile-rust')
             metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                           cwd=lab.ROOT, text=True))

@@ -290,7 +290,13 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
         if self.b.is_block(state, self.b.named.moving_piston)
             && let Some(piston) = self.moving_piston(pos)
         {
-            // `PistonMovingBlockEntity.getCollisionShape`: only a piston base.
+            // `PistonMovingBlockEntity.getCollisionShape` of a retracting piston's
+            // own base: the extended base, joined with a piston head moved by
+            // `getExtendedProgress` (`1 - progress`) along `facing`. At progress
+            // 1.0 that head is a short one back in the cell, and with the base it
+            // fills the cell: the base supports like the retracted piston, a full
+            // cube. Before then the head is shifted forward, and only the
+            // extended base is read.
             if piston.source
                 && !piston.extending
                 && (self.b.is_block(piston.moved_state, self.b.named.piston)
@@ -298,10 +304,11 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
                         .b
                         .is_block(piston.moved_state, self.b.named.sticky_piston))
             {
+                let extended = piston.progress < 1.0;
                 return self
                     .b
                     .table
-                    .set_bool(piston.moved_state, self.b.props.extended, true);
+                    .set_bool(piston.moved_state, self.b.props.extended, extended);
             }
             // The same method for any other moving block: its collision shape
             // is `movedState.getCollisionShape(..).move(dir * extendedProgress)`,

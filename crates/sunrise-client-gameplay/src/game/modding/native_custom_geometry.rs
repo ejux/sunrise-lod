@@ -423,45 +423,10 @@ impl ClientGame<'_> {
         text: &mod_api::Text,
         options: WorldTextOptions,
     ) -> Result<f32, DrawError> {
-        draw.check_label(origin)?;
-        if !pose.iter().chain(&options.at).all(|v| v.is_finite()) {
-            return Err(DrawError::NonFinite);
-        }
+        check_world_text(draw, origin, pose, options.at)?;
         let text = sunrise_client_lib::api_text::to_engine_inprocess(text);
-        let from_camera = DVec3::from(origin) - DVec3::from(draw.camera());
-        let pose =
-            Mat4::from_translation(from_camera.as_vec3()) * world_geometry::row_major_3x4(pose);
-        let hud = |c: u32| {
-            sunrise_client::hud::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
-        };
-        let look = super::native_block_entity_draw::TextLook {
-            color: hud(options.color),
-            shadow: options.shadow,
-            outline: options.outline.map(hud),
-            background: hud(options.background),
-        };
-        let (layer, light) = if options.see_through {
-            (2, 0)
-        } else {
-            let light = if options.glowing { 0xFF } else { options.light };
-            (0, sunrise_client::block_entity_render::vertex_light(light))
-        };
-        let mut quads = Vec::new();
-        let width = self.world_text_quads(&text, options.at, look, pose, |quad| {
-            quads.extend(quad.map(|v| Vertex { layer, light, ..v }));
-            true
-        });
-        // A huge pose entry or origin can overflow the camera-relative corners: draw nothing.
-        if !quads.iter().flat_map(|v| v.pos).all(f32::is_finite) {
-            return Err(DrawError::NonFinite);
-        }
-        let (world, see_through): (&[Vertex], &[Vertex]) = if options.see_through {
-            (&[], &quads)
-        } else {
-            (&quads, &[])
-        };
-        draw.label(from_camera.length_squared(), world, see_through);
-        Ok(width)
+        let layout = self.world_text_layout(&text, options.at, world_text_look(options));
+        submit_world_text(draw, origin, pose, &layout, options, u32::MAX)
     }
     /// Submit unlit ARGB world lines atomically. Invalid coordinates or widths leave the batch
     /// unchanged.
@@ -1493,76 +1458,14 @@ impl ClientGame<'_> {
             .topology(slot)
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
         let topology = draw.effective_topology(base_topology);
-        if mesh_draw.instances.start > mesh_draw.instances.end {
-            return Err(PipelineDrawError::InvalidRange);
-        }
-        if vertices.len() != vertex_bindings.len() {
-            return Err(PipelineDrawError::VertexFormatMismatch);
-        }
-        let mut bound_slices = Vec::with_capacity(vertices.len());
-        let mut vertex_records = Vec::with_capacity(vertices.len());
-        for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
-            let stride = fmt.stride as usize;
-            if slice.len() % 4 != 0 || slice.len() % stride != 0 {
-                return Err(PipelineDrawError::InvalidAlignment);
-            }
-            let record_count = slice.len() / stride;
-            match fmt.step_mode {
-                mod_api::VertexStepMode::Vertex => {
-                    if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
-                        && (range.start > range.end || (range.end as usize) > record_count)
-                    {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                mod_api::VertexStepMode::Instance => {
-                    if (mesh_draw.instances.end as usize) > record_count {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                _ => return Err(PipelineDrawError::VertexFormatMismatch),
-            }
-            vertex_records.push((fmt.step_mode, record_count));
-            bound_slices.push((u32::from(*binding_idx), slice));
-        }
-        check_generated_indices(
-            topology,
+        let bound_slices = check_inline_draw(
+            vertex_bindings,
+            vertices,
+            indices,
             &mesh_draw,
+            topology,
             self.mod_gpu().map_or(u64::MAX, |gpu| gpu.max_buffer_size()),
         )?;
-        match &mesh_draw.range {
-            mod_api::DrawRange::Vertices(range) => {
-                if range.start > range.end {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                let count = range.end - range.start;
-                if matches!(
-                    topology,
-                    mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
-                ) && count % 4 != 0
-                {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-            }
-            mod_api::DrawRange::Indexed {
-                indices: idx_range,
-                base_vertex,
-            } => {
-                let Some((fmt, idx_bytes)) = indices else {
-                    return Err(PipelineDrawError::MissingIndexBuffer);
-                };
-                let elem = fmt.byte_size() as usize;
-                if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
-                    return Err(PipelineDrawError::InvalidAlignment);
-                }
-                let idx_count = idx_bytes.len() / elem;
-                if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                check_indexed_vertices(&vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
-            }
-            _ => return Err(PipelineDrawError::InvalidRange),
-        }
         let resolved_bindings = self.resolve_draw_bindings(draw, slot, bindings)?;
         let empty = mesh_draw.instances.is_empty()
             || match &mesh_draw.range {
@@ -1720,6 +1623,7 @@ impl ClientGame<'_> {
         let gpu = self
             .mod_gpu()
             .ok_or(PipelineDrawError::Mesh(mod_api::MeshError::Unavailable))?;
+        check_generated_indices(topology, &mesh_draw, gpu.max_buffer_size())?;
         let resolved = gpu.resolve_mod_mesh_draw(
             mod_api::content::crash::current_native_mod(),
             mesh,
@@ -1727,7 +1631,7 @@ impl ClientGame<'_> {
             topology,
             &mesh_draw,
         )?;
-        let active_target = pass.target.map(|target| (target, 0));
+        let active_target = pass.target.map(|target| (target, pass.mip_level));
         let resolved_bindings = self.resolve_draw_bindings_into(
             slot,
             bindings,
@@ -1792,7 +1696,7 @@ impl ClientGame<'_> {
             .topology(slot)
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
         let source = self.resolve_indirect_draw(slot, topology, indirect)?;
-        let active_target = pass.target.map(|target| (target, 0));
+        let active_target = pass.target.map(|target| (target, pass.mip_level));
         let resolved_bindings = self.resolve_draw_bindings_into(
             slot,
             indirect.bindings,
@@ -1863,68 +1767,15 @@ impl ClientGame<'_> {
             .mod_pipelines
             .topology(slot)
             .unwrap_or(mod_api::PrimitiveTopology::Quads);
-        if mesh_draw.instances.start > mesh_draw.instances.end {
-            return Err(PipelineDrawError::InvalidRange);
-        }
-        if vertices.len() != vertex_bindings.len() {
-            return Err(PipelineDrawError::VertexFormatMismatch);
-        }
-        let mut bound_slices = Vec::with_capacity(vertices.len());
-        for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
-            let stride = fmt.stride as usize;
-            if slice.len() % 4 != 0 || slice.len() % stride != 0 {
-                return Err(PipelineDrawError::InvalidAlignment);
-            }
-            let record_count = slice.len() / stride;
-            match fmt.step_mode {
-                mod_api::VertexStepMode::Vertex => {
-                    if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
-                        && (range.start > range.end || (range.end as usize) > record_count)
-                    {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                mod_api::VertexStepMode::Instance => {
-                    if (mesh_draw.instances.end as usize) > record_count {
-                        return Err(PipelineDrawError::InvalidRange);
-                    }
-                }
-                _ => return Err(PipelineDrawError::VertexFormatMismatch),
-            }
-            bound_slices.push((u32::from(*binding_idx), slice));
-        }
-        match &mesh_draw.range {
-            mod_api::DrawRange::Vertices(range) => {
-                if range.start > range.end {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-                let count = range.end - range.start;
-                if matches!(
-                    topology,
-                    mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
-                ) && count % 4 != 0
-                {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-            }
-            mod_api::DrawRange::Indexed {
-                indices: idx_range, ..
-            } => {
-                let Some((fmt, idx_bytes)) = indices else {
-                    return Err(PipelineDrawError::MissingIndexBuffer);
-                };
-                let elem = fmt.byte_size() as usize;
-                if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
-                    return Err(PipelineDrawError::InvalidAlignment);
-                }
-                let idx_count = idx_bytes.len() / elem;
-                if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
-                    return Err(PipelineDrawError::InvalidRange);
-                }
-            }
-            _ => return Err(PipelineDrawError::InvalidRange),
-        }
-        let active_target = pass.target.map(|target| (target, 0));
+        let bound_slices = check_inline_draw(
+            vertex_bindings,
+            vertices,
+            indices,
+            &mesh_draw,
+            topology,
+            self.mod_gpu().map_or(u64::MAX, |gpu| gpu.max_buffer_size()),
+        )?;
+        let active_target = pass.target.map(|target| (target, pass.mip_level));
         let resolved_bindings = self.resolve_draw_bindings_into(
             slot,
             bindings,
@@ -2323,6 +2174,81 @@ impl ClientGame<'_> {
     }
 }
 
+/// What a posed text refuses before its layout: an `origin`, `pose` or `at` that is not finite.
+pub(in crate::game) fn check_world_text(
+    draw: &WorldGeometry,
+    origin: [f64; 3],
+    pose: [f32; 12],
+    at: [f32; 2],
+) -> Result<(), DrawError> {
+    draw.check_label(origin)?;
+    if !pose.iter().chain(&at).all(|v| v.is_finite()) {
+        return Err(DrawError::NonFinite);
+    }
+    Ok(())
+}
+
+/// `options`' colours as [`ClientGame::world_text_layout`] takes them, in the HUD batch's.
+pub(in crate::game) fn world_text_look(
+    options: WorldTextOptions,
+) -> super::native_block_entity_draw::TextLook {
+    use sunrise_client::hud_layout::abgr;
+    super::native_block_entity_draw::TextLook {
+        color: abgr(options.color),
+        shadow: options.shadow,
+        outline: options.outline.map(abgr),
+        background: abgr(options.background),
+    }
+}
+
+/// A laid-out posed text submitted as [`ClientGame::native_world_text`] submits it: under `pose`
+/// (row-major 3×4) at `origin`, the camera subtracted in `f64`, depth tested with the labels the
+/// world's name tags draw with, far to near by `origin`, full bright when glowing and otherwise
+/// in `light`, or see-through with the labels' copies over everything. Each vertex's colour is
+/// multiplied by ARGB `tint` (`u32::MAX` leaves it). A finite pose or origin that still
+/// overflows a vertex to infinity or NaN is refused, with nothing drawn.
+pub(in crate::game) fn submit_world_text(
+    draw: &mut WorldGeometry,
+    origin: [f64; 3],
+    pose: [f32; 12],
+    layout: &super::native_block_entity_draw::WorldTextLayout,
+    options: WorldTextOptions,
+    tint: u32,
+) -> Result<f32, DrawError> {
+    let from_camera = DVec3::from(origin) - DVec3::from(draw.camera());
+    let pose = Mat4::from_translation(from_camera.as_vec3()) * world_geometry::row_major_3x4(pose);
+    let (layer, light) = if options.see_through {
+        (2, 0)
+    } else {
+        let light = if options.glowing { 0xFF } else { options.light };
+        (0, sunrise_client::block_entity_render::vertex_light(light))
+    };
+    let tint = (tint != u32::MAX).then(|| sunrise_client::hud_layout::abgr(tint));
+    let mut quads = Vec::with_capacity(layout.quads() * 4);
+    let width = layout.emit(pose, |quad| {
+        quads.extend(quad.map(|v| Vertex {
+            layer,
+            light,
+            color: tint.map_or(v.color, |tint| {
+                crate::game::host::draw::gui_canvas::multiply_abgr(v.color, tint)
+            }),
+            ..v
+        }));
+        true
+    });
+    // A huge pose entry or origin can overflow the camera-relative corners: draw nothing.
+    if !quads.iter().flat_map(|v| v.pos).all(f32::is_finite) {
+        return Err(DrawError::NonFinite);
+    }
+    let (world, see_through): (&[Vertex], &[Vertex]) = if options.see_through {
+        (&[], &quads)
+    } else {
+        (&quads, &[])
+    };
+    draw.label(from_camera.length_squared(), world, see_through);
+    Ok(width)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn submit_opaque_model_copy(
     entities: &mut Vec<Vertex>,
@@ -2375,6 +2301,90 @@ fn submit_opaque_model_copy(
         .retain_valid_since(start);
 }
 
+/// The checks every inline (per-frame bytes) draw makes, whichever pass records it (#6409):
+/// one vertex slice per declared binding, each aligned and holding the records its step mode
+/// reads, a valid instance and vertex range, a generated index count the device can hold, and
+/// for an indexed draw an aligned index slice whose indices (plus `base_vertex`) address
+/// records every per-vertex slice holds. Answers each slice with its binding index.
+fn check_inline_draw<'v>(
+    vertex_bindings: &[(u8, mod_api::VertexFormat)],
+    vertices: &[&'v [u8]],
+    indices: Option<(mod_api::IndexFormat, &[u8])>,
+    mesh_draw: &mod_api::MeshDraw,
+    topology: mod_api::PrimitiveTopology,
+    max_buffer_size: u64,
+) -> Result<Vec<(u32, &'v [u8])>, PipelineDrawError> {
+    if mesh_draw.instances.start > mesh_draw.instances.end {
+        return Err(PipelineDrawError::InvalidRange);
+    }
+    if vertices.len() != vertex_bindings.len() {
+        return Err(PipelineDrawError::VertexFormatMismatch);
+    }
+    let mut bound_slices = Vec::with_capacity(vertices.len());
+    // The fewest records a vertex-step slice holds: every index must address one of them.
+    let mut vertex_records: Option<usize> = None;
+    for ((binding_idx, fmt), &slice) in vertex_bindings.iter().zip(vertices.iter()) {
+        let stride = fmt.stride as usize;
+        if slice.len() % 4 != 0 || slice.len() % stride != 0 {
+            return Err(PipelineDrawError::InvalidAlignment);
+        }
+        let record_count = slice.len() / stride;
+        match fmt.step_mode {
+            mod_api::VertexStepMode::Vertex => {
+                if let mod_api::DrawRange::Vertices(ref range) = mesh_draw.range
+                    && (range.start > range.end || (range.end as usize) > record_count)
+                {
+                    return Err(PipelineDrawError::InvalidRange);
+                }
+                vertex_records =
+                    Some(vertex_records.map_or(record_count, |fewest| fewest.min(record_count)));
+            }
+            mod_api::VertexStepMode::Instance => {
+                if (mesh_draw.instances.end as usize) > record_count {
+                    return Err(PipelineDrawError::InvalidRange);
+                }
+            }
+            _ => return Err(PipelineDrawError::VertexFormatMismatch),
+        }
+        bound_slices.push((u32::from(*binding_idx), slice));
+    }
+    check_generated_indices(topology, mesh_draw, max_buffer_size)?;
+    match &mesh_draw.range {
+        mod_api::DrawRange::Vertices(range) => {
+            if range.start > range.end {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+            let count = range.end - range.start;
+            if matches!(
+                topology,
+                mod_api::PrimitiveTopology::Quads | mod_api::PrimitiveTopology::Lines
+            ) && count % 4 != 0
+            {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+        }
+        mod_api::DrawRange::Indexed {
+            indices: idx_range,
+            base_vertex,
+        } => {
+            let Some((fmt, idx_bytes)) = indices else {
+                return Err(PipelineDrawError::MissingIndexBuffer);
+            };
+            let elem = fmt.byte_size() as usize;
+            if idx_bytes.len() % elem != 0 || idx_bytes.len() % 4 != 0 {
+                return Err(PipelineDrawError::InvalidAlignment);
+            }
+            let idx_count = idx_bytes.len() / elem;
+            if idx_range.start > idx_range.end || (idx_range.end as usize) > idx_count {
+                return Err(PipelineDrawError::InvalidRange);
+            }
+            check_indexed_vertices(vertex_records, fmt, idx_bytes, idx_range, *base_vertex)?;
+        }
+        _ => return Err(PipelineDrawError::InvalidRange),
+    }
+    Ok(bound_slices)
+}
+
 fn submit_material_model_copy<'a>(
     scope: &mut sunrise_client::gfx::EntityQuadScope<'_>,
     faces: impl IntoIterator<Item = &'a sunrise_client::models::catalog::BakedFace>,
@@ -2417,11 +2427,12 @@ fn check_generated_indices(
     Ok(())
 }
 
-/// Check that an indexed draw only reaches records every per-vertex buffer holds: each
-/// vertex-step buffer is non-empty, and the largest index in `range` plus `base_vertex` falls
-/// inside all of them. `records` lists each bound buffer's step mode and record count.
+/// Check that an indexed draw only reaches records every per-vertex buffer holds: the lowest
+/// index in `range` plus `base_vertex` is at least 0, and the largest falls inside the shortest
+/// vertex-step buffer. `vertex_records` is that buffer's record count; `None` when no buffer
+/// steps per vertex (instance-step buffers are bounded by the instance range instead).
 fn check_indexed_vertices(
-    records: &[(mod_api::VertexStepMode, usize)],
+    vertex_records: Option<usize>,
     format: mod_api::IndexFormat,
     index_bytes: &[u8],
     range: &std::ops::Range<u32>,
@@ -2442,12 +2453,10 @@ fn check_indexed_vertices(
         .fold((u32::MAX, 0), |(lo, hi), i| (lo.min(i), hi.max(i)));
     let first = i64::from(lowest) + i64::from(base_vertex);
     let last = i64::from(highest) + i64::from(base_vertex);
-    for &(step, count) in records {
-        if step == mod_api::VertexStepMode::Vertex && (first < 0 || last >= count as i64) {
-            return Err(PipelineDrawError::InvalidRange);
-        }
+    match vertex_records {
+        Some(count) if first < 0 || last >= count as i64 => Err(PipelineDrawError::InvalidRange),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a compute dispatch uses one storage buffer or one storage-image mip level twice with
@@ -2628,48 +2637,86 @@ mod tests {
 
     #[test]
     fn indexed_draws_need_every_vertex_buffer_to_hold_the_indexed_records() {
-        use mod_api::{IndexFormat, VertexStepMode};
+        use mod_api::IndexFormat;
         let indices: Vec<u8> = [0u16, 1, 2, 0]
             .iter()
             .flat_map(|i| i.to_le_bytes())
             .collect();
-        let check = |records: &[(VertexStepMode, usize)], base: i32| {
+        let check = |records: Option<usize>, base: i32| {
             check_indexed_vertices(records, IndexFormat::Uint16, &indices, &(0..4), base)
         };
-        assert_eq!(check(&[(VertexStepMode::Vertex, 3)], 0), Ok(()));
+        assert_eq!(check(Some(3), 0), Ok(()));
         // An empty per-vertex buffer with a non-empty indexed range is refused, not drawn.
-        assert_eq!(
-            check(&[(VertexStepMode::Vertex, 0)], 0),
-            Err(PipelineDrawError::InvalidRange)
-        );
+        assert_eq!(check(Some(0), 0), Err(PipelineDrawError::InvalidRange));
         // The largest index (2) must fit, after `base_vertex`.
-        assert_eq!(
-            check(&[(VertexStepMode::Vertex, 2)], 0),
-            Err(PipelineDrawError::InvalidRange)
-        );
+        assert_eq!(check(Some(2), 0), Err(PipelineDrawError::InvalidRange));
         // `base_vertex` 2 moves the largest index to record 4.
-        assert_eq!(check(&[(VertexStepMode::Vertex, 5)], 2), Ok(()));
-        assert_eq!(
-            check(&[(VertexStepMode::Vertex, 4)], 2),
-            Err(PipelineDrawError::InvalidRange)
-        );
+        assert_eq!(check(Some(5), 2), Ok(()));
+        assert_eq!(check(Some(4), 2), Err(PipelineDrawError::InvalidRange));
         // A negative `base_vertex` that moves the lowest index below record 0 is refused.
-        assert_eq!(
-            check(&[(VertexStepMode::Vertex, 4)], -1),
-            Err(PipelineDrawError::InvalidRange)
-        );
+        assert_eq!(check(Some(4), -1), Err(PipelineDrawError::InvalidRange));
         // Instance-step buffers are bounded by the instance range, not by the indices.
-        assert_eq!(check(&[(VertexStepMode::Instance, 0)], 0), Ok(()));
+        assert_eq!(check(None, 0), Ok(()));
         // An empty range reads nothing.
         assert_eq!(
-            check_indexed_vertices(
-                &[(VertexStepMode::Vertex, 0)],
-                IndexFormat::Uint16,
-                &indices,
-                &(2..2),
-                0
-            ),
+            check_indexed_vertices(Some(0), IndexFormat::Uint16, &indices, &(2..2), 0),
             Ok(())
+        );
+    }
+
+    /// An inline draw is checked the same way in the world pass and in an offscreen frame-graph
+    /// pass (#6409), so these refusals hold for both: an index (plus `base_vertex`) past the
+    /// vertex records, and a generated index count past the device's largest buffer.
+    #[test]
+    fn inline_draws_refuse_out_of_range_indices_and_oversized_generated_indices() {
+        use mod_api::{IndexFormat, MeshDraw, PrimitiveTopology, VertexFormat};
+        let bindings = [(0u8, VertexFormat::position_tex_color())];
+        let stride = bindings[0].1.stride as usize;
+        // Four vertex records.
+        let vertices = vec![0u8; stride * 4];
+        let index_bytes =
+            |indices: &[u16]| -> Vec<u8> { indices.iter().flat_map(|i| i.to_le_bytes()).collect() };
+        let check = |indices: &[u8], draw: MeshDraw| {
+            check_inline_draw(
+                &bindings,
+                &[&vertices],
+                Some((IndexFormat::Uint16, indices)),
+                &draw,
+                PrimitiveTopology::Triangles,
+                u64::MAX,
+            )
+            .map(|slices| slices.len())
+        };
+        let in_range = index_bytes(&[0, 1, 2, 3]);
+        assert_eq!(check(&in_range, MeshDraw::indexed(0..4, 0)), Ok(1));
+        // Index 4 addresses a fifth record the slice does not hold.
+        let past = index_bytes(&[0, 1, 2, 4]);
+        assert_eq!(
+            check(&past, MeshDraw::indexed(0..4, 0)),
+            Err(PipelineDrawError::InvalidRange)
+        );
+        // `base_vertex` 1 moves index 3 past the last record.
+        assert_eq!(
+            check(&in_range, MeshDraw::indexed(0..4, 1)),
+            Err(PipelineDrawError::InvalidRange)
+        );
+        // `base_vertex` -1 moves index 0 below the first record.
+        assert_eq!(
+            check(&in_range, MeshDraw::indexed(0..4, -1)),
+            Err(PipelineDrawError::InvalidRange)
+        );
+        // A quad draw whose generated indices need a larger buffer than the device allows.
+        assert_eq!(
+            check_inline_draw(
+                &bindings,
+                &[&vertices],
+                None,
+                &MeshDraw::vertices(0..4),
+                PrimitiveTopology::Quads,
+                23,
+            )
+            .map(|slices| slices.len()),
+            Err(PipelineDrawError::InvalidRange)
         );
     }
 
@@ -2869,7 +2916,7 @@ mod tests {
                     assert_eq!(out.len(), 7 * 6 * 4);
                     let model = game.native_block_state_model(table).unwrap();
                     let slot = mod_api::__private::game::Fields::fields(&model).slot;
-                    assert!(!game.model_faces(slot).unwrap().is_empty());
+                    assert!(game.model_faces(slot).unwrap().iter().next().is_some());
                     assert_eq!(
                         game.client
                             .standalone_geometry
@@ -5136,6 +5183,380 @@ mod tests {
                 Err(mod_api::PipelineDrawError::Mesh(MeshError::Unavailable))
             );
             game.client.renderer.0 = renderer_slot;
+        });
+    }
+
+    /// The answers of a pass's two draws in [`MipHazardProbe`].
+    type MipHazardAnswers = std::sync::Arc<Mutex<Vec<Result<(), PipelineDrawError>>>>;
+
+    /// Records one offscreen pass into mip 1 of a two-level target, with two draws sampling
+    /// that target: mip 0 (another level) and mip 1 (the level the pass writes).
+    struct MipHazardProbe(MipHazardAnswers);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for MipHazardProbe {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            event.register(
+                mod_api::RenderPipeline::new(
+                    Identifier::parse("mip_hazard:sampled").unwrap(),
+                    Identifier::parse("mip_hazard:core/sampled").unwrap(),
+                    mod_api::PipelineBlend::Opaque,
+                    mod_api::WorldDepth::ThroughWalls,
+                )
+                .sampler(
+                    "ColorTex",
+                    mod_api::Sampler::new(
+                        mod_api::SamplerFilter::Nearest,
+                        mod_api::SamplerAddress::ClampToEdge,
+                    ),
+                ),
+            );
+        }
+
+        fn frame_graph_setup(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::FrameGraphSetupEvent<'_>,
+        ) {
+            let desc = mod_api::RenderTargetDescriptor::new([16, 16])
+                .color_target(mod_api::RenderTargetFormat::Rgba8Unorm)
+                .mip_levels(2);
+            let target = host.create_render_target(&desc).unwrap();
+            let pipeline = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("mip_hazard:sampled").unwrap())
+                .unwrap();
+            // One quad of the default `PositionTexColor` format: 24 bytes a vertex.
+            let quad = [0u8; 96];
+            let answers = self.0.clone();
+            event
+                .graph
+                .add_pass(
+                    mod_api::FramePassDescriptor::new(
+                        "mip_hazard",
+                        mod_api::FrameTarget::Mod(target),
+                    )
+                    .mip_level(1),
+                    &mut |pass| {
+                        for mip in [0, 1] {
+                            let view = mod_api::RenderTargetMipView::single(target, 0, mip);
+                            answers.lock().unwrap().push(pass.draw_vertices(
+                                pipeline,
+                                &[&quad],
+                                None,
+                                mod_api::MeshDraw::vertices(0..4),
+                                &mod_api::DrawBindings::default().texture(
+                                    "ColorTex",
+                                    mod_api::TextureSource::RenderTargetColorMip(view),
+                                ),
+                            ));
+                        }
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    /// An offscreen pass attaches the mip level its descriptor names (#6661): a draw in a pass
+    /// that renders into mip 1 may sample mip 0 of the same target, and sampling mip 1, the
+    /// level it writes, is the read/write hazard. The draws were checked as if mip 0 were
+    /// attached, which refused the first and let the second through.
+    #[test]
+    #[ignore = "daily"]
+    fn an_offscreen_draw_is_checked_against_the_mip_its_pass_renders_into() {
+        use mod_api::__private::take_hook_panics;
+        use sunrise_client::gfx::world_primitives::FrameHooks;
+
+        // The mod's pipeline registration is process-global and published once: run in a child.
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::native_custom_geometry::tests::an_offscreen_draw_is_checked_against_the_mip_its_pass_renders_into",
+            "SUNRISE_MOD_OFFSCREEN_MIP_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (_event_loop, window) =
+                crate::game::native_hooks::particle_count_tests::hidden_window();
+            game.common.options.offscreen = true;
+            let renderer = game.new_renderer(window.clone()).unwrap();
+            game.set_renderer(renderer);
+            game.client.window.0 = Some(window);
+
+            let answers = MipHazardAnswers::default();
+            mod_platform::__private::install(
+                vec![ModEntry::new(
+                    "mip_hazard",
+                    Box::new(MipHazardProbe(answers.clone())),
+                )]
+                .into(),
+            );
+            let _ = take_hook_panics();
+
+            let mut pipelines = Vec::new();
+            use mod_api::__private::game::RegistrationContextNew;
+            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            assert_eq!(pipelines.len(), 1);
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
+            let shaders = tempfile::tempdir().unwrap();
+            let core = shaders.path().join("assets/mip_hazard/shaders/core");
+            std::fs::create_dir_all(&core).unwrap();
+            std::fs::write(
+                core.join("sampled.vsh"),
+                "#version 330\n\
+                 in vec3 Position;\n\
+                 in vec2 UV0;\n\
+                 in vec4 Color;\n\
+                 out vec2 vUv;\n\
+                 out vec4 vColor;\n\
+                 void main() {\n\
+                     gl_Position = vec4(Position.xy, 0.5, 1.0);\n\
+                     vUv = UV0;\n\
+                     vColor = Color;\n\
+                 }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                core.join("sampled.fsh"),
+                "#version 330\n\
+                 uniform sampler2D ColorTex;\n\
+                 in vec2 vUv;\n\
+                 in vec4 vColor;\n\
+                 out vec4 fragColor;\n\
+                 void main() {\n\
+                     fragColor = texture(ColorTex, vUv) * vColor;\n\
+                 }\n",
+            )
+            .unwrap();
+            let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+            render.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                &sunrise_assets::resource_source::ResourceSource::directory(
+                    shaders.path().to_owned(),
+                ),
+                7,
+            )
+            .unwrap();
+            game.client.client_pack.render = std::sync::Arc::new(render);
+
+            let camera = test_camera([0.0; 3], Mat4::IDENTITY);
+            let mut draw = WorldGeometry::default();
+            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+            {
+                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                driver.on_frame_graph_setup(&[], false);
+                let graph = driver.take_frame_graph().unwrap();
+                assert_eq!(graph.passes.len(), 1);
+                assert_eq!(graph.passes[0].mip_level, 1);
+                // The accepted draw sampling the other level is recorded; the refused one is not.
+                assert_eq!(graph.passes[0].draws.len(), 1);
+            }
+            let panics = take_hook_panics();
+            assert!(panics.is_empty(), "{panics:?}");
+            assert_eq!(
+                *answers.lock().unwrap(),
+                [Ok(()), Err(PipelineDrawError::TargetReadWriteHazard)],
+                "sampling mip 0 is fine in a pass into mip 1; sampling mip 1 is the hazard"
+            );
+        });
+    }
+
+    /// What each draw a [`RangeProbe`] records answered, in order.
+    type RangeAnswers = std::sync::Arc<Mutex<Vec<Result<(), PipelineDrawError>>>>;
+
+    /// Records into one offscreen pass: an inline indexed draw whose index addresses a record
+    /// past its vertex slice, one whose negative `base_vertex` moves an index below record 0,
+    /// and then one valid draw.
+    struct RangeProbe(RangeAnswers);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for RangeProbe {
+        fn register_render_pipelines(
+            &self,
+            _: &mod_api::RegistrationContext,
+            event: &mut mod_api::RegisterRenderPipelinesEvent<'_>,
+        ) {
+            event.register(mod_api::RenderPipeline::new(
+                Identifier::parse("range_probe:plain").unwrap(),
+                Identifier::parse("range_probe:core/plain").unwrap(),
+                mod_api::PipelineBlend::Opaque,
+                mod_api::WorldDepth::ThroughWalls,
+            ));
+        }
+
+        fn frame_graph_setup(
+            &self,
+            host: &dyn ClientHost,
+            event: &mut mod_api::FrameGraphSetupEvent<'_>,
+        ) {
+            let desc = mod_api::RenderTargetDescriptor::new([8, 8])
+                .color_target(mod_api::RenderTargetFormat::Rgba8Unorm);
+            let target = host.create_render_target(&desc).unwrap();
+            let pipeline = host
+                .render_assets()
+                .render_pipeline(&Identifier::parse("range_probe:plain").unwrap())
+                .unwrap();
+            // Four records of the default `PositionTexColor` format: 24 bytes a vertex.
+            let vertices = [0u8; 96];
+            let indices =
+                |list: [u16; 6]| -> Vec<u8> { list.iter().flat_map(|i| i.to_le_bytes()).collect() };
+            let past = indices([0, 1, 2, 2, 3, 4]);
+            let inside = indices([0, 1, 2, 2, 3, 0]);
+            let answers = self.0.clone();
+            event
+                .graph
+                .add_pass(
+                    mod_api::FramePassDescriptor::new(
+                        "range_probe",
+                        mod_api::FrameTarget::Mod(target),
+                    ),
+                    &mut |pass| {
+                        let mut draw = |index_bytes: &[u8], base_vertex: i32| {
+                            answers.lock().unwrap().push(pass.draw_vertices(
+                                pipeline,
+                                &[&vertices],
+                                Some((mod_api::IndexFormat::Uint16, index_bytes)),
+                                mod_api::MeshDraw::indexed(0..6, base_vertex),
+                                &mod_api::DrawBindings::EMPTY,
+                            ));
+                        };
+                        // Index 4 addresses a fifth record the slice does not hold.
+                        draw(&past, 0);
+                        // `base_vertex` -1 moves index 0 below record 0.
+                        draw(&inside, -1);
+                        // In range: recorded.
+                        draw(&inside, 0);
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    /// A frame-graph pass checks an inline indexed draw as the world pass does (#6409): an index
+    /// past the vertex slice and a negative `base_vertex` that underflows are `InvalidRange`, and
+    /// a refused draw records nothing; the valid draw after them is the pass's only draw.
+    #[test]
+    #[ignore = "daily"]
+    fn an_offscreen_pass_refuses_indices_outside_its_vertex_slice() {
+        use mod_api::__private::take_hook_panics;
+        use sunrise_client::gfx::world_primitives::FrameHooks;
+
+        // The mod's pipeline registration is process-global and published once: run in a child.
+        if super::super::native_entity_refs::tests::run_fresh_cases(
+            "game::client_side::native_custom_geometry::tests::an_offscreen_pass_refuses_indices_outside_its_vertex_slice",
+            "SUNRISE_MOD_OFFSCREEN_RANGE_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (_event_loop, window) =
+                crate::game::native_hooks::particle_count_tests::hidden_window();
+            game.common.options.offscreen = true;
+            let renderer = game.new_renderer(window.clone()).unwrap();
+            game.set_renderer(renderer);
+            game.client.window.0 = Some(window);
+
+            let answers = RangeAnswers::default();
+            mod_platform::__private::install(
+                vec![ModEntry::new(
+                    "range_probe",
+                    Box::new(RangeProbe(answers.clone())),
+                )]
+                .into(),
+            );
+            let _ = take_hook_panics();
+
+            let mut pipelines = Vec::new();
+            use mod_api::__private::game::RegistrationContextNew;
+            sunrise_gameplay_common::game::native_hooks::native_register_render_pipelines(
+                &mod_api::RegistrationContext::new(),
+                &mut pipelines,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
+            assert_eq!(pipelines.len(), 1);
+            let vanilla = tempfile::tempdir().unwrap();
+            std::fs::write(
+                vanilla.path().join("render-pipelines.json"),
+                r#"{"required":["minecraft:pipeline/solid_block"],"optional":["minecraft:pipeline/wireframe"]}"#,
+            )
+            .unwrap();
+            sunrise_client_render::mod_pipelines::register(pipelines, vanilla.path()).unwrap();
+            let shaders = tempfile::tempdir().unwrap();
+            let core = shaders.path().join("assets/range_probe/shaders/core");
+            std::fs::create_dir_all(&core).unwrap();
+            std::fs::write(
+                core.join("plain.vsh"),
+                "#version 330\n\
+                 in vec3 Position;\n\
+                 in vec2 UV0;\n\
+                 in vec4 Color;\n\
+                 out vec4 vColor;\n\
+                 void main() {\n\
+                     gl_Position = vec4(Position.xy, 0.5, 1.0);\n\
+                     vColor = Color;\n\
+                 }\n",
+            )
+            .unwrap();
+            std::fs::write(
+                core.join("plain.fsh"),
+                "#version 330\n\
+                 in vec4 vColor;\n\
+                 out vec4 fragColor;\n\
+                 void main() {\n\
+                     fragColor = vColor;\n\
+                 }\n",
+            )
+            .unwrap();
+            let mut render = sunrise_client_render::assets::RenderAssets::unpublished();
+            render.mod_pipelines = sunrise_client_render::mod_pipelines::Pipelines::load(
+                &sunrise_assets::resource_source::ResourceSource::directory(
+                    shaders.path().to_owned(),
+                ),
+                7,
+            )
+            .unwrap();
+            game.client.client_pack.render = std::sync::Arc::new(render);
+
+            let camera = test_camera([0.0; 3], Mat4::IDENTITY);
+            let mut draw = WorldGeometry::default();
+            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0; 2]);
+            {
+                let mut driver = GameWorldStageDriver::new(game, &camera, 0.0, &mut draw);
+                driver.on_frame_graph_setup(&[], false);
+                let graph = driver.take_frame_graph().unwrap();
+                assert_eq!(graph.passes.len(), 1);
+                assert_eq!(
+                    graph.passes[0].draws.len(),
+                    1,
+                    "only the valid draw is recorded"
+                );
+            }
+            let panics = take_hook_panics();
+            assert!(panics.is_empty(), "{panics:?}");
+            assert_eq!(
+                *answers.lock().unwrap(),
+                [
+                    Err(PipelineDrawError::InvalidRange),
+                    Err(PipelineDrawError::InvalidRange),
+                    Ok(()),
+                ]
+            );
         });
     }
 

@@ -20,6 +20,7 @@ use naga::front::glsl::Frontend;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use sunrise_assets::resource_source::ResourceSource;
 use sunrise_glsl::{Error, Expanded};
+use sunrise_mod_pipeline::guard;
 
 /// One program, ready for wgpu.
 pub struct Program {
@@ -291,9 +292,11 @@ fn wrap_main(src: &mut Expanded) -> Result<(), String> {
 }
 
 /// Runs the directives of one stage, with the backend's defines every program has
-/// (`core_shader::run_directives`: a post pass has none of its own), then parses and validates
-/// it. Refusals name the stage and the authored position, without quoting the rewritten line;
-/// success includes the parsed code.
+/// (`core_shader::run_directives`: a post pass has none of its own), checks what naga will read
+/// with the shader guard ([`guard::refusal`]: naga recurses over the shape of the code with no
+/// limit of its own), then parses and validates it on the guard's large-stack thread. Refusals
+/// name the stage and the authored position, without quoting the rewritten line; success
+/// includes the parsed code.
 fn parse(
     stage: ShaderStage,
     code: &Expanded,
@@ -301,22 +304,31 @@ fn parse(
 ) -> Result<(naga::Module, naga::valid::ModuleInfo, Expanded), Vec<Error>> {
     let code =
         crate::core_shader::run_directives(code, &[]).map_err(|e| vec![e.with_stage(stage)])?;
-    let module = Frontend::default()
-        .parse(&sunrise_glsl::glsl_options(stage, limits), code.text())
-        .map_err(|e| code.errors_in(stage, &e, |kind, _line| kind.to_string()))?;
-    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
-        .validate(&module)
-        .map_err(|e| {
-            // The innermost span naga gives (an expression inside the function the error names).
-            let span = (e.spans().map(|(s, _)| *s))
-                .filter(|s| s.to_range().is_some())
-                .last();
-            let span = span.unwrap_or_default();
-            vec![
-                code.error_in(span, format!("{:?}", e.into_inner()))
-                    .with_stage(stage),
-            ]
-        })?;
+    if let Some((at, message)) = guard::refusal(code.text()) {
+        return Err(vec![code.error_at(at, message).with_stage(stage)]);
+    }
+    let parsed = guard::guarded(|| {
+        let module = Frontend::default()
+            .parse(&sunrise_glsl::glsl_options(stage, limits), code.text())
+            .map_err(|e| code.errors_in(stage, &e, |kind, _line| kind.to_string()))?;
+        let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .map_err(|e| {
+                // The innermost span naga gives (an expression inside the function the error
+                // names).
+                let span = (e.spans().map(|(s, _)| *s))
+                    .filter(|s| s.to_range().is_some())
+                    .last();
+                let span = span.unwrap_or_default();
+                vec![
+                    code.error_in(span, format!("{:?}", e.into_inner()))
+                        .with_stage(stage),
+                ]
+            })?;
+        Ok((module, info))
+    });
+    let (module, info) =
+        parsed.unwrap_or_else(|reason| Err(vec![code.error_at(None, reason).with_stage(stage)]))?;
     Ok((module, info, code))
 }
 
@@ -446,6 +458,107 @@ mod tests {
             translate(&source, "custom:missing", "custom:post/test", ANY),
             Err(Refused::Source(_))
         ));
+    }
+
+    /// A post shader too deep for naga's GLSL front end is refused before naga parses it, as a
+    /// core shader is (`core_shader`'s test), also when a `#define` makes it so (#2546), at the
+    /// line the author wrote. On a 2 MiB thread, so one let through fails at once.
+    #[test]
+    fn a_shader_too_deep_for_naga_is_refused() {
+        use sunrise_assets::resource_source::Resource;
+        let deep = [
+            (format!("fragColor = vec4(a{});", "+a".repeat(10_000)), 5),
+            (
+                format!(
+                    "#define T a{}\nfragColor = vec4(T{});",
+                    "+a".repeat(198),
+                    "+T".repeat(198)
+                ),
+                6,
+            ),
+        ];
+        for (statement, line) in deep {
+            let refused = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let fsh = format!(
+                        "#version 330\nlayout(location=0) out vec4 fragColor;\n\
+                         void main() {{\nfloat a = 0.5;\n{statement}\n}}"
+                    );
+                    let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+                        ("assets/custom/shaders/post/test.vsh".into(), Resource::bytes(b"#version 330\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }".to_vec())),
+                        ("assets/custom/shaders/post/test.fsh".into(), Resource::bytes(fsh.into_bytes())),
+                    ]));
+                    translate(&source, "custom:post/test", "custom:post/test", ANY).err()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            let Some(Refused::Translator { stage, errors }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(stage, "custom:post/test");
+            let at: Vec<(&str, u32, Option<ShaderStage>)> = (errors.iter())
+                .map(|e| (e.file.as_str(), e.line, e.stage))
+                .collect();
+            let file = "custom:shaders/post/test.fsh";
+            assert_eq!(
+                at,
+                [(file, line, Some(ShaderStage::Fragment))],
+                "{errors:?}"
+            );
+            assert!(
+                errors[0].message.contains("Shader nesting exceeds"),
+                "{errors:?}"
+            );
+        }
+    }
+
+    /// Includes that fan out (64 of a file that includes 64 of another, three deep: 64 MB) stop
+    /// at the stage's byte budget before passing it, naming the include being pasted.
+    #[test]
+    fn includes_that_fan_out_stop_at_the_budget() {
+        use sunrise_assets::resource_source::Resource;
+        let fan = |next: &str| {
+            format!("#include <custom:{next}>\n")
+                .repeat(64)
+                .into_bytes()
+        };
+        let code = format!("float d = 1.0;{}\n", " ".repeat(241)).into_bytes();
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([
+            (
+                "assets/custom/shaders/post/test.vsh".into(),
+                Resource::bytes(
+                    b"#version 330\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }"
+                        .to_vec(),
+                ),
+            ),
+            (
+                "assets/custom/shaders/post/test.fsh".into(),
+                Resource::bytes(fan("a.glsl")),
+            ),
+            (
+                "assets/custom/shaders/include/a.glsl".into(),
+                Resource::bytes(fan("b.glsl")),
+            ),
+            (
+                "assets/custom/shaders/include/b.glsl".into(),
+                Resource::bytes(fan("c.glsl")),
+            ),
+            (
+                "assets/custom/shaders/include/c.glsl".into(),
+                Resource::bytes(code),
+            ),
+        ]));
+        let refused = translate(&source, "custom:post/test", "custom:post/test", ANY);
+        let Err(Refused::Imports(stage, error)) = refused else {
+            panic!("{:?}", refused.err());
+        };
+        assert_eq!(stage, "custom:post/test");
+        assert!(
+            error.file.starts_with("custom:shaders/include/"),
+            "{error:?}"
+        );
     }
 
     /// The value of `module`'s constant `name`.

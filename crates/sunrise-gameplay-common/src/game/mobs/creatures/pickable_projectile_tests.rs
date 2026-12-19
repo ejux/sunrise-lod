@@ -118,7 +118,7 @@ fn a_pearl_thrown_through_a_ghast_fireball_strikes_it() {
         Vec3::new(0.0, 100.0, 0.0),
         Some(Who::Player),
     );
-    pearl.velocity = Vec3::new(1.5, 0.0, 0.0);
+    pearl.core.velocity = Vec3::new(1.5, 0.0, 0.0);
     let fireball = Projectile::fireball(
         ProjectileKind::LargeFireball { power: 1 },
         Vec3::new(1.0, 99.5, 0.0),

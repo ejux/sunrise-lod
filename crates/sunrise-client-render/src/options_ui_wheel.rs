@@ -8,8 +8,7 @@ use std::time::Instant;
 fn delays_apply(opt: Opt) -> bool {
     matches!(
         opt,
-        Opt::RenderDistance
-            | Opt::VanillaRenderDistance
+        Opt::VanillaRenderDistance
             | Opt::SimulationDistance
             | Opt::BiomeBlend
             | Opt::WheelSensitivity

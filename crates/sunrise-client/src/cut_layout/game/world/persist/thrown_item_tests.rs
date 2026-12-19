@@ -181,11 +181,11 @@ fn collect_projectile_uuids(
     for (idx, p) in game.entities.projectiles.iter().enumerate() {
         let ints = game
             .persist
-            .uuid_of(p.id)
-            .unwrap_or_else(|| panic!("projectile {} missing persisted UUID", p.id));
+            .uuid_of(p.core.id)
+            .unwrap_or_else(|| panic!("projectile {} missing persisted UUID", p.core.id));
         let uuid = uuid_text(ints);
         assert!(
-            by_uuid.insert(uuid.clone(), (idx, p.id)).is_none(),
+            by_uuid.insert(uuid.clone(), (idx, p.core.id)).is_none(),
             "duplicate resident projectile UUID: {uuid}"
         );
     }

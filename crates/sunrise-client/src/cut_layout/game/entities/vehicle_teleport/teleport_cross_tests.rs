@@ -136,12 +136,20 @@ fn every_entity_kind_follows_a_cross_dimension_tp() {
         .next()
         .expect("stand crossed");
     assert_eq!(
-        [stand.position.x, stand.position.y, stand.position.z],
+        [
+            stand.core.position.x,
+            stand.core.position.y,
+            stand.core.position.z
+        ],
         [10.5, 64.0, 0.5]
     );
     let item = game.entities.dropped.iter().next().expect("item crossed");
     assert_eq!(
-        [item.position.x, item.position.y, item.position.z],
+        [
+            item.core.position.x,
+            item.core.position.y,
+            item.core.position.z
+        ],
         [11.5, 64.0, 0.5]
     );
     let frame = game.entities.item_frames.first().expect("frame crossed");
@@ -153,12 +161,20 @@ fn every_entity_kind_follows_a_cross_dimension_tp() {
         .next()
         .expect("arrow crossed");
     assert_eq!(
-        [arrow.position.x, arrow.position.y, arrow.position.z],
+        [
+            arrow.core.position.x,
+            arrow.core.position.y,
+            arrow.core.position.z
+        ],
         [13.5, 64.0, 0.5]
     );
     let tnt = game.entities.tnts.first().expect("tnt crossed");
     assert_eq!(
-        [tnt.position.x, tnt.position.y, tnt.position.z],
+        [
+            tnt.core.position.x,
+            tnt.core.position.y,
+            tnt.core.position.z
+        ],
         [14.5, 64.0, 0.5]
     );
     // `PrimedTnt.teleport`: the new entity has used a portal.

@@ -3,6 +3,7 @@
 //! 60 to 120 ticks, then falls as an item or is fired straight down as a
 //! projectile (`spawnItem`). Saved with its chunk's entities (persist.rs).
 use crate::game::ServerGame;
+use crate::game::server_side::lan_entities::{advance_entity_id_counter, commit_next_entity_id};
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::ominous_item_spawner_common::OminousItemSpawner;
 use sunrise_items::items::ItemStack;
@@ -37,7 +38,7 @@ pub(in crate::game::server_side) fn block(p: [f64; 3]) -> [i32; 3] {
 impl ServerGame<'_> {
     /// `OminousItemSpawner.create` added at `position`.
     pub fn add_ominous_item_spawner(&mut self, item: ItemStack, position: [f64; 3], delay: i32) {
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         self.common
             .entities
             .ominous_spawners
@@ -71,8 +72,7 @@ impl ServerGame<'_> {
         else {
             return;
         };
-        self.server.next_entity += 1;
-        let id = self.server.next_entity;
+        let id = commit_next_entity_id(&mut self.server.next_entity);
         let saved = sunrise_sim::entity_nbt::uuid(&tag);
         // Its saved UUID and the attachments saved under it (#7398).
         if let Some(state) = transferred {
@@ -105,6 +105,21 @@ impl ServerGame<'_> {
                 raw: Some(Box::new(tag)),
             });
     }
+    #[inline(always)]
+    fn with_lifted_ominous_spawners<R>(
+        &mut self,
+        order: sunrise_sim::join_seq::RestoreOrder,
+        work: impl FnOnce(&mut Self, &mut sunrise_sim::join_seq::ResidentList<OminousItemSpawner>) -> R,
+    ) -> R {
+        let mut spawners = self.common.entities.ominous_spawners.lift();
+        let result = work(self, &mut spawners);
+        self.common
+            .entities
+            .ominous_spawners
+            .restore(spawners, order);
+        result
+    }
+
     /// Every item spawner's tick: `commonTick`'s count, `tickServer` (the
     /// warning sound, then the item) and `tickClient` (particles every 5
     /// game ticks).
@@ -112,53 +127,53 @@ impl ServerGame<'_> {
         // ServerLevel.tick: only entities in entity-ticking chunks that joined before the pass tick.
         let ticking = self.entity_ticking_area();
         let through = self.server.ticked_entities_through;
-        let mut spawners = self.common.entities.ominous_spawners.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        #[cfg(feature = "state-digest")]
-        let dim = self.common.dim;
-        spawners.retain_mut(|s| {
-            if s.id > through
-                || !ticking(s.position[0].floor() as i32, s.position[2].floor() as i32)
-            {
-                return true;
-            }
-            crate::game::record_turn!(dim, s.id, "minecraft:ominous_item_spawner", None);
-            // Entity.baseTick: the spawner burns down; its hurt does nothing.
-            if s.fire_ticks > 0 {
-                s.fire_ticks -= 1;
-            }
-            s.synced_fire = s.fire_ticks > 0 || s.has_visual_fire;
-            s.tick_count += 1;
-            let at = block(s.position);
-            let center = at.map(|v| f64::from(v) + 0.5);
-            if s.tick_count == s.spawn_item_after - ABOUT_TO_SPAWN {
-                self.server_play_sound_on(
-                    6,
-                    "minecraft:block.trial_spawner.about_to_spawn_item",
-                    center,
-                    1.0,
-                    1.0,
-                );
-            }
-            if s.tick_count >= s.spawn_item_after {
-                self.spawn_ominous_item(s);
-                let keep = self.forget_finished_spawner(s.id);
-                if !keep {
-                    crate::game::record_departure!(
-                        dim,
-                        s.id,
-                        "minecraft:ominous_item_spawner",
-                        Some("discarded")
-                    );
-                }
-                return keep;
-            }
-            true
-        });
-        self.common.entities.ominous_spawners.restore(
-            spawners,
+        self.with_lifted_ominous_spawners(
             sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, spawners| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                #[cfg(feature = "state-digest")]
+                let dim = game.common.dim;
+                spawners.retain_mut(|s| {
+                    if s.id > through
+                        || !ticking(s.position[0].floor() as i32, s.position[2].floor() as i32)
+                    {
+                        return true;
+                    }
+                    crate::game::record_turn!(dim, s.id, "minecraft:ominous_item_spawner", None);
+                    // Entity.baseTick: the spawner burns down; its hurt does nothing.
+                    if s.fire_ticks > 0 {
+                        s.fire_ticks -= 1;
+                    }
+                    s.synced_fire = s.fire_ticks > 0 || s.has_visual_fire;
+                    s.tick_count += 1;
+                    let at = block(s.position);
+                    let center = at.map(|v| f64::from(v) + 0.5);
+                    if s.tick_count == s.spawn_item_after - ABOUT_TO_SPAWN {
+                        game.server_play_sound_on(
+                            6,
+                            "minecraft:block.trial_spawner.about_to_spawn_item",
+                            center,
+                            1.0,
+                            1.0,
+                        );
+                    }
+                    if s.tick_count >= s.spawn_item_after {
+                        game.spawn_ominous_item(s);
+                        let keep = game.forget_finished_spawner(s.id);
+                        if !keep {
+                            crate::game::record_departure!(
+                                dim,
+                                s.id,
+                                "minecraft:ominous_item_spawner",
+                                Some("discarded")
+                            );
+                        }
+                        return keep;
+                    }
+                    true
+                });
+            },
         );
     }
     /// `spawnItem`: a projectile shot down, or an item entity; level event

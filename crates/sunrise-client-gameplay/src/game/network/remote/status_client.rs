@@ -27,12 +27,12 @@ impl crate::game::ClientGame<'_> {
             "player_equipment": self
                 .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)))
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)))
                 .map(|m| {
                     let e = &m.extra;
                     let armor = sunrise_items::equipment::ARMOR.map(|slot| e.slot_id(slot));
                     serde_json::json!({
-                        "id": m.id,
+                        "id": m.core.id,
                         "swinging": m.ai.swinging,
                         "using": m.extra.using_item,
                         "armor": armor,
@@ -51,15 +51,15 @@ impl crate::game::ClientGame<'_> {
             "dead_players": self
                 .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && !m.alive())
-                .map(|m| m.id)
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)) && !m.alive())
+                .map(|m| m.core.id)
                 .collect::<Vec<_>>(),
             // The other players this client draws lying in a bed (SLEEPING_POS).
             "lying_players": self
                 .entities.mobs
                 .iter()
-                .filter(|m| r.level_players.contains_key(&(m.id as i32)) && m.extra.ints[1] != 0)
-                .map(|m| m.id)
+                .filter(|m| r.level_players.contains_key(&(m.core.id as i32)) && m.extra.ints[1] != 0)
+                .map(|m| m.core.id)
                 .collect::<Vec<_>>(),
             // The player's own model exists (third person and the inventory draw it).
             "player_model": self.client.player_model.is_some(),
@@ -195,7 +195,7 @@ impl crate::game::ClientGame<'_> {
             .iter()
             .enumerate()
             .filter(|(_, m)| &*m.kind.id == "minecraft:player")
-            .map(|(i, m)| (m.id, i))
+            .map(|(i, m)| (m.core.id, i))
             .collect();
         for (id, uuid) in level {
             let Some(&i) = players.get(&id) else {

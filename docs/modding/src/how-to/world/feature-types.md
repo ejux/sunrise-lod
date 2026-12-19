@@ -87,6 +87,7 @@ the modifiers before you drew from.
 | `state`, `state_with`, `is_air`, `metadata` | Resolve a registered `BlockKey` to a `BlockState`, and test states |
 | `min_y`, `max_y` | The level's height bounds |
 | `biome` | The biome at a position (`WorldGenLevel.getBiome`), or `None` where the level can't be read |
+| `seed`, `dimension` | The world seed (`WorldGenLevel.getSeed`) and the level's id (`getLevel().dimension()`, e.g. `minecraft:overworld`), the same for every chunk, so a layout keyed to the seed and a grid cell doesn't depend on which chunk decorates first |
 
 During FEATURES decoration, `WorldGenRegion.ensureCanWrite` allows the center chunk and its
 adjacent chunks, including diagonals. If the center is upgrading, its generation height also

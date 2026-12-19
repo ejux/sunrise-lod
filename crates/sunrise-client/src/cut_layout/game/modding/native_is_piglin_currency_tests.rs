@@ -114,7 +114,7 @@ fn add_piglin(
     main: Option<&str>,
     baby: bool,
 ) -> u32 {
-    let before: Vec<u32> = game.entities.mobs.iter().map(|m| m.id).collect();
+    let before: Vec<u32> = game.entities.mobs.iter().map(|m| m.core.id).collect();
     let baby = if baby { ",IsBaby:1b" } else { "" };
     let command = format!(
         "summon minecraft:piglin {x} 100 {z} {{PersistenceRequired:1b,IsImmuneToZombification:1b{baby}}}"
@@ -124,19 +124,23 @@ fn add_piglin(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.species() == Species::Piglin && !before.contains(&m.id))
+        .find(|m| m.species() == Species::Piglin && !before.contains(&m.core.id))
         .unwrap();
     // `finalizeSpawn` may arm it: the test chooses what it holds.
     m.extra.set_main_hand(main.map(Into::into));
-    m.id
+    m.core.id
 }
 
 fn mob<'a>(game: &'a sunrise_gameplay::game::ServerGame<'_>, id: u32) -> &'a Mob {
-    game.entities.mobs.iter().find(|m| m.id == id).unwrap()
+    game.entities.mobs.iter().find(|m| m.core.id == id).unwrap()
 }
 
 fn index(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> usize {
-    game.entities.mobs.iter().position(|m| m.id == id).unwrap()
+    game.entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap()
 }
 
 /// Right click on the piglin `id` holding `held`; whether the click was taken.
@@ -160,7 +164,7 @@ fn hit(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32) {
 
 /// Drop one `stack` right beside the piglin `id`, ready to be picked up, and tick once.
 fn drop_beside(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, stack: ItemStack) {
-    let at = mob(game, id).position;
+    let at = mob(game, id).core.position;
     game.spawn_item(stack, [at.x + 0.5, at.y, at.z], [0.0; 3], 0);
     step(game, 1);
 }

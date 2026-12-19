@@ -214,6 +214,9 @@ impl AuxiliaryJobs for MeshJobs {
     fn idle(&self, local: &mut Self::Worker) {
         local.faces = None;
         local.mesh_scratch = MeshScratch::default();
+        // The sort and compact-layout buffers are thread-local: the pool calls this on the
+        // worker's own thread when that worker times out waiting (#7429).
+        crate::mesher::release_thread_scratch();
     }
     fn all_idle(&self) {
         let meshes = std::mem::take(&mut *self.shared.meshes.lock().unwrap());

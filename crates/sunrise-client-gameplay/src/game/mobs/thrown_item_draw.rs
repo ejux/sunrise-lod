@@ -20,8 +20,13 @@ impl ClientGame<'_> {
         packed: u32,
         out: &mut Vec<Vertex>,
     ) -> bool {
-        if let ProjectileKind::Thrown(t) = &a.kind
-            && let Some(resolved) = super::native_entity_renderers::thrown_renderer(t)
+        let resolved = match &a.kind {
+            ProjectileKind::Thrown(t) => super::native_entity_renderers::thrown_renderer(t),
+            _ => None,
+        };
+        let entity_type = a.kind.id();
+        if resolved.is_some()
+            || super::native_render_state_modifiers::has_render_state_modifiers(entity_type)
         {
             let partial = alpha as f32;
             let [width, height, eye_height] = a
@@ -30,42 +35,46 @@ impl ClientGame<'_> {
                 .and_then(|s| s.size)
                 .unwrap_or_else(|| a.kind.dimensions());
             let pos = glam::DVec3::from_array(at);
-            let entity: mod_api::EntityRenderState = mod_api::__private::built::EntityRenderState {
-                id: a.id,
+            let mut entity = super::native_render_state_modifiers::basic_entity_render_state(
+                a.core.id,
                 partial,
-                age: a.age as f32 + partial,
-                yaw: a.previous_yaw + partial * (a.yaw - a.previous_yaw),
-                pitch: a.previous_pitch + partial * (a.pitch - a.previous_pitch),
-                position: at,
-                size: [width, height],
+                a.age as f32 + partial,
+                a.previous_yaw + partial * (a.yaw - a.previous_yaw),
+                a.previous_pitch + partial * (a.pitch - a.previous_pitch),
+                at,
+                [width, height],
                 eye_height,
-                distance_to_camera_sq: (pos - camera).length_squared(),
-                living: None,
-                tnt_fuse: None,
-                orb_value: None,
-                painting: None,
-                item_frame: None,
-                attachments: None,
-            }
-            .into();
-            let block = at.map(|x| x.floor() as i32);
-            if self.mod_entity_renderer_geometry(
-                &resolved,
-                &entity,
-                t.id,
-                pos - camera,
-                Some(pos),
-                block,
-                packed,
-                out,
-            ) {
-                return true;
+                camera,
+            );
+            self.apply_render_state_modifiers(
+                entity_type,
+                None,
+                (a.core.id != 0).then_some(a.core.id),
+                &mut entity,
+            );
+            if let Some(resolved) = resolved {
+                let block = at.map(|x| x.floor() as i32);
+                if self.mod_entity_renderer_geometry_prepared(
+                    &resolved,
+                    &entity,
+                    entity_type,
+                    pos - camera,
+                    Some(pos),
+                    camera,
+                    None,
+                    block,
+                    packed,
+                    out,
+                ) {
+                    return true;
+                }
             }
         }
         let Some(stack) = a.drawn_item() else {
             return false;
         };
-        let owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
+        let mut owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
+        owner.entity_id = Some(a.core.id);
         let state = self.resolve_item(&stack, DisplayContext::Ground, Some(&owner), 0);
         let pose =
             glam::Mat4::from_translation(c) * glam::Mat4::from_quat(self.camera_orientation());

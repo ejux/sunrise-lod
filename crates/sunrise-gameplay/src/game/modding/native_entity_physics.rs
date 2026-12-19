@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .no_physics,
             ),
             Target::General(id) => Some(self.entities.general.row(id)?.no_physics),
@@ -46,7 +46,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)?;
+                    .find(|p| p.core.id == id)?;
                 match (&p.kind, &p.arrow) {
                     (ProjectileKind::ShulkerBullet { .. }, _) => Some(self.stored_no_physics(id)),
                     (_, Some(arrow)) => Some(arrow.no_physics),
@@ -58,7 +58,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .find(|t| t.id == id)?
+                    .find(|t| t.core.id == id)?
                     .no_physics,
             ),
             Target::Stand(id) => {
@@ -67,7 +67,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?;
+                    .find(|s| s.core.id == id)?;
                 Some(stand.no_physics.unwrap_or(stand.marker || stand.no_gravity))
             }
             Target::Other(id) => Some(
@@ -112,7 +112,13 @@ impl crate::game::ServerGame<'_> {
         }
         match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(mob) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 if mob.species() == Species::Vex {
@@ -137,7 +143,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .position(|p| p.id == id)
+                    .position(|p| p.core.id == id)
                 else {
                     return false;
                 };
@@ -158,7 +164,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .is_some_and(|t| {
                     t.set_no_physics(no_physics);
                     true
@@ -168,7 +174,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|s| s.id == id)
+                .find(|s| s.core.id == id)
                 .is_some_and(|s| {
                     s.no_physics = Some(no_physics);
                     true
@@ -199,16 +205,21 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn remove_projectile(&mut self, id: u32) {
         #[cfg(feature = "state-digest")]
         if crate::game::state_transcript::is_recording()
-            && let Some(p) = self.common.entities.projectiles.iter().find(|p| p.id == id)
+            && let Some(p) = self
+                .common
+                .entities
+                .projectiles
+                .iter()
+                .find(|p| p.core.id == id)
         {
             crate::game::state_transcript::record_departure(
                 self.common.dim,
-                p.id,
+                p.core.id,
                 p.entity_type(),
                 None,
             );
         }
-        self.common.entities.projectiles.retain(|p| p.id != id);
+        self.common.entities.projectiles.retain(|p| p.core.id != id);
         self.forget_entity(id);
     }
 
@@ -216,8 +227,8 @@ impl crate::game::ServerGame<'_> {
     /// the `noPhysics` write stored for a shulker bullet leaves with it.
     pub(in crate::game::server_side) fn remove_projectile_at(&mut self, i: usize) -> Projectile {
         let p = self.common.entities.projectiles.remove(i);
-        crate::game::record_departure!(self.common.dim, p.id, p.entity_type(), None);
-        self.forget_entity(p.id);
+        crate::game::record_departure!(self.common.dim, p.core.id, p.entity_type(), None);
+        self.forget_entity(p.core.id);
         p
     }
 
@@ -352,8 +363,8 @@ mod tests {
                 Vec3::ZERO,
                 None,
             );
-            arrow.id = game.take_entity_id();
-            let arrow_id = arrow.id;
+            arrow.core.id = game.take_entity_id();
+            let arrow_id = arrow.core.id;
             game.entities.projectiles.push(arrow);
             let arrow = game.entity(arrow_id).unwrap();
             assert_eq!(arrow.no_physics(game), Some(false));
@@ -372,8 +383,8 @@ mod tests {
             assert_eq!(trident.no_physics(game), Some(true));
 
             let mut snowball = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
-            snowball.id = game.take_entity_id();
-            let snowball_id = snowball.id;
+            snowball.core.id = game.take_entity_id();
+            let snowball_id = snowball.core.id;
             game.entities.projectiles.push(snowball);
             let snowball = game.entity(snowball_id).unwrap();
             assert_eq!(snowball.no_physics(game), None);
@@ -389,8 +400,8 @@ mod tests {
                 Vec3::ZERO,
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let bullet_id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let bullet_id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             let bullet = game.entity(bullet_id).unwrap();
             assert_eq!(bullet.no_physics(game), Some(true));
@@ -488,7 +499,7 @@ mod tests {
                 [0.0; 3],
                 0,
             );
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert!(!item.set_no_physics(game, true));
             assert_eq!(item.no_physics(game), None);
 
@@ -526,8 +537,8 @@ mod tests {
                 Vec3::ZERO,
                 None,
             );
-            arrow.id = game.take_entity_id();
-            let arrow_id = arrow.id;
+            arrow.core.id = game.take_entity_id();
+            let arrow_id = arrow.core.id;
             game.entities.projectiles.push(arrow);
             let arrow = game.entity(arrow_id).unwrap();
             assert!(arrow.set_no_physics(game, true));
@@ -538,7 +549,7 @@ mod tests {
             game.entities
                 .tridents
                 .push(ThrownTrident::remote(trident_id, Vec3::ZERO, 0.0, 0.0));
-            let trident_id = game.entities.tridents[0].id;
+            let trident_id = game.entities.tridents[0].core.id;
             let trident = game.entity(trident_id).unwrap();
             assert!(trident.set_no_physics(game, true));
             assert_eq!(trident.no_physics(game), Some(true));
@@ -576,8 +587,8 @@ mod tests {
                 Vec3::ZERO,
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let bullet_id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let bullet_id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             let bullet = game.entity(bullet_id).unwrap();
             assert_eq!(bullet.no_physics(game), Some(true));
@@ -623,8 +634,8 @@ mod tests {
                 at,
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             id
         };
@@ -651,8 +662,9 @@ mod tests {
                 game.entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .expect("the bullet")
+                    .core
                     .position
                     .y
             };
@@ -692,8 +704,8 @@ mod tests {
                 Vec3::new(4.5, 200.0, 4.5),
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             let bullet = game.entity(id).expect("the bullet handle");
             assert!(bullet.set_no_physics(game, false));
@@ -729,8 +741,8 @@ mod tests {
                 Vec3::new(4.5, 200.0, 4.5),
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             let bullet = game.entity(id).expect("the bullet handle");
             assert!(bullet.set_no_physics(game, false));
@@ -741,7 +753,7 @@ mod tests {
                 game.run_command("kill @e[type=minecraft:shulker_bullet]"),
                 "the command found and removed the bullet"
             );
-            assert!(!game.entities.projectiles.iter().any(|p| p.id == id));
+            assert!(!game.entities.projectiles.iter().any(|p| p.core.id == id));
             assert!(
                 !game.persist.no_physics.contains_key(&id),
                 "the entry left with the entity the command killed"
@@ -770,15 +782,15 @@ mod tests {
                 Vec3::new(4.5, 200.0, 4.5),
                 None,
             );
-            bullet.id = game.take_entity_id();
-            let id = bullet.id;
+            bullet.core.id = game.take_entity_id();
+            let id = bullet.core.id;
             game.entities.projectiles.push(bullet);
             let bullet = game.entity(id).expect("the bullet handle");
             assert!(bullet.set_no_physics(game, false));
             assert!(game.persist.no_physics.contains_key(&id));
 
             game.hit_shulker_bullet(0);
-            assert!(!game.entities.projectiles.iter().any(|p| p.id == id));
+            assert!(!game.entities.projectiles.iter().any(|p| p.core.id == id));
             assert!(
                 !game.persist.no_physics.contains_key(&id),
                 "the entry left with the bullet the player's blow removed"

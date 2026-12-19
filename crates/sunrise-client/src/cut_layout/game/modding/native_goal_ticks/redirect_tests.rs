@@ -85,7 +85,7 @@ fn redirect_to_another_guest_switches_view_and_tags_subsequent_events() {
                 .as_mut()
                 .unwrap()
                 .mob_players
-                .insert(other.id, 12);
+                .insert(other.core.id, 12);
             let mut world = game.mob_world_base(&[]);
             world.goal_host = Some(game);
             world.player_selection = Some(&selection);

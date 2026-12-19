@@ -15,11 +15,13 @@ impl ServerGame<'_> {
         {
             return false;
         }
-        let (id, at) = (m.id, m.position);
+        let (id, at) = (m.core.id, m.core.position);
         let feet = [at.x, at.y, at.z];
         let tool = self.common.held().cloned();
         let table = "minecraft:brush/armadillo";
-        let mut stacks = self.sequence_loot(table, table, tool.as_ref());
+        let target = self.target_loot_entity(crate::game::commands::Target::Mob(id));
+        let actor = self.interacting_loot_entity();
+        let mut stacks = self.entity_interact_loot_at(table, target, Some(actor), tool.as_ref());
         let kind = crate::game::native_hooks::mob_kind(&self.common.entities.mobs[index]);
         let player = Some(self.native_acting_id());
         self.native_use_drops(

@@ -181,7 +181,7 @@ pub enum PartStateError {
     /// The edit ran, but the host rolled back its requested commit.
     CommitRefused,
     /// The attachment store refused the value: it does not decode (its saved bytes are
-    /// kept), does not encode, or the key holds another Rust type.
+    /// kept) or the key holds another Rust type.
     Attachment {
         /// The state's namespace.
         namespace: &'static str,
@@ -506,10 +506,10 @@ impl Drop for Editing {
 /// (decoded once from its saved form, or the default when absent), lent to `edit` as a
 /// copy alongside the transaction context, with no store borrow held. It is stored back
 /// after `edit` returns if `entity` still names the same holder and nothing replaced the value.
-/// Otherwise, or when the value does not encode, the transaction aborts with everything
-/// `edit` wrote and the old value stays, with its saved bytes. A panic in `edit` aborts it
-/// too. An undecodable saved value refuses before `edit` runs and is kept as it was.
-/// An edit of the same holder and key from inside `edit` is refused.
+/// Otherwise, the transaction aborts with everything `edit` wrote and the old value stays, with
+/// its saved bytes. A panic in `edit` aborts it too. An undecodable saved value refuses before
+/// `edit` runs and is kept as it was. An edit of the same holder and key from inside `edit` is
+/// refused.
 ///
 /// The closure's output is not a commit vote: if `R` is a `Result`, returning
 /// `Err` as that result does not abort the edit. For fallible edits, call from an
@@ -563,15 +563,19 @@ mod tests {
 
     fn key(sync: bool, copy_on_death: bool, codec: bool) -> AttachmentKey<i32> {
         const CODEC: AttachmentCodec<i32> = AttachmentCodec {
-            encode: |_| Ok(Compound::new()),
-            decode: |_| Ok(0),
+            encode: |_, _| Ok(Some(Compound::new())),
+            decode: |_, _| Ok(0),
+        };
+        const SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+            encode: |_, _, _| Ok(Some(Compound::new())),
+            decode: |_, _| Ok(0),
         };
         let mut descriptor = AttachmentDescriptor::new("test:state", || 0);
         if codec {
             descriptor = descriptor.serialize(CODEC);
         }
         if sync {
-            descriptor = descriptor.sync(CODEC);
+            descriptor = descriptor.sync(SYNC_CODEC);
         }
         if copy_on_death {
             descriptor = descriptor.copy_on_death();

@@ -57,14 +57,14 @@ pub fn stared_at(m: &Mob, w: &MobWorld) -> bool {
     if !p.alive {
         return false;
     }
-    if super::ai::gaze_disguised(m.id, p, w) {
+    if super::ai::gaze_disguised(m.core.id, p, w) {
         return false;
     }
     let look = p.look;
     let dir = [
-        m.position.x - p.position.x,
+        m.core.position.x - p.position.x,
         m.eye_y() - p.eye[1],
-        m.position.z - p.position.z,
+        m.core.position.z - p.position.z,
     ];
     let dist = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     if dist < 1.0e-6 {
@@ -74,11 +74,11 @@ pub fn stared_at(m: &Mob, w: &MobWorld) -> bool {
     dot > 1.0 - 0.025 / dist
         && w.line_of_sight(
             Vec3::new(p.eye[0], p.eye[1], p.eye[2]),
-            Vec3::new(m.position.x, m.eye_y(), m.position.z),
+            Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z),
         )
         && !w
             .mob_hooks
-            .is_some_and(|hooks| hooks.enderman_anger_suppressed(m.id, p))
+            .is_some_and(|hooks| hooks.enderman_anger_suppressed(m.core.id, p))
 }
 /// An enderman or a shulker is about to teleport on its own
 /// (`EntityTeleportEvent.EnderEntity`). A mod may move `target` or cancel.
@@ -118,9 +118,9 @@ pub fn teleport_to(
         let mut cancel = false;
         native_ender_entity_teleport(
             w.loop_context,
-            m.id,
+            m.core.id,
             &m.kind.id,
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             &mut target,
             &mut cancel,
         );
@@ -131,11 +131,11 @@ pub fn teleport_to(
             [x, y, z] = target;
         }
     }
-    let old = m.position;
+    let old = m.core.position;
     let old_block = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     if !super::living::random_teleport(
         m,
@@ -146,12 +146,12 @@ pub fn teleport_to(
     ) {
         return false;
     }
-    let (x, ny, z) = (m.position.x, m.position.y, m.position.z);
+    let (x, ny, z) = (m.core.position.x, m.core.position.y, m.core.position.z);
     // Enderman.teleport: GameEvent.TELEPORT where it was, silent or not.
     events.push(MobEvent::GameEvent {
         event: "minecraft:teleport",
         at: [old.x, old.y, old.z],
-        source: m.id,
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
     if !m.silent {
@@ -166,7 +166,7 @@ pub fn teleport_to(
         });
         // Both sounds are at the new feet: `xo` was moved by snapTo, and
         // Entity.playSound plays at the position.
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::Sound("entity.enderman.teleport", at, 1.0, 1.0));
         events.push(MobEvent::Sound("entity.enderman.teleport", at, 1.0, 1.0));
     }
@@ -176,9 +176,9 @@ pub fn teleport_random(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) ->
     if !m.alive() {
         return false;
     }
-    let x = m.position.x + (m.random.next_double() - 0.5) * 64.0;
-    let y = m.position.y + f64::from(m.random.next_int_bound(64).unwrap_or(32) - 32);
-    let z = m.position.z + (m.random.next_double() - 0.5) * 64.0;
+    let x = m.core.position.x + (m.random.next_double() - 0.5) * 64.0;
+    let y = m.core.position.y + f64::from(m.random.next_int_bound(64).unwrap_or(32) - 32);
+    let z = m.core.position.z + (m.random.next_double() - 0.5) * 64.0;
     teleport_to(m, w, x, y, z, events)
 }
 fn teleport_towards(
@@ -189,15 +189,16 @@ fn teleport_towards(
     events: &mut Vec<MobEvent>,
 ) -> bool {
     let mut d = [
-        m.position.x - at.x,
-        m.position.y + f64::from(m.height()) * 0.5 - eye_y,
-        m.position.z - at.z,
+        m.core.position.x - at.x,
+        m.core.position.y + f64::from(m.height()) * 0.5 - eye_y,
+        m.core.position.z - at.z,
     ];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0e-9);
     d = d.map(|c| c / len);
-    let x = m.position.x + (m.random.next_double() - 0.5) * 8.0 - d[0] * 16.0;
-    let y = m.position.y + f64::from(m.random.next_int_bound(16).unwrap_or(8) - 8) - d[1] * 16.0;
-    let z = m.position.z + (m.random.next_double() - 0.5) * 8.0 - d[2] * 16.0;
+    let x = m.core.position.x + (m.random.next_double() - 0.5) * 8.0 - d[0] * 16.0;
+    let y =
+        m.core.position.y + f64::from(m.random.next_int_bound(16).unwrap_or(8) - 8) - d[1] * 16.0;
+    let z = m.core.position.z + (m.random.next_double() - 0.5) * 8.0 - d[2] * 16.0;
     teleport_to(m, w, x, y, z, events)
 }
 /// `Enderman.SPEED_MODIFIER_ATTACKING` is held in the movement attribute map.
@@ -227,7 +228,7 @@ pub fn stare_sound(m: &mut Mob) -> Option<[f64; 3]> {
         return None;
     }
     m.extra.last_stare_sound = Some(m.age);
-    (!m.silent).then(|| [m.position.x, m.eye_y(), m.position.z])
+    (!m.silent).then(|| [m.core.position.x, m.eye_y(), m.core.position.z])
 }
 /// Enderman.customServerAiStep: in daylight, flee by teleporting. The End has a
 /// fixed time, so `Level.isBrightOutside` is never true there.
@@ -238,9 +239,9 @@ pub fn custom_server_ai_step(m: &mut Mob, cx: &mut Cx) {
     {
         let br = super::hostile::mob_brightness(m, cx.w);
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         if br > 0.5 && cx.w.can_see_sky(x, y, z) && m.random.next_float() * 30.0 < (br - 0.4) * 2.0
         {
@@ -286,7 +287,7 @@ fn play_stare_sound(m: &mut Mob, events: &mut Vec<MobEvent>) {
     if !m.silent {
         events.push(MobEvent::Sound(
             "entity.enderman.stare",
-            [m.position.x, m.eye_y(), m.position.z],
+            [m.core.position.x, m.eye_y(), m.core.position.z],
             2.5,
             1.0,
         ));
@@ -511,14 +512,14 @@ impl Goal for TakeBlock {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         // EndermanTakeBlockGoal.canUse: needs mobGriefing, checked before the draw.
         m.extra.carried.is_none()
-            && cx.w.can_grief(m.id)
+            && cx.w.can_grief(m.core.id)
             && m.random.next_int_bound(reduced(20)).unwrap_or(1) == 0
     }
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        let x = (m.position.x - 2.0 + m.random.next_double() * 4.0).floor() as i32;
-        let y = (m.position.y + m.random.next_double() * 3.0).floor() as i32;
-        let z = (m.position.z - 2.0 + m.random.next_double() * 4.0).floor() as i32;
+        let x = (m.core.position.x - 2.0 + m.random.next_double() * 4.0).floor() as i32;
+        let y = (m.core.position.y + m.random.next_double() * 3.0).floor() as i32;
+        let z = (m.core.position.z - 2.0 + m.random.next_double() * 4.0).floor() as i32;
         let state = cx.w.world.block(x, y, z);
         let name = cx.w.facts.get(state).name.to_string();
         if !cx.w.has_tag("minecraft:enderman_holdable", &name) {
@@ -528,9 +529,9 @@ impl Goal for TakeBlock {
         // height, hits this block first; a miss reports the end's block, as
         // does a clip that starts where it ends.
         let from = Vec3::new(
-            m.position.x.floor() + 0.5,
+            m.core.position.x.floor() + 0.5,
             f64::from(y) + 0.5,
-            m.position.z.floor() + 0.5,
+            m.core.position.z.floor() + 0.5,
         );
         let to = Vec3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
         if cx
@@ -541,7 +542,7 @@ impl Goal for TakeBlock {
             return;
         }
         cx.events.push(MobEvent::TakeBlock {
-            mob: m.id,
+            mob: m.core.id,
             pos: [x, y, z],
             state,
         });
@@ -549,7 +550,7 @@ impl Goal for TakeBlock {
         cx.events.push(MobEvent::GameEvent {
             event: "minecraft:block_destroy",
             at: [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5],
-            source: m.id,
+            source: m.core.id,
             state,
         });
         m.extra.carried = Some(state);
@@ -568,7 +569,7 @@ impl Goal for LeaveBlock {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         // EndermanLeaveBlockGoal.canUse: needs mobGriefing, checked before the draw.
         m.extra.carried.is_some()
-            && cx.w.can_grief(m.id)
+            && cx.w.can_grief(m.core.id)
             && m.random.next_int_bound(reduced(2000)).unwrap_or(1) == 0
     }
     #[inline]
@@ -576,9 +577,9 @@ impl Goal for LeaveBlock {
         let Some(carried) = m.extra.carried else {
             return;
         };
-        let x = (m.position.x - 1.0 + m.random.next_double() * 2.0).floor() as i32;
-        let y = (m.position.y + m.random.next_double() * 2.0).floor() as i32;
-        let z = (m.position.z - 1.0 + m.random.next_double() * 2.0).floor() as i32;
+        let x = (m.core.position.x - 1.0 + m.random.next_double() * 2.0).floor() as i32;
+        let y = (m.core.position.y + m.random.next_double() * 2.0).floor() as i32;
+        let z = (m.core.position.z - 1.0 + m.random.next_double() * 2.0).floor() as i32;
         let area = Aabb::new(
             Vec3::new(f64::from(x), f64::from(y), f64::from(z)),
             Vec3::new(f64::from(x + 1), f64::from(y + 1), f64::from(z + 1)),
@@ -588,13 +589,13 @@ impl Goal for LeaveBlock {
         // adds the entities that are not mobs.
         let occupants =
             cx.w.others_near(area)
-                .filter(|s| s.id != m.id)
+                .filter(|s| s.id != m.core.id)
                 .map(|s| s.bounds)
                 .collect();
         // Game owns the mutable level, its scheduled ticks, RNG and shape hooks.
         // Defer the complete attempt, including failed candidates' shape updates.
         cx.events.push(MobEvent::EndermanPlaceBlock {
-            mob: m.id,
+            mob: m.core.id,
             pos: [x, y, z],
             carried,
             occupants,
@@ -736,7 +737,7 @@ mod tests {
             events.clear();
             assert!(!(0..64).any(|_| teleport_random(&mut seated, w, &mut events)));
             assert!(events.is_empty());
-            assert_eq!(seated.position, Vec3::ZERO);
+            assert_eq!(seated.core.position, Vec3::ZERO);
 
             for tries in [64, 1] {
                 let mut seated = enderman();
@@ -782,7 +783,7 @@ mod tests {
         crate::mobs::world::with_built_test_world(&[], build, |w, _| {
             let mut free = enderman();
             assert!(teleport_to(&mut free, w, 20.5, 0.0, 0.5, &mut Vec::new()));
-            assert_eq!(free.position, Vec3::new(20.5, 0.0, 0.5), "no border");
+            assert_eq!(free.core.position, Vec3::new(20.5, 0.0, 0.5), "no border");
 
             let w = MobWorld {
                 side: crate::motion::dry_side(),
@@ -802,7 +803,7 @@ mod tests {
             ));
             // Mth.clamp to [min, max - 1.0E-5F] on x and z.
             let edge = 5.0 - f64::from(1.0e-5_f32);
-            assert_eq!(bounded.position, Vec3::new(edge, 0.0, -5.0));
+            assert_eq!(bounded.core.position, Vec3::new(edge, 0.0, -5.0));
         });
     }
 
@@ -899,12 +900,12 @@ mod tests {
             for spectator in [false, true] {
                 let mut world = w.clone();
                 let mut m = enderman();
-                m.position = Vec3::new(0.5, 64.0, 0.5);
+                m.core.position = Vec3::new(0.5, 64.0, 0.5);
                 let mut p = test_player(Vec3::new(2.5, 64.0, 0.5));
                 p.spectator = spectator;
-                let dx = m.position.x - p.position.x;
+                let dx = m.core.position.x - p.position.x;
                 let dy = m.eye_y() - p.eye[1];
-                let dz = m.position.z - p.position.z;
+                let dz = m.core.position.z - p.position.z;
                 let len = (dx * dx + dy * dy + dz * dz).sqrt();
                 p.look = [dx / len, dy / len, dz / len];
                 world.player = Some(p);

@@ -8,7 +8,7 @@ pub(in crate::game) fn tick(
 ) -> (bool, Option<(Vec3, Vec3)>) {
     let loot = game.entities.carts.update(i, |c| c.loot.take());
     let mut cart = game.entities.carts[i].clone();
-    let from = cart.position;
+    let from = cart.core.position;
     cart.loot = loot;
     let alive = game.tick_cart(&mut cart, [0.0; 2], i, index);
     game.hopper_cart_tick(&mut cart, alive);
@@ -19,7 +19,7 @@ pub(in crate::game) fn tick(
         return (false, None);
     }
     let due = std::mem::take(&mut cart.command_due);
-    let to = cart.position;
+    let to = cart.core.position;
     index.moved(i, cart.bounds());
     let stored = game.store_cart_back(i, cart);
     (due, stored.then_some((from, to)))
@@ -32,23 +32,28 @@ pub(in crate::game) fn tick_riding(
     intent: [f64; 2],
 ) -> Option<(usize, bool, Option<(Vec3, Vec3)>, Option<(Vec3, Vec3)>)> {
     let mut cart = game.entities.carts[i].clone();
-    let from = cart.position;
+    let from = cart.core.position;
     let alive = game.tick_cart(&mut cart, intent, i, &mut CartIndex::default());
     // `MinecartHopper.tick`'s `tryConsumeItems` runs in the rider's turn too.
     game.hopper_cart_tick(&mut cart, alive);
     let mut player_step = None;
     if alive
-        && game.riding == Some(cart.id)
+        && game.riding == Some(cart.core.id)
         && let Some(player) = game.common.player.as_mut()
     {
         let player_from = player.position;
         game.common.previous_position = player.position;
-        player.position = player_cart_seat(cart.position);
+        player.position = player_cart_seat(cart.core.position);
         player.velocity = Vec3::ZERO;
         player.fall_distance = 0.0;
         player_step = Some((player_from, player.position));
     }
-    let Some(i) = game.entities.carts.iter().position(|x| x.id == cart.id) else {
+    let Some(i) = game
+        .entities
+        .carts
+        .iter()
+        .position(|x| x.core.id == cart.core.id)
+    else {
         if alive && game.riding == Some(id) && !game.persist.removed_vehicles.contains_key(&id) {
             game.riding = None;
         }
@@ -57,7 +62,7 @@ pub(in crate::game) fn tick_riding(
     if !alive {
         return Some((i, false, None, player_step));
     }
-    let to = cart.position;
+    let to = cart.core.position;
     let stored = game.store_cart_back(i, cart);
     Some((i, true, stored.then_some((from, to)), player_step))
 }

@@ -2,7 +2,7 @@
 
 use crate::{
     FluidStack, GuiEntity, GuiEntityError, GuiEntityView, Identifier, ItemStack, StackWriteError,
-    Text, TextLayoutError, TextLayoutSize, TextLayoutSpec, text::TextFormError,
+    Text, TextLayoutError, TextLayoutSize, TextLayoutSpec, TextMeshRef, text::TextFormError,
 };
 
 use super::hud_layout::{Blend, PoseOp};
@@ -90,6 +90,8 @@ pub enum GuiDrawError {
     /// no such entity, or a view that can't be drawn. Never `GuiEntityError::Unavailable`, which
     /// is [`Self::Unavailable`].
     Entity(GuiEntityError),
+    /// [`GuiCanvas::draw_text_mesh`] of a stale mesh ([`crate::TextMeshError::Stale`]).
+    StaleTextMesh,
 }
 
 impl std::fmt::Display for GuiDrawError {
@@ -108,6 +110,7 @@ impl std::fmt::Display for GuiDrawError {
             Self::UnknownTexture => "unknown GUI draw texture",
             Self::BadBlitRegion => "GUI blit texture-axis divisors must be nonzero",
             Self::Entity(error) => return write!(f, "GUI draw entity: {error}"),
+            Self::StaleTextMesh => "the GUI draw's text mesh is stale",
         })
     }
 }
@@ -189,6 +192,17 @@ pub trait GuiCanvas {
         argb: u32,
         shadow: bool,
     ) -> Result<TextLayoutSize, GuiDrawError>;
+
+    /// Draw a mesh laid out by
+    /// [`ClientTextClientHost::prepare_text`](crate::prelude::ClientTextClientHost::prepare_text)
+    /// in the current pose and scissor, each vertex's colour multiplied by straight-alpha ARGB
+    /// `argb` (a fade). With `0xFFFFFFFF` it draws exactly what [`Self::text`] draws for the
+    /// mesh's text at its options' `at`, `color` and `shadow`; nothing when their alpha or
+    /// `argb`'s is zero, as [`Self::text`] skips a transparent line. Refused, drawing nothing: a
+    /// stale mesh ([`GuiDrawError::StaleTextMesh`]), a canvas with no game to draw in
+    /// ([`GuiDrawError::Unavailable`]), and a vertex the current pose takes out of finite range
+    /// ([`GuiDrawError::NotFinite`]).
+    fn draw_text_mesh(&mut self, mesh: TextMeshRef, argb: u32) -> Result<(), GuiDrawError>;
 
     /// Draw the stack's 16-pixel GUI item model with its top-left at `at`, passing `seed` to
     /// its model resolver. This does not draw decorations. An empty stack draws nothing;

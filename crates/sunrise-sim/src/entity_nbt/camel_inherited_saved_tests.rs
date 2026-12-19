@@ -131,9 +131,9 @@ fn camel_signed_state_and_mutations_override_contradictory_raw() {
         let mut mob = mob_from_nbt(&raw, &types, 92, None).unwrap();
         crate::mobs::camel::finish_load(&mut mob, 1024);
         let unchanged = (
-            mob.id,
-            mob.position,
-            mob.velocity,
+            mob.core.id,
+            mob.core.position,
+            mob.core.velocity,
             mob.health,
             mob.extra.variant3,
             mob.extra.pose_change_tick,
@@ -160,9 +160,9 @@ fn camel_signed_state_and_mutations_override_contradictory_raw() {
         }
         assert_eq!(
             (
-                mob.id,
-                mob.position,
-                mob.velocity,
+                mob.core.id,
+                mob.core.position,
+                mob.core.velocity,
                 mob.health,
                 mob.extra.variant3,
                 mob.extra.pose_change_tick,

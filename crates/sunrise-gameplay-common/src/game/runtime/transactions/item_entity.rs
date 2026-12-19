@@ -27,7 +27,7 @@ impl KeptItemEntity {
             item.target = target;
         }
         if let Some(velocity) = self.velocity {
-            item.velocity = velocity;
+            item.core.velocity = velocity;
         }
     }
 }

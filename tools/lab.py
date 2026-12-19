@@ -46,6 +46,12 @@ VERSION = pinned_version()
 # sunrise-prepare made from them.
 GAME = LOCAL / "minecraft" / VERSION
 RESOURCES = LOCAL / "sunrise-client" / VERSION
+# The vanilla game, as the parity harnesses build and test it: none of Sunrise's extras (vanilla 26.3 has none),
+# sound kept. This is the one place the vanilla build is defined (docs/parity-workflow.md): a harness's cargo command
+# for sunrise-game or sunrise-client, whose default features carry the extras, and the parity fixtures
+# (parity_fixtures) all take these features. A harness that tests an Extra builds into extras_target().
+VANILLA_FEATURES = "audio"
+VANILLA_GAME = ["--no-default-features", "--features", VANILLA_FEATURES]
 
 
 def version_info(client_jar=None):
@@ -60,25 +66,23 @@ def cargo_target():
     return ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
 
 
-_PARITY_FIXTURES = {}
+_PARITY_FIXTURES = None
 
 
-def parity_fixtures(default_features=True):
-    """The `sunrise-parity-fixtures` program (crates/sunrise-parity-fixtures): sunrise-client's parity fixtures
-    (game/parity_fixtures.rs), run with libtest's command line and report, built without the lib's other tests, whose
-    one rustc a parity runner cannot hold (#4896). `default_features` is sunrise-client's default features, as
-    `client-defaults`; without it the build is sunrise-client's `--no-default-features` one. Built in the test
-    profile, as the lib test was, once per variant and process; the parity workflow's warm-up runs the same command,
-    so a harness finds it fresh.
+def parity_fixtures():
+    """The `sunrise-parity-fixtures` program (crates/sunrise-parity-fixtures): the gameplay crates' and sunrise-client's
+    parity fixtures (game/parity_fixtures.rs), run with libtest's command line and report, built without the lib's
+    other tests, whose one rustc a parity runner cannot hold (#4896). It holds the server and client gameplay's
+    fixtures, the client built as the vanilla game (VANILLA_FEATURES: no extras). Built in the test profile, as the
+    lib test was, once per process; the parity workflow's warm-up runs the same command, so a harness finds it fresh.
 
-    Both variants are one Cargo binary, so Cargo puts whichever variant it built last at the same path, even when
-    the build was fresh, while other harnesses of the same run may be executing it. The returned path is the
-    variant's own hard link to its build, taken under a lock that covers the build, so another harness building the
-    other variant never changes it."""
-    if default_features not in _PARITY_FIXTURES:
-        features = 'fixtures,client-defaults' if default_features else 'fixtures'
+    Another build of the program, with other features, puts its binary at Cargo's same path, even when the build was
+    fresh, while other harnesses of the same run may be executing it. The returned path is a hard link of its own to
+    this build, taken under a lock that covers the build, so another build never changes it."""
+    global _PARITY_FIXTURES
+    if _PARITY_FIXTURES is None:
         command = ['cargo', 'build', '--locked', '--profile', 'test', '-p', 'sunrise-parity-fixtures',
-                   '--features', features, '--bin', 'sunrise-parity-fixtures',
+                   '--features', 'fixtures,client', '--bin', 'sunrise-parity-fixtures',
                    '--message-format=json-render-diagnostics']
         cargo_target().mkdir(parents=True, exist_ok=True)
         with open(cargo_target() / 'sunrise-parity-fixtures.lock', 'a') as lock:
@@ -90,13 +94,33 @@ def parity_fixtures(default_features=True):
             if len(executables) != 1:
                 raise RuntimeError(f'cargo reported {len(executables)} sunrise-parity-fixtures executables')
             executable = Path(executables[0])
-            variant = executable.with_name('sunrise-parity-fixtures-'
-                                           + ('client-defaults' if default_features else 'no-default-features')
-                                           + executable.suffix)
-            variant.unlink(missing_ok=True)
-            os.link(executables[0], variant)
-        _PARITY_FIXTURES[default_features] = variant
-    return _PARITY_FIXTURES[default_features]
+            own = executable.with_name('sunrise-parity-fixtures-client' + executable.suffix)
+            own.unlink(missing_ok=True)
+            os.link(executables[0], own)
+        _PARITY_FIXTURES = own
+    return _PARITY_FIXTURES
+
+
+def extras_target():
+    """The target folder of builds with Sunrise's extras (the game with its default features, or the official game),
+    for the harnesses that test an Extra: one of its own under cargo_target(), so such a build never replaces the
+    vanilla programs the other harnesses run from the shared folder (docs/parity-workflow.md)."""
+    return cargo_target() / "extras"
+
+
+def extras_game():
+    """The flag a build with the extras adds to its cargo command: its target folder (extras_target), relative to the
+    repository root, where the harnesses and tools/parity.py's prebuild run cargo. On the command line, not in the
+    environment, so the runner's record of the build keeps it, and the same on every machine."""
+    return ["--target-dir", relative_to_root(extras_target())]
+
+
+def relative_to_root(path):
+    """path relative to ROOT where it can be (as text), else as it is (another drive on Windows)."""
+    try:
+        return os.path.relpath(path, ROOT)
+    except ValueError:
+        return str(path)
 
 
 def binary(folder, name):

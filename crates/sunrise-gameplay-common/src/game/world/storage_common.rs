@@ -96,4 +96,9 @@ pub(in crate::game) mod tests {
         assert!(is_shulker_box("minecraft:shulker_box"));
         assert!(!is_shulker_box("minecraft:chest"));
     }
+    #[test]
+    fn a_mod_block_ending_like_a_stock_container_is_neither() {
+        assert!(!is_shulker_box("mymod:red_shulker_box"));
+        assert!(!is_chest_block("mymod:copper_chest"));
+    }
 }

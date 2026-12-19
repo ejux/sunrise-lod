@@ -16,7 +16,7 @@ fn a_stack_is_thrown_from_the_eyes_as_player_drop_does() {
         let id = game.drop_stack_from_eyes(stone.clone(), true).unwrap();
         assert_eq!(game.entities.dropped.len(), before + 1);
         let thrown = game.entities.dropped.last().unwrap();
-        assert_eq!((thrown.id, &thrown.stack), (id, &stone));
+        assert_eq!((thrown.core.id, &thrown.stack), (id, &stone));
         assert!(thrown.thrower.is_some(), "the drop key names the thrower");
         game.drop_stack_from_eyes(stone.clone(), false).unwrap();
         assert!(game.entities.dropped.last().unwrap().thrower.is_none());

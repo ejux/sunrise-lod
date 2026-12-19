@@ -12,6 +12,7 @@ use crate::hud::cit_glint::{GlintTextures, layer_uv, vertex_color};
 use crate::hud::{HudBatch, Rect};
 use glam::{EulerRot, Mat4, Vec2, Vec3};
 use std::{collections::HashMap, f32::consts::PI, sync::Arc};
+use sunrise_core::fast_hash::FxHashMap;
 
 mod depth;
 
@@ -257,17 +258,46 @@ pub fn draw_with_frame(
     y: f32,
     frame: GlintFrame,
 ) {
+    draw_with_frame_and_slot(
+        state,
+        &GuiItemEnv {
+            renderer,
+            sprites,
+            host,
+        },
+        batch,
+        [x, y],
+        frame,
+        None,
+    );
+}
+
+/// [`draw_with_frame`] with an optional preallocated atlas slot from
+/// [`ItemRenderer::cached_gui_resolved_state`], skipping `SlotKey::of` and the
+/// second `gui_item_atlas` mutex lock on memo hits.
+pub fn draw_with_frame_and_slot(
+    state: &ItemRenderState,
+    env: &GuiItemEnv<'_>,
+    batch: &mut HudBatch,
+    [x, y]: [f32; 2],
+    frame: GlintFrame,
+    preallocated_slot: Option<Option<(u32, u32)>>,
+) {
     if state.is_empty() {
         return;
     }
     let gui_scale = batch.scale.max(1.0);
-    let slot = (!is_oversized_target(state)).then(|| renderer.gui_item_slot(state, gui_scale));
+    let slot = match preallocated_slot {
+        Some(slot) => slot,
+        None => (!is_oversized_target(state)).then(|| env.renderer.gui_item_slot(state, gui_scale)),
+    };
     // A static item drawn where it was drawn before at the same physical slot and
     // GUI scale gives the same vertices: take them instead of submitting, sorting
     // and clipping its quads again.
-    let key = DrawnKey::of(state, renderer, sprites, x, y, slot, gui_scale);
+    let key = DrawnKey::of(state, env.renderer, env.sprites, x, y, slot, gui_scale);
     if let Some(key) = &key
-        && let Some(drawn) = renderer
+        && let Some(drawn) = env
+            .renderer
             .gui_drawn
             .lock()
             .ok()
@@ -278,10 +308,19 @@ pub fn draw_with_frame(
     }
     let start = batch.vertices.len();
     draw_now(
-        state, renderer, sprites, host, batch, x, y, frame, None, slot,
+        state,
+        env.renderer,
+        env.sprites,
+        env.host,
+        batch,
+        x,
+        y,
+        frame,
+        None,
+        slot,
     );
     if let Some(key) = key
-        && let Ok(mut drawn) = renderer.gui_drawn.lock()
+        && let Ok(mut drawn) = env.renderer.gui_drawn.lock()
     {
         // GUI positions and items are few; a long scroll through every tab stays bounded.
         if drawn.len() >= DRAWN_LIMIT {
@@ -514,9 +553,159 @@ impl SlotKey {
     }
 }
 
-enum ResolvedEntry {
-    Dynamic,
-    Static(Arc<ItemRenderState>),
+/// Borrowed lookup view for [`ResolvedKey`], allowing zero-allocation `HashMap::get`
+/// without cloning `ItemStack` (or its `Box<StackData>`) on memo hits.
+trait ResolvedKeyView {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    );
+}
+
+impl PartialEq for dyn ResolvedKeyView + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn ResolvedKeyView + '_ {}
+
+impl std::hash::Hash for dyn ResolvedKeyView + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedKey {
+    stack: sunrise_items::items::ItemStack,
+    bundle_selected: i32,
+    display: sunrise_assets::item_model::DisplayContext,
+    seed: i32,
+    hdr_on: bool,
+    gui_scale: u32,
+}
+
+impl Eq for ResolvedKey {}
+
+impl ResolvedKeyView for ResolvedKey {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    ) {
+        (
+            &self.stack,
+            self.bundle_selected,
+            self.display,
+            self.seed,
+            self.hdr_on,
+            self.gui_scale,
+        )
+    }
+}
+
+impl std::hash::Hash for ResolvedKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn ResolvedKeyView + 'a> for ResolvedKey {
+    fn borrow(&self) -> &(dyn ResolvedKeyView + 'a) {
+        self
+    }
+}
+
+struct ResolvedKeyRef<'a> {
+    stack: &'a sunrise_items::items::ItemStack,
+    bundle_selected: i32,
+    display: sunrise_assets::item_model::DisplayContext,
+    seed: i32,
+    hdr_on: bool,
+    gui_scale: u32,
+}
+
+impl ResolvedKeyView for ResolvedKeyRef<'_> {
+    fn key_parts(
+        &self,
+    ) -> (
+        &sunrise_items::items::ItemStack,
+        i32,
+        sunrise_assets::item_model::DisplayContext,
+        i32,
+        bool,
+        u32,
+    ) {
+        (
+            self.stack,
+            self.bundle_selected,
+            self.display,
+            self.seed,
+            self.hdr_on,
+            self.gui_scale,
+        )
+    }
+}
+
+/// Bundle selection index read by `Resolve::bundle_selected` (`StackData::hash` ignores it,
+/// so it is hashed and compared explicitly in [`ResolvedKey`]).
+fn bundle_selected_index(stack: &sunrise_items::items::ItemStack) -> i32 {
+    stack.extra.as_ref().map_or(-1, |e| e.bundle_selected.0)
+}
+
+/// Inputs for looking up or recording a resolved GUI item state in [`GuiItemAtlasSlots`].
+#[derive(Clone, Copy)]
+pub struct GuiResolveKey<'a> {
+    pub stack: &'a sunrise_items::items::ItemStack,
+    pub display: sunrise_assets::item_model::DisplayContext,
+    pub seed: i32,
+    pub hdr_on: bool,
+    pub gui_scale: f32,
+}
+
+/// A memoized GUI item render state together with its preallocated `GuiItemAtlas` slot
+/// (`None` for oversized-in-GUI items that bypass the atlas).
+#[derive(Clone, Debug)]
+pub struct CachedGuiState {
+    pub state: Arc<ItemRenderState>,
+    pub preallocated_slot: Option<(u32, u32)>,
+}
+
+struct ResolvedEntry {
+    state: Arc<ItemRenderState>,
+    /// Physical `GuiItemAtlas` slot index (`None` for oversized-in-GUI items), allowing O(1)
+    /// `used_this_frame[idx] = true` and coordinate computation on hit without hashing `SlotKey`.
+    slot_index: Option<u32>,
+    last_used_frame: u64,
+}
+
+/// Cached decoded & validated `StackData` for a `mod_api::ItemStack`'s copy-on-write
+/// `Arc<mod_api::Components>`. Holding a strong `Arc` keeps `strong_count >= 2` so any
+/// mod mutation via `Arc::make_mut` allocates a new `Arc` at a fresh address.
+struct DecodedPatchEntry {
+    _guard: Arc<mod_api::Components>,
+    extra: Option<Box<sunrise_items::item_data::StackData>>,
+    last_used_frame: u64,
+}
+
+fn is_plain_gui_key(key: &GuiResolveKey<'_>) -> bool {
+    key.stack.damage == 0
+        && key.stack.extra.is_none()
+        && key.stack.count == 1
+        && key.display == sunrise_assets::item_model::DisplayContext::Gui
+        && key.seed == 0
 }
 
 fn is_cacheable_static_state(state: &ItemRenderState) -> bool {
@@ -545,11 +734,12 @@ fn is_animated_slot(state: &ItemRenderState) -> bool {
 struct SlotEntry {
     index: u32,
     discard_after_frame: bool,
-    used_this_frame: bool,
 }
 
 /// Vanilla 26.3's `GuiItemAtlas` / `DynamicAtlasAllocator` physical slot tracker per GUI scale,
-/// plus cached static plain-item [`ItemRenderState`]s invalidated along the atlas lifecycle.
+/// plus a memo of static [`ItemRenderState`]s and decoded `mod_api::Components` patches, all
+/// bounded by the atlas's slot capacity and invalidated on scale reset, HDR flip, and resource
+/// reload (new `ItemRenderer`).
 #[derive(Default)]
 pub(crate) struct GuiItemAtlasSlots {
     gui_scale: u32,
@@ -557,9 +747,25 @@ pub(crate) struct GuiItemAtlasSlots {
     texture_size: u32,
     storage_size: u32,
     free: Vec<bool>,
-    used: HashMap<SlotKey, SlotEntry>,
+    used_this_frame: Vec<bool>,
+    used: FxHashMap<SlotKey, SlotEntry>,
     resolved_hdr_on: bool,
-    resolved: HashMap<String, ResolvedEntry>,
+    frame_seq: u64,
+    /// Fast-path memo for plain unit-count GUI stacks (`damage == 0, extra == None, count == 1,
+    /// Gui, seed == 0`), avoiding `ResolvedKey` hashing while sharing the same atlas-capacity
+    /// bound and invalidation lifecycle as `resolved`.
+    plain_resolved: FxHashMap<Arc<str>, ResolvedEntry>,
+    resolved: FxHashMap<ResolvedKey, ResolvedEntry>,
+    /// Crossing-boundary memo of decoded & validated `StackData` keyed by
+    /// `(Arc::as_ptr(&components) as usize, explicit_zero_damage)`, bounded by the same
+    /// `GuiItemAtlas` slot capacity and cleared on reset, HDR flip, and resource reload.
+    decoded_patches: FxHashMap<(usize, bool), DecodedPatchEntry>,
+    #[cfg(any(test, feature = "test-support"))]
+    resolved_hits: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    resolved_misses: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    decoded_patch_hits: u64,
 }
 
 impl GuiItemAtlasSlots {
@@ -571,50 +777,301 @@ impl GuiItemAtlasSlots {
         let total = (self.storage_size * self.storage_size) as usize;
         self.free.clear();
         self.free.resize(total, true);
+        self.used_this_frame.clear();
+        self.used_this_frame.resize(total, false);
         self.used.clear();
+        self.plain_resolved.clear();
         self.resolved.clear();
+        self.decoded_patches.clear();
     }
 
-    pub(crate) fn cached_plain_state(
-        &mut self,
-        item: &str,
-        hdr_on: bool,
-    ) -> Option<Option<Arc<ItemRenderState>>> {
+    fn ensure_scale(&mut self, gui_scale: f32, max_texture_size: u32) -> u32 {
+        let scale = (gui_scale.round() as u32).max(1);
+        if self.gui_scale != scale || self.storage_size == 0 {
+            let tex = compute_atlas_texture_size(16 * scale, 1, max_texture_size);
+            self.reset(scale, tex);
+        }
+        scale
+    }
+
+    fn ensure_hdr(&mut self, hdr_on: bool) {
         if self.resolved_hdr_on != hdr_on {
+            self.plain_resolved.clear();
             self.resolved.clear();
+            self.decoded_patches.clear();
             self.resolved_hdr_on = hdr_on;
         }
-        match self.resolved.get(item) {
-            None => None,
-            Some(ResolvedEntry::Dynamic) => Some(None),
-            Some(ResolvedEntry::Static(state)) => Some(Some(Arc::clone(state))),
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_hits(&self) -> u64 {
+        self.resolved_hits
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_misses(&self) -> u64 {
+        self.resolved_misses
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_len(&self) -> usize {
+        self.plain_resolved.len() + self.resolved.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn resolved_capacity(&self) -> usize {
+        self.free.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn used_len(&self) -> usize {
+        self.used.len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn decoded_patch_hits(&self) -> u64 {
+        self.decoded_patch_hits
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn decoded_patch_len(&self) -> usize {
+        self.decoded_patches.len()
+    }
+
+    pub(crate) fn cached_decoded_patch(
+        &mut self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        hdr_on: bool,
+        gui_scale: f32,
+        max_texture_size: u32,
+    ) -> Option<Option<Box<sunrise_items::item_data::StackData>>> {
+        self.ensure_scale(gui_scale, max_texture_size);
+        self.ensure_hdr(hdr_on);
+        let key = (Arc::as_ptr(arc) as usize, explicit_zero_damage);
+        let entry = self.decoded_patches.get_mut(&key)?;
+        entry.last_used_frame = self.frame_seq;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.decoded_patch_hits += 1;
+        }
+        Some(entry.extra.clone())
+    }
+
+    pub(crate) fn record_decoded_patch(
+        &mut self,
+        arc: &Arc<mod_api::Components>,
+        explicit_zero_damage: bool,
+        extra: Option<Box<sunrise_items::item_data::StackData>>,
+        hdr_on: bool,
+        gui_scale: f32,
+        max_texture_size: u32,
+    ) {
+        self.ensure_scale(gui_scale, max_texture_size);
+        self.ensure_hdr(hdr_on);
+        let cap = self.free.len().max(1);
+        while self.decoded_patches.len() >= cap {
+            self.evict_one_decoded_patch();
+        }
+        let key = (Arc::as_ptr(arc) as usize, explicit_zero_damage);
+        self.decoded_patches.insert(
+            key,
+            DecodedPatchEntry {
+                _guard: Arc::clone(arc),
+                extra,
+                last_used_frame: self.frame_seq,
+            },
+        );
+    }
+
+    fn evict_one_decoded_patch(&mut self) {
+        if let Some(evict) = self
+            .decoded_patches
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(&k, _)| k)
+        {
+            self.decoded_patches.remove(&evict);
         }
     }
 
-    pub(crate) fn record_plain_state(
+    fn finish_hit(
         &mut self,
-        item: &str,
+        state: Arc<ItemRenderState>,
+        slot_index: Option<u32>,
+    ) -> CachedGuiState {
+        let preallocated_slot = slot_index.map(|idx| {
+            if let Some(flag) = self.used_this_frame.get_mut(idx as usize) {
+                *flag = true;
+            }
+            (idx % self.storage_size, idx / self.storage_size)
+        });
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.resolved_hits += 1;
+        }
+        CachedGuiState {
+            state,
+            preallocated_slot,
+        }
+    }
+
+    pub(crate) fn cached_resolved_state(
+        &mut self,
+        key: GuiResolveKey<'_>,
+        max_texture_size: u32,
+    ) -> Option<CachedGuiState> {
+        let scale = self.ensure_scale(key.gui_scale, max_texture_size);
+        self.ensure_hdr(key.hdr_on);
+        if is_plain_gui_key(&key) {
+            if let Some(entry) = self.plain_resolved.get_mut(key.stack.item.as_ref()) {
+                entry.last_used_frame = self.frame_seq;
+                let state = Arc::clone(&entry.state);
+                let slot_index = entry.slot_index;
+                return Some(self.finish_hit(state, slot_index));
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.resolved_misses += 1;
+            }
+            return None;
+        }
+        let key_ref = ResolvedKeyRef {
+            stack: key.stack,
+            bundle_selected: bundle_selected_index(key.stack),
+            display: key.display,
+            seed: key.seed,
+            hdr_on: key.hdr_on,
+            gui_scale: scale,
+        };
+        let lookup: &dyn ResolvedKeyView = &key_ref;
+        let Some(entry) = self.resolved.get_mut(lookup) else {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                self.resolved_misses += 1;
+            }
+            return None;
+        };
+        entry.last_used_frame = self.frame_seq;
+        let state = Arc::clone(&entry.state);
+        let slot_index = entry.slot_index;
+        Some(self.finish_hit(state, slot_index))
+    }
+
+    fn evict_one_resolved(&mut self) {
+        let plain_min = self
+            .plain_resolved
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(k, e)| {
+                (
+                    Arc::clone(k),
+                    (e.last_used_frame >= self.frame_seq, e.last_used_frame),
+                )
+            });
+        let complex_min = self
+            .resolved
+            .iter()
+            .min_by_key(|(_, e)| (e.last_used_frame >= self.frame_seq, e.last_used_frame))
+            .map(|(k, e)| {
+                (
+                    k.clone(),
+                    (e.last_used_frame >= self.frame_seq, e.last_used_frame),
+                )
+            });
+        match (plain_min, complex_min) {
+            (Some((pk, pscore)), Some((ck, cscore))) => {
+                if pscore <= cscore {
+                    self.plain_resolved.remove(&pk);
+                } else {
+                    self.resolved.remove(&ck);
+                }
+            }
+            (Some((pk, _)), None) => {
+                self.plain_resolved.remove(&pk);
+            }
+            (None, Some((ck, _))) => {
+                self.resolved.remove(&ck);
+            }
+            (None, None) => {}
+        }
+    }
+
+    pub(crate) fn record_resolved_state(
+        &mut self,
+        key: GuiResolveKey<'_>,
         is_static_model: bool,
-        state: ItemRenderState,
-        hdr_on: bool,
-    ) -> Arc<ItemRenderState> {
-        if self.resolved_hdr_on != hdr_on {
-            self.resolved.clear();
-            self.resolved_hdr_on = hdr_on;
-        }
+        mut state: ItemRenderState,
+        max_texture_size: u32,
+    ) -> CachedGuiState {
+        let scale = self.ensure_scale(key.gui_scale, max_texture_size);
+        self.ensure_hdr(key.hdr_on);
         let cacheable = is_static_model && is_cacheable_static_state(&state);
-        let state = Arc::new(state);
-        if cacheable {
-            self.resolved
-                .insert(item.to_owned(), ResolvedEntry::Static(Arc::clone(&state)));
-        } else {
-            self.resolved
-                .insert(item.to_owned(), ResolvedEntry::Dynamic);
+        if !cacheable {
+            let state = Arc::new(state);
+            let preallocated_slot = (key.display
+                == sunrise_assets::item_model::DisplayContext::Gui
+                && !state.is_empty()
+                && !is_oversized_target(&state))
+            .then(|| {
+                let sk = SlotKey::of(&state);
+                let idx =
+                    self.slot_index_for_key(sk, is_animated_slot(&state), scale, max_texture_size);
+                (idx % self.storage_size, idx / self.storage_size)
+            });
+            return CachedGuiState {
+                state,
+                preallocated_slot,
+            };
         }
-        state
+        state.layers.shrink_to_fit();
+        let state = Arc::new(state);
+        let (slot_index, preallocated_slot) = if key.display
+            == sunrise_assets::item_model::DisplayContext::Gui
+            && !is_oversized_target(&state)
+        {
+            let sk = SlotKey::of(&state);
+            let idx = self.slot_index_for_key(sk, false, scale, max_texture_size);
+            (
+                Some(idx),
+                Some((idx % self.storage_size, idx / self.storage_size)),
+            )
+        } else {
+            (None, None)
+        };
+        // Bound the combined memo by vanilla's `GuiItemAtlas` slot capacity at this scale.
+        let cap = self.free.len().max(1);
+        while self.plain_resolved.len() + self.resolved.len() >= cap {
+            self.evict_one_resolved();
+        }
+        let entry = ResolvedEntry {
+            state: Arc::clone(&state),
+            slot_index,
+            last_used_frame: self.frame_seq,
+        };
+        if is_plain_gui_key(&key) {
+            self.plain_resolved
+                .insert(Arc::clone(&key.stack.item), entry);
+        } else {
+            let owned_key = ResolvedKey {
+                stack: key.stack.clone(),
+                bundle_selected: bundle_selected_index(key.stack),
+                display: key.display,
+                seed: key.seed,
+                hdr_on: key.hdr_on,
+                gui_scale: scale,
+            };
+            self.resolved.insert(owned_key, entry);
+        }
+        CachedGuiState {
+            state,
+            preallocated_slot,
+        }
     }
 
     pub(crate) fn end_frame(&mut self) {
+        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.used_this_frame.fill(false);
         let free = &mut self.free;
         self.used.retain(|_, entry| {
             if entry.discard_after_frame {
@@ -623,7 +1080,6 @@ impl GuiItemAtlasSlots {
                 }
                 false
             } else {
-                entry.used_this_frame = false;
                 true
             }
         });
@@ -635,32 +1091,46 @@ impl GuiItemAtlasSlots {
         gui_scale: f32,
         max_texture_size: u32,
     ) -> (u32, u32) {
-        let scale = (gui_scale.round() as u32).max(1);
-        if self.gui_scale != scale || self.storage_size == 0 {
-            let tex = compute_atlas_texture_size(16 * scale, 1, max_texture_size);
-            self.reset(scale, tex);
-        }
+        let scale = self.ensure_scale(gui_scale, max_texture_size);
         let key = SlotKey::of(state);
         let animated = is_animated_slot(state);
+        let idx = self.slot_index_for_key(key, animated, scale, max_texture_size);
+        (idx % self.storage_size, idx / self.storage_size)
+    }
+
+    fn slot_index_for_key(
+        &mut self,
+        key: SlotKey,
+        animated: bool,
+        scale: u32,
+        max_texture_size: u32,
+    ) -> u32 {
         if let Some(entry) = self.used.get_mut(&key) {
             entry.discard_after_frame |= animated;
-            entry.used_this_frame = true;
-            return (
-                entry.index % self.storage_size,
-                entry.index / self.storage_size,
-            );
+            if let Some(flag) = self.used_this_frame.get_mut(entry.index as usize) {
+                *flag = true;
+            }
+            return entry.index;
         }
         let mut free_idx = self.free.iter().position(|&f| f);
         if free_idx.is_none() {
-            // `DynamicAtlasAllocator.reclaimSpaceFor`: reclaim a slot not used this frame.
+            // `DynamicAtlasAllocator.reclaimSpaceFor`: reclaim a slot not used this frame,
+            // and evict any resolved-state memo entry pointing at the reclaimed slot.
             if let Some(evict_key) = self
                 .used
                 .iter()
-                .filter(|(_, e)| !e.used_this_frame)
+                .filter(|(_, e)| !self.used_this_frame[e.index as usize])
                 .min_by_key(|(_, e)| e.index)
                 .map(|(k, _)| k.clone())
                 && let Some(evicted) = self.used.remove(&evict_key)
             {
+                self.plain_resolved
+                    .retain(|_, entry| entry.slot_index != Some(evicted.index));
+                self.resolved
+                    .retain(|_, entry| entry.slot_index != Some(evicted.index));
+                if self.decoded_patches.len() > self.used.len() {
+                    self.evict_one_decoded_patch();
+                }
                 self.free[evicted.index as usize] = true;
                 free_idx = Some(evicted.index as usize);
             }
@@ -675,13 +1145,14 @@ impl GuiItemAtlasSlots {
                 let mut live: Vec<(SlotKey, SlotEntry)> = self
                     .used
                     .drain()
-                    .filter(|(_, e)| e.used_this_frame)
+                    .filter(|(_, e)| self.used_this_frame[e.index as usize])
                     .collect();
                 live.sort_by_key(|(_, e)| e.index);
                 self.reset(scale, new_tex);
                 for (i, (k, mut e)) in live.into_iter().enumerate() {
                     if i < self.free.len() {
                         self.free[i] = false;
+                        self.used_this_frame[i] = true;
                         e.index = i as u32;
                         self.used.insert(k, e);
                     }
@@ -690,19 +1161,19 @@ impl GuiItemAtlasSlots {
             }
         }
         let Some(idx) = free_idx else {
-            return (0, 0);
+            return 0;
         };
         self.free[idx] = false;
+        self.used_this_frame[idx] = true;
         let index = idx as u32;
         self.used.insert(
             key,
             SlotEntry {
                 index,
                 discard_after_frame: animated,
-                used_this_frame: true,
             },
         );
-        (index % self.storage_size, index / self.storage_size)
+        index
     }
 }
 

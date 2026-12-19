@@ -39,7 +39,7 @@ impl ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id as u32 && m.extra.using_item > 0);
+                .find(|m| m.core.id == id as u32 && m.extra.using_item > 0);
             let item = mob.and_then(|m| {
                 if m.extra.using_off_hand {
                     sunrise_sim::mobs::finalize::item(m, sunrise_sim::mobs::finalize::OFFHAND)
@@ -47,7 +47,7 @@ impl ClientGame<'_> {
                     sunrise_sim::mobs::finalize::item(m, sunrise_sim::mobs::finalize::MAINHAND)
                 }
             });
-            (item, mob.map(|m| m.position))
+            (item, mob.map(|m| m.core.position))
         };
         if let (Some(kinetic), Some(at)) = (item.as_deref().and_then(Kinetic::of), at)
             && self.common.kinetic_hit_feedback(if own { OWN } else { id })

@@ -1,12 +1,9 @@
 //! Minecraft 26.3 display parity tests against VanillaDisplayParityOracle (.local witness).
 use glam::{DVec3, Mat4};
 use sunrise_client::{
-    gfx::{
-        Frustum, JoinedFrusta, OIT_ENTITY, TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_ITEM_OVERLAY,
-    },
-    mesher::{SHADED_CULL_W, SectionMesh, Vertex},
+    gfx::{OIT_ENTITY, TEXT_POLYGON_OFFSET_OVERLAY},
+    mesher::Vertex,
 };
-use sunrise_client_gameplay::game::native_hooks::particle_count_tests::frame_scene;
 use sunrise_core::nbt::{Compound, Tag};
 use sunrise_items::items::ItemStack;
 use sunrise_level::camera_math::CameraType;
@@ -19,6 +16,14 @@ use {
     sunrise_client_gameplay::game::client_side::text_displays::RemoteTextDisplay,
     sunrise_client_gameplay::game::client_side::text_displays::Shows,
 };
+
+// Only the daily tests here use these; the fixtures program builds this file without them.
+#[cfg(test)]
+use sunrise_client::gfx::{Frustum, JoinedFrusta, TRANSLUCENT_ITEM_OVERLAY};
+#[cfg(test)]
+use sunrise_client::mesher::{SHADED_CULL_W, SectionMesh};
+#[cfg(test)]
+use sunrise_client_gameplay::game::native_hooks::particle_count_tests::frame_scene;
 
 fn parity_witness() -> serde_json::Value {
     let path = std::env::var("SUNRISE_DISPLAY_PARITY_WITNESS").expect(
@@ -77,6 +82,7 @@ fn decode_network_nbt_hex(v: &serde_json::Value) -> Tag {
     tag
 }
 
+#[cfg(test)]
 fn looking_south_frustum(fov_deg: f32, aspect: f32) -> JoinedFrusta {
     let proj = Mat4::perspective_rh(fov_deg.to_radians(), aspect, 256.0, 0.05);
     let view = sunrise_client::camera::view_matrix(0.0, 0.0);
@@ -100,6 +106,10 @@ fn collect_text_display_geometry(
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3() {
+    run_initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3();
+}
+
+pub(crate) fn run_initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3() {
     let w = parity_witness();
     let lc = &w["lifecycle"];
 
@@ -163,6 +173,11 @@ fn initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_26_3() {
+    run_teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_26_3();
+}
+
+pub(crate) fn run_teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_26_3()
+{
     let w = parity_witness();
     let tp = &w["teleport_duration_and_pos_rot_lerp"];
 
@@ -263,6 +278,10 @@ fn teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_2
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn display_shadow_respects_pre_tick_and_invisibility_flag_26_3() {
+    run_display_shadow_respects_pre_tick_and_invisibility_flag_26_3();
+}
+
+pub(crate) fn run_display_shadow_respects_pre_tick_and_invisibility_flag_26_3() {
     let w = parity_witness();
     let sh = &w["display_entity_features"]["invisibility_shadow"];
     let mut d = RemoteTextDisplay::new(Shows::Text, [0.5, 0.0, 0.5], 0.0);
@@ -293,6 +312,10 @@ fn display_shadow_respects_pre_tick_and_invisibility_flag_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn display_camera_angles_and_billboard_use_active_camera_not_player_26_3() {
+    run_display_camera_angles_and_billboard_use_active_camera_not_player_26_3();
+}
+
+pub(crate) fn run_display_camera_angles_and_billboard_use_active_camera_not_player_26_3() {
     if run_fresh_cases(
         "cut_layout::game::client_side::text_displays::display_parity_tests::display_camera_angles_and_billboard_use_active_camera_not_player_26_3",
         "SUNRISE_DISPLAY_CAMERA_ANGLES_CASE",
@@ -489,6 +512,10 @@ fn no_culling_text_displays_are_not_frustum_culled_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3() {
+    run_display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3();
+}
+
+pub(crate) fn run_display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3() {
     if run_fresh_cases(
         "cut_layout::game::client_side::text_displays::display_parity_tests::display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3",
         "SUNRISE_DISPLAY_LIFECYCLE_CASE",
@@ -855,6 +882,10 @@ fn display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn text_display_render_order_solid_split_and_see_through_sort_26_3() {
+    run_text_display_render_order_solid_split_and_see_through_sort_26_3();
+}
+
+pub(crate) fn run_text_display_render_order_solid_split_and_see_through_sort_26_3() {
     if run_fresh_cases(
         "cut_layout::game::client_side::text_displays::display_parity_tests::text_display_render_order_solid_split_and_see_through_sort_26_3",
         "SUNRISE_DISPLAY_RENDER_ORDER_CASE",
@@ -1073,6 +1104,10 @@ fn text_display_render_order_solid_split_and_see_through_sort_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn text_display_resolves_inline_player_head_profiles_26_3() {
+    run_text_display_resolves_inline_player_head_profiles_26_3();
+}
+
+pub(crate) fn run_text_display_resolves_inline_player_head_profiles_26_3() {
     if run_fresh_cases(
         "cut_layout::game::client_side::text_displays::display_parity_tests::text_display_resolves_inline_player_head_profiles_26_3",
         "SUNRISE_DISPLAY_INLINE_HEAD_CASE",
@@ -1404,7 +1439,9 @@ fn display_name_tags_and_fire_block_light_match_vanilla_26_3() {
     });
 }
 
+#[cfg(test)]
 const SECTION_GATE_NAME: &str = "cut_layout::game::client_side::text_displays::display_parity_tests::section_compiled_and_visible_gates_displays_and_mobs_26_3";
+#[cfg(test)]
 const SECTION_GATE_CASE: &str = "SUNRISE_DISPLAY_SECTION_GATE_CASE";
 
 #[test]
@@ -1544,6 +1581,10 @@ fn section_compiled_and_visible_gates_displays_and_mobs_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3() {
+    run_bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3();
+}
+
+pub(crate) fn run_bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3() {
     if run_fresh_cases(
         "cut_layout::game::client_side::text_displays::display_parity_tests::bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3",
         "SUNRISE_DISPLAY_83224_CASE",
@@ -1930,6 +1971,10 @@ fn set_camera_on_display_and_unbobbed_culling_match_vanilla_26_3() {
 #[test]
 #[ignore = "run by tools/test_displays_parity.py"]
 fn review_parity_witness_matches_vanilla_26_3() {
+    run_review_parity_witness_matches_vanilla_26_3();
+}
+
+pub(crate) fn run_review_parity_witness_matches_vanilla_26_3() {
     let w = parity_witness();
     let rp = &w["review_parity"];
 

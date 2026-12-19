@@ -14,6 +14,11 @@ pub trait Hooks {
     /// A server's container close that leaves no screen fires no Opening and
     /// can't be cancelled; `screen_closing` still gets the screen it closes.
     /// One that opens the title or the death screen fires Opening for it.
+    /// Vanilla Options subscreens announce distinct `ScreenView.id` values
+    /// (`options`, `video_settings`, `sound_options`, `controls`, `key_binds`,
+    /// `mouse_settings`, `chat_options`, `accessibility_options`, `language_select`,
+    /// `font_options`, `resource_packs`, `skin_customization`, `online_options`,
+    /// `credits_and_attribution`, `hdr_calibration`) through this same transition path.
     #[hook(
         receiver = "read",
         dispatch = "flat",
@@ -23,7 +28,7 @@ pub trait Hooks {
         answered_by = "mod",
         neoforge = "ScreenEvent.Opening",
         event_per_listener = true,
-        version = 2,
+        version = 3,
         cancellable = true
     )]
     fn screen_opening(

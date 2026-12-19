@@ -206,6 +206,26 @@ impl EffectiveOutput {
     pub fn hdr_on(&self) -> bool {
         self.encoding.is_some()
     }
+    /// Whether the display's OS HDR toggle is reported as enabled.
+    pub fn system_hdr(&self) -> Option<bool> {
+        self.system_hdr
+    }
+    /// Whether the 16-bit wide frame format (HDR Smooth Gradients) is supported.
+    pub fn wide_frame_supported(&self) -> bool {
+        self.wide_frame_supported
+    }
+    /// Whether HDR output is held back by the current graphics driver.
+    pub fn hdr_held(&self) -> bool {
+        self.held
+    }
+    /// Whether the running shader pack owns world lighting.
+    pub fn pack_lights(&self) -> bool {
+        self.pack_lights
+    }
+    /// Display-reported `(peak, paper_white)` nits, if known.
+    pub fn reported_nits(&self) -> Option<(f32, f32)> {
+        self.reported.map(|r| (r.peak as f32, r.paper_white as f32))
+    }
     /// Whether `mode` asks for HDR here: On always, Auto where the destination offers it and
     /// the display reports HDR, neither while HDR output is held back. The output still needs
     /// an offer and a frame that can take it.

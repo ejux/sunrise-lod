@@ -9,7 +9,8 @@ use sunrise_sim::motion::PlayerMotion;
 #[ignore = "daily"]
 fn holder_detach_still_dispatches_the_actual_interaction_criterion() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.options.dedicated = None;
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 100.0, 4.5)));
     game.level.player_uuid = Some([413, 0, 0, 2]);
@@ -54,7 +55,12 @@ fn holder_detach_still_dispatches_the_actual_interaction_criterion() {
         "summon frog 4.5 100 6.5 {UUID:[I;9,9,9,8],NoAI:1b,variant:\"minecraft:temperate\"}"
     ));
     let id = game.mob_by_uuid([9, 9, 9, 8]).unwrap();
-    let index = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+    let index = game
+        .entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap();
     assert!(game.run_command("item replace entity @s hotbar.0 with lead 4"));
     game.persist.raw.remove(&id);
     let target = || {

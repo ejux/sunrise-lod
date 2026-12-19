@@ -34,7 +34,7 @@ impl crate::game::ServerGame<'_> {
         if !mod_api::__private::item_listens(mod_api::HookId::ItemDestroyed, &entry.stack.item) {
             return entry.spill_destroyed_contents(items.items());
         }
-        let id = entry.id;
+        let id = entry.core.id;
         let vanilla_spilled = entry.peek_destroyed_contents(items.items());
         let stack = entry.stack.clone();
         let Some(handle) = self.entity(id).and_then(|entity| self.item_entity(entity)) else {
@@ -43,7 +43,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .get_mut(index)
-                .filter(|e| e.id == id)
+                .filter(|e| e.core.id == id)
             {
                 return entry.spill_destroyed_contents(items.items());
             }
@@ -74,7 +74,13 @@ impl crate::game::ServerGame<'_> {
                 vanilla_spilled
             }
         };
-        if let Some(entry) = self.common.entities.dropped.iter_mut().find(|e| e.id == id) {
+        if let Some(entry) = self
+            .common
+            .entities
+            .dropped
+            .iter_mut()
+            .find(|e| e.core.id == id)
+        {
             let _ = entry.spill_destroyed_contents(items.items());
         }
         result

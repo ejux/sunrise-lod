@@ -68,25 +68,9 @@ impl Gpu {
         files: Vec<(String, String)>,
         world: World<'_>,
         inputs: sunrise_shaders::GameInputs,
-        mut macros: sunrise_shaders::Macros,
+        macros: sunrise_shaders::Macros,
     ) -> (PackPost, Vec<String>) {
-        use std::io::{Cursor, Write};
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, contents) in files {
-            zip.start_file(
-                format!("shaders/{name}"),
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-            zip.write_all(contents.as_bytes()).unwrap();
-        }
-        let pack = sunrise_shaders::Pack::from_zip_bytes(
-            "original-depth-fixture",
-            zip.finish().unwrap().into_inner(),
-        )
-        .unwrap();
-        let (properties, feature_notes) = sunrise_shaders::read_properties(&pack, &mut macros);
-        let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, &inputs);
+        let (post, feature_notes) = pack_of("original-depth-fixture", files, &inputs, macros);
         assert!(
             post.programs.iter().any(|p| p.name == "final"),
             "{:?}",
@@ -152,6 +136,31 @@ impl Gpu {
         frame: &Frame<'_>,
         terrain: &mut TerrainDraw<'_>,
     ) -> Vec<[u8; 4]> {
+        self.render_with_boundaries(
+            post,
+            color,
+            depth,
+            frame,
+            terrain,
+            (
+                Default::default(),
+                |_: &mut wgpu::CommandEncoder, _: WorldBoundary<'_>| false,
+            ),
+        )
+    }
+
+    pub(super) fn render_with_boundaries(
+        &self,
+        post: &mut PackPost,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        frame: &Frame<'_>,
+        terrain: &mut TerrainDraw<'_>,
+        (boundaries, boundary): (
+            WorldBoundaries,
+            impl FnMut(&mut wgpu::CommandEncoder, WorldBoundary<'_>) -> bool,
+        ),
+    ) -> Vec<[u8; 4]> {
         let screen = self.texture(T::Rgba8Unorm);
         let stride = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let read = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -175,8 +184,8 @@ impl Gpu {
             SIZE,
             &[],
             terrain,
-            Default::default(),
-            |_, _| false,
+            boundaries,
+            boundary,
             &std::sync::atomic::AtomicBool::new(false),
             super::super::in_flight::poll_live,
         )
@@ -211,6 +220,29 @@ impl Gpu {
             })
             .collect()
     }
+}
+
+pub(super) fn pack_of(
+    pack_name: &str,
+    files: Vec<(String, String)>,
+    inputs: &sunrise_shaders::GameInputs,
+    mut macros: sunrise_shaders::Macros,
+) -> (sunrise_shaders::Post, Vec<String>) {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, contents) in files {
+        zip.start_file(
+            format!("shaders/{name}"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(contents.as_bytes()).unwrap();
+    }
+    let pack = sunrise_shaders::Pack::from_zip_bytes(pack_name, zip.finish().unwrap().into_inner())
+        .unwrap();
+    let (properties, feature_notes) = sunrise_shaders::read_properties(&pack, &mut macros);
+    let post = sunrise_shaders::load_post(&pack, "", &properties, &macros, inputs);
+    (post, feature_notes)
 }
 
 fn all_pixels(pixels: &[[u8; 4]], expected: [u8; 4], name: &str) {

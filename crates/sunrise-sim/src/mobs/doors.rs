@@ -66,8 +66,8 @@ impl Interact {
             .take((path.next + 2).min(path.nodes.len()))
         {
             self.door = [node.x, node.y + 1, node.z];
-            let dx = m.position.x - f64::from(node.x);
-            let dz = m.position.z - f64::from(node.z);
+            let dx = m.core.position.x - f64::from(node.x);
+            let dz = m.core.position.z - f64::from(node.z);
             if dx * dx + dz * dz <= 2.25 {
                 self.has_door = wooden_door(w, self.door);
                 if self.has_door {
@@ -75,7 +75,7 @@ impl Interact {
                 }
             }
         }
-        let at = m.position;
+        let at = m.core.position;
         self.door = [
             at.x.floor() as i32,
             at.y.floor() as i32 + 1,
@@ -156,8 +156,8 @@ impl BreakDoor {
             // NeoForge: `EventHooks.canEntityGrief` for the zombie, then the
             // door's `canEntityDestroy`; `LivingDestroyBlockEvent` comes at
             // the break.
-            && w.can_grief(m.id)
-            && w.can_entity_destroy(m.id, self.interact.door, true)
+            && w.can_grief(m.core.id)
+            && w.can_entity_destroy(m.core.id, self.interact.door, true)
             && self.valid_difficulty(w)
             && !self.interact.is_open(w)
     }
@@ -186,7 +186,7 @@ impl Goal for BreakDoor {
         (!self.vindicator || raider::has_active_raid(m))
             && self.break_time <= DOOR_BREAK_TIME
             && !self.interact.is_open(cx.w)
-            && closer_to_center(self.interact.door, m.position, 2.0)
+            && closer_to_center(self.interact.door, m.core.position, 2.0)
             && self.valid_difficulty(cx.w)
     }
     #[inline]
@@ -199,7 +199,7 @@ impl Goal for BreakDoor {
     #[inline]
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         cx.events.push(MobEvent::DestroyProgress {
-            mob: m.id,
+            mob: m.core.id,
             pos: self.interact.door,
             progress: -1,
         });
@@ -221,7 +221,7 @@ impl Goal for BreakDoor {
         let progress = (self.break_time as f32 / DOOR_BREAK_TIME as f32 * 10.0) as i32;
         if progress != self.last_break_progress {
             cx.events.push(MobEvent::DestroyProgress {
-                mob: m.id,
+                mob: m.core.id,
                 pos: door,
                 progress,
             });
@@ -229,7 +229,7 @@ impl Goal for BreakDoor {
         }
         if self.break_time == DOOR_BREAK_TIME && self.valid_difficulty(cx.w) {
             cx.events.push(MobEvent::BreakDoor {
-                mob: m.id,
+                mob: m.core.id,
                 pos: door,
             });
         }
@@ -299,7 +299,8 @@ impl InteractWithDoor {
                 self.doors.push(door);
                 continue;
             }
-            if !closer_to_center(door, m.position, 3.0) || Self::door_open(cx.w, door) != Some(true)
+            if !closer_to_center(door, m.core.position, 3.0)
+                || Self::door_open(cx.w, door) != Some(true)
             {
                 continue;
             }

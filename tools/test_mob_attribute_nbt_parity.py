@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 
 POS = 'Pos:[0.0d,64.0d,0.0d],Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f]'
 BONUS = '{id:"test:bonus",amount:0.5d,operation:"add_multiplied_base"}'
@@ -237,15 +237,8 @@ def main():
         'SUNRISE_MOB_ATTRIBUTE_NBT_WITNESS': str(attribute_witness),
         'SUNRISE_TEST_RESOURCES': os.environ.get('SUNRISE_TEST_RESOURCES', str(lab.RESOURCES)),
     }
-    test_log = build / 'witness-tests.log'
-    with test_log.open('w', encoding='utf-8') as log:
-        result = subprocess.run(
-            ['cargo', 'test', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', *witness_tests],
-            cwd=lab.ROOT, timeout=3600, stdout=log, stderr=subprocess.STDOUT, env=test_env,
-        )
-    expected_summary = f'{len(witness_tests)} passed; 0 failed'
-    if result.returncode != 0 or expected_summary not in test_log.read_text(encoding='utf-8', errors='replace'):
-        raise SystemExit(f'mob attribute NBT witness tests failed against {witness_dir}; see {test_log}')
+    oracle_harness.run_tests(['cargo', 'test', '-p', 'sunrise-sim', '--lib', '--', '--ignored', '--exact', *witness_tests],
+                              build, 'witness-tests', timeout=3600, env=test_env)
     print(f'Mob attribute NBT parity passed ({len(CASES)} cases, {len(witness_tests)} witness tests against {witness_dir})')
 
 

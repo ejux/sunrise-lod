@@ -26,8 +26,9 @@ fn issue_6828_menus_follow_the_live_block_range() {
         return;
     }
     let mut resources = None;
-    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(&mut game);
+    let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
+    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(game);
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -70,6 +71,7 @@ fn issue_6828_menus_follow_the_live_block_range() {
     let open_chest = |game: &mut crate::game::ServerGame<'_>| {
         let host = game.server.lan.as_mut().unwrap();
         host.hub.open_container(
+            &game.common.world,
             1,
             "minecraft:generic_9x3",
             sunrise_core::nbt::Tag::String("test".into()),
@@ -86,20 +88,20 @@ fn issue_6828_menus_follow_the_live_block_range() {
     };
 
     // The chest is 8 blocks away: inside 4.5 + 4, so the tick keeps it open.
-    set_range(&mut game, 0.0);
-    open_chest(&mut game);
+    set_range(game, 0.0);
+    open_chest(game);
     game.lan_containers_tick();
-    assert!(menu_open(&game), "the chest is in default reach");
+    assert!(menu_open(game), "the chest is in default reach");
     // -2 leaves 2.5 + 4 = 6.5, so the live read closes it without waiting for a refresh.
-    set_range(&mut game, -2.0);
+    set_range(game, -2.0);
     game.lan_containers_tick();
-    assert!(!menu_open(&game), "the lowered live range closes the chest");
+    assert!(!menu_open(game), "the lowered live range closes the chest");
     // +1 makes 5.5 + 4 = 9.5: the same menu reopens and stays open.
-    set_range(&mut game, 1.0);
-    open_chest(&mut game);
+    set_range(game, 1.0);
+    open_chest(game);
     game.lan_containers_tick();
     assert!(
-        menu_open(&game),
+        menu_open(game),
         "the raised live range keeps the chest open"
     );
 
@@ -120,12 +122,12 @@ fn issue_6828_menus_follow_the_live_block_range() {
             .get(&1)
             .is_some_and(|m| m.crafting.table.is_some())
     };
-    assert!(table_open(&game), "the crafting table menu is recorded");
+    assert!(table_open(game), "the crafting table menu is recorded");
     assert!(
         game.guest_menu_still_valid(1),
         "the table is in the raised reach"
     );
-    set_range(&mut game, -2.0);
+    set_range(game, -2.0);
     assert!(
         !game.guest_menu_still_valid(1),
         "the lowered live range invalidates the table"
@@ -144,7 +146,8 @@ fn issue_6828_host_menus_close_on_live_range_decrease() {
         return;
     }
     let mut resources = None;
-    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+    let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
     game.common.player = Some(sunrise_sim::motion::PlayerMotion::new(
         game.common.motion,
         Vec3::new(0.5, 64.0, 0.5),
@@ -175,21 +178,21 @@ fn issue_6828_host_menus_close_on_live_range_decrease() {
 
     // Both block boxes are 9.5 blocks from the standing eyes: inside the raised
     // reach of 10.5, but outside the default 4.5 even with the menu's 4-block buffer.
-    extend_range(&mut game, true);
+    extend_range(game, true);
     game.open_block_effect_menu(chest);
     game.common.update_interaction_ranges();
     game.tick_container_reach();
     assert_eq!(game.common.container, Some((10, 65, 0)));
-    extend_range(&mut game, false);
+    extend_range(game, false);
     game.tick_container_reach();
     assert_eq!(game.common.container, None, "the host chest menu closes");
 
-    extend_range(&mut game, true);
+    extend_range(game, true);
     game.open_block_effect_menu(table);
     game.common.update_interaction_ranges();
     game.tick_craft_table();
     assert_eq!(game.server.craft_table, Some(table));
-    extend_range(&mut game, false);
+    extend_range(game, false);
     game.tick_craft_table();
     assert_eq!(
         game.server.craft_table, None,
@@ -210,8 +213,9 @@ fn issue_6828_pick_accepts_the_strict_boundary() {
         return;
     }
     let mut resources = None;
-    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(&mut game);
+    let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
+    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(game);
     for chunk in [(-1, 0), (0, 0)] {
         game.world
             .chunks

@@ -68,12 +68,16 @@ impl crate::game::ClientGame<'_> {
         if !mob.silent {
             let mut sound = LevelSound::new(
                 result.sound(),
-                [mob.position.x, mob.position.y, mob.position.z],
+                [
+                    mob.core.position.x,
+                    mob.core.position.y,
+                    mob.core.position.z,
+                ],
                 2.0,
                 1.0,
             )
             .in_source(SoundSource::ALL[6]);
-            sound.emitter = Some(mob.id);
+            sound.emitter = Some(mob.core.id);
             // `Allay.mobInteract` calls `Level.playSound(Player, Entity, ...)`, which draws
             // `Level.soundSeedGenerator.nextLong()`, not `ClientLevel.random`.
             let seed = self.client.audio.0.next_sound_seed();

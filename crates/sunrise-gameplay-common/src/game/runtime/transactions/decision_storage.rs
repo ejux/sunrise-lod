@@ -36,6 +36,15 @@ pub struct Journal {
 }
 
 impl Journal {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if !self.after.is_empty() {
+            return false;
+        }
+        self.menus.is_empty() && self.owners.is_empty()
+    }
+
     pub(super) fn keep(&mut self, menu: &Menu) {
         self.menus.entry(menu.id).or_insert_with(|| KeptMenu {
             menu: menu.clone(),

@@ -69,7 +69,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| (m.species(), m.ai.nav.kind))
         else {
             return false;
@@ -77,7 +77,13 @@ impl crate::game::ServerGame<'_> {
         let Some(goal) = self.boxed_goal(species, navigation, goal) else {
             return false;
         };
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         m.ai.goals.add_boxed(priority, goal);
@@ -95,7 +101,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| (m.species(), m.ai.nav.kind))
         else {
             return false;
@@ -103,7 +109,13 @@ impl crate::game::ServerGame<'_> {
         let Some(goal) = self.boxed_goal(species, navigation, goal) else {
             return false;
         };
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         m.ai.targets.add_boxed(priority, goal);
@@ -125,7 +137,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == entity)?;
+            .position(|m| m.core.id == entity)?;
         Some(self.remove_from_selector(index, id, false))
     }
 
@@ -144,7 +156,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == entity)?;
+            .position(|m| m.core.id == entity)?;
         Some(self.remove_from_selector(index, id, true))
     }
 
@@ -156,7 +168,7 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return None;
         };
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(
             m.ai.goals
                 .entries()
@@ -175,7 +187,7 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return None;
         };
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(
             m.ai.targets
                 .entries()
@@ -206,52 +218,53 @@ impl crate::game::ServerGame<'_> {
                 )
             })
             .collect();
-        let mut mobs = self.common.entities.mobs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut lent = sunrise_sim::health::LentLevel::take(&mut self.common.world);
-        let mut w = self.mob_world_base(&snapshot);
-        let pos = mobs[index].position;
-        w.difficulty = self.common.local_difficulty([pos.x, pos.y, pos.z]);
-        let mut events = Vec::new();
-        let removed = {
-            let mut level = sunrise_sim::health::DamageLevel::lent(
-                &self.common.world,
-                self.common.pack.assets.registry,
-                &mut lent,
-                Some(world_items!(self)),
-                Some(&self.common.pack.block_registries),
-                &self.common.damage_hooks,
-            )
-            .with_variants(world_variants!(self))
-            .with_mob_uuids(&self.common.persist.uuids)
-            .with_reads(crate::game::server_side::entity_server::hit_reads_of!(self));
-            let m = &mut mobs[index];
-            let mut selector = if targets {
-                std::mem::take(&mut m.ai.targets)
-            } else {
-                std::mem::take(&mut m.ai.goals)
-            };
-            let mut cx = Cx {
-                w: &w,
-                level: &mut level,
-                events: &mut events,
-            };
-            let removed = selector.remove_all(|g| goal_id(g.name()) == id, m, &mut cx);
-            if targets {
-                mobs[index].ai.targets = selector;
-            } else {
-                mobs[index].ai.goals = selector;
-            }
-            mobs::apply_brain_events(&mut mobs, &mut level, &mut events, 0, &w.teams);
-            removed
-        };
-        drop(w);
-        lent.give_back(&mut self.common.world);
-        self.common
-            .entities
-            .mobs
-            .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        let (removed, events) = self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let mut lent = sunrise_sim::health::LentLevel::take(&mut game.common.world);
+                let mut w = game.mob_world_base(&snapshot);
+                let pos = mobs[index].core.position;
+                w.difficulty = game.common.local_difficulty([pos.x, pos.y, pos.z]);
+                let mut events = Vec::new();
+                let removed = {
+                    let mut level = sunrise_sim::health::DamageLevel::lent(
+                        &game.common.world,
+                        game.common.pack.assets.registry,
+                        &mut lent,
+                        Some(world_items!(game)),
+                        Some(&game.common.pack.block_registries),
+                        &game.common.damage_hooks,
+                    )
+                    .with_variants(world_variants!(game))
+                    .with_mob_uuids(&game.common.persist.uuids)
+                    .with_reads(crate::game::server_side::entity_server::hit_reads_of!(game));
+                    let m = &mut mobs[index];
+                    let mut selector = if targets {
+                        std::mem::take(&mut m.ai.targets)
+                    } else {
+                        std::mem::take(&mut m.ai.goals)
+                    };
+                    let mut cx = Cx {
+                        w: &w,
+                        level: &mut level,
+                        events: &mut events,
+                    };
+                    let removed = selector.remove_all(|g| goal_id(g.name()) == id, m, &mut cx);
+                    if targets {
+                        mobs[index].ai.targets = selector;
+                    } else {
+                        mobs[index].ai.goals = selector;
+                    }
+                    mobs::apply_brain_events(mobs, &mut level, &mut events, 0, &w.teams);
+                    removed
+                };
+                drop(w);
+                lent.give_back(&mut game.common.world);
+                (removed, events)
+            },
+        );
         self.handle_mob_events(events).ok();
         removed
     }

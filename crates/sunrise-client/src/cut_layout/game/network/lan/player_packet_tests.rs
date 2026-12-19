@@ -304,7 +304,7 @@ fn interact(game: &mut sunrise_gameplay::game::ServerGame<'_>, rows: &mut Map<St
     for (conn, shift) in [(3, true), (4, false)] {
         let _out = join(game, conn, true);
         assert!(game.as_console(|g| g.run_command("summon oak_boat 1.5 100 0.5")));
-        let boat = game.entities.boats.last().unwrap().id;
+        let boat = game.entities.boats.last().unwrap().core.id;
         packet_tick(
             game,
             conn,
@@ -347,7 +347,7 @@ fn spectate(
         ),
     );
     assert!(game.as_console(|g| g.run_command("summon oak_boat 2.5 100 3.5")));
-    let boat = game.entities.boats.last().unwrap().id;
+    let boat = game.entities.boats.last().unwrap().core.id;
     for active in [false, true] {
         let i = game.guest_index(VIEWER).unwrap();
         if active {

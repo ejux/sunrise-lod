@@ -373,3 +373,25 @@ fn the_bound_acquirable_tag_decides_what_a_jobless_villager_takes() {
     assert!(table.accepts(0, PoiType::Lodestone.into(), false));
     assert!(!table.accepts(0, PoiType::Farmer.into(), false));
 }
+
+#[test]
+fn canonical_id_parts_handles_long_identifiers_and_dropped_professions() {
+    let long_path = "a".repeat(160);
+    let long_id = format!("testmod:{long_path}");
+    let mut def = engineer();
+    def.key = ProfessionKey(Identifier::parse(&long_id).unwrap());
+    def.held_poi.clear();
+    def.acquirable_poi.clear();
+    def.trades.clear();
+    let table = ResolvedProfessions::prepare(vec![("testmod".into(), def)], |_, _| true).unwrap();
+    assert_eq!(
+        table.canonical_id_parts("minecraft", "farmer"),
+        Some("minecraft:farmer")
+    );
+    assert_eq!(
+        table.canonical_id_parts("testmod", &long_path),
+        Some(long_id.as_str())
+    );
+    let reloaded = ResolvedProfessions::vanilla();
+    assert_eq!(reloaded.canonical_id_parts("testmod", &long_path), None);
+}

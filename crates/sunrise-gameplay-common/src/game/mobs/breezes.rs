@@ -12,9 +12,9 @@ impl crate::game::CommonGame<'_> {
     /// air and only the supporting block has the material.
     pub fn breeze_ground(&self, m: &Mob) -> ([i32; 3], BlockStateId) {
         let feet = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         let in_block = self.world.block(feet[0], feet[1], feet[2]);
         if !self.res.facts().is_air(in_block) {
@@ -23,7 +23,7 @@ impl crate::game::CommonGame<'_> {
         let at = m.ground.supporting_block.map_or(
             [
                 feet[0],
-                (m.position.y - f64::from(1.0e-5_f32)).floor() as i32,
+                (m.core.position.y - f64::from(1.0e-5_f32)).floor() as i32,
                 feet[2],
             ],
             |p| [p.x, p.y, p.z],

@@ -60,7 +60,7 @@ fn a_magma_teleport_leaves_the_block_scan_on_the_old_path() {
                     let mut random = test_level.level();
                     let mut events = Vec::new();
                     effects_from_blocks(&mut m, w, &mut random, &mut events);
-                    if m.position != Vec3::new(0.5, 64.0, 0.5) {
+                    if m.core.position != Vec3::new(0.5, 64.0, 0.5) {
                         teleported += 1;
                         assert_eq!(
                             m.stuck_multiplier,
@@ -115,8 +115,11 @@ fn a_burning_teleport_does_not_take_the_old_spots_fire_along() {
                         &mut crate::health::TestLevel::new(0).level(),
                         &mut events,
                     );
-                    if first.position != Vec3::new(0.5, 64.0, 0.5) {
-                        assert_eq!(m.position, first.position, "seed {seed}: the same teleport");
+                    if first.core.position != Vec3::new(0.5, 64.0, 0.5) {
+                        assert_eq!(
+                            m.core.position, first.core.position,
+                            "seed {seed}: the same teleport"
+                        );
                         teleported += 1;
                         assert_eq!(m.fire_ticks, 19, "seed {seed}: no fire where it landed");
                     }
@@ -218,7 +221,7 @@ fn two_effect_hurts_in_a_tick_each_teleport_inside_the_hurt() {
                         m.attrs.max_health - 1.0,
                         "seed {seed}: one hurt lands"
                     );
-                    if m.position != Vec3::new(0.5, 64.0, 0.5) {
+                    if m.core.position != Vec3::new(0.5, 64.0, 0.5) {
                         teleported += 1;
                     }
                 }
@@ -275,7 +278,7 @@ fn a_base_tick_hurt_and_two_effect_hurts_each_teleport_inside_the_hurt() {
                 let mut landed = 0;
                 for seed in 0..40 {
                     let mut m = enderman(types, seed);
-                    m.position = at;
+                    m.core.position = at;
                     if kind == DamageKind::Drown {
                         m.air = -19;
                     }
@@ -307,7 +310,10 @@ fn a_base_tick_hurt_and_two_effect_hurts_each_teleport_inside_the_hurt() {
                         &mut crate::health::TestLevel::new(0).level(),
                         &mut events,
                     );
-                    assert_eq!(m.position, expected.position, "{name}, seed {seed}");
+                    assert_eq!(
+                        m.core.position, expected.core.position,
+                        "{name}, seed {seed}"
+                    );
                     // Plus the ambient sound's roll at the end of `Mob.baseTick` (line
                     // 324 in the oracle's trace), after the effects.
                     assert_eq!(
@@ -320,7 +326,7 @@ fn a_base_tick_hurt_and_two_effect_hurts_each_teleport_inside_the_hurt() {
                         1,
                         "{name}, seed {seed}: one hurt sound"
                     );
-                    if m.position != at {
+                    if m.core.position != at {
                         landed += 1;
                     }
                 }
@@ -366,7 +372,7 @@ fn a_dead_endermans_refused_hurt_still_draws_its_chance() {
                         );
                         assert!(!m.alive(), "seed {seed}: Wither kills it");
                         assert_eq!(
-                            m.position,
+                            m.core.position,
                             Vec3::new(0.5, 64.0, 0.5),
                             "seed {seed}: no teleport"
                         );
@@ -454,13 +460,16 @@ fn freezing_and_cramming_each_teleport_inside_the_hurt() {
                     &mut crate::health::TestLevel::new(0).level(),
                     &mut Vec::new(),
                 );
-                assert_eq!(m.position, expected.position, "freezing, seed {seed}");
+                assert_eq!(
+                    m.core.position, expected.core.position,
+                    "freezing, seed {seed}"
+                );
                 assert_eq!(
                     m.random.state(),
                     expected.random.state(),
                     "freezing, seed {seed}"
                 );
-                landed[0] += usize::from(m.position != Vec3::new(0.5, 64.0, 0.5));
+                landed[0] += usize::from(m.core.position != Vec3::new(0.5, 64.0, 0.5));
 
                 // Cramming: three pushable pigs around it, `maxEntityCramming` 3.
                 let pig = |id: u32, x: f64| {
@@ -486,7 +495,7 @@ fn freezing_and_cramming_each_teleport_inside_the_hurt() {
                 };
                 // Spread seeds: small consecutive ones share their first `nextInt(4)`.
                 let mut m = enderman(types, seed * 104_729 + 1_234_567);
-                m.position = Vec3::new(8.5, 64.0, 8.5);
+                m.core.position = Vec3::new(8.5, 64.0, 8.5);
                 let mut expected = m.clone();
                 // `nextInt(4) == 0`: the quarter that hurts.
                 if expected.random.next_int_bound(4).unwrap() != 0 {
@@ -509,13 +518,16 @@ fn freezing_and_cramming_each_teleport_inside_the_hurt() {
                     m.last_damage.map(|(d, _)| d.kind),
                     Some(DamageKind::Cramming)
                 );
-                assert_eq!(m.position, expected.position, "cramming, seed {seed}");
+                assert_eq!(
+                    m.core.position, expected.core.position,
+                    "cramming, seed {seed}"
+                );
                 assert_eq!(
                     m.random.state(),
                     expected.random.state(),
                     "cramming, seed {seed}"
                 );
-                landed[1] += usize::from(m.position != Vec3::new(8.5, 64.0, 8.5));
+                landed[1] += usize::from(m.core.position != Vec3::new(8.5, 64.0, 8.5));
             }
             assert!(
                 landed.iter().all(|n| *n > 0),
@@ -567,7 +579,7 @@ fn two_hurts_in_a_tick_each_teleport_inside_their_own_hurt() {
             for seed in 0..40 {
                 // Cramming, then the water's hurt, in a crowd and in water.
                 let mut m = enderman(types, seed * 104_729 + 1_234_567);
-                m.position = Vec3::new(8.5, 64.0, 8.5);
+                m.core.position = Vec3::new(8.5, 64.0, 8.5);
                 m.fluids.in_water = true;
                 let mut expected = m.clone();
                 if expected.random.next_int_bound(4).unwrap() == 0 {
@@ -586,7 +598,7 @@ fn two_hurts_in_a_tick_each_teleport_inside_their_own_hurt() {
                     push_entities(&mut m, &crowded, &mut level.level(), &mut events);
                     hurt_by_water(&mut m, &crowded, &mut level.level(), &mut events);
                     assert_eq!(
-                        m.position, expected.position,
+                        m.core.position, expected.core.position,
                         "cramming and water, seed {seed}"
                     );
                     assert_eq!(
@@ -594,7 +606,7 @@ fn two_hurts_in_a_tick_each_teleport_inside_their_own_hurt() {
                         expected.random.state(),
                         "cramming and water, seed {seed}"
                     );
-                    landed[0] += usize::from(m.position != Vec3::new(8.5, 64.0, 8.5));
+                    landed[0] += usize::from(m.core.position != Vec3::new(8.5, 64.0, 8.5));
                 }
 
                 // A mod part's queued hurt, then freezing in powder snow.
@@ -626,7 +638,7 @@ fn two_hurts_in_a_tick_each_teleport_inside_their_own_hurt() {
                 }
                 freeze_tick(&mut m, w, &mut level.level(), &mut events);
                 assert_eq!(
-                    m.position, expected.position,
+                    m.core.position, expected.core.position,
                     "mod hurt and freezing, seed {seed}"
                 );
                 assert_eq!(
@@ -634,7 +646,7 @@ fn two_hurts_in_a_tick_each_teleport_inside_their_own_hurt() {
                     expected.random.state(),
                     "mod hurt and freezing, seed {seed}"
                 );
-                landed[1] += usize::from(m.position != Vec3::new(0.5, 64.0, 0.5));
+                landed[1] += usize::from(m.core.position != Vec3::new(0.5, 64.0, 0.5));
             }
             assert!(landed.iter().all(|n| *n > 0), "both pairs land: {landed:?}");
         }),
@@ -674,13 +686,16 @@ fn a_cactus_hurt_and_a_crammed_shulker_teleport_inside_the_hurt() {
                         &mut events,
                     );
                     assert_eq!(m.last_damage.map(|(d, _)| d.kind), Some(DamageKind::Cactus));
-                    assert_eq!(m.position, expected.position, "cactus, seed {seed}");
+                    assert_eq!(
+                        m.core.position, expected.core.position,
+                        "cactus, seed {seed}"
+                    );
                     assert_eq!(
                         m.random.state(),
                         expected.random.state(),
                         "cactus, seed {seed}"
                     );
-                    landed[0] += usize::from(m.position != Vec3::new(0.5, 64.0, 0.5));
+                    landed[0] += usize::from(m.core.position != Vec3::new(0.5, 64.0, 0.5));
 
                     let shulker = |id: u32| {
                         let kind = std::sync::Arc::new(types.types["minecraft:shulker"].clone());
@@ -732,13 +747,16 @@ fn a_cactus_hurt_and_a_crammed_shulker_teleport_inside_the_hurt() {
                         s.last_damage.map(|(d, _)| d.kind),
                         Some(DamageKind::Cramming)
                     );
-                    assert_eq!(s.position, expected.position, "shulker, seed {seed}");
+                    assert_eq!(
+                        s.core.position, expected.core.position,
+                        "shulker, seed {seed}"
+                    );
                     assert_eq!(
                         s.random.state(),
                         expected.random.state(),
                         "shulker, seed {seed}"
                     );
-                    landed[1] += usize::from(s.position != Vec3::new(8.5, 64.0, 8.5));
+                    landed[1] += usize::from(s.core.position != Vec3::new(8.5, 64.0, 8.5));
                 }
                 assert!(landed.iter().all(|n| *n > 0), "both land: {landed:?}");
             },
@@ -815,13 +833,16 @@ fn a_campfire_and_a_berry_bush_hurt_teleport_inside_the_hurt() {
                         &mut events,
                     );
                     assert_eq!(m.last_damage.map(|(d, _)| d.kind), Some(kind), "{block}");
-                    assert_eq!(m.position, expected.position, "{block}, seed {seed}");
+                    assert_eq!(
+                        m.core.position, expected.core.position,
+                        "{block}, seed {seed}"
+                    );
                     assert_eq!(
                         m.random.state(),
                         expected.random.state(),
                         "{block}, seed {seed}"
                     );
-                    landed += usize::from(m.position != Vec3::new(0.5, 64.0, 0.5));
+                    landed += usize::from(m.core.position != Vec3::new(0.5, 64.0, 0.5));
                 }
                 assert!(landed > 0, "{block}: some seed lands");
             }),
@@ -851,8 +872,8 @@ fn the_walks_powder_snow_outlasts_a_teleport_out_of_it() {
             for seed in 0..40 {
                 let mut m = enderman(types, seed);
                 // Its box (0.6 wide) spans the cactus at x 0 and the snow at x 1.
-                m.position = Vec3::new(1.0, 64.0, 0.5);
-                m.previous = m.position;
+                m.core.position = Vec3::new(1.0, 64.0, 0.5);
+                m.previous = m.core.position;
                 m.ticks_frozen = crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE;
                 m.age = 40;
                 let start = m.random.clone();
@@ -872,13 +893,13 @@ fn the_walks_powder_snow_outlasts_a_teleport_out_of_it() {
                     crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE,
                     "seed {seed}: still in the walk's powder snow"
                 );
-                assert_eq!(m.position, expected.position, "seed {seed}");
+                assert_eq!(m.core.position, expected.core.position, "seed {seed}");
                 assert_eq!(
                     steps(&start, &m.random),
                     steps(&start, &expected.random),
                     "seed {seed}: both hurts' draws"
                 );
-                moved += usize::from(m.position != Vec3::new(1.0, 64.0, 0.5));
+                moved += usize::from(m.core.position != Vec3::new(1.0, 64.0, 0.5));
             }
             assert!(moved > 0, "some seed teleports out of the snow");
         }),
@@ -898,7 +919,7 @@ fn powder_snow_from_last_tick_does_not_carry_over() {
             build("minecraft:stone", "minecraft:air"),
             |w, types| {
                 let mut m = enderman(types, 0);
-                m.previous = m.position;
+                m.previous = m.core.position;
                 m.in_powder_snow = true;
                 m.ticks_frozen = 100;
                 let mut level = crate::health::TestLevel::new(0);

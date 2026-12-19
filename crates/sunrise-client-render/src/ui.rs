@@ -1873,7 +1873,7 @@ pub fn tooltip_sprites(
     }
     true
 }
-fn tooltip_box(
+pub(crate) fn tooltip_box(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
     lines: &[Text],
@@ -2178,12 +2178,27 @@ impl std::ops::DerefMut for EditBox {
     }
 }
 /// Per-draw visual and narration parameters for [`EditBox::draw_mounted_at`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct EditBoxDrawStyle<'a> {
     pub active: bool,
     pub alpha: f32,
     pub tab_order_group: i32,
     pub tooltip_hint: Option<&'a str>,
+    /// `EditBox.TextFormatter`: each visible run of the value and its character offset, to the
+    /// text drawn in its place. Narration reads the raw value.
+    pub formatter: Option<&'a dyn Fn(&str, usize) -> Text>,
+}
+
+impl std::fmt::Debug for EditBoxDrawStyle<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditBoxDrawStyle")
+            .field("active", &self.active)
+            .field("alpha", &self.alpha)
+            .field("tab_order_group", &self.tab_order_group)
+            .field("tooltip_hint", &self.tooltip_hint)
+            .field("formatter", &self.formatter.is_some())
+            .finish()
+    }
 }
 
 impl Default for EditBoxDrawStyle<'_> {
@@ -2193,6 +2208,7 @@ impl Default for EditBoxDrawStyle<'_> {
             alpha: 1.0,
             tab_order_group: 0,
             tooltip_hint: None,
+            formatter: None,
         }
     }
 }
@@ -2507,6 +2523,7 @@ impl EditBox {
                         alpha: props.alpha,
                         tab_order_group: props.tab_order_group,
                         tooltip_hint: props.tooltip_narration.as_deref(),
+                        formatter: None,
                     },
                 );
                 if let Some(prev) = prev_message {
@@ -2528,6 +2545,7 @@ impl EditBox {
             alpha,
             tab_order_group,
             tooltip_hint,
+            formatter,
         }: EditBoxDrawStyle<'_>,
     ) {
         self.layout(atlas);
@@ -2538,6 +2556,8 @@ impl EditBox {
             );
         }
         crate::widgets::narratable(|| {
+            // EditBox.updateWidgetNarration reads the raw value; the formatter only shapes
+            // what is drawn.
             let mut n = crate::widgets::Narratable::edit_box(
                 self.message.clone(),
                 self.value.clone(),
@@ -2586,6 +2606,10 @@ impl EditBox {
         let on_screen = rel_cursor >= 0 && rel_cursor as usize <= shown_len;
         let show_cursor = caret && on_screen;
         let styled = |from: usize, to: usize| -> Text {
+            if let Some(f) = formatter {
+                let run: String = displayed.chars().skip(from).take(to - from).collect();
+                return f(&run, self.display + from);
+            }
             match format {
                 Some(t) => t.slice(self.display + from, self.display + to),
                 None => Text::literal(

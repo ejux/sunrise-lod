@@ -72,32 +72,38 @@ impl crate::game::ClientGame<'_> {
         );
         self.apply_effect_status();
     }
+    #[inline(always)]
+    fn with_lifted_remote_thrown(&mut self, work: impl FnOnce(&mut Self, &mut Vec<ThrownPotion>)) {
+        let mut thrown = std::mem::take(&mut self.common.potions.thrown);
+        work(self, &mut thrown);
+        self.common.potions.thrown = thrown;
+    }
     /// `ThrowableProjectile.tick` on a server's client: it falls and moves
     /// by itself between the server's updates and stops at a block; only
     /// the server breaks it.
     pub fn step_remote_thrown(&mut self) {
-        let mut thrown = std::mem::take(&mut self.common.potions.thrown);
-        for t in &mut thrown {
-            t.previous = t.position;
-            t.age += 1;
-            self.common.thrown_potion_motion(t);
-            let next = Vec3::new(
-                t.position.x + t.velocity.x,
-                t.position.y + t.velocity.y,
-                t.position.z + t.velocity.z,
-            );
-            let state = self.common.world.block(
-                next.x.floor() as i32,
-                next.y.floor() as i32,
-                next.z.floor() as i32,
-            );
-            if self.common.res.facts().get(state).full_collision {
-                t.velocity = Vec3::ZERO;
-            } else {
-                t.position = next;
+        self.with_lifted_remote_thrown(|game, thrown| {
+            for t in thrown {
+                t.previous = t.position;
+                t.age += 1;
+                game.common.thrown_potion_motion(t);
+                let next = Vec3::new(
+                    t.position.x + t.velocity.x,
+                    t.position.y + t.velocity.y,
+                    t.position.z + t.velocity.z,
+                );
+                let state = game.common.world.block(
+                    next.x.floor() as i32,
+                    next.y.floor() as i32,
+                    next.z.floor() as i32,
+                );
+                if game.common.res.facts().get(state).full_collision {
+                    t.velocity = Vec3::ZERO;
+                } else {
+                    t.position = next;
+                }
             }
-        }
-        self.common.potions.thrown = thrown;
+        });
     }
     /// `ThrownItemRenderer` for thrown splash and lingering potions and
     /// experience bottles: the item (GROUND) facing the camera at scale 1,
@@ -133,7 +139,22 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             let p = previous.lerp(position, alpha);
-            let owner = owner_at(p.to_array(), 0.0, &t.stack.item);
+            self.run_stock_render_state_modifiers(&t.stack.item, t.id, || {
+                let partial = alpha as f32;
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    t.id,
+                    partial,
+                    t.age as f32 + partial,
+                    0.0,
+                    0.0,
+                    p.to_array(),
+                    [0.25, 0.25],
+                    0.25 * 0.85,
+                    camera,
+                )
+            });
+            let mut owner = owner_at(p.to_array(), 0.0, &t.stack.item);
+            owner.entity_id = (t.id != 0).then_some(t.id);
             let state = self.resolve_item(&t.stack, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
                 continue;

@@ -64,7 +64,7 @@ LINES = [
 LINES_2 = [
     {'keybind': 'key.sunrise.zoom'},
     {'translate': 'no.such.key', 'fallback': 'fallback text'},
-    {'translate': 'chat.type.text', 'with': [{'keybind': 'key.attack'}, {'translate': 'sunrise.extras.sort'}]},
+    {'translate': 'chat.type.text', 'with': [{'keybind': 'key.attack'}, {'translate': 'sunrise.extras.own_name_tag'}]},
     {'text': 'plain'},
 ]
 

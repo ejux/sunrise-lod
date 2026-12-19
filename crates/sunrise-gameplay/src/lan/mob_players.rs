@@ -68,7 +68,7 @@ pub fn player_for(
         }
     }
     let aimed = m.ai.target == Some(Who::Player);
-    choose(m.position, targeting, aimed, host, guests, bound)
+    choose(m.core.position, targeting, aimed, host, guests, bound)
 }
 
 pub fn choose(

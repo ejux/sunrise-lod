@@ -55,9 +55,9 @@ impl Mob {
             return false;
         }
         let (x, y, z) = (
-            self.position.x.floor() as i32,
-            self.position.y.floor() as i32,
-            self.position.z.floor() as i32,
+            self.core.position.x.floor() as i32,
+            self.core.position.y.floor() as i32,
+            self.core.position.z.floor() as i32,
         );
         let state = world.block(x, y, z);
         let tag_bits = block_tag_flags.get(state.0 as usize).copied().unwrap_or(0);
@@ -68,7 +68,7 @@ impl Mob {
         let mut ladder = tag_bits & BlockTagFlags::CLIMBABLE != 0;
         crate::motion::native_is_ladder(
             loop_context,
-            self.id,
+            self.core.id,
             BlockPos::new(x, y, z),
             state,
             &mut ladder,

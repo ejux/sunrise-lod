@@ -15,8 +15,8 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     name: "value",
     default: || 0,
     codec: Some(AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |form| match form.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |form, _| match form.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -27,7 +27,10 @@ static VALUE: AttachmentType<i32> = AttachmentType {
 fn saved(value: i32) -> Attachments {
     let mut map = Attachments::default();
     VALUE.set(&mut map, Holder::Level, value).unwrap();
-    Attachments::from_nbt(map.try_to_nbt().unwrap())
+    Attachments::from_nbt(
+        map.try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+    )
 }
 
 #[test]

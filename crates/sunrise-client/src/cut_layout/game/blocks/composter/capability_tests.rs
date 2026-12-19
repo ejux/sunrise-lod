@@ -514,13 +514,12 @@ fn a_composter_click_supplies_its_interacting_player_and_no_this() {
         })
     };
     let mut items = game.items().clone();
-    items
-        .items
+    let item_map = Arc::make_mut(&mut items.items);
+    item_map
         .get_mut("minecraft:wheat_seeds")
         .unwrap()
         .compostable = Some(provider("interacting_entity"));
-    items
-        .items
+    item_map
         .get_mut("minecraft:beetroot_seeds")
         .unwrap()
         .compostable = Some(provider("this"));

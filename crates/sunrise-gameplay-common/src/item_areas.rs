@@ -32,7 +32,7 @@ impl ItemAreas {
         let stride = (items.len() / 32).max(1);
         let mut columns = std::collections::HashSet::new();
         for item in items.iter().step_by(stride) {
-            let p = item.position;
+            let p = item.core.position;
             if p.is_finite() {
                 columns.insert((cell(p.x) >> 2, cell(p.z) >> 2));
                 if columns.len() >= 9 {
@@ -108,7 +108,7 @@ impl ItemAreas {
         }
         self.cells.clear();
         for (i, e) in items.iter().enumerate() {
-            let p = e.position;
+            let p = e.core.position;
             let at = [cell(p.x), cell(p.y), cell(p.z)];
             self.cells.entry(at).or_default().push(i as u32);
         }
@@ -195,16 +195,13 @@ mod tests {
             fall_distance: 0.0,
             random: sunrise_core::random::LegacyRandom::new(0),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(1, p, Vec3::ZERO),
             health: 5,
             fire_ticks: 0,
-            id: 1,
             stack: sunrise_items::items::ItemStack::new("minecraft:egg", 1),
             thrower: None,
             target: None,
-            position: p,
             previous: p,
-            velocity: Vec3::ZERO,
             ground: sunrise_world::ground_support::GroundState {
                 on_ground: true,
                 ..Default::default()
@@ -281,8 +278,8 @@ mod tests {
                 j += 1;
                 continue;
             }
-            met.push(e.position.x);
-            if take == Some(e.position.x) {
+            met.push(e.core.position.x);
+            if take == Some(e.core.position.x) {
                 items.remove(j);
                 scan.removed(j);
             } else {
@@ -309,7 +306,7 @@ mod tests {
             let full: Vec<f64> = items
                 .iter()
                 .filter(|e| area.intersects(e.bounds()))
-                .map(|e| e.position.x)
+                .map(|e| e.core.position.x)
                 .collect();
             assert_eq!(walk(&mut items.clone(), area, None), full, "{area:?}");
         }

@@ -139,6 +139,7 @@ impl MemorySchedule {
 /// start to the next iteration's, which only that iteration knows. It books the frame with it,
 /// so a slow frame is recorded with its own work, never with the frame after it.
 pub(in crate::game) struct UnbookedFrame {
+    pub(in crate::game) started: Instant,
     pub(in crate::game) cpu_at_redraw: Option<Duration>,
     pub(in crate::game) gpu_ms: Option<f32>,
     pub(in crate::game) spans: Vec<Span>,
@@ -590,6 +591,7 @@ impl ClientGame<'_> {
         );
         start.mods = self.common.perf_mods();
         start.client_settings = Some(self.perf_client_settings());
+        sunrise_threads::prepare_thread_cpu_clock();
         let t = self.client.profile.perf.now();
         let path = self.client.profile.perf.start(
             t,
@@ -1081,10 +1083,10 @@ impl ClientGame<'_> {
             + self.common.entities.general.rows.len()
     }
 
-    /// One iteration of the game loop, rendered or not: `wall_ms` long, `cpu_ms` of it the
-    /// CPU's own work, ending at `t`.
+    /// A redraw interval starting at `started` on the capture clock, with independently measured wall and CPU time.
     pub(in crate::game::client_side) fn record_perf_frame(
         &mut self,
+        started: f64,
         wall_ms: f32,
         cpu_ms: Option<f32>,
         gpu_ms: Option<f32>,
@@ -1100,7 +1102,9 @@ impl ClientGame<'_> {
             && let Some(renderer) = self.client.renderer.0.as_mut()
         {
             let frames = renderer.take_timed_frames();
-            self.client.profile.perf.gpu_frames(t, cpu_ms, &frames);
+            let perf = &mut self.client.profile.perf;
+            let cpu_ms = cpu_ms.filter(|_| perf.includes_frame(started));
+            perf.gpu_frames(t, cpu_ms, &frames);
         }
         let connection = self
             .client
@@ -1113,6 +1117,7 @@ impl ClientGame<'_> {
         let memory = &mut self.client.profile.memory;
         self.client.profile.perf.frame_with_gpu(
             t,
+            started,
             wall_ms,
             cpu_ms,
             gpu_ms,

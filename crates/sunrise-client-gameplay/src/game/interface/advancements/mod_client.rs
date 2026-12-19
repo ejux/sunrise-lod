@@ -14,9 +14,17 @@ use sunrise_sim::advancements::{self as adv, Frame, Progress, Tree};
 pub(in crate::game) mod icons;
 
 impl ClientGame<'_> {
-    /// The `AdvancementToast` or `RecipeToast` in its slot at `y`.
-    pub fn draw_advancement_toast(&self, batch: &mut HudBatch, t: &Toast, y: f32, multiplier: f64) {
+    /// The `AdvancementToast` or `RecipeToast` in its slot at `y`; the rectangle drawn,
+    /// `[x, y, width, height]`.
+    pub fn draw_advancement_toast(
+        &self,
+        batch: &mut HudBatch,
+        t: &Toast,
+        y: f32,
+        multiplier: f64,
+    ) -> [f32; 4] {
         let x = batch.width - 160.0 * t.slide.portion;
+        let rect = [x, y, 160.0, 32.0];
         let fully_for = t.slide.fully_for;
         let (title, frame, icon) = (&t.title, t.frame, &t.icon);
         let empty = Text::literal("");
@@ -34,7 +42,7 @@ impl ClientGame<'_> {
             self.draw_item_model(batch, &ItemStack::new(station, 1), x + 3.0, y + 3.0, 0);
             batch.scale_since(start, x, y, 0.6, 0.6);
             self.draw_item_model(batch, item, x + 8.0, y + 8.0, 0);
-            return;
+            return rect;
         }
         let atlas = &self.client.gui.atlas;
         batch.sprite(atlas, "toast/advancement", x, y);
@@ -71,6 +79,7 @@ impl ClientGame<'_> {
             }
         }
         self.draw_item(batch, icon, x + 8.0, y + 8.0);
+        rect
     }
     /// `ClientAdvancements.update`: update the tree before applying progress.
     pub fn remote_advancements(&mut self, p: sunrise_protocol::packets::play::UpdateAdvancements) {

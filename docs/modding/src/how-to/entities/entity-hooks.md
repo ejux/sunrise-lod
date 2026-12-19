@@ -43,6 +43,11 @@ scoreboard tag without allocating. To read all tags, the
 yields UTF-16 slices in saved order. Choose checked or lossy conversion explicitly
 when you need UTF-8.
 
+## Reading an entity replica's saved data
+
+For a client-side structure capture, call `EntityRef::client_nbt` with the `ClientHost`
+from the hook. Use `EntityRef::nbt` on the server when you need the server's own state instead.
+
 ## Opening a container
 
 `player_container_open` runs synchronously after a successful open. Failed opens and opening the player's
@@ -85,7 +90,8 @@ and leaves the current age unchanged. The drop survives only if its age is below
 and it hasn't otherwise been removed.
 
 To observe actual removals instead, listen to `entity_leave_level` and check for
-`event.kind == "minecraft:item"`. It reports departures from any cause, not just expiry. A drop
+`event.kind == "minecraft:item"`. It fires on both logical sides (`HostSide::Server` and
+`HostSide::Client`) and reports departures from any cause, not just expiry. A drop
 discarded at expiry leaves before the next drop ticks; extending its life does not fire a leave
 notice.
 

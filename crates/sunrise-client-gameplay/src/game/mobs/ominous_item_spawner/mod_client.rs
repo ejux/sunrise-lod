@@ -26,6 +26,19 @@ impl ClientGame<'_> {
                 continue;
             }
             let age = s.tick_count as f32 + alpha as f32;
+            self.run_stock_render_state_modifiers("minecraft:ominous_item_spawner", s.id, || {
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    s.id,
+                    alpha as f32,
+                    age,
+                    0.0,
+                    0.0,
+                    s.position,
+                    [0.25, 0.25],
+                    0.25 * 0.85,
+                    camera,
+                )
+            });
             let scale = if age <= TICKS_SCALING {
                 age.min(TICKS_SCALING) / TICKS_SCALING
             } else {

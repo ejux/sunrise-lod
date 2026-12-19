@@ -11,7 +11,7 @@ impl ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .position(|item| item.id == id)
+            .position(|item| item.core.id == id)
         else {
             return false;
         };
@@ -61,7 +61,7 @@ impl ServerGame<'_> {
             .common
             .transactions
             .level_frame(self.common.dim)
-            .map(|level| level.item_entities.entry(item.join).or_default());
+            .map(|level| level.item_entities.entry(item.core.join).or_default());
         (item, kept)
     }
 

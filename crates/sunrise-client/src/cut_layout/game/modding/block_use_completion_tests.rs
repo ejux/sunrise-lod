@@ -662,10 +662,10 @@ fn block_use_registry_guard_final_hand_matches_original() {
         // Iterate the entire item registry, a superset including non-block tools.
         let items = g.items().order.clone();
         let mut reports = 0;
-        for item in items {
+        for item in items.iter() {
             g.world.set(3, 64, 4, stone).unwrap();
             g.world.set(3, 65, 4, air).unwrap();
-            g.common.inventory[g.common.selected] = Some(ItemStack::new(&item, 5));
+            g.common.inventory[g.common.selected] = Some(ItemStack::new(item, 5));
             g.offhand = None;
             SEEN.with_borrow_mut(Vec::clear);
             g.server.forced_hit = Some(hit);
@@ -678,7 +678,7 @@ fn block_use_registry_guard_final_hand_matches_original() {
                     .cloned()
                     .unwrap_or_else(|| ItemStack::new("minecraft:air", 0));
                 assert!(
-                    reported == final_stack || final_stack.item != item,
+                    reported == final_stack || final_stack.item != *item,
                     "untracked in-place block use for {item}: reported={reported:?}, final={final_stack:?}"
                 );
             }

@@ -1,6 +1,8 @@
 //! Frozen, per-entity attachment data for the submission pass.
 use crate::{AttachmentError, AttachmentKey};
-use sunrise_mod_runtime::attachments::{Attachments, snapshot::SyncedAttachmentSnapshot};
+use sunrise_mod_runtime::attachments::{
+    Attachments, SharedCodecContext, snapshot::SyncedAttachmentSnapshot,
+};
 
 /// A general entity's last published generation of synced fields at render-state extraction.
 /// A refused generation does not replace the published one. Clones share the captured
@@ -36,25 +38,33 @@ impl EntityRenderAttachments {
     }
 }
 
-/// Capture the synced bindings at the engine's publication boundary.
+/// Capture the synced bindings at the engine's publication boundary with an empty decode context.
 pub fn capture_entity_render_attachments(attachments: &Attachments) -> EntityRenderAttachments {
+    capture_entity_render_attachments_with_context(attachments, SharedCodecContext::empty())
+}
+
+/// Capture the synced bindings at the engine's publication boundary with a read-only decode context.
+pub fn capture_entity_render_attachments_with_context(
+    attachments: &Attachments,
+    decode_context: SharedCodecContext,
+) -> EntityRenderAttachments {
     EntityRenderAttachments {
         epoch: crate::parts::installed().map(|parts| parts.epoch),
-        data: SyncedAttachmentSnapshot::capture(attachments),
+        data: SyncedAttachmentSnapshot::capture_with_context(attachments, decode_context),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AttachmentCodec, AttachmentDescriptor, Tag};
+    use crate::{AttachmentDescriptor, AttachmentSyncCodec, Tag};
     use std::collections::HashMap;
     use sunrise_mod_runtime::attachments::AttachmentSync;
 
-    fn i32_codec() -> AttachmentCodec<i32> {
-        AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"n".into()) {
+    fn i32_sync_codec() -> AttachmentSyncCodec<i32> {
+        AttachmentSyncCodec {
+            encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -65,7 +75,7 @@ mod tests {
     fn sync_only_key_reads_from_snapshot_while_unsynced_and_stale_keys_refuse() {
         let (glow_rec, glow) = crate::parts::registered_attachment_fixture(
             "render_test",
-            AttachmentDescriptor::new("render_test:glow", || 0i32).sync(i32_codec()),
+            AttachmentDescriptor::new("render_test:glow", || 0i32).sync(i32_sync_codec()),
         );
         let (local_rec, local) = crate::parts::registered_attachment_fixture(
             "render_test",
@@ -97,9 +107,9 @@ mod tests {
 
         let fresh = crate::parts::install_attachment_fixture(
             "render_test",
-            AttachmentDescriptor::new("render_test:glow", || 0i32).sync(AttachmentCodec {
-                decode: |tag| (i32_codec().decode)(tag).map(|n| n + 100),
-                ..i32_codec()
+            AttachmentDescriptor::new("render_test:glow", || 0i32).sync(AttachmentSyncCodec {
+                decode: |tag, ctx| (i32_sync_codec().decode)(tag, ctx).map(|n| n + 100),
+                ..i32_sync_codec()
             }),
         );
         let recaptured = capture_entity_render_attachments(&store);

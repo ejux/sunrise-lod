@@ -1,8 +1,10 @@
 //! Honeycomb (the player's and the dispenser's, both through `honeycomb_waxed`) and the axe's
-//! scrape and wax-off (`axe_mapped`), with and without the world's NeoForge block maps.
-use mod_api::ToolAbility::{AxeScrape, AxeWaxOff};
+//! generated scrape and wax-off transforms (`DataMapHooks.onDataMapsUpdated`), with and without
+//! the world's NeoForge block maps.
 use std::sync::Arc;
 use sunrise_gameplay::game::native_entity_refs::tests::with_game;
+use sunrise_sim::block_transform::{Around, Transformers};
+use sunrise_world::chunk::BlockState;
 use sunrise_world::level::{BlockMapValue, BlockMaps};
 use sunrise_world::registry::BlockStateId;
 
@@ -29,7 +31,6 @@ fn honeycomb_and_the_axe_read_the_block_maps_before_vanillas_tables() {
         let stairs = state("minecraft:stone_brick_stairs", &stair);
         let mossy = state("minecraft:mossy_stone_brick_stairs", &stair);
         let slab = [("type", "top")];
-        let exposed = state("minecraft:exposed_cut_copper_slab", &slab);
         let oxidized = state("minecraft:oxidized_cut_copper_slab", &slab);
 
         // No maps: vanilla's `WAXABLES`, read from the axe's wax-off transforms (the dispenser's
@@ -44,7 +45,6 @@ fn honeycomb_and_the_axe_read_the_block_maps_before_vanillas_tables() {
         );
         assert_eq!(game.honeycomb_waxed(waxed_copper_stairs), None);
         assert_eq!(game.honeycomb_waxed(stairs), None);
-        assert!(game.axe_mapped("minecraft:axe", oxidized).is_none());
 
         let table = &game.res.behaviours().table;
         let rank = |name: &str| {
@@ -52,40 +52,87 @@ fn honeycomb_and_the_axe_read_the_block_maps_before_vanillas_tables() {
                 .block_by_name(name)
                 .map_or(u32::MAX, |id| u32::from(id.0))
         };
+        let block_maps = Arc::new(BlockMaps::from_values(
+            [
+                (
+                    "minecraft:exposed_cut_copper_slab",
+                    BlockMapValue::Oxidizable {
+                        next_oxidation_stage: "minecraft:oxidized_cut_copper_slab".into(),
+                        generate_block_transform: true,
+                    },
+                ),
+                (
+                    "minecraft:stone_brick_stairs",
+                    BlockMapValue::Waxable {
+                        waxed: "minecraft:mossy_stone_brick_stairs".into(),
+                        generate_block_transform: true,
+                    },
+                ),
+            ],
+            rank,
+        ));
         game.res
             .behaviours()
-            .set_block_maps(Some(Arc::new(BlockMaps::from_values(
-                [
-                    (
-                        "minecraft:exposed_cut_copper_slab",
-                        BlockMapValue::Oxidizable("minecraft:oxidized_cut_copper_slab".into()),
-                    ),
-                    (
-                        "minecraft:stone_brick_stairs",
-                        BlockMapValue::Waxable("minecraft:mossy_stone_brick_stairs".into()),
-                    ),
-                ],
-                rank,
-            ))));
+            .set_block_maps(Some(block_maps.clone()));
         assert_eq!(game.honeycomb_waxed(stairs), Some(mossy));
         // A block the maps leave out keeps vanilla's twin.
         assert_eq!(
             game.honeycomb_waxed(copper_stairs),
             Some(waxed_copper_stairs)
         );
-        assert!(matches!(
-            game.axe_mapped("minecraft:axe", mossy),
-            Some((state, AxeWaxOff)) if state == stairs
-        ));
-        assert!(matches!(
-            game.axe_mapped("minecraft:axe", oxidized),
-            Some((state, AxeScrape)) if state == exposed
-        ));
-        assert!(game.axe_mapped("minecraft:hoe", mossy).is_none());
+
+        let (ox, wax) = block_maps.generated_axe_transforms();
+        let bindings = sunrise_sim::block_transform::provider_bindings(registry, None).unwrap();
+        let extra =
+            sunrise_sim::block_transform::assemble_extra_transformers([], ox, wax, [], &bindings);
+        let transformers = Transformers::default().with_extra(extra, None);
+        struct One(BlockState);
+        impl Around for One {
+            fn state(&self, _: [i32; 3]) -> BlockState {
+                self.0.clone()
+            }
+        }
+        let items = game.res.items();
+        let (_, t, result) = transformers
+            .apply(
+                items,
+                registry,
+                "minecraft:axe",
+                "up",
+                &One(registry.state(mossy).unwrap().clone()),
+            )
+            .expect("generated wax-off rule applies");
+        assert_eq!(result.name, "minecraft:stone_brick_stairs");
+        assert_eq!(t.particle, "wax_off");
+        assert_eq!(t.damage, 1);
+
+        let (_, t, result) = transformers
+            .apply(
+                items,
+                registry,
+                "minecraft:axe",
+                "up",
+                &One(registry.state(oxidized).unwrap().clone()),
+            )
+            .expect("generated scrape rule applies");
+        assert_eq!(result.name, "minecraft:exposed_cut_copper_slab");
+        assert_eq!(t.particle, "scrape");
+        assert_eq!(t.damage, 1);
+
+        assert!(
+            transformers
+                .apply(
+                    items,
+                    registry,
+                    "minecraft:hoe",
+                    "up",
+                    &One(registry.state(mossy).unwrap().clone()),
+                )
+                .is_none()
+        );
 
         // A reload with no maps installs none: vanilla's answers again.
         game.res.behaviours().set_block_maps(None);
         assert_eq!(game.honeycomb_waxed(stairs), None);
-        assert!(game.axe_mapped("minecraft:axe", mossy).is_none());
     });
 }

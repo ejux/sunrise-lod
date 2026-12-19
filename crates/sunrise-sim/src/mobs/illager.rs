@@ -153,7 +153,7 @@ pub fn cast_particles(m: &Mob, events: &mut Vec<MobEvent>) {
     let (cos, sin) = (f64::from(angle.mcos()), f64::from(angle.msin()));
     let scale = super::riders::scale(m);
     let (reach, height) = (0.6 * scale, 1.8 * scale);
-    let p = m.position;
+    let p = m.core.position;
     for side in [1.0, -1.0] {
         events.push(MobEvent::ParticleColored {
             at: [
@@ -244,11 +244,11 @@ impl Goal for UseSpell {
             if m.ai.target.is_some()
                 || m.extra.counter > 0
                 || age < self.next
-                || !cx.w.can_grief(m.id)
+                || !cx.w.can_grief(m.core.id)
             {
                 return false;
             }
-            let p = m.position;
+            let p = m.core.position;
             let sheep: Vec<u32> =
                 cx.w.others
                     .iter()
@@ -283,7 +283,7 @@ impl Goal for UseSpell {
         if self.spell == Spell::Vexes {
             // EvokerSummonSpellGoal: fewer vexes within `range(16)` than a
             // roll of 1..8.
-            let p = m.position;
+            let p = m.core.position;
             let vexes =
                 cx.w.others
                     .iter()
@@ -312,7 +312,7 @@ impl Goal for UseSpell {
         self.next = i64::from(m.age) + interval;
         cx.events.push(MobEvent::Sound(
             sound,
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             1.0,
             1.0,
         ));
@@ -342,7 +342,7 @@ impl Goal for UseSpell {
         }
         cx.events.push(MobEvent::Sound(
             "entity.evoker.cast_spell",
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             1.0,
             1.0,
         ));
@@ -352,9 +352,9 @@ impl Goal for UseSpell {
 /// to 120 seconds.
 fn summon_vexes(m: &mut Mob, cx: &mut Cx) {
     let base = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     for _ in 0..3 {
         let r = &mut m.random;
@@ -368,7 +368,7 @@ fn summon_vexes(m: &mut Mob, cx: &mut Cx) {
             kind: "minecraft:vex".into(),
             at: [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
             setup: super::SpawnSetup {
-                owner_mob: Some(m.id),
+                owner_mob: Some(m.core.id),
                 home: Some(p),
                 life: Some(life),
                 ..Default::default()
@@ -382,7 +382,7 @@ fn summon_vexes(m: &mut Mob, cx: &mut Cx) {
                 f64::from(p[1]) + 0.5,
                 f64::from(p[2]) + 0.5,
             ],
-            source: m.id,
+            source: m.core.id,
             state: sunrise_world::registry::BlockStateId(0),
         });
     }
@@ -393,20 +393,20 @@ fn cast_fangs(m: &mut Mob, cx: &mut Cx) {
     let Some(t) = m.target_info(cx.w) else {
         return;
     };
-    let min_y = t.position.y.min(m.position.y);
-    let max_y = t.position.y.max(m.position.y) + 1.0;
-    let angle = (t.position.z - m.position.z).atan2(t.position.x - m.position.x) as f32;
+    let min_y = t.position.y.min(m.core.position.y);
+    let max_y = t.position.y.max(m.core.position.y) + 1.0;
+    let angle = (t.position.z - m.core.position.z).atan2(t.position.x - m.core.position.x) as f32;
     let mut place = |x: f64, z: f64, a: f32, delay: i32| {
         if let Some(y) = fang_floor(cx.w, x, z, min_y, max_y) {
             cx.events.push(MobEvent::Fangs {
                 at: [x, y, z],
                 yaw: a.to_degrees(),
                 delay,
-                owner: m.id,
+                owner: m.core.id,
             });
         }
     };
-    let (x, z) = (m.position.x, m.position.z);
+    let (x, z) = (m.core.position.x, m.core.position.z);
     if m.distance_sqr(t.position) < 9.0 {
         for i in 0..5 {
             let a = angle + i as f32 * PI * 0.4;
@@ -633,7 +633,7 @@ impl Goal for CrossbowAttack {
                     self.attack_delay = 20 + m.random.next_int_bound(20).unwrap_or(0);
                     let pitch = 1.0 / (m.random.next_float() * 0.5 + 1.0) + 0.2;
                     cx.events.push(MobEvent::CrossbowLoad {
-                        mob: m.id,
+                        mob: m.core.id,
                         at: m.center(),
                         pitch,
                         weapon,
@@ -676,9 +676,9 @@ fn shoot_crossbow(m: &mut Mob, who: Who, cx: &mut Cx) {
     else {
         return;
     };
-    let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
-    let dx = t.position.x - m.position.x;
-    let dz = t.position.z - m.position.z;
+    let start = Vec3::new(m.core.position.x, m.eye_y() - 0.1, m.core.position.z);
+    let dx = t.position.x - m.core.position.x;
+    let dz = t.position.z - m.core.position.z;
     let dist = (dx * dx + dz * dz).sqrt();
     let third =
         t.bounds.min_position().y + (t.bounds.max_position().y - t.bounds.min_position().y) / 3.0;
@@ -690,7 +690,7 @@ fn shoot_crossbow(m: &mut Mob, who: Who, cx: &mut Cx) {
             effect: None,
         },
         start,
-        Some(Who::Mob(m.id)),
+        Some(Who::Mob(m.core.id)),
     );
     p.set_bonus(super::gear::arrow_bonus(m));
     if let Some(state) = p.arrow.as_mut() {
@@ -1250,7 +1250,7 @@ mod tests {
                     ..world
                 };
                 let mut m = evoker(0);
-                m.position = Vec3::new(0.5, 64.0, 0.5);
+                m.core.position = Vec3::new(0.5, 64.0, 0.5);
                 m.ai.goals.add(6, UseSpell::new(Spell::Wololo));
                 let mut lr = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
@@ -1299,7 +1299,7 @@ mod tests {
                     ..world
                 };
                 let mut m = evoker(0);
-                m.position = Vec3::new(0.5, 64.0, 0.5);
+                m.core.position = Vec3::new(0.5, 64.0, 0.5);
                 m.ai.goals.add(6, UseSpell::new(Spell::Wololo));
                 let mut test_level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();

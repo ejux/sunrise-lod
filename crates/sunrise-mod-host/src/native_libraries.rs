@@ -105,7 +105,11 @@ fn check_image(id: &str, bytes: &[u8], game_std: Option<&str>) -> Result<(), Str
 }
 
 /// Checks each record row against the installation and returns the bytes the hash covers.
-fn verify(folder: &Path, libraries: &[Library]) -> Result<Vec<Vec<u8>>, String> {
+fn verify(
+    folder: &Path,
+    libraries: &[Library],
+    builtin_identities: &[(String, String)],
+) -> Result<Vec<Vec<u8>>, String> {
     let mut images = Vec::new();
     for library in libraries {
         if LibraryIdentity::parse(&library.identity).is_none_or(|identity| {
@@ -163,16 +167,20 @@ fn verify(folder: &Path, libraries: &[Library]) -> Result<Vec<Vec<u8>>, String> 
         images.push(bytes);
     }
     for library in libraries {
-        verify_dependencies(library, libraries)?;
+        verify_dependencies(library, libraries, builtin_identities)?;
     }
     Ok(images)
 }
 
-/// Refuses a library built against another build of a native mod it links than the one
-/// installed: their types and symbols would not agree (the identity's dependencies field,
+/// Refuses a library built against another build of a native mod or built-in library it links than
+/// the one installed: their types and symbols would not agree (the identity's dependencies field,
 /// [`LibraryIdentity`]). A dependency's own identity names its dependencies, so the whole chain
 /// is checked.
-fn verify_dependencies(library: &Library, libraries: &[Library]) -> Result<(), String> {
+fn verify_dependencies(
+    library: &Library,
+    libraries: &[Library],
+    builtin_identities: &[(String, String)],
+) -> Result<(), String> {
     let dependencies = LibraryIdentity::parse(&library.identity)
         .and_then(|identity| identity.dependencies())
         .ok_or_else(|| {
@@ -182,16 +190,23 @@ fn verify_dependencies(library: &Library, libraries: &[Library]) -> Result<(), S
             )
         })?;
     for (dependency, expected) in dependencies {
-        let installed = libraries
+        let installed_identity = libraries
             .iter()
             .find(|row| row.id == dependency)
+            .map(|row| row.identity.as_str())
+            .or_else(|| {
+                builtin_identities
+                    .iter()
+                    .find(|(id, _)| id == dependency)
+                    .map(|(_, identity)| identity.as_str())
+            })
             .ok_or_else(|| {
                 format!(
                     "mod {}: built against native mod {dependency}, which is not installed in this build: rebuild your native mods",
                     library.id
                 )
             })?;
-        let actual = format!("{:x}", Sha256::digest(installed.identity.as_bytes()));
+        let actual = format!("{:x}", Sha256::digest(installed_identity.as_bytes()));
         if actual != expected {
             return Err(format!(
                 "mod {}: built against another build of {dependency} (expected {}, installed {}): rebuild your native mods",
@@ -205,9 +220,37 @@ fn verify_dependencies(library: &Library, libraries: &[Library]) -> Result<(), S
     Ok(())
 }
 
+fn builtin_library_identities(
+    builtins: &[crate::BuiltInMod],
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for builtin in builtins {
+        let manifest = builtin.parse_manifest()?;
+        if manifest.library {
+            let identity = sunrise_mod_package::library_identity::builtin_identity(
+                GAME_BUILD_ID,
+                &manifest.id,
+                &manifest.version.to_string(),
+            );
+            out.push((manifest.id, identity));
+        }
+    }
+    Ok(out)
+}
+
 /// Checks and loads every native library `folder`'s `native-mods.json` lists, refusing by mod name.
 /// Public so the daily linkage probe (`tools/native_dylib_probe`) goes through the loader the game uses.
 pub fn load(folder: &Path) -> Result<Vec<&'static mod_api::__private::native::NativeMod>, String> {
+    load_with_builtins(folder, &[])
+}
+
+/// Checks and loads every native library `folder`'s `native-mods.json` lists, also accepting
+/// dependency hashes against the game's installed built-in libraries (`library = true`).
+pub fn load_with_builtins(
+    folder: &Path,
+    builtins: &[crate::BuiltInMod],
+) -> Result<Vec<&'static mod_api::__private::native::NativeMod>, String> {
+    let builtin_identities = builtin_library_identities(builtins)?;
     let path = folder.join("native-mods.json");
     let record = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<Record>(&bytes)
@@ -220,10 +263,11 @@ pub fn load(folder: &Path) -> Result<Vec<&'static mod_api::__private::native::Na
     let game_needed = needed_libraries(&exe).map_err(|e| format!("the game executable: {e}"))?;
     let game_std = std_library(&game_needed);
     // Every image is read and refused before any of them is loaded: no code of a refused library runs.
-    for (row, image) in record
-        .libraries
-        .iter()
-        .zip(verify(folder, &record.libraries)?)
+    for (row, image) in
+        record
+            .libraries
+            .iter()
+            .zip(verify(folder, &record.libraries, &builtin_identities)?)
     {
         check_image(&row.id, &image, game_std)?;
     }
@@ -296,7 +340,7 @@ pub fn main(builtins: &[crate::BuiltInMod]) {
     let startup = sunrise_client::entry::prepare();
     let result = std::env::current_exe()
         .map_err(|e| e.to_string())
-        .and_then(|exe| load(exe.parent().expect("executable parent")));
+        .and_then(|exe| load_with_builtins(exe.parent().expect("executable parent"), builtins));
     let libraries = result.unwrap_or_else(|error| {
         eprintln!("Sunrise: refusing native startup: {error}");
         std::process::exit(1);
@@ -339,12 +383,12 @@ mod tests {
             identity,
         };
         assert!(
-            verify(&folder, std::slice::from_ref(&row))
+            verify(&folder, std::slice::from_ref(&row), &[])
                 .unwrap_err()
                 .contains("example")
         );
         std::fs::write(folder.join("test.so"), &valid).unwrap();
-        verify(&folder, std::slice::from_ref(&row)).unwrap();
+        verify(&folder, std::slice::from_ref(&row), &[]).unwrap();
         // A record naming another build than the library's bytes, with the bytes' own hash.
         let stamped_other = valid.replace(" source ", " other ");
         std::fs::write(folder.join("test.so"), &stamped_other).unwrap();
@@ -352,7 +396,7 @@ mod tests {
             &mut row.sha256,
             format!("{:x}", Sha256::digest(&stamped_other)),
         );
-        let error = verify(&folder, std::slice::from_ref(&row)).unwrap_err();
+        let error = verify(&folder, std::slice::from_ref(&row), &[]).unwrap_err();
         assert!(
             error.contains("example") && error.contains("not built with the identity"),
             "{error}"
@@ -364,7 +408,7 @@ mod tests {
             format!("{GAME_BUILD_ID} example 1 wrong source none unwind"),
         ] {
             let valid = std::mem::replace(&mut row.identity, identity);
-            let error = verify(&folder, std::slice::from_ref(&row)).unwrap_err();
+            let error = verify(&folder, std::slice::from_ref(&row), &[]).unwrap_err();
             assert!(error.contains("example") && error.contains("identity"));
             row.identity = valid;
         }
@@ -372,7 +416,7 @@ mod tests {
         assert!(serde_json::from_str::<Record>(r#"{"libraries": []}"#).is_ok());
         std::fs::write(folder.join("test.so"), b"corrupt").unwrap();
         assert!(
-            verify(&folder, std::slice::from_ref(&row))
+            verify(&folder, std::slice::from_ref(&row), &[])
                 .unwrap_err()
                 .contains("example")
         );
@@ -382,14 +426,18 @@ mod tests {
             std::fs::write(folder.join("real.so"), &valid).unwrap();
             std::os::unix::fs::symlink(folder.join("real.so"), folder.join("link.so")).unwrap();
             row.file = "link.so".into();
-            let error = verify(&folder, std::slice::from_ref(&row)).unwrap_err();
+            let error = verify(&folder, std::slice::from_ref(&row), &[]).unwrap_err();
             assert!(
                 error.contains("example") && error.contains("symbolic link"),
                 "{error}"
             );
         }
         row.file = "../test.so".into();
-        assert!(verify(&folder, &[row]).unwrap_err().contains("example"));
+        assert!(
+            verify(&folder, &[row], &[])
+                .unwrap_err()
+                .contains("example")
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -409,20 +457,48 @@ mod tests {
             &format!("base={:x}", Sha256::digest(base.identity.as_bytes())),
         );
         let installed = [row("unrelated", "none"), base];
-        verify_dependencies(&dependent, &installed).unwrap();
+        verify_dependencies(&dependent, &installed, &[]).unwrap();
         // Built against another build of `base`.
         let rebuilt = row("base", &format!("other={}", "0".repeat(64)));
-        let error = verify_dependencies(&dependent, &[rebuilt]).unwrap_err();
+        let error = verify_dependencies(&dependent, &[rebuilt], &[]).unwrap_err();
         assert!(
             error.contains("dependent") && error.contains("another build of base"),
             "{error}"
         );
-        let error = verify_dependencies(&dependent, &[]).unwrap_err();
+        let error = verify_dependencies(&dependent, &[], &[]).unwrap_err();
         assert!(
             error.contains("dependent") && error.contains("base, which is not installed"),
             "{error}"
         );
-        let error = verify_dependencies(&row("dependent", "base"), &[]).unwrap_err();
+        let error = verify_dependencies(&row("dependent", "base"), &[], &[]).unwrap_err();
         assert!(error.contains("malformed"), "{error}");
+
+        // Built-in library dependency: matches installed built-in identity, refuses another build or missing.
+        let builtin_id = sunrise_mod_package::library_identity::builtin_identity(
+            GAME_BUILD_ID,
+            "geckolib",
+            "5.0.0",
+        );
+        let addon = row(
+            "addon",
+            &format!("geckolib={:x}", Sha256::digest(builtin_id.as_bytes())),
+        );
+        verify_dependencies(&addon, &[], &[("geckolib".into(), builtin_id)]).unwrap();
+        let other_builtin = sunrise_mod_package::library_identity::builtin_identity(
+            GAME_BUILD_ID,
+            "geckolib",
+            "5.0.1",
+        );
+        let err =
+            verify_dependencies(&addon, &[], &[("geckolib".into(), other_builtin)]).unwrap_err();
+        assert!(
+            err.contains("addon") && err.contains("another build of geckolib"),
+            "{err}"
+        );
+        let err = verify_dependencies(&addon, &[], &[]).unwrap_err();
+        assert!(
+            err.contains("addon") && err.contains("geckolib, which is not installed"),
+            "{err}"
+        );
     }
 }

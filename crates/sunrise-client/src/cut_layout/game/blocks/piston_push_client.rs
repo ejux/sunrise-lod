@@ -54,7 +54,7 @@ mod client_lid_tests {
             };
             game.lid_push_local(Lid::Shulker(72), around, lift);
             assert_eq!(
-                game.entities.boats[0].position.y, 200.0,
+                game.entities.boats[0].core.position.y, 200.0,
                 "the shulker's vehicle stays"
             );
             assert_eq!(player_y(game), 200.0, "a client's own player stays too");

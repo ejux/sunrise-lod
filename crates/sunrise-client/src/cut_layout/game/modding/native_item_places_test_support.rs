@@ -199,7 +199,6 @@ fn with_game_role_and_facts_with(
     test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
 ) {
     use crate::settings::Settings;
-    use mod_api::Authority;
     use sunrise_gameplay::game::native_entity_refs::tests::{
         load_fixture_server_resources, load_fixture_server_resources_uncached,
     };
@@ -232,13 +231,12 @@ fn with_game_role_and_facts_with(
     )
     .unwrap();
     game.reset_entity_residency();
-    game.native_lifecycle
-        .begin_open(Some(Authority::IntegratedServer));
+    game.native_lifecycle.begin_open(role.native_authority());
 
     // A game that opened its world resolves its parts; the harness stops
     // short of the open, so do it here for the by-state part table.
     resolve_parts(&game).unwrap();
-    game.install_root_block_transformers();
+    game.install_root_registry_snapshots();
     // The title's save folder is under the working directory: give each test its own, so a
     // test that saves leaves the checkout clean and parallel tests don't share files.
     game.server.save.0 = std::sync::Arc::new(sunrise_sim::save::SaveDir::new(

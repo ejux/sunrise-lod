@@ -48,11 +48,11 @@ pub(crate) fn matrix(mods: mod_api::Mods) {
             assert_eq!(kids[0].yaw, 90.0);
             assert_eq!(kids[1].yaw, YAWS[2]);
             assert_eq!(
-                kids[1].position.x.to_bits(),
+                kids[1].core.position.x.to_bits(),
                 (10.0 - SPLIT_DISPLACEMENT).to_bits()
             );
             assert_eq!(
-                (kids[2].position.x, kids[2].yaw, kids[2].extra.size),
+                (kids[2].core.position.x, kids[2].yaw, kids[2].extra.size),
                 (3.0, 12.0, 2)
             );
             // Replace C with E (and round-trip insert/remove at index 0).
@@ -60,7 +60,7 @@ pub(crate) fn matrix(mods: mod_api::Mods) {
             assert_eq!(kids.len(), 3);
             assert_eq!(kids[0].yaw, YAWS[0]);
             assert_eq!(kids[2].kind.id, "minecraft:magma_cube");
-            assert_eq!((kids[2].position.x, kids[2].yaw), (8.0, 33.0));
+            assert_eq!((kids[2].core.position.x, kids[2].yaw), (8.0, 33.0));
             // Invalid inputs (NaN pos, unknown kind, wrong dimension, out-of-bounds insert/replace,
             // NaN move -> six Invalid=4 digits) refuse cleanly while the unbounded list grows to 70.
             let kids = split(game, 4);
@@ -95,11 +95,11 @@ pub(crate) fn matrix(mods: mod_api::Mods) {
             let pig = find(game, child.unwrap());
             assert_eq!(pig.kind.id, "minecraft:pig");
             assert!(pig.extra.age < 0);
-            assert_eq!(pig.position, parent.position);
+            assert_eq!(pig.core.position, parent.core.position);
             assert_eq!(pig.yaw, 0.0);
             assert_eq!(pig.head_pitch, 0.0);
             assert!(
-                game.tags_of(Target::Mob(pig.id))
+                game.tags_of(Target::Mob(pig.core.id))
                     .iter()
                     .any(|t| t == "replaced_pig")
             );
@@ -112,7 +112,7 @@ pub(crate) fn matrix(mods: mod_api::Mods) {
             assert_eq!(baby.extra.age, -24000);
             assert_eq!(baby.yaw, 0.0);
             assert!(
-                game.tags_of(Target::Mob(baby.id))
+                game.tags_of(Target::Mob(baby.core.id))
                     .iter()
                     .any(|t| t == "grown_pig")
             );

@@ -731,3 +731,7 @@ and offhand `45`. A hidden index is `None`. The inventory tab hides crafting; it
 tabs show only the hotbar. Creative catalog slots and the trash slot have no entries.
 
 Use `MenuRef::creative_catalog` to read the catalog cells shown on an item or Search tab.
+
+Use `MenuRef::quick_craft_slot_count` and `MenuRef::cancel_quick_craft` on client container
+screens to inspect how many slots vanilla's active quick-craft drag has accepted and abandon the
+gesture cleanly without committing it on release.

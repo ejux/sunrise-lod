@@ -21,7 +21,7 @@ impl ClientGame<'_> {
         }
         for m in &self.common.entities.mobs {
             if &*m.kind.id == "minecraft:player" && m.alive() && !m.removed {
-                players.push(m.position);
+                players.push(m.core.position);
             }
         }
         if players.is_empty() {
@@ -33,12 +33,12 @@ impl ClientGame<'_> {
                 || !m.alive()
                 || !players
                     .iter()
-                    .any(|&p| m.position.distance_squared(p) <= 32.0 * 32.0)
+                    .any(|&p| m.core.position.distance_squared(p) <= 32.0 * 32.0)
             {
                 continue;
             }
-            let id = m.id;
-            let at = [m.position.x, m.position.y, m.position.z];
+            let id = m.core.id;
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             if sniffer::state(m) == sniffer::SEARCHING && m.age.is_multiple_of(20) {
                 self.play_audio("minecraft:entity.sniffer.searching", Some(at), 1.0, 1.0);
                 continue;

@@ -14,6 +14,8 @@
 //! The macros of a stage file, its includes and all, spend at most
 //! [`MAX_EXPANSION_WORK`](crate::macros::MAX_EXPANSION_WORK) (#4135): a line that would spend more
 //! refuses the program, an `#if` that would reads as false, both noted at their file and line.
+//! A stage's code stops at [`MAX_STAGE_BYTES`] as it is read: what includes multiply is bounded
+//! before it is held.
 
 use std::collections::HashMap;
 
@@ -23,6 +25,9 @@ use crate::condition::{self, Conditionals, split_directive};
 use crate::pack::normalize;
 
 const MAX_DEPTH: usize = 10;
+/// The most bytes of code a stage may grow to, and what the translator lets naga read of it
+/// (`sunrise_mod_pipeline::guard::refusal_within`).
+pub(crate) const MAX_STAGE_BYTES: usize = 4 << 20;
 
 /// Where a line came from: an index into [`Preprocessed::files`] and a line number from 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -312,6 +317,8 @@ struct Run<'p> {
     texts: Texts,
     /// No output is made, and the read stops once a directive looks up a name the scan looks for.
     scan: Option<Scan<'p>>,
+    /// The code passed [`MAX_STAGE_BYTES`]: the read stops.
+    full: bool,
 }
 
 impl<'p> Run<'p> {
@@ -330,12 +337,13 @@ impl<'p> Run<'p> {
             warnings: Vec::new(),
             texts: HashMap::new(),
             scan,
+            full: false,
         }
     }
 
-    /// A scan found what it looks for: the read stops.
+    /// A scan found what it looks for, or the stage is full: the read stops.
     fn done(&self) -> bool {
-        self.scan.as_ref().is_some_and(|s| s.found.is_some())
+        self.full || self.scan.as_ref().is_some_and(|s| s.found.is_some())
     }
 
     fn file(&mut self, path: &str, depth: usize, from: Origin) {
@@ -499,10 +507,17 @@ impl<'p> Run<'p> {
         }
     }
 
-    /// Appends expanded text; any newlines in a supplied macro body share the call's origin.
+    /// Appends expanded text; any newlines in a supplied macro body share the call's origin. Text
+    /// that would take the stage past [`MAX_STAGE_BYTES`] is diagnosed instead, once, and the run
+    /// reads no further.
     fn emit(&mut self, code: &str, origin: Origin) {
-        if self.scan.is_some() {
+        if self.scan.is_some() || self.full {
             return;
+        }
+        if self.code.len() + code.len() + 1 > MAX_STAGE_BYTES {
+            self.full = true;
+            let message = format!("the stage grows past {MAX_STAGE_BYTES} bytes here");
+            return self.diagnose(origin, &message);
         }
         if !self.lines.is_empty() {
             self.code.push('\n');
@@ -1133,5 +1148,77 @@ mod tests {
         let read = Preprocessed::from_source("b.fsh", "x\ny\n");
         assert_eq!(read.lines(), [at(0, 1), at(0, 2), at(0, 3)]);
         assert_eq!(read.files(), ["b.fsh"]);
+    }
+
+    /// Includes that fan out (64 of a file that includes 64 of another, three deep: 30 MB) stop
+    /// at the stage's byte budget as they are read, with one diagnostic, not after.
+    #[test]
+    fn a_stage_is_bounded_as_its_includes_are_read() {
+        let fan = |next: &str| format!("#include \"{next}\"\n").repeat(64);
+        let code = format!("float d = 1.0;{}\n", " ".repeat(100));
+        let p = run(&[
+            ("program/final.fsh", &fan("a.glsl")),
+            ("program/a.glsl", &fan("b.glsl")),
+            ("program/b.glsl", &fan("c.glsl")),
+            ("program/c.glsl", &code),
+        ]);
+        assert_eq!(p.diagnostics.len(), 1, "{:?}", p.diagnostics);
+        assert!(p.code.len() <= MAX_STAGE_BYTES, "{}", p.code.len());
+        assert_eq!(p.code.split('\n').count(), p.lines.len());
+    }
+
+    /// Macros that each use the next twice double the text at every level: the line is
+    /// diagnosed once its expansion passes the file's work, before the text is held.
+    #[test]
+    fn macros_that_multiply_are_diagnosed_on_their_line() {
+        let defines: String = (0..24)
+            .map(|k| format!("#define M{k} M{} M{}\n", k + 1, k + 1))
+            .collect();
+        let p = run(&[("program/final.fsh", &format!("{defines}float x = M0;\n"))]);
+        let at: Vec<u32> = p.diagnostics.iter().map(|d| d.origin.line).collect();
+        assert_eq!(at, [25]);
+    }
+
+    /// A call in a call's argument is expanded by recursion, a level a call: a line nesting them
+    /// past the bound is diagnosed, on a 2 MiB thread, never a stack overflow.
+    #[test]
+    fn calls_nested_in_arguments_are_diagnosed_on_their_line() {
+        let p = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let deep = format!("{}1{}", "F(".repeat(2_000), ")".repeat(2_000));
+                let fsh = format!("#define F(x) x\nfloat x = {deep};\n");
+                run(&[("program/final.fsh", &fsh)])
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let at: Vec<u32> = p.diagnostics.iter().map(|d| d.origin.line).collect();
+        assert_eq!(at, [2]);
+    }
+
+    /// A condition nested deeper than the evaluator goes is a warning and reads as false, as
+    /// another bad condition does, on a 2 MiB thread: never a stack overflow.
+    #[test]
+    fn a_condition_nested_too_deep_reads_as_false() {
+        let p = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let deep = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000));
+                run(&[(
+                    "program/final.fsh",
+                    &format!(
+                        "#if {deep}\nfloat a;\n#endif\n#if {}1\nfloat b;\n#endif\n",
+                        "!".repeat(100_000)
+                    ),
+                )])
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        let at: Vec<u32> = p.warnings.iter().map(|d| d.origin.line).collect();
+        assert_eq!(at, [1, 4]);
+        assert!(code_lines(&p).is_empty());
     }
 }

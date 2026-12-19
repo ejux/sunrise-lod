@@ -66,9 +66,9 @@ fn powder_snow_move_standing_and_sinking() {
                 mob.travel(w, &mut test_level.level(), Vec3::ZERO, &mut events);
             }
             if stands {
-                assert_eq!(mob.position.y, 65.0, "{id}, boots={boots}");
+                assert_eq!(mob.core.position.y, 65.0, "{id}, boots={boots}");
             } else {
-                assert!(mob.position.y < 65.0, "{id}: {}", mob.position.y);
+                assert!(mob.core.position.y < 65.0, "{id}: {}", mob.core.position.y);
             }
         }
     });
@@ -84,7 +84,7 @@ fn powder_snow_move_landing() {
         for _ in 0..40 {
             mob.travel(w, &mut test_level.level(), Vec3::ZERO, &mut events);
             if mob.ground.on_ground {
-                assert_eq!(mob.position.y, 64.0 + f64::from(0.9f32));
+                assert_eq!(mob.core.position.y, 64.0 + f64::from(0.9f32));
                 return;
             }
         }
@@ -105,7 +105,7 @@ fn powder_snow_move_main_hand_scaffolding() {
         for _ in 0..20 {
             mob.travel(w, &mut test_level.level(), Vec3::ZERO, &mut events);
         }
-        assert_eq!(mob.position.y, 65.0);
+        assert_eq!(mob.core.position.y, 65.0);
         assert!(
             mob.collision_subject(w.items.map(|items| items.entity_type_tags.as_ref()))
                 .main_hand

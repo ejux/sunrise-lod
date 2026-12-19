@@ -45,6 +45,7 @@ use sunrise_items::equipment::Equipment;
 use sunrise_items::items::ItemStack;
 use sunrise_level::{
     block_entities::BlockEntityIdentity,
+    chunk::{CellEdit, ConnectionCell},
     effects::EffectInstance,
     world::{BlockEntityExtras, ModifiedChunks, World},
 };
@@ -114,7 +115,10 @@ pub(in crate::game) type ComposterRandoms =
 /// `transaction_lifecycle` reads.
 #[derive(Default)]
 pub struct OpenTransactions {
-    pub levels: Vec<Level>,
+    pub levels: Vec<Box<Level>>,
+    /// Recycled empty `Level` frames so hot transactions avoid re-initializing ~40 `HashMap`s
+    /// and avoid copying the multi-kilobyte `Level` struct on push/pop.
+    pub free_levels: Vec<Box<Level>>,
     pub attachment_query_scopes: AttachmentQueryScopes,
     // A live, non-ZST address distinguishes journal instances.
     pub(in crate::game) tag: Option<Box<u8>>,
@@ -141,6 +145,8 @@ pub struct OpenTransactions {
     /// kept in sync with open transaction frames so mutations roll back on abort.
     pub(in crate::game) retained_original_attachments:
         Vec<std::sync::Arc<std::sync::Mutex<super::player_state::OriginalAttachmentSlot>>>,
+    /// Root-commit queue for mod-owned [`mod_api::SnapshotJournal`] participants.
+    pub snapshot_journals: mod_api::__private::SnapshotJournalCoordinator,
     #[cfg(any(test, feature = "test-support"))]
     pub trace: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
 }
@@ -278,17 +284,51 @@ impl OpenTransactions {
     pub fn player_writes(&self) -> u64 {
         self.player_writes
     }
+
+    #[inline]
+    pub fn last(&self) -> Option<&Level> {
+        self.levels.last().map(Box::as_ref)
+    }
+
+    #[inline]
+    pub fn last_mut(&mut self) -> Option<&mut Level> {
+        self.levels.last_mut().map(Box::as_mut)
+    }
+
+    /// Return a cleared lightweight `Level` to the freelist so the next `open_storage_transaction`
+    /// reuses its pre-initialized empty maps without `RandomState` initialization.
+    #[inline]
+    pub fn recycle_level(&mut self, mut level: Box<Level>) {
+        if self.free_levels.len() >= 8 {
+            return;
+        }
+        level.frame = None;
+        level.parent_attachment_query_scope = 0;
+        level.dimension = None;
+        level.capture_placement = false;
+        level.level_random = None;
+        level.loot_sequences = None;
+        level.menu_click_active = None;
+        level.board = None;
+        level.save_gate = None;
+        level.level_save_gate = None;
+        level.packets = None;
+        level.action = None;
+        level.owned_scratch = None;
+        level.energy_only.clear();
+        self.free_levels.push(level);
+    }
 }
 
 impl std::ops::Deref for OpenTransactions {
-    type Target = Vec<Level>;
-    fn deref(&self) -> &Vec<Level> {
+    type Target = Vec<Box<Level>>;
+    fn deref(&self) -> &Vec<Box<Level>> {
         &self.levels
     }
 }
 
 impl std::ops::DerefMut for OpenTransactions {
-    fn deref_mut(&mut self) -> &mut Vec<Level> {
+    fn deref_mut(&mut self) -> &mut Vec<Box<Level>> {
         &mut self.levels
     }
 }
@@ -472,12 +512,15 @@ pub struct Level {
     /// transaction first wrote it, for a block entity not kept whole in `block_entities`: a
     /// move through a container keeps the slot it touches, not the entity's whole saved data.
     pub slots: HashMap<(Pos, usize), KeptSlot>,
+    /// Each mod block entity's `energy` NBT tag before this transaction first moved energy
+    /// through `SimpleEnergyHandler`, for an entity not kept whole in `block_entities`.
+    pub energy_only: HashMap<Pos, KeptEnergy>,
     /// Each block's original state and the combined update flags of its writes.
     pub blocks: HashMap<Pos, KeptBlock>,
     pub capture_placement: bool,
-    /// Each cell's original connection group before this transaction first changed it, used for
+    /// Each position's original connection cell before this transaction first changed it, used for
     /// silent rollback on abort and pre-replay restoration on root commit.
-    pub connection_groups: HashMap<Pos, Option<u64>>,
+    pub connection_groups: HashMap<Pos, ConnectionCell>,
     /// Level.random in this frame's own dimension before its first draw.
     pub level_random: Option<LegacyRandom>,
     /// Other levels drawn from at this depth. Only those draws allocate a map entry.
@@ -579,6 +622,8 @@ pub struct Level {
     /// The entities taken for a transfer whose arrival is not adopted yet, by source id, each
     /// with the slot its arrival reads an abort's way back from.
     pub in_flight: HashMap<u32, entities::ArrivalRollback>,
+    /// Mod-owned [`mod_api::SnapshotJournal`] participants enlisted at this depth.
+    pub snapshot_journals: mod_api::__private::SnapshotJournalFrame,
 }
 
 /// A slot's stack before a transaction first wrote it, and the generation of the block entity
@@ -586,6 +631,13 @@ pub struct Level {
 /// replaced it.
 pub struct KeptSlot {
     pub stack: Option<ItemStack>,
+    pub generation: Option<u64>,
+}
+
+/// A mod block entity's `energy` tag before a transaction first moved energy through it, and the
+/// generation of the block entity it belongs to.
+pub struct KeptEnergy {
+    pub energy: Option<sunrise_core::nbt::Tag>,
     pub generation: Option<u64>,
 }
 
@@ -824,6 +876,11 @@ pub enum After {
         sunrise_sim::raw_payloads::queued_writer::PreparedPacket,
         Option<&'static str>,
     ),
+    /// Close only the client menu this request addressed, even if its window id was reused.
+    ClientMenuClose {
+        menu: mod_api::MenuRef,
+        prepared: Option<sunrise_sim::raw_payloads::queued_writer::PreparedPacket>,
+    },
     Composter(super::composter_data::Effects),
     DispenseEvent(i32, Pos, i32),
     /// A mod's world pickup or placement of fluid, its block already set: what is left of it
@@ -889,9 +946,9 @@ pub enum After {
         Vec<[i32; 3]>,
         StrictBlockSteps,
     ),
-    /// An explicit `LevelRef::set_connection_group` write, replayed in order with block writes at
+    /// An explicit `LevelRef::set_connection_group` or `set_appearance` write, replayed in order with block writes at
     /// the root commit so cross-position cascades (e.g. popping a supported block) clear it.
-    ConnectionGroup(Pos, Option<u64>),
+    ConnectionCell(Pos, CellEdit),
     /// A validated level write host effect; never published on abort.
     LevelWrite(Box<super::journal_level_effects::PendingWrite>),
     PlacementEffect(Box<sunrise_world::level::ticks::PlacementEffect>),
@@ -971,7 +1028,7 @@ impl After {
             self,
             Self::Block(_)
                 | Self::BulkBlocks(..)
-                | Self::ConnectionGroup(..)
+                | Self::ConnectionCell(..)
                 | Self::BlockEntityRemoved(_)
                 | Self::DispenseEvent(..)
                 | Self::Changed(_)
@@ -1063,17 +1120,91 @@ impl Level {
             });
     }
 
-    pub fn keep_connection_group(&mut self, pos: Pos, group: Option<u64>) {
-        self.connection_groups.entry(pos).or_insert(group);
+    pub fn keep_connection_cell(&mut self, pos: Pos, cell: ConnectionCell) {
+        self.connection_groups.entry(pos).or_insert(cell);
+    }
+
+    /// True when every heavy journal field on this frame is empty/none (snapshot journals included), so only `energy_only`
+    /// (and possibly `lifetimes`) may need work at close and the frame can be recycled directly.
+    #[inline]
+    pub fn is_lightweight(&self) -> bool {
+        self.block_entities.is_empty()
+            && self.removed_block_entities.is_empty()
+            && self.saved_pots.is_empty()
+            && self.slots.is_empty()
+            && self.blocks.is_empty()
+            && self.snapshot_journals.is_empty()
+            && !self.capture_placement
+            && self.connection_groups.is_empty()
+            && self.level_random.is_none()
+            && self.parked_level_randoms.is_empty()
+            && self.loot_sequences.is_none()
+            && self.composter_randoms.is_empty()
+            && self.biomes.is_empty()
+            && self.players.is_empty()
+            && self.ender_items.is_empty()
+            && self.player_extra.is_empty()
+            && self.player_books.is_empty()
+            && self.player_health.is_empty()
+            && self.mob_health.is_empty()
+            && self.mob_effects.is_empty()
+            && self.effect_modifiers.is_empty()
+            && self.entities.is_empty()
+            && self.equipment.is_empty()
+            && self.modifier_changes.is_empty()
+            && self.mob_lengths.is_empty()
+            && self.item_entities.is_empty()
+            && self.general_entities.is_empty()
+            && self.orbs.is_empty()
+            && self.stations.is_empty()
+            && self.menus.is_empty()
+            && self.menu_clicks.is_empty()
+            && self.mount_drags.is_empty()
+            && self.mount_replies.is_empty()
+            && self.menu_click_active.is_none()
+            && self.native_menu_slots.is_empty()
+            && self.menu_data.is_empty()
+            && self.board.is_none()
+            && self.attachments.is_empty()
+            && self.save_gate.is_none()
+            && self.level_save_gate.is_none()
+            && self.chunk_marks.is_empty()
+            && self.save_chunks.is_empty()
+            && self.new_maps.is_empty()
+            && self.after.is_empty()
+            && self.actions.is_empty()
+            && self.trades.is_empty()
+            && self.packets.is_none()
+            && self.captured_packets.is_empty()
+            && self.action.is_none()
+            && self.owned_scratch.is_none()
+            && self.scratch_kept.is_empty()
+            && self.travelled.is_empty()
+            && self.departed.is_empty()
+            && self.in_flight.is_empty()
+    }
+
+    /// Merge child energy-only snapshots into this enclosing frame (before whole block entities).
+    #[inline]
+    pub fn merge_energy_only(&mut self, child: &mut HashMap<Pos, KeptEnergy>) {
+        if child.is_empty() {
+            return;
+        }
+        for (pos, kept) in child.drain() {
+            if !self.block_entities.contains_key(&pos) {
+                self.energy_only.entry(pos).or_insert(kept);
+            }
+        }
     }
 
     pub fn merge_level_writes(&mut self, child: &mut Self) {
         self.level_save_gate = self.level_save_gate.take().or(child.level_save_gate.take());
+        self.merge_energy_only(&mut child.energy_only);
         for (pos, biome) in std::mem::take(&mut child.biomes) {
             self.biomes.entry(pos).or_insert(biome);
         }
-        for (pos, group) in std::mem::take(&mut child.connection_groups) {
-            self.keep_connection_group(pos, group);
+        for (pos, cell) in std::mem::take(&mut child.connection_groups) {
+            self.keep_connection_cell(pos, cell);
         }
         // Slots before whole entities: a slot the outer transaction already kept the
         // whole entity of is older there, but one kept whole only by this child is not,
@@ -1250,17 +1381,18 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             if !self.world.block_entities.defers_retirement() {
                 self.world.block_entities.defer_retirement();
             }
-            let lifetimes = self.entity_journal_open();
+            let mark = sunrise_sim::join_seq::JoinSeq::upcoming();
+            let potions = self.potions.thrown.len();
             let common = self.common_mut();
             let parent_attachment_query_scope = common.transactions.attachment_query_scopes.enter();
-            common.transactions.push(Level {
-                frame: Some(frame),
-                parent_attachment_query_scope,
-                dimension: Some(common.dim),
-                packets: sunrise_sim::lan::conn::transaction_packets::Scope::nested(),
-                lifetimes,
-                ..Level::default()
-            });
+            let mut level = common.transactions.free_levels.pop().unwrap_or_default();
+            level.frame = Some(frame);
+            level.parent_attachment_query_scope = parent_attachment_query_scope;
+            level.dimension = Some(common.dim);
+            level.packets = sunrise_sim::lan::conn::transaction_packets::Scope::nested();
+            level.lifetimes.mark = mark;
+            level.lifetimes.potions = potions;
+            common.transactions.push(level);
             for slot in &common.transactions.retained_original_attachments {
                 slot.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1632,10 +1764,15 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         {
             level.keep_equipment(dim, id, &mob.extra.equipment, Some(&mob.extra.gear));
-        } else if let Some(stand) = common.entities.armor_stands.iter().find(|a| a.id == id) {
+        } else if let Some(stand) = common
+            .entities
+            .armor_stands
+            .iter()
+            .find(|a| a.core.id == id)
+        {
             level.keep_equipment(dim, id, &stand.equipment, None);
         }
     }
@@ -1649,26 +1786,26 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
             }
         }
     }
-    /// Set or clear a connection group at `pos`. Inside an open Host transaction, writes
-    /// storage quietly, records the prior group so abort restores it silently, and defers
+    /// Set or clear a connection group or appearance at `pos`. Inside an open Host transaction, writes
+    /// storage quietly, records the prior cell so abort restores it silently, and defers
     /// remesh + client sync to root commit. Returns `false` if unloaded, out of height, or
     /// unchanged.
-    fn journal_set_connection_group(&mut self, pos: [i32; 3], group: Option<u64>) -> bool {
+    fn journal_edit_connection_cell(&mut self, pos: [i32; 3], edit: CellEdit) -> bool {
         let common = self.common_mut();
         let dim = common.dim;
         let Some(level) = entities::open_in(&mut common.transactions, dim) else {
             return common
                 .world
-                .set_connection_group(pos[0], pos[1], pos[2], group, true);
+                .edit_connection_cell(pos[0], pos[1], pos[2], edit, true);
         };
         let key = (pos[0], pos[1], pos[2]);
-        let old = common.world.connection_group(pos[0], pos[1], pos[2]);
+        let old = common.world.connection_cell(pos[0], pos[1], pos[2]);
         let changed = common
             .world
-            .set_connection_group_stored(pos[0], pos[1], pos[2], group);
+            .edit_connection_cell_stored(pos[0], pos[1], pos[2], edit);
         if changed {
-            level.keep_connection_group(key, old);
-            level.after.push(After::ConnectionGroup(key, group));
+            level.keep_connection_cell(key, old);
+            level.after.push(After::ConnectionCell(key, edit));
         }
         changed
     }
@@ -1700,13 +1837,16 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         // Mirror live `chunk_set_block_state`: replacing the block with one that does not keep
         // connection groups clears any tentative group at `pos`, while compatible state changes
         // preserve it.
-        let old_group = clears_group
-            .then(|| common.world.connection_group(pos[0], pos[1], pos[2]))
-            .flatten();
-        if old_group.is_some() {
-            let _ = common
-                .world
-                .set_connection_group_stored(pos[0], pos[1], pos[2], None);
+        let old_cell = clears_group
+            .then(|| common.world.connection_cell(pos[0], pos[1], pos[2]))
+            .filter(|cell| !cell.is_empty());
+        if old_cell.is_some() {
+            common.world.set_connection_cell_stored(
+                pos[0],
+                pos[1],
+                pos[2],
+                ConnectionCell::default(),
+            );
         }
         let block = level.blocks.entry(key).or_insert(KeptBlock {
             state: old,
@@ -1724,8 +1864,8 @@ pub trait TransactionsGameExt<'g>: crate::game::SideGame<'g> {
         replay.flags = merge_block_update_flags(replay.flags, flags);
         replay.level_host = level_host;
         replay.clear_connection_group |= clears_group;
-        if old_group.is_some() {
-            level.keep_connection_group(key, old_group);
+        if let Some(cell) = old_cell {
+            level.keep_connection_cell(key, cell);
         }
         level.after.push(After::Block(BlockStep {
             pos: key,

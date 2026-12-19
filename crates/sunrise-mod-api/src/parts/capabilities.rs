@@ -1349,6 +1349,216 @@ pub mod tests {
     }
 
     #[test]
+    fn energy_capability_presence_asks_the_providers_acquisition_asks_without_constructing() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        /// An energy handler that only tells which provider made it, by its capacity.
+        struct Gauge(u32);
+        impl EnergyHandler for Gauge {
+            fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+                0
+            }
+            fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
+                self.0
+            }
+            fn insert(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                _: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                Ok(0)
+            }
+            fn extract(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                _: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                Ok(0)
+            }
+        }
+
+        /// Every discovery callback asked, by name and in order, and how many handlers were built.
+        #[derive(Clone, Default)]
+        struct Seen {
+            visited: Arc<Mutex<Vec<&'static str>>>,
+            built: Arc<AtomicUsize>,
+        }
+        impl Seen {
+            fn visit(&self, name: &'static str) {
+                self.visited.lock().unwrap().push(name);
+            }
+            fn take(&self) -> Vec<&'static str> {
+                std::mem::take(&mut *self.visited.lock().unwrap())
+            }
+            fn built(&self) -> usize {
+                self.built.load(Ordering::Relaxed)
+            }
+            fn gauge(&self, capacity: u32) -> Box<dyn EnergyHandler> {
+                self.built.fetch_add(1, Ordering::Relaxed);
+                Box::new(Gauge(capacity))
+            }
+        }
+
+        struct Conditional(Seen);
+        #[mod_api::__subscriptions]
+        impl Hooks for Conditional {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let cell = r.block_entity_type_key("test:cell");
+                let open = r.block_key("test:open");
+                let _ = r.block_key("test:closed");
+                let seen = self.0.clone();
+                r.block_entity_capability_before_game(
+                    &ENERGY,
+                    &cell,
+                    move |level, at, state, _, offer| {
+                        seen.visit("first");
+                        assert_eq!(level.block_state(at.pos), Some(state));
+                        if at.side.is_none() && state.block() == open {
+                            offer.offer(|| seen.gauge(1));
+                        }
+                    },
+                );
+            }
+        }
+        struct Later(Seen);
+        #[mod_api::__subscriptions]
+        impl Hooks for Later {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let cell = r.block_entity_type_key("test:cell");
+                let seen = self.0.clone();
+                r.block_entity_capability(&ENERGY, &cell, move |_, _, _, _, offer| {
+                    seen.visit("later");
+                    offer.offer(|| seen.gauge(2));
+                });
+                let port = r.block_key("test:port");
+                let seen = self.0.clone();
+                r.block_capability(&ENERGY, &port, move |_, at, _, entity, offer| {
+                    seen.visit("port");
+                    if entity.is_none() && at.side.is_none() {
+                        // A provider with no capacity still answers.
+                        offer.offer(|| seen.gauge(0));
+                    }
+                });
+            }
+        }
+
+        let seen = Seen::default();
+        let mods: Mods = vec![
+            ModEntry::new("first", Box::new(Conditional(seen.clone()))),
+            ModEntry::new("later", Box::new(Later(seen.clone()))),
+        ]
+        .into();
+        crate::__private::install(mods.clone());
+        install_parts(&mods, &crate::parts::tests::rule_schema(), |_| false).unwrap();
+        mark_game_thread();
+        let open = [1, 64, 0];
+        let closed = [2, 64, 0];
+        let port = [3, 64, 0];
+        let bare = [4, 64, 0];
+        let battery = [5, 64, 0];
+        // The game's own buffer competing with a mod's providers for one block entity.
+        let contested = [6, 64, 0];
+        let contested_open = [7, 64, 0];
+        // The game's item slots and nothing else.
+        let chest = [8, 64, 0];
+        let mut host = FakeHost::new();
+        for (pos, block) in [
+            (open, "test:open"),
+            (closed, "test:closed"),
+            (port, "test:port"),
+            (bare, "test:closed"),
+            (battery, "test:closed"),
+            (contested, "test:closed"),
+            (contested_open, "test:open"),
+            (chest, "test:closed"),
+        ] {
+            host.level.set_block(pos, block);
+        }
+        for pos in [open, closed, contested, contested_open] {
+            host.level.block_entity(pos).of_type("test:cell");
+        }
+        for pos in [battery, contested, contested_open] {
+            host.level.block_entity(pos).energy = Some(crate::testing::FakeBattery::new(5, 1000));
+        }
+        host.level.block_entity(chest).with_items(1);
+        for (pos, side, capacity, visited) in [
+            (open, None, Some(1), vec!["first"]),
+            (
+                open,
+                Some(Direction::North),
+                Some(2),
+                vec!["first", "later"],
+            ),
+            (closed, None, Some(2), vec!["first", "later"]),
+            (port, None, Some(0), vec!["port"]),
+            (port, Some(Direction::North), None, vec!["port"]),
+            (bare, None, None, vec![]),
+            (battery, None, Some(1000), vec![]),
+            // The game's buffer answers after a declining `_before_game` provider, so the
+            // later provider is never asked.
+            (contested, None, Some(1000), vec!["first"]),
+            // A `_before_game` answer comes ahead of the game's buffer.
+            (contested_open, None, Some(1), vec!["first"]),
+            (chest, None, None, vec![]),
+        ] {
+            let before = seen.built();
+            assert_eq!(
+                host.has_energy_capability(pos, side),
+                Some(capacity.is_some()),
+                "{pos:?} {side:?}"
+            );
+            assert_eq!(seen.take(), visited, "probe {pos:?} {side:?}");
+            assert_eq!(seen.built(), before, "probe {pos:?} {side:?}");
+            let capability = here().capability(&mut host, &ENERGY, pos, side);
+            assert_eq!(
+                capability.map(|cap| cap.capacity(&mut host)),
+                capacity,
+                "{pos:?} {side:?}"
+            );
+            assert_eq!(seen.take(), visited, "acquire {pos:?} {side:?}");
+            let mod_answer = matches!(capacity, Some(0..=2));
+            assert_eq!(seen.built(), before + usize::from(mod_answer));
+        }
+        // The chest answers ITEMS, and ENERGY refuses it above.
+        assert_eq!(host.has_item_capability(chest, None), Some(true));
+        assert!(here().capability(&mut host, &ITEMS, chest, None).is_some());
+
+        // A view that cannot resolve the game's buffer at a resident mod block entity (a
+        // client's, whose declared-buffer table is never built) asks only the providers ahead
+        // of the game's slot, and answers None where it reaches that slot.
+        for (pos, answer, visited) in [
+            (contested_open, Some(true), vec!["first"]),
+            (contested, None, vec!["first"]),
+            (closed, None, vec!["first"]),
+        ] {
+            let at = BlockSide {
+                level: here(),
+                pos,
+                side: None,
+            };
+            let mut probed = None;
+            mod_api::prelude::LevelBlocksBackend::level_with_capability_site(
+                &host,
+                at,
+                &mut |view, site| {
+                    probed = Some(crate::__private::energy_capability_present(
+                        view, site, None,
+                    ));
+                },
+            )
+            .unwrap();
+            assert_eq!(probed, Some(answer), "{pos:?}");
+            assert_eq!(seen.take(), visited, "{pos:?}");
+        }
+        assert_eq!(seen.built(), 5);
+    }
+
+    #[test]
     fn removing_a_block_entity_before_provider_dispatch_skips_its_providers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 

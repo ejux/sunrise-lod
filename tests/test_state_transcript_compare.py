@@ -21,7 +21,8 @@ UUID = '00000000-0000-0000-0000-000000000001'
 ZERO = '0000000000000000'
 POS = ','.join([ZERO] * 3)
 HEADER = ('H\tformat=sunrise-state-transcript\tversion=1\tengine=sunrise'
-          f'\tscript_sha256={"a" * 64}\tfixture_sha256={"b" * 64}\tbuild=test\tgame_version=26.3')
+          f'\tscript_sha256={"a" * 64}\tfixture_sha256={"b" * 64}\tbuild=test\tgame_version=26.3'
+          '\tview_distance=4\tsimulation_distance=4')
 
 
 def row(kind, **fields):
@@ -62,13 +63,13 @@ class StateTranscriptCompareTests(unittest.TestCase):
         self.right = Path(self.directory.name) / 'right.txt'
 
     def compare(self, left, right):
-        self.left.write_text(left, encoding='utf-8')
-        self.right.write_text(right, encoding='utf-8')
+        self.left.write_text(left, encoding='utf-8', newline='\n')
+        self.right.write_text(right, encoding='utf-8', newline='\n')
         return compare.compare(compare.read_transcript(self.left), compare.read_transcript(self.right))
 
     def cli(self, left, right, *args):
-        self.left.write_text(left, encoding='utf-8')
-        self.right.write_text(right, encoding='utf-8')
+        self.left.write_text(left, encoding='utf-8', newline='\n')
+        self.right.write_text(right, encoding='utf-8', newline='\n')
         output = StringIO()
         with redirect_stdout(output), redirect_stderr(output):
             code = compare.main([str(self.left), str(self.right), *args])
@@ -147,6 +148,12 @@ class StateTranscriptCompareTests(unittest.TestCase):
         code, output = self.cli(data, data.rstrip('\n'))
         self.assertEqual(code, 2)
         self.assertIn(f'{self.right}:6: missing terminating LF', output)
+
+    def test_a_crlf_transcript_is_refused(self):
+        data = transcript(point(0))
+        self.left.write_bytes(data.replace('\n', '\r\n').encode('utf-8'))
+        with self.assertRaises(compare.InvalidTranscript):
+            compare.read_transcript(self.left)
 
     def test_zero_point_transcript_is_invalid(self):
         code, output = self.cli(transcript(), transcript())
@@ -257,14 +264,18 @@ class StateTranscriptCompareTests(unittest.TestCase):
         self.assertEqual(report['groups']['departures']['first_unknown']['field'], 'reason')
         self.assertIsNone(report['earliest'])
 
-    def test_validates_both_optional_distance_fields(self):
-        suffix = '\tview_distance=4\tsimulation_distance=4'
-        data = transcript(point(0)).replace(HEADER, HEADER + suffix)
+    def test_requires_both_distance_fields(self):
+        data = transcript(point(0))
         self.assertEqual(self.cli(data, data)[0], 0)
-        for malformed in ('\tview_distance=4', suffix.replace('distance=4', 'distance=?'),
-                          suffix.replace('simulation_distance=4', 'simulation_distance=12')):
-            with self.subTest(malformed=malformed):
-                self.assertEqual(self.cli(data, data.replace(suffix, malformed))[0], 2)
+        for case, right in [
+            ('missing_both', data.replace('\tview_distance=4\tsimulation_distance=4', '')),
+            ('missing_simulation_distance', data.replace('\tsimulation_distance=4', '')),
+            ('missing_view_distance', data.replace('\tview_distance=4', '')),
+            ('malformed_value', data.replace('view_distance=4', 'view_distance=?')),
+            ('mismatched_simulation_distance', data.replace('simulation_distance=4', 'simulation_distance=12')),
+        ]:
+            with self.subTest(case=case):
+                self.assertEqual(self.cli(data, right)[0], 2)
 
     def test_header_mismatch_rejected(self):
         data = transcript(point(0))
@@ -382,7 +393,7 @@ class StateTranscriptHarnessTests(unittest.TestCase):
             output = Path(directory) / 'transcript.txt'
             for members in ((player,), (player, COW)):
                 data = transcript(point(0, members=members)).replace('\top=1', '\top=2')
-                output.write_text(data, encoding='utf-8')
+                output.write_text(data, encoding='utf-8', newline='\n')
                 if members == (player,):
                     harness.check_transcript(output, 'sunrise', ops, 'a' * 64, 'b' * 64)
                 else:
@@ -395,7 +406,7 @@ class StateTranscriptHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'transcript.txt'
             data = transcript(point(0, members=(player,), day_time=13001)).replace('\top=1', '\top=2')
-            output.write_text(data, encoding='utf-8')
+            output.write_text(data, encoding='utf-8', newline='\n')
             with self.assertRaisesRegex(compare.InvalidTranscript, 'expected baseline day_time=13000'):
                 harness.check_transcript(output, 'sunrise', ops, 'a' * 64, 'b' * 64)
 

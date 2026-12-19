@@ -117,7 +117,7 @@ fn attempt(
             .mobs
             .iter()
             .filter(|m| m.species() == sunrise_sim::mobs::Species::Phantom)
-            .map(|m| m.position)
+            .map(|m| m.core.position)
             .collect();
         if !spawned.is_empty() {
             break;

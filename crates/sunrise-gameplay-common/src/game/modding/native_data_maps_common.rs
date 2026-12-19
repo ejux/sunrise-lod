@@ -409,9 +409,7 @@ impl DataMaps {
                         })
                         .collect();
                     out_maps.push((map_id.clone(), projected));
-                } else if sunrise_sim::data_map_net::BUILTIN_SYNCED_MAPS
-                    .contains(&(registry.as_str(), map_id.as_str()))
-                {
+                } else if sunrise_sim::data_map_net::is_builtin_synced_map(registry, map_id) {
                     out_maps.push((map_id.clone(), entries.clone()));
                 }
             }
@@ -423,20 +421,33 @@ impl DataMaps {
         sunrise_sim::data_map_net::SyncedDataMapsSnapshot { registries }
     }
 
+    fn insert_builtin(
+        &mut self,
+        registry: &str,
+        id: &str,
+        entries: Vec<(String, Tag)>,
+        warn_if_overwriting: bool,
+    ) {
+        if self
+            .maps
+            .entry(registry.to_owned())
+            .or_default()
+            .insert(id.to_owned(), entries)
+            .is_some()
+            && warn_if_overwriting
+        {
+            log::warn!("Sunrise: builtin data map {id} is reserved: engine definition kept");
+        }
+    }
+
     pub fn with_builtins(mut self, builtin: Loaded) -> Self {
         for (definition, values) in builtin.values {
-            if self
-                .maps
-                .entry(definition.registry.to_owned())
-                .or_default()
-                .insert(definition.id.to_owned(), values.into_iter().collect())
-                .is_some()
-            {
-                log::warn!(
-                    "Sunrise: builtin data map {} is reserved: engine definition kept",
-                    definition.id
-                );
-            }
+            self.insert_builtin(
+                definition.registry,
+                definition.id,
+                values.into_iter().collect(),
+                true,
+            );
         }
         self.mob_maps = builtin.snapshot;
         self
@@ -446,13 +457,22 @@ impl DataMaps {
     /// `neoforge:oxidizables`, `neoforge:waxables`) alongside the other built-in data maps so
     /// server reads and `synced_snapshot` carry the real rows (or empty maps on removal).
     pub fn with_block_maps(mut self, block_maps: Option<&sunrise_world::level::BlockMaps>) -> Self {
-        let by_block = self.maps.entry("minecraft:block".to_owned()).or_default();
         let entries = block_maps.map_or_else(
             sunrise_world::level::BlockMaps::empty_nbt_maps,
             sunrise_world::level::BlockMaps::nbt_maps,
         );
         for (id, values) in entries {
-            by_block.insert(id.to_owned(), values);
+            self.insert_builtin("minecraft:block", id, values, false);
+        }
+        self
+    }
+
+    pub fn with_transform_maps(
+        mut self,
+        values: Vec<(&'static str, &'static str, Vec<(String, Tag)>)>,
+    ) -> Self {
+        for (registry, id, entries) in values {
+            self.insert_builtin(registry, id, entries, true);
         }
         self
     }

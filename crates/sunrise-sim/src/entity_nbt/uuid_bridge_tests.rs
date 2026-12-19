@@ -68,7 +68,7 @@ fn a_saved_mob_uuid_resolves_back_to_it() {
     };
     let (wolf_uuid, pig_uuid) = ([1, 2, 3, 4], [9, 0, 0, 1]);
     let uuids: HashMap<u32, [i32; 4]> = HashMap::from([(1, wolf_uuid), (9, pig_uuid)]);
-    wolf.extra.angry_at = Some(Who::Mob(pig.id));
+    wolf.extra.angry_at = Some(Who::Mob(pig.core.id));
     let tag = mob_to_nbt(
         &wolf,
         wolf_uuid,

@@ -36,22 +36,22 @@ pub enum Held {
 
 pub(in crate::game) fn center(b: &Boat) -> Vec3 {
     Vec3::new(
-        b.position.x,
-        b.position.y + f64::from(HEIGHT) / 2.0,
-        b.position.z,
+        b.core.position.x,
+        b.core.position.y + f64::from(HEIGHT) / 2.0,
+        b.core.position.z,
     )
 }
 /// A boat as a lead's holder (`HolderState`), with its id.
 pub(in crate::game::server_side) fn boat_state(b: &Boat) -> (u32, HolderState) {
     (
-        b.id,
+        b.core.id,
         HolderState {
-            position: b.position,
+            position: b.core.position,
             center: center(b),
             width: f64::from(WIDTH),
             height: f64::from(HEIGHT),
             yaw: b.yaw,
-            velocity: b.velocity,
+            velocity: b.core.velocity,
         },
     )
 }
@@ -133,14 +133,14 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && m.alive())
+                    .find(|m| m.core.id == id && m.alive())
                 else {
                     return Held::Gone;
                 };
                 let (lo, hi) = (m.bounds().min_position(), m.bounds().max_position());
                 Held::At(
                     HolderState {
-                        position: m.position,
+                        position: m.core.position,
                         center: Vec3::new(
                             (lo.x + hi.x) / 2.0,
                             (lo.y + hi.y) / 2.0,
@@ -149,12 +149,12 @@ impl ServerGame<'_> {
                         width: hi.x - lo.x,
                         height: hi.y - lo.y,
                         yaw: m.yaw,
-                        velocity: m.velocity,
+                        velocity: m.core.velocity,
                     },
                     leash::quad_holder_offsets(m).is_some(),
                 )
             }
-            Holder::Boat(id) => match self.common.entities.boats.iter().find(|o| o.id == id) {
+            Holder::Boat(id) => match self.common.entities.boats.iter().find(|o| o.core.id == id) {
                 // supportQuadLeashAsHolder is the ghasts' alone.
                 Some(o) => Held::At(boat_state(o).1, false),
                 None => Held::Gone,
@@ -189,13 +189,13 @@ impl ServerGame<'_> {
     ) -> Option<[f64; 3]> {
         b.leash.take()?;
         b.leash_player = None;
-        drop.then_some([b.position.x, b.position.y, b.position.z])
+        drop.then_some([b.core.position.x, b.core.position.y, b.core.position.z])
     }
 
     pub(in crate::game::server_side) fn release_boat_leash(&mut self, b: &mut Boat, drop: bool) {
         let holder = b.leash;
         let at = Self::take_boat_leash(b, drop);
-        self.notify_knot_leashee_removed(holder, b.id);
+        self.notify_knot_leashee_removed(holder, b.core.id);
         if let Some(at) = at {
             self.drop_lead_item(at);
         }
@@ -204,7 +204,7 @@ impl ServerGame<'_> {
     pub fn release_stored_boat_leash(&mut self, i: usize, drop: bool) {
         let (holder, id) = (
             self.common.entities.boats[i].leash,
-            self.common.entities.boats[i].id,
+            self.common.entities.boats[i].core.id,
         );
         let at = self
             .common
@@ -223,8 +223,8 @@ impl ServerGame<'_> {
             let holder = b.leash;
             let had_pending = b.leash_pending.take().is_some();
             let at = Self::take_boat_leash(b, true)
-                .or_else(|| had_pending.then(|| b.position.components()));
-            (holder, b.id, at)
+                .or_else(|| had_pending.then(|| b.core.position.components()));
+            (holder, b.core.id, at)
         });
         self.notify_knot_leashee_removed(holder, id);
         if let Some(at) = at {
@@ -234,9 +234,9 @@ impl ServerGame<'_> {
 
     /// Release a boat already extracted by a fixture.
     pub fn boat_removed(&mut self, b: &Boat) {
-        self.notify_knot_leashee_removed(b.leash, b.id);
+        self.notify_knot_leashee_removed(b.leash, b.core.id);
         if b.leash.is_some() || b.leash_pending.is_some() {
-            self.drop_lead_item(b.position.components());
+            self.drop_lead_item(b.core.position.components());
         }
     }
 
@@ -267,7 +267,12 @@ impl ServerGame<'_> {
         // Leashable.whenLeashedTo: `leashHolder.notifyLeashHolder(this)`; a
         // boat supports a quad lead.
         if let Holder::Mob(id) = holder
-            && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+            && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
         {
             sunrise_sim::mobs::happy_ghast::notify_leash_holder(m);
         }
@@ -280,24 +285,24 @@ impl ServerGame<'_> {
         }
         if away > leash::ELASTIC - state.width - f64::from(WIDTH)
             && let Some((force, torque)) = leash::elastic_pull(
-                b.position,
+                b.core.position,
                 b.yaw,
                 (f64::from(WIDTH), f64::from(HEIGHT)),
                 &state,
-                b.velocity,
+                b.core.velocity,
                 quad,
             )
         {
             b.leash_spin += 10.0 * torque;
             let relative = Vec3::new(
-                state.velocity.x - b.velocity.x,
-                state.velocity.y - b.velocity.y,
-                state.velocity.z - b.velocity.z,
+                state.velocity.x - b.core.velocity.x,
+                state.velocity.y - b.core.velocity.y,
+                state.velocity.z - b.core.velocity.z,
             );
-            b.velocity = Vec3::new(
-                b.velocity.x + force[0] * 0.8 + relative.x * 0.11,
-                b.velocity.y + force[1] * 0.2 + relative.y * 0.11,
-                b.velocity.z + force[2] * 0.8 + relative.z * 0.11,
+            b.core.velocity = Vec3::new(
+                b.core.velocity.x + force[0] * 0.8 + relative.x * 0.11,
+                b.core.velocity.y + force[1] * 0.2 + relative.y * 0.11,
+                b.core.velocity.z + force[2] * 0.8 + relative.z * 0.11,
             );
         }
         b.yaw = (f64::from(b.yaw) - b.leash_spin) as f32;
@@ -307,8 +312,11 @@ impl ServerGame<'_> {
     /// `Leashable.angularFriction`.
     pub(in crate::game::server_side) fn boat_angular_friction(&self, b: &Boat) -> f32 {
         if b.ground.on_ground {
-            let (x, z) = (b.position.x.floor() as i32, b.position.z.floor() as i32);
-            let y = (b.position.y - 0.500_001).floor() as i32;
+            let (x, z) = (
+                b.core.position.x.floor() as i32,
+                b.core.position.z.floor() as i32,
+            );
+            let y = (b.core.position.y - 0.500_001).floor() as i32;
             let state = self.common.world.block(x, y, z);
             let own = self.common.res.facts().get(state).friction;
             self.boat_friction(b, BlockPos::new(x, y, z), state, own) * 0.91
@@ -362,7 +370,7 @@ impl ServerGame<'_> {
             b.leash_pending = None;
         } else if b.age > 100 {
             b.leash_pending = None;
-            self.drop_lead_item([b.position.x, b.position.y, b.position.z]);
+            self.drop_lead_item([b.core.position.x, b.core.position.y, b.core.position.z]);
         }
     }
 
@@ -406,7 +414,7 @@ impl ServerGame<'_> {
             .iter()
             .find(|(id, u)| {
                 **u == uuid
-                    && self.common.entities.boats.iter().any(|b| b.id == **id)
+                    && self.common.entities.boats.iter().any(|b| b.core.id == **id)
                     && self.resident_source_target_visible(
                         self.common.dim.key(),
                         super::commands::Target::Boat(**id),
@@ -470,7 +478,7 @@ impl ServerGame<'_> {
         let mut any = false;
         for i in self.player_led_boats(at) {
             // Leashable.setLeashedTo: `this != holder`.
-            if to == Holder::Boat(self.common.entities.boats[i].id) {
+            if to == Holder::Boat(self.common.entities.boats[i].core.id) {
                 continue;
             }
             if self.boat_can_attach(i, at) {
@@ -512,7 +520,7 @@ impl ServerGame<'_> {
     pub fn drop_boat_leashes(&mut self, list: &[usize]) {
         let ids: Vec<_> = list
             .iter()
-            .map(|&i| self.common.entities.boats[i].id)
+            .map(|&i| self.common.entities.boats[i].core.id)
             .collect();
         for id in ids {
             if let Some(i) = self
@@ -520,7 +528,7 @@ impl ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .position(|boat| boat.id == id)
+                .position(|boat| boat.core.id == id)
             {
                 self.release_stored_boat_leash(i, true);
             }
@@ -555,7 +563,7 @@ impl ServerGame<'_> {
         let item = self.common.held().map(|s| s.item.to_string());
         let c = center(&self.common.entities.boats[i]);
         let at = [c.x, c.y, c.z];
-        let id = self.common.entities.boats[i].id;
+        let id = self.common.entities.boats[i].core.id;
         // The sneak branch: the player's mobs and boats on leads are re-tied
         // to this boat.
         let sneaking = self.server_acting_sneak();
@@ -575,7 +583,7 @@ impl ServerGame<'_> {
                 .mobs
                 .iter()
                 .filter(|m| m.extra.leash == Some(Holder::Boat(id)))
-                .map(|m| m.id)
+                .map(|m| m.core.id)
                 .collect();
             let mut held_boats = self.boats_on(Holder::Boat(id));
             if self.common.entities.boats[i].leash.is_some() {
@@ -610,7 +618,7 @@ impl ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .position(|boat| boat.id == id)
+                    .position(|boat| boat.core.id == id)
                 else {
                     return true;
                 };
@@ -649,7 +657,7 @@ pub(in crate::game) mod tests {
     #[test]
     fn a_boat_holds_a_lead_from_its_centre() {
         let mut b = Boat::new(7, "oak".into(), Vec3::new(1.0, 64.0, 2.0), 90.0);
-        b.velocity = Vec3::new(0.1, 0.0, 0.0);
+        b.core.velocity = Vec3::new(0.1, 0.0, 0.0);
         let (id, s) = boat_state(&b);
         assert_eq!(id, 7);
         assert!((s.center.y - 64.28125).abs() < 1e-9);

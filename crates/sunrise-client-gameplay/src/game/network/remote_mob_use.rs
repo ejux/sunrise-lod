@@ -103,13 +103,13 @@ impl ClientGame<'_> {
             Species::Pig | Species::Strider => {
                 m.extra.saddled()
                     && !sneaking
-                    && self.common.riding != Some(m.id)
+                    && self.common.riding != Some(m.core.id)
                     && !self
                         .common
                         .entities
                         .mobs
                         .iter()
-                        .any(|o| o.extra.mount == Some(m.id))
+                        .any(|o| o.extra.mount == Some(m.core.id))
             }
             // HappyGhast.mobInteract: a harnessed adult is ridden.
             Species::HappyGhast => !baby && m.extra.body_id().is_some(),
@@ -262,7 +262,7 @@ impl ClientGame<'_> {
         if !ages_on_food(m, item) {
             return;
         }
-        let feet = [m.position.x, m.position.y, m.position.z];
+        let feet = [m.core.position.x, m.core.position.y, m.core.position.z];
         let (width, height) = (f64::from(m.width()), f64::from(m.height()));
         let options = sunrise_level::particle_options::ParticleOptions::simple(
             sunrise_level::particle_options::ParticleType::HappyVillager,

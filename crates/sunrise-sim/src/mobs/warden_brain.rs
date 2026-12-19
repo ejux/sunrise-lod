@@ -505,7 +505,7 @@ fn sense_entities(m: &mut Mob, w: &MobWorld) {
     let area = m.bounds().inflate(Vec3::new(r, r, r));
     let mut found: Vec<(Who, f64)> = Vec::new();
     for o in w.others_near(area) {
-        if o.id != m.id && o.alive && o.bounds.intersects(area) {
+        if o.id != m.core.id && o.alive && o.bounds.intersects(area) {
             found.push((Who::Mob(o.id), m.distance_sqr(o.position)));
         }
     }
@@ -520,11 +520,11 @@ fn sense_entities(m: &mut Mob, w: &MobWorld) {
     let attackable = list
         .iter()
         .copied()
-        .find(|&e| e == Who::Player && warden::can_target(w, m.id, e))
+        .find(|&e| e == Who::Player && warden::can_target(w, m.core.id, e))
         .or_else(|| {
             list.iter()
                 .copied()
-                .find(|&e| e != Who::Player && warden::can_target(w, m.id, e))
+                .find(|&e| e != Who::Player && warden::can_target(w, m.core.id, e))
         });
     let mm = mem(m);
     mm.mobs.set_list(list.clone());
@@ -615,7 +615,11 @@ pub(super) fn set_attack_target(m: &mut Mob, w: &MobWorld, target: warden::Attac
 }
 /// `Entity.closerThan(target, horizontal, vertical)`.
 fn closer_than(m: &Mob, p: Vec3, horizontal: f64, vertical: f64) -> bool {
-    let (dx, dy, dz) = (p.x - m.position.x, p.y - m.position.y, p.z - m.position.z);
+    let (dx, dy, dz) = (
+        p.x - m.core.position.x,
+        p.y - m.core.position.y,
+        p.z - m.core.position.z,
+    );
     dx * dx + dz * dz < horizontal * horizontal && dy * dy < vertical * vertical
 }
 /// `PositionTracker.isVisibleBy`.
@@ -639,7 +643,7 @@ fn sound(m: &Mob, name: &'static str, volume: f32, pitch: f32, events: &mut Vec<
     if !m.silent {
         events.push(MobEvent::Sound(
             name,
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             volume,
             pitch,
         ));
@@ -830,8 +834,8 @@ impl B {
                 }
                 t.begin(cx.level.random(), cx.now);
                 cx.events.push(MobEvent::EjectPassengers {
-                    mob: m.id,
-                    from: m.position,
+                    mob: m.core.id,
+                    from: m.core.position,
                 });
                 let at = m
                     .extra
@@ -869,7 +873,7 @@ impl B {
                 let Some(target) = warden::entity_angry_at(m, cx.w) else {
                     return false;
                 };
-                if !warden::can_target(cx.w, m.id, target) {
+                if !warden::can_target(cx.w, m.core.id, target) {
                     return false;
                 }
                 let mm = mem(m);
@@ -943,7 +947,7 @@ impl B {
                     return false;
                 };
                 // Vec3i.closerThan(body.blockPosition(), 2)
-                if dist_sqr(p, block_of(m.position)) >= 4 {
+                if dist_sqr(p, block_of(m.core.position)) >= 4 {
                     // GoToTargetLocation.getNearbyPos: the level random.
                     let dx = cx.level.random().next_int_bound(3).unwrap_or(0) - 1;
                     let dz = cx.level.random().next_int_bound(3).unwrap_or(0) - 1;
@@ -997,7 +1001,7 @@ impl B {
                     return false;
                 };
                 let alive = cx.w.target_info(target).is_some_and(|t| t.alive);
-                let can = warden::can_target(cx.w, m.id, target);
+                let can = warden::can_target(cx.w, m.core.id, target);
                 let angry = warden::anger_level(m).is_angry();
                 if can && alive && angry {
                     return true;
@@ -1076,9 +1080,9 @@ impl B {
                 // Entity event 62: the sonic boom keyframes start.
                 m.anim.states[warden::SONIC_BOOM].start(m.age as f32);
                 cx.events.push(MobEvent::EntityEvent {
-                    mob: m.id,
+                    mob: m.core.id,
                     event: 62,
-                    at: [m.position.x, m.position.y, m.position.z],
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
                 });
                 sound(m, "entity.warden.sonic_charge", 3.0, 1.0, cx.events);
                 true
@@ -1272,7 +1276,7 @@ impl B {
                 mem(m).is_sniffing.clear();
                 let w = cx.w;
                 if let Some(entity) = mem(m).nearest_attackable.value()
-                    && warden::can_target(w, m.id, entity)
+                    && warden::can_target(w, m.core.id, entity)
                     && let Some(info) = w.target_info(entity)
                 {
                     if closer_than(m, info.position, 6.0, 20.0) {

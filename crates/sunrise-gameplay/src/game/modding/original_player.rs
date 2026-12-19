@@ -17,12 +17,17 @@ use sunrise_mod_runtime::attachments::{
 
 struct RetainedOriginalAttachments {
     slot: Arc<Mutex<OriginalAttachmentSlot>>,
+    decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
 }
 
 impl RetainedOriginalAttachments {
-    fn new(map: Attachments) -> Self {
+    fn new(
+        map: Attachments,
+        decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
+    ) -> Self {
         Self {
             slot: Arc::new(Mutex::new(OriginalAttachmentSlot::new(map))),
+            decode_context,
         }
     }
 }
@@ -90,6 +95,10 @@ impl AttachmentStore for RetainedOriginalAttachments {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         slot.journal_current();
         AttachmentStore::queue_sync(&mut slot.map, holder, key)
+    }
+
+    fn decode_context(&mut self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.decode_context.clone()
     }
 }
 
@@ -218,6 +227,7 @@ impl crate::game::ServerGame<'_> {
         let _ = self.with_cloning_player(conn, CloneScope::Constructing, |game| {
             game.reinitialize_server_player(uuid, conn);
         });
+        let encode_context = self.attachment_codec_context();
         let Some(map) = self
             .server
             .lan
@@ -229,7 +239,17 @@ impl crate::game::ServerGame<'_> {
         map.copy_clone_attachments_from(
             &previous,
             was_death,
+            encode_context.as_ref(),
             mod_api::__private::registered_clone_attachment_policy,
+            |owner, namespace, name, error| {
+                mod_api::__private::report_attachment_clone_error(
+                    Holder::Player(uuid),
+                    owner,
+                    namespace,
+                    name,
+                    error,
+                );
+            },
         );
         let mut original = self.retain_original_player(conn, previous);
         // NeoForge's clone keeps only the `PlayerPersisted` part of a mod's saved compound.
@@ -304,7 +324,10 @@ impl crate::game::ServerGame<'_> {
                 guest.saved.as_ref(),
             )
             .cloned(),
-            attachments: RetainedOriginalAttachments::new(detached_attachments),
+            attachments: RetainedOriginalAttachments::new(
+                detached_attachments,
+                self.attachment_codec_context(),
+            ),
         })
     }
 }

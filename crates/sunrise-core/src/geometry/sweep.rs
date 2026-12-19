@@ -23,6 +23,56 @@ impl Work {
     }
 }
 
+/// Inline capacity for [`SweepCursor`]'s visited set before spilling to a hash
+/// set. Ordinary entity movements cross only a handful of cells per tick.
+const INLINE_VISITED: usize = 16;
+
+#[derive(Debug)]
+enum Visited {
+    Inline {
+        items: [i64; INLINE_VISITED],
+        len: u8,
+    },
+    Set(FxHashSet<i64>),
+}
+
+impl Visited {
+    #[inline]
+    const fn empty() -> Self {
+        Self::Inline {
+            items: [0; INLINE_VISITED],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, key: i64) -> bool {
+        match self {
+            Self::Inline { items, len } => {
+                let n = *len as usize;
+                for &existing in &items[..n] {
+                    if existing == key {
+                        return false;
+                    }
+                }
+                if n < INLINE_VISITED {
+                    items[n] = key;
+                    *len = (n + 1) as u8;
+                    return true;
+                }
+                let mut set = FxHashSet::with_capacity_and_hasher(32, Default::default());
+                for &existing in &items[..n] {
+                    set.insert(existing);
+                }
+                set.insert(key);
+                *self = Self::Set(set);
+                true
+            }
+            Self::Set(set) => set.insert(key),
+        }
+    }
+}
+
 /// An owned moving-box traversal. Each advance yields a cell and its step
 /// without borrowing a world or enumerating the remaining cells.
 #[derive(Debug)]
@@ -31,7 +81,7 @@ pub struct SweepCursor {
     final_box: Aabb,
     phase: Phase,
     blocks: BlockBoxIter,
-    visited: FxHashSet<i64>,
+    visited: Visited,
     work: Work,
     step: i32,
 }
@@ -67,15 +117,9 @@ impl SweepCursor {
         if !movement.is_finite() {
             return Err(TraversalError::NonFinite);
         }
-        let (phase, blocks, visited) = if movement.length_squared()
-            < (1.0e-5_f32 * 1.0e-5_f32) as f64
-        {
+        let (phase, blocks) = if movement.length_squared() < (1.0e-5_f32 * 1.0e-5_f32) as f64 {
             // Vanilla's stationary path has no deduplication or visited set.
-            (
-                Phase::Tiny,
-                BlockPos::between_closed_box(final_box),
-                FxHashSet::default(),
-            )
+            (Phase::Tiny, BlockPos::between_closed_box(final_box))
         } else {
             let initial_box = final_box.move_by(movement.scale(-1.0));
             if !initial_box.min_position().is_finite() || !initial_box.max_position().is_finite() {
@@ -84,7 +128,6 @@ impl SweepCursor {
             (
                 Phase::Initial,
                 BlockPos::between_box_corners_in_direction(initial_box, movement),
-                FxHashSet::with_capacity_and_hasher(32, Default::default()),
             )
         };
         Ok(Self {
@@ -92,7 +135,7 @@ impl SweepCursor {
             final_box,
             phase,
             blocks: blocks.map_err(|_| TraversalError::InvalidBounds)?,
-            visited,
+            visited: Visited::empty(),
             work: Work {
                 used: 0,
                 limit: max_work,
@@ -350,5 +393,23 @@ mod tests {
             sweep_intersected_blocks(Vec3::ZERO, Vec3::ZERO, box_, 1, |_, _| true),
             Err(TraversalError::VisitLimit)
         );
+    }
+
+    #[test]
+    fn long_sweep_spills_inline_visited_set_without_duplicates() {
+        let start = Vec3::new(0.25, 0.25, 0.25);
+        let end = Vec3::new(24.25, 0.25, 0.25);
+        let bounds = Aabb::new(end, end.add_vector(Vec3::new(0.5, 0.5, 0.5)));
+        let mut seen = FxHashSet::default();
+        let mut count = 0;
+        assert_eq!(
+            sweep_intersected_blocks(start, end, bounds, 500, |p, _| {
+                assert!(seen.insert(p.pack()), "duplicate cell {p:?}");
+                count += 1;
+                true
+            }),
+            Ok(true)
+        );
+        assert_eq!(count, 25);
     }
 }

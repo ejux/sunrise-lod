@@ -31,7 +31,11 @@ impl ClientGame<'_> {
         }
         let mob = &self.common.entities.mobs[index];
         if !mob.silent {
-            let at = [mob.position.x, mob.position.y, mob.position.z];
+            let at = [
+                mob.core.position.x,
+                mob.core.position.y,
+                mob.core.position.z,
+            ];
             self.play_client_local_sound(
                 LevelSound::new("minecraft:item.dye.use", at, 1.0, 1.0)
                     .in_source(SoundSource::Players),

@@ -32,15 +32,15 @@ fn loaded_air_is_discarded_on_first_actual_game_tick() {
             "both actual command loads must be admitted"
         );
         let keys = [(0, 0)].into_iter().collect();
-        let ids: Vec<_> = game.entities.falling.iter().map(|f| f.id).collect();
+        let ids: Vec<_> = game.entities.falling.iter().map(|f| f.core.id).collect();
         for (i, state) in ["minecraft:air", "minecraft:sand"].into_iter().enumerate() {
             let f = &game.entities.falling[i];
             assert_eq!(&*game.res.facts().get(f.state).name, state);
             assert_eq!(f.age, 0);
             assert!(f.no_gravity);
-            assert_eq!(f.velocity, Vec3::ZERO);
+            assert_eq!(f.core.velocity, Vec3::ZERO);
             assert_eq!(
-                f.position,
+                f.core.position,
                 Vec3::new(if i == 0 { 4.5 } else { 8.5 }, 204.0, 4.5)
             );
             assert_eq!(game.uuid_for(ids[i]), [97, 0, 0, i as i32 + 1]);
@@ -56,15 +56,15 @@ fn loaded_air_is_discarded_on_first_actual_game_tick() {
             .entities
             .falling
             .iter()
-            .find(|f| f.id == ids[1])
+            .find(|f| f.core.id == ids[1])
             .expect("nonair control survives");
         assert_eq!(&*game.res.facts().get(sand.state).name, "minecraft:sand");
         assert_eq!(sand.age, 1);
         assert!(sand.no_gravity);
-        assert_eq!(sand.position, Vec3::new(8.5, 204.0, 4.5));
-        assert_eq!(sand.velocity, Vec3::ZERO);
+        assert_eq!(sand.core.position, Vec3::new(8.5, 204.0, 4.5));
+        assert_eq!(sand.core.velocity, Vec3::ZERO);
         assert!(
-            !game.entities.falling.iter().any(|f| f.id == ids[0]),
+            !game.entities.falling.iter().any(|f| f.core.id == ids[0]),
             "admitted air must disappear on its first tick"
         );
     });

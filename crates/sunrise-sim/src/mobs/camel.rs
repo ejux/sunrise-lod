@@ -159,7 +159,7 @@ pub fn can_change_pose(m: &Mob, w: &MobWorld) -> bool {
         (width, height)
     };
     let half = f64::from(width) / 2.0;
-    let at = m.position;
+    let at = m.core.position;
     w.no_collision(Aabb::new(
         Vec3::new(at.x - half, at.y, at.z - half),
         Vec3::new(at.x + half, at.y + f64::from(height), at.z + half),
@@ -353,7 +353,7 @@ pub fn voice(m: &Mob, which: usize) -> &'static str {
 fn sound(m: &Mob, name: &'static str, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::Sound(
         name,
-        [m.position.x, m.position.y, m.position.z],
+        [m.core.position.x, m.core.position.y, m.core.position.z],
         1.0,
         1.0,
     ));
@@ -510,9 +510,9 @@ pub fn dash(m: &mut Mob, context: &LoopContext, amount: f32, events: &mut Vec<Mo
     let (dx, dz) = (f64::from(-yaw.msin()), f64::from(yaw.mcos()));
     let speed = m.movement_speed();
     let a = f64::from(amount);
-    m.velocity.x += dx * 22.2222 * a * speed;
-    m.velocity.z += dz * 22.2222 * a * speed;
-    m.velocity.y += 1.4285 * a * 0.42;
+    m.core.velocity.x += dx * 22.2222 * a * speed;
+    m.core.velocity.z += dz * 22.2222 * a * speed;
+    m.core.velocity.y += 1.4285 * a * 0.42;
     m.extra.anim_ticks = DASH_COOLDOWN;
     m.extra.flag2 = true;
     m.living_jumped(context);
@@ -613,8 +613,8 @@ mod tests {
                     let mut m = mob(1, "minecraft:camel");
                     if let Some(name) = rider {
                         let mut r = mob(2, name);
-                        r.extra.mount = Some(m.id);
-                        m.extra.rider = Some(r.id);
+                        r.extra.mount = Some(m.core.id);
+                        m.extra.rider = Some(r.core.id);
                         seen.push(r.seen(None, &crate::items::Items::empty()));
                     }
                     if leashed {

@@ -9,12 +9,13 @@ pub trait Hooks {
     /// mounted widgets and does not fire this hook; other resizes and sub-page switches rebuild
     /// and fire `screen_init_pre` then `screen_init_post`. A new chat instance initializes once
     /// even when it replaces one with the same ID and rectangle. A vetoed opening does not
-    /// initialize a screen. A panicking listener publishes no edits.
+    /// initialize a screen. A panicking listener publishes no edits. Vanilla Options subscreens
+    /// report their own `ScreenView.id` (`video_settings`, `sound_options`, `controls`, etc.).
     #[hook(
         receiver = "read",
         dispatch = "flat",
         side = "client",
-        version = 5,
+        version = 6,
         contract = "listen",
         staged_surface = "widgets",
         neoforge = "ScreenEvent.Init.Post",

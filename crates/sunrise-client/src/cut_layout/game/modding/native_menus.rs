@@ -69,6 +69,7 @@ pub(crate) mod tests {
                             .guests
                             .update(0, |g| g.ender_items[0] = Some(stack.clone()));
                         host.hub.open_container(
+                            &game.common.world,
                             1,
                             "minecraft:generic_9x3",
                             sunrise_core::nbt::Tag::String("ender".into()),
@@ -1460,11 +1461,12 @@ pub(crate) mod tests {
                 unreachable!()
             };
             assert_eq!(
-                sunrise_protocol::menu_extra::decode(&payload.data).unwrap(),
+                sunrise_protocol::menu_extra::decode(&payload.data, 1).unwrap(),
                 sunrise_protocol::menu_extra::Message {
                     window,
                     pos: None,
-                    data: bytes
+                    data: bytes,
+                    opening: None,
                 }
             );
             assert_eq!(
@@ -1525,6 +1527,7 @@ pub(crate) mod tests {
             let conn = game.server.lan.as_ref().unwrap().hub.guests[0].conn;
             assert_eq!(
                 game.server.lan.as_mut().unwrap().hub.open_menu_window(
+                    &game.common.world,
                     conn,
                     MOD_MENU,
                     sunrise_core::nbt::Tag::String("oversize".into()),
@@ -1570,11 +1573,12 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             assert_eq!(
-                sunrise_protocol::menu_extra::decode(large_payload).unwrap(),
+                sunrise_protocol::menu_extra::decode(large_payload, 1).unwrap(),
                 sunrise_protocol::menu_extra::Message {
                     window: large_window,
                     pos: None,
                     data: large,
+                    opening: None,
                 }
             );
 

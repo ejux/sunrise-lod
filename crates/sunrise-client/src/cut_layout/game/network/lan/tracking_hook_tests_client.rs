@@ -20,12 +20,12 @@ fn a_stop_waiting_for_a_sound_is_heard_after_its_removal() {
             [0.0; 3],
             32767,
         );
-        let fresh = game.entities.dropped.last().unwrap().id;
+        let fresh = game.entities.dropped.last().unwrap().core.id;
         let index = game
             .entities
             .dropped
             .iter()
-            .position(|d| d.id == near)
+            .position(|d| d.core.id == near)
             .unwrap();
         let _ = game.entities.dropped.remove(index);
         let sound = |entity: u32| sunrise_game_data::sound_source::ServerSound {

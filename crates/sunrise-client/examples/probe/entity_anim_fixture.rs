@@ -179,7 +179,7 @@ fn entity_state(mob: &mut Mob, species: Species, case: &Value) {
         }
         Species::Dolphin => {
             if flag("isMoving") {
-                mob.velocity.x = 0.1;
+                mob.core.velocity.x = 0.1;
             }
         }
         Species::Cod | Species::Salmon | Species::TropicalFish | Species::Tadpole => {

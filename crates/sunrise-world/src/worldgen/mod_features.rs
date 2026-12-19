@@ -68,6 +68,10 @@ pub trait ModFeatureTarget {
     fn biome(&mut self, position: [i32; 3]) -> Option<BiomeKey>;
     fn min_y(&mut self) -> Option<i32>;
     fn max_y(&mut self) -> Option<i32>;
+    /// `WorldGenLevel.getSeed`: the seed of the world being decorated or placed in.
+    fn seed(&mut self) -> Option<i64>;
+    /// `WorldGenLevel.getLevel().dimension()`: the level's id.
+    fn dimension(&mut self) -> Option<&'static str>;
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32>;
     /// Set validated block-entity data for the current block at `position`. A worldgen region
     /// cannot change block entities in a read-only full chunk.
@@ -175,6 +179,12 @@ impl<W: FeatureWorld + PlacementContext> ModFeatureTarget for PlacingWorld<'_, W
     }
     fn max_y(&mut self) -> Option<i32> {
         self.0.max_y().ok()
+    }
+    fn seed(&mut self) -> Option<i64> {
+        self.0.world_seed().ok()
+    }
+    fn dimension(&mut self) -> Option<&'static str> {
+        self.0.level_key().ok().map(|key| key.id())
     }
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32> {
         self.0.height(kind, x, z).ok()

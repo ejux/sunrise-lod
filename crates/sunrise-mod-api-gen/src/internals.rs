@@ -205,6 +205,10 @@ struct Pass {
     layout: SourceLayout,
     source_root: PathBuf,
     sources: Vec<Source>,
+    // Whole-file type widening is needed by the ordinary internals walk, but a trait
+    // replacement's separately selected declarations must not bring their neighbours along.
+    selectively_loaded: BTreeSet<usize>,
+    selective_lower: bool,
     /// By path, kind and condition: a field and a method of one name are two entries, and so are
     /// two guarded alternatives of one item.
     entries: BTreeMap<EntryKey, Internal>,
@@ -979,6 +983,14 @@ impl SourceItems {
     }
 }
 
+enum LowerItem<'a> {
+    Declaration,
+    Scope,
+    TraitMethod(&'a str),
+    TraitOwner,
+    TraitDeclaration,
+}
+
 impl Pass {
     fn load(&mut self, path: &Path) -> Result<usize, String> {
         let physical = path
@@ -990,6 +1002,9 @@ impl Pass {
     // All spellings of the same source file share one edit map.
     fn load_physical(&mut self, path: &Path) -> Result<usize, String> {
         if let Some(index) = self.sources.iter().position(|source| source.path == path) {
+            if !self.selective_lower && self.selectively_loaded.remove(&index) {
+                self.widen_loaded_types(index);
+            }
             return Ok(index);
         }
         if let Some(root) = &self.root
@@ -1012,11 +1027,20 @@ impl Pass {
         self.sources.push(Source {
             path: path.to_owned(),
             text,
-            parsed: parsed.clone(),
+            parsed,
             lines,
             edits: BTreeMap::new(),
             annotations: BTreeMap::new(),
         });
+        if self.selective_lower {
+            self.selectively_loaded.insert(index);
+        } else {
+            self.widen_loaded_types(index);
+        }
+        Ok(index)
+    }
+
+    fn widen_loaded_types(&mut self, index: usize) {
         // A loaded staging unit may have widened fields or methods whose signatures
         // were not catalogued (layout-only traversal). Give its concrete type declarations the
         // same visibility, independently of whether their layouts can cross the ABI.
@@ -1097,10 +1121,10 @@ impl Pass {
                 }
             }
         }
+        let parsed = self.sources[index].parsed.clone();
         if !test_only(&parsed.attrs) {
             syn::visit::Visit::visit_file(&mut StagedTypes(&mut self.sources[index]), &parsed);
         }
-        Ok(index)
     }
 
     fn entry(
@@ -1519,7 +1543,39 @@ impl Pass {
     }
 
     fn lower(&mut self, root: &Path, path: &str, whole_module: bool) -> Result<(), String> {
+        let selected = if whole_module {
+            LowerItem::Scope
+        } else {
+            LowerItem::Declaration
+        };
+        self.lower_item(root, path, selected)
+    }
+
+    fn lower_item(
+        &mut self,
+        root: &Path,
+        path: &str,
+        selected: LowerItem<'_>,
+    ) -> Result<(), String> {
+        self.selective_lower = !matches!(selected, LowerItem::Scope | LowerItem::Declaration);
+        let result = self.lower_path(root, path, selected);
+        self.selective_lower = false;
+        result
+    }
+
+    fn lower_path(
+        &mut self,
+        root: &Path,
+        path: &str,
+        selected: LowerItem<'_>,
+    ) -> Result<(), String> {
         self.cfg.clear();
+        let whole_module = matches!(selected, LowerItem::Scope | LowerItem::TraitMethod(_));
+        let trait_name = match selected {
+            LowerItem::TraitMethod(name) => Some(name),
+            _ => None,
+        };
+        let owner_fields = matches!(selected, LowerItem::TraitOwner);
         let parsed: syn::Path = syn::parse_str(path).map_err(|e| format!("invalid path: {e}"))?;
         let mut segments = parsed.segments.iter();
         let crate_name = segments.next().ok_or("empty path")?.ident.to_string();
@@ -1629,6 +1685,13 @@ impl Pass {
             let rest = &segments[index..];
             if rest.len() == 1 {
                 let (unit, selected) = items()
+                    .filter(|(_, item)| match selected {
+                        LowerItem::TraitOwner => {
+                            matches!(item, Item::Struct(_) | Item::Enum(_) | Item::Union(_))
+                        }
+                        LowerItem::TraitDeclaration => matches!(item, Item::Trait(_)),
+                        _ => true,
+                    })
                     .find(|(_, item)| match item {
                         Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
                         Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
@@ -1651,7 +1714,8 @@ impl Pass {
                     }
                 } else {
                     self.cfg.clone_from(&unit.cfg);
-                    self.item(unit.file, &module, selected, None);
+                    let include_scope = owner_fields.then_some(unit.include_scope);
+                    self.item(unit.file, &module, selected, include_scope);
                 }
                 return Ok(());
             }
@@ -1660,7 +1724,13 @@ impl Pass {
                 let mut found = false;
                 for (unit, item) in items() {
                     if let Item::Impl(block) = item
-                        && block.trait_.is_none()
+                        && block
+                            .trait_
+                            .as_ref()
+                            .and_then(|(_, path, _)| path.segments.last())
+                            .map(|segment| segment.ident.to_string())
+                            .as_deref()
+                            == trait_name
                         && !test_only(&block.attrs)
                         && let syn::Type::Path(ty) = &*block.self_ty
                         && ty
@@ -1685,6 +1755,10 @@ impl Pass {
                                 _ => false,
                             };
                             if matches {
+                                if trait_name.is_some() {
+                                    found = true;
+                                    continue;
+                                }
                                 self.member(
                                     unit.file,
                                     &module,
@@ -2026,9 +2100,43 @@ fn collect(
         }
     }
     // Each marked function where its item is: a method under its `impl`'s file module.
-    for (origin, path) in crate::replace::marked_items(root, layout)? {
-        pass.lower(root, &path, true)
-            .map_err(|e| format!("{origin}: {path}: {e}"))?;
+    for marked in crate::replace::marked(root, layout)? {
+        let result = if let Some(binding) = marked.trait_binding {
+            let target = crate::patch::target_path(&marked.target).expect("a marked method");
+            let (module, owner, trait_name) = target.qualified.expect("a marked trait method");
+            pass.lower_item(
+                root,
+                &format!("{module}::{owner}::{}", target.name),
+                LowerItem::TraitMethod(&trait_name),
+            )
+            .and_then(|()| {
+                let owner = binding.owner;
+                pass.lower_item(
+                    root,
+                    &format!("{}::{}", owner.module, owner.item),
+                    LowerItem::TraitOwner,
+                )
+            })
+            .and_then(|()| {
+                let declaration = binding.trait_decl;
+                if declaration.module.split("::").next() == module.split("::").next() {
+                    pass.lower_item(
+                        root,
+                        &format!("{}::{}", declaration.module, declaration.item),
+                        LowerItem::TraitDeclaration,
+                    )?;
+                }
+                Ok(())
+            })
+        } else {
+            pass.lower(root, &marked.source, true)
+        };
+        result.map_err(|e| {
+            format!(
+                "#[sunrise_mod_api_macros::replaceable] on {}: {e}",
+                marked.target
+            )
+        })?;
     }
     pass.shapes(root)?;
     if discovery {

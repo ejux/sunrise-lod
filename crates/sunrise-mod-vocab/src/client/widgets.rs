@@ -42,6 +42,12 @@ pub use text_edit::{
 mod scroll_panel;
 pub use scroll_panel::ScrollPanel;
 
+#[path = "widgets_container_list.rs"]
+mod container_list;
+pub use container_list::{
+    ContainerListEntry, ContainerObjectSelectionList, DEFAULT_OPTIONS_ROW_HEIGHT,
+};
+
 #[path = "widgets_slider.rs"]
 mod slider;
 pub use slider::Slider;
@@ -363,6 +369,11 @@ impl fmt::Debug for Button {
 // no wire: in-process callback invoked by the client when a mounted text field changes or submits.
 pub type TextFieldCallback = dyn FnMut(&str, &mut dyn ClientHost) + Send + 'static;
 
+/// Display formatter for a mounted [`TextField`] (`EditBox.TextFormatter`): given a visible run
+/// of the value and the character offset where it starts, the text drawn in its place.
+// no wire: in-process callback the client calls while drawing a mounted text field.
+pub type TextFieldFormatter = dyn Fn(&str, usize) -> Text + Send + 'static;
+
 /// Extracted fields of a [`TextField`] for the engine's screen widget store.
 // no wire: engine-only handoff record carrying in-process callbacks.
 // hidden: only the engine's screen widget store unpacks a `TextField` when mounted.
@@ -397,6 +408,9 @@ pub struct TextFieldParts {
     pub on_change: Option<Box<TextFieldCallback>>,
     /// Called when Enter is pressed while the field is focused.
     pub on_submit: Option<Box<TextFieldCallback>>,
+    /// How the visible text is drawn and narrated (`EditBox.addFormatter`); the stored value is
+    /// untouched.
+    pub formatter: Option<Box<TextFieldFormatter>>,
 }
 
 /// A single-line text field (`EditBox`) mounted on a screen through [`ScreenWidgets::add_text_field`].
@@ -417,6 +431,7 @@ pub struct TextField {
     tab_order_group: i32,
     on_change: Option<Box<TextFieldCallback>>,
     on_submit: Option<Box<TextFieldCallback>>,
+    formatter: Option<Box<TextFieldFormatter>>,
 }
 
 impl TextField {
@@ -438,6 +453,7 @@ impl TextField {
             tab_order_group: 0,
             on_change: None,
             on_submit: None,
+            formatter: None,
         }
     }
 
@@ -521,6 +537,18 @@ impl TextField {
         self
     }
 
+    /// Draw the value through `formatter` (`EditBox.addFormatter`): it gets each visible run of
+    /// the value and the character offset where the run starts, and returns the text drawn in
+    /// its place, for example one `*` per character for a secret, or colours. Only drawing goes
+    /// through the formatter: narration reads the raw value, as vanilla's
+    /// `EditBox.updateWidgetNarration` does. The stored value, `on_change`, `on_submit` and
+    /// copying the selection are untouched. One formatter per field; a mod that needs several
+    /// composes them.
+    pub fn formatter(mut self, formatter: impl Fn(&str, usize) -> Text + Send + 'static) -> Self {
+        self.formatter = Some(Box::new(formatter));
+        self
+    }
+
     /// Unpack the text field into its fields and callbacks for the engine's widget store.
     // hidden: only the engine's screen widget store unpacks a `TextField` when mounted.
     #[doc(hidden)]
@@ -540,6 +568,7 @@ impl TextField {
             tab_order_group: self.tab_order_group,
             on_change: self.on_change,
             on_submit: self.on_submit,
+            formatter: self.formatter,
         }
     }
 }
@@ -561,6 +590,7 @@ impl fmt::Debug for TextField {
             .field("tab_order_group", &self.tab_order_group)
             .field("has_on_change", &self.on_change.is_some())
             .field("has_on_submit", &self.on_submit.is_some())
+            .field("has_formatter", &self.formatter.is_some())
             .finish()
     }
 }
@@ -1089,6 +1119,71 @@ pub trait ScreenWidgets {
 }
 
 #[cfg(test)]
+mod widget_test_support {
+    use crate::prelude::*;
+    use crate::{ClientHost, DrawContext, GuiClipRefusal, Host, Text};
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub(super) struct FakeHost {
+        pub(super) now: Cell<u64>,
+    }
+    impl Host for FakeHost {}
+    crate::impl_host_areas!(FakeHost);
+    impl ClientHost for FakeHost {}
+    crate::impl_client_host_areas!(FakeHost, except(client_input, effects));
+    impl ClientInputClientHost for FakeHost {
+        fn millis(&self) -> u64 {
+            self.now.get()
+        }
+    }
+    impl EffectsClientHost for FakeHost {}
+
+    #[derive(Default)]
+    pub(super) struct Recorder {
+        pub(super) fills: Vec<([f32; 4], u32)>,
+        pub(super) sprites: Vec<(String, [f32; 4])>,
+        pub(super) labels: Vec<(Text, [f32; 4])>,
+        pub(super) slices: Vec<(String, [f32; 4])>,
+        pub(super) scissors: Vec<[f32; 4]>,
+    }
+
+    impl DrawContext for Recorder {
+        fn fill(&mut self, rect: [f32; 4], argb: u32) {
+            self.fills.push((rect, argb));
+        }
+        fn gui_nine_slice(&mut self, sprite: &str, rect: [f32; 4], _: u32) {
+            self.slices.push((sprite.to_owned(), rect));
+        }
+        fn sprite(&mut self, name: &str, _: [f32; 4], dst: [f32; 4], _: Option<u32>) -> bool {
+            self.sprites.push((name.to_owned(), dst));
+            true
+        }
+        fn scrolling_text(
+            &mut self,
+            text: &Text,
+            rect: [f32; 4],
+            _: u32,
+        ) -> Result<(), crate::TextFormError> {
+            self.labels.push((text.clone(), rect));
+            Ok(())
+        }
+        fn with_scissor(
+            &mut self,
+            rect: [f32; 4],
+            draw: &mut dyn FnMut(&mut dyn DrawContext),
+        ) -> Result<(), GuiClipRefusal> {
+            self.scissors.push(rect);
+            draw(self);
+            Ok(())
+        }
+        fn draw_menu_background(&mut self, rect: [f32; 4], _: bool) {
+            self.fills.push((rect, 0xFF11_1111));
+        }
+    }
+}
+
+#[cfg(test)]
 #[path = "widgets_tests.rs"]
 mod tests;
 
@@ -1099,3 +1194,7 @@ mod extra_tests;
 #[cfg(test)]
 #[path = "widgets_vanilla_tests.rs"]
 mod vanilla_tests;
+
+#[cfg(test)]
+#[path = "widgets_container_list_tests.rs"]
+mod container_list_tests;

@@ -124,7 +124,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 .mob_index
                 .get_mut(&mut game.common.entities.mobs, 66)
                 .unwrap();
-            other.position = authoritative;
+            other.core.position = authoritative;
             other.previous = authoritative;
             other.head_pitch = 30.0;
             other.previous_head_pitch = 30.0;
@@ -143,7 +143,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 .mob_index
                 .get(&game.common.entities.mobs, 66)
                 .unwrap();
-            assert_eq!(other.position, at, "other metadata: {case:?}");
+            assert_eq!(other.core.position, at, "other metadata: {case:?}");
             assert_eq!(other.previous, at, "other old position: {case:?}");
             assert_eq!((other.head_pitch, other.previous_head_pitch), (0.0, 0.0));
             assert_eq!(game.sleeping, Some(head));
@@ -166,6 +166,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                         .mob_index
                         .get(&game.common.entities.mobs, 66)
                         .unwrap()
+                        .core
                         .position,
                     at,
                     "other tick: {case:?}"
@@ -185,7 +186,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
                 .mob_index
                 .get(&game.common.entities.mobs, 66)
                 .unwrap();
-            assert_eq!(other.position, at);
+            assert_eq!(other.core.position, at);
             assert_eq!(other.extra.ints[1], 0);
             assert_eq!(other.extra.synced_pose, 0);
             deliver(game, C::Animate(play::Animate { id: 42, action: 0 }));

@@ -6,8 +6,17 @@ import re
 import subprocess
 import sys
 
-from dyna_ci_pool_watch import pages
 from pr_gate import integration
+
+
+def pages(text):
+    """The JSON values `gh api --paginate` prints, one per page, as a list."""
+    decoder, found, at = json.JSONDecoder(), [], len(text) - len(text.lstrip())
+    while at < len(text):
+        page, end = decoder.raw_decode(text, at)
+        found.append(page)
+        at = len(text) - len(text[end:].lstrip())
+    return found
 
 REPO = "sunrise-org/sunrise"
 REF = "refs/heads/main"

@@ -54,19 +54,19 @@ impl crate::game::ServerGame<'_> {
         let weapon = weapon.and_then(|stack| stack.try_into_api().ok());
         let kind = super::mob_kind(mob);
         let mut cancel = false;
-        self.native_living_death(mob.id, &kind, &source, weapon.as_ref(), &mut cancel);
+        self.native_living_death(mob.core.id, &kind, &source, weapon.as_ref(), &mut cancel);
         if cancel
             && let Some(body) = self
                 .common
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == mob.id)
+                .find(|m| m.core.id == mob.core.id)
         {
             body.death_canceled = body.health <= 0.0;
             if !body.death_canceled {
                 body.death_time = 0;
-                self.server.died.remove(&mob.id);
+                self.server.died.remove(&mob.core.id);
             }
         }
         cancel

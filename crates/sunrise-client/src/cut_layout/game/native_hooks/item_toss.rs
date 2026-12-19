@@ -58,7 +58,12 @@ pub(crate) mod item_toss_tests {
                 let dirt = ItemStack::new("minecraft:dirt", 1);
                 let id = game.throw_from_eyes(dirt, eye, false, true).unwrap();
                 assert_eq!(*heard.lock().unwrap(), 2);
-                let thrown = game.entities.dropped.iter().find(|d| d.id == id).unwrap();
+                let thrown = game
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|d| d.core.id == id)
+                    .unwrap();
                 assert_eq!(thrown.pickup_delay, 0, "the listener's change stays");
                 let dirt = ItemStack::new("minecraft:dirt", 1);
                 assert!(game.throw_from_eyes(dirt, eye, true, false).is_some());
@@ -112,7 +117,7 @@ pub(crate) mod item_toss_tests {
         }
         fn entity_leave_level(
             &self,
-            _: &mut dyn ServerHost,
+            _: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
             self.0.leaves.lock().unwrap().push(event.entity);
@@ -166,13 +171,13 @@ pub(crate) mod item_toss_tests {
                 assert!(!joins.contains(&tossed), "the canceled toss never joins");
                 assert!(joins.contains(&spawned), "the listener's item joins");
                 assert!(!probe.leaves.lock().unwrap().contains(&tossed));
-                assert!(game.entities.dropped.iter().all(|d| d.id != tossed));
+                assert!(game.entities.dropped.iter().all(|d| d.core.id != tossed));
                 if veto_join {
                     assert_eq!(*probe.order.lock().unwrap(), ["join"]);
-                    assert!(game.entities.dropped.iter().all(|d| d.id != spawned));
+                    assert!(game.entities.dropped.iter().all(|d| d.core.id != spawned));
                 } else {
                     assert_eq!(*probe.order.lock().unwrap(), ["join", "spawn"]);
-                    assert!(game.entities.dropped.iter().any(|d| d.id == spawned));
+                    assert!(game.entities.dropped.iter().any(|d| d.core.id == spawned));
                 }
             });
         });

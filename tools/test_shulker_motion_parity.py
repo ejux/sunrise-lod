@@ -4,13 +4,12 @@
 Runs VanillaCommandExecOracle (via tools/test_command_exec_parity.py --record-shulker-motion)
 on the `shulker motion and yaw` group, writing shulker_motion.json and meta.json under
 .local/witness/<version>/shulker_motion/ (gitignored). Unless --record / --record-only is
-given, runs the two shulker motion witness tests in sunrise-client-lib against that witness
+given, runs the two shulker motion witness tests in sunrise-sim against that witness
 through SUNRISE_SHULKER_MOTION_WITNESS.
 
   test_shulker_motion_parity.py [--prepare] [--record] [--work-dir DIR] [--resources DIR]
 """
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -19,44 +18,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab
+from tools import lab, oracle_harness
 
 TESTS = [
     'mobs::shulker::saved_bytes_tests::a_loaded_shulker_has_no_motion_and_keeps_its_yaw',
     'mobs::shulker::saved_bytes_tests::a_noai_shulker_in_flowing_water_keeps_zero_motion',
 ]
-
-
-def run_logged(command, build, name, cwd=lab.ROOT, env=None):
-    path = build / f'{name}.log'
-    with path.open('w', encoding='utf-8') as log:
-        result = subprocess.run([str(part) for part in command], cwd=cwd, env=env, timeout=3600,
-                                stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
-        tail = path.read_text(encoding='utf-8', errors='replace').splitlines()[-40:]
-        print('\n'.join(tail), file=sys.stderr, flush=True)
-        sys.exit(f'{name} failed: see {path}')
-    return path
-
-
-def build_client_lib_test_binary(build, env):
-    compiled = run_logged(
-        ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--no-run', '--message-format=json'],
-        build, 'compile-sunrise-client-lib', env=env,
-    )
-    binaries = []
-    for line in compiled.read_text(encoding='utf-8').splitlines():
-        if not line.startswith('{'):
-            continue
-        row = json.loads(line)
-        if (row.get('reason') == 'compiler-artifact' and row.get('executable')
-                and row.get('target', {}).get('name') == 'sunrise_client_lib'
-                and 'lib' in row.get('target', {}).get('kind', ())
-                and row.get('profile', {}).get('test')):
-            binaries.append(Path(row['executable']))
-    if len(binaries) != 1:
-        sys.exit(f'expected one sunrise_client_lib test binary, found {binaries}')
-    return binaries[0]
 
 
 def main():
@@ -102,11 +69,9 @@ def main():
         env = lab.game_env(os.environ, **homes, RUST_MIN_STACK='16777216')
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_SHULKER_MOTION_WITNESS'] = str(witness_path.resolve())
-        binary = build_client_lib_test_binary(build, env)
-        log = run_logged([binary, '--ignored', '--exact', *TESTS], build, 'rust-tests', cwd=scratch, env=env)
-        expected = f'{len(TESTS)} passed; 0 failed'
-        if expected not in log.read_text(encoding='utf-8'):
-            sys.exit(f'expected "{expected}" in {log}')
+        binary = oracle_harness.lib_test_binary(build, 'sunrise-sim', env)
+        oracle_harness.run_tests([binary, '--ignored', '--exact', *TESTS], build, 'rust-tests', timeout=3600,
+                                  cwd=scratch, env=env)
 
     print(f'Shulker motion parity passed ({len(TESTS)} tests against {witness_path})')
 

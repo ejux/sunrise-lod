@@ -146,9 +146,12 @@ fn game<'a>(
 
 fn pig(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> usize {
     match game.target_with_uuid(sunrise_sim::save::uuid_from_text(uuid).unwrap()) {
-        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => {
-            game.entities.mobs.iter().position(|m| m.id == id).unwrap()
-        }
+        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     }
 }
@@ -164,7 +167,10 @@ fn step(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
 fn vectors(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> ([f64; 3], f32) {
     let i = pig(game, uuid);
     let m = &game.entities.mobs[i];
-    ([m.velocity.x, m.velocity.y, m.velocity.z], m.yaw)
+    (
+        [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
+        m.yaw,
+    )
 }
 
 #[test]
@@ -181,7 +187,10 @@ fn a_fence_leash_pulls_a_pig_as_vanilla_does() {
         assert_eq!(m.extra.leash, None, "not live yet");
         assert!(m.no_ai && !m.no_gravity);
         assert_eq!(
-            ([m.velocity.x, m.velocity.y, m.velocity.z], m.yaw),
+            (
+                [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
+                m.yaw
+            ),
             ([0.0; 3], 0.0)
         );
     }

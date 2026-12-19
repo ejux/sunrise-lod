@@ -33,7 +33,7 @@ impl crate::game::CommonGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id == id && c.kind == CartKind::CommandBlock)?;
+            .position(|c| c.core.id == id && c.kind == CartKind::CommandBlock)?;
         Some(self.entities.carts.update(i, edit))
     }
 }

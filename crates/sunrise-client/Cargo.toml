@@ -15,6 +15,8 @@ sunrise-mod-runtime = { path = "../sunrise-mod-runtime" }
 mod_api = { package = "sunrise-mod-vocab", path = "../sunrise-mod-vocab" }
 # The client-side lib-test fixtures shared with the `it` target. These are hidden behind `test-support`.
 tempfile = { version = "3", optional = true }
+# Only for the parity fixtures program: a display fixture compares mesh bytes (`parity-fixtures`).
+bytemuck = { version = "1.24", features = ["derive"], optional = true }
 sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
 sunrise-client-lib = { path = "../sunrise-client-lib", default-features = false, optional = true }
 sunrise-gameplay = { path = "../sunrise-gameplay" }
@@ -110,6 +112,7 @@ sunrise-game-discovery = { path = "../sunrise-game-discovery" }
 [features]
 parity-fixtures = [
     "test-support",
+    "dep:bytemuck",
     "mod_api/testing",
     "sunrise-core/test-support",
     "sunrise-gameplay/test-support",
@@ -142,8 +145,8 @@ audio = ["client", "sunrise-client-gameplay/audio"]
 # Sunrise's own extras over the vanilla game, for a fork that wants them out (docs/forking.md):
 # the Sunrise Settings and Mods pages and Play with Friends. Players always get
 # them; there is no switch. `grep -rn sunrise-extras crates/` lists
-# every place it gates. Without it (`--no-default-features --features audio`) the
-# client is best effort: CI builds only the default.
+# every place it gates. Without it the client is best effort: CI builds the default and the
+# vanilla game the parity harnesses test (`--no-default-features --features audio`, tools/lab.py VANILLA_GAME).
 sunrise-extras = ["client", "friends", "sunrise-client-gameplay/sunrise-extras"]
 # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is
 # sunrise-friends' `game` side, which sunrise-official registers (`sunrise_hooks::tunnel`).

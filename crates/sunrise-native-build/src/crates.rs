@@ -158,7 +158,7 @@ pub(crate) fn rewrite_closure(
         }
         for dep in dependencies.iter() {
             match &dep.source {
-                api::CargoSource::Sdk { .. } => {
+                api::CargoSource::Sdk { .. } | api::CargoSource::BuiltinLibrary { .. } => {
                     dep.table_mut(manifest).remove(&dep.key);
                 }
                 api::CargoSource::Local { package, path } => {

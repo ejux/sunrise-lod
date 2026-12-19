@@ -16,8 +16,8 @@ fn tick_inside(game: &mut ServerGame<'_>, block: &str, mut shot: Projectile) -> 
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
     let state = game.pack.assets.registry.default_state(block).unwrap();
     game.world.set(0, 64, 0, state).unwrap();
-    shot.id = 71;
-    shot.velocity = Vec3::ZERO;
+    shot.core.id = 71;
+    shot.core.velocity = Vec3::ZERO;
     game.entities.projectiles.push(shot);
     game.start_audio_capture();
     game.tick_projectiles().unwrap();
@@ -133,14 +133,14 @@ fn fire_lava_and_water_reach_a_projectile_in_its_tick() {
                     Vec3::new(0.5, 64.5, 0.5),
                     None,
                 );
-                bullet.id = 71;
-                bullet.velocity = Vec3::new(0.8, 0.0, 0.0);
+                bullet.core.id = 71;
+                bullet.core.velocity = Vec3::new(0.8, 0.0, 0.0);
                 game.entities.projectiles.push(bullet);
 
                 let mut snowball =
                     Projectile::new(ProjectileKind::Snowball, Vec3::new(0.5, 64.5, 3.5), None);
-                snowball.id = 72;
-                snowball.velocity = Vec3::ZERO;
+                snowball.core.id = 72;
+                snowball.core.velocity = Vec3::ZERO;
                 game.entities.projectiles.push(snowball);
 
                 game.tick_projectiles().unwrap();
@@ -162,7 +162,7 @@ fn fire_lava_and_water_reach_a_projectile_in_its_tick() {
                     "impact listener writes must not commit for a lava-destroyed bullet"
                 );
                 assert!(
-                    game.entities.projectiles.iter().all(|p| p.id != 71),
+                    game.entities.projectiles.iter().all(|p| p.core.id != 71),
                     "shulker bullet must be destroyed"
                 );
                 assert!(

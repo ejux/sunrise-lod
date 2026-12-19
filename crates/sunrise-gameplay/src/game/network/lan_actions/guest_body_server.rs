@@ -877,7 +877,7 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
     }
 
     #[inline]
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         self.game
             .common
             .player
@@ -932,7 +932,7 @@ impl mod_api::InsideEntityAccess for GamePlayerInsideAccess<'_, '_> {
     }
 
     #[inline]
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }

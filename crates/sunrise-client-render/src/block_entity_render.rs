@@ -782,12 +782,7 @@ fn sign_text_calls(
 
 fn sign_text_animated(data: &SignData) -> bool {
     [&data.front, &data.back].into_iter().any(|side| {
-        (0..side.lines.len()).any(|i| {
-            side.line_text(i)
-                .resolved()
-                .chars()
-                .any(|(c, s)| c != ' ' && s.obfuscated == Some(true))
-        })
+        (0..side.lines.len()).any(|i| crate::font::draws_obfuscated(&side.line_text(i)))
     })
 }
 

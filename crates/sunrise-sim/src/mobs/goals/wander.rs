@@ -46,9 +46,9 @@ impl Goal for ClimbOnTopOfPowderSnow {
         }
         // Mob.blockPosition().above()
         let above = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32 + 1,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32 + 1,
+            m.core.position.z.floor() as i32,
         ];
         cx.w.block_name(above[0], above[1], above[2]) == "minecraft:powder_snow"
             || cx.w.collision_bounds(above).is_none()
@@ -120,9 +120,9 @@ impl Goal for Panic {
         let range = self.water_range.or((m.fire_ticks > 0).then_some(5));
         if let Some(range) = range {
             let (bx, by, bz) = (
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             );
             // lookForWater: only when `getCollisionShape(level, pos).isEmpty()`. A state that
             // takes its shapes from its block entity asks for the published one (#1710): a
@@ -459,8 +459,8 @@ impl Goal for LookAtPlayer {
         }
         // level.getNearestEntity(mobs in the box inflated by (range, 3, range)).
         let area = m.bounds().inflate(Vec3::new(range, 3.0, range));
-        let (id, only) = (m.id, self.only);
-        let at = Vec3::new(m.position.x, m.eye_y(), m.position.z);
+        let (id, only) = (m.core.id, self.only);
+        let at = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
         let candidates: Vec<(u32, Vec3)> =
             cx.w.others_near(area)
                 .filter(|s| s.id != id && s.alive && s.bounds.intersects(area))
@@ -539,9 +539,9 @@ impl Goal for RandomLookAround {
     fn tick(&mut self, m: &mut Mob, _: &mut Cx) {
         self.time -= 1;
         let at = [
-            m.position.x + self.rel[0],
+            m.core.position.x + self.rel[0],
             m.eye_y(),
-            m.position.z + self.rel[1],
+            m.core.position.z + self.rel[1],
         ];
         m.look_at(at);
     }

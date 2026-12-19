@@ -113,13 +113,17 @@ pub fn powered(m: &Mob) -> bool {
 }
 pub fn head_pos(m: &Mob, i: usize) -> [f64; 3] {
     if i == 0 {
-        return [m.position.x, m.position.y + 3.0, m.position.z];
+        return [
+            m.core.position.x,
+            m.core.position.y + 3.0,
+            m.core.position.z,
+        ];
     }
     let a = (m.body_yaw + 180.0 * (i as f32 - 1.0)).to_radians();
     [
-        m.position.x + f64::from(a.mcos()) * 1.3,
-        m.position.y + 2.2,
-        m.position.z + f64::from(a.msin()) * 1.3,
+        m.core.position.x + f64::from(a.mcos()) * 1.3,
+        m.core.position.y + 2.2,
+        m.core.position.z + f64::from(a.msin()) * 1.3,
     ]
 }
 /// `performRangedAttack`: a skull from a head toward a point.
@@ -129,7 +133,7 @@ fn shoot(m: &mut Mob, head: usize, at: [f64; 3], dangerous: bool, events: &mut V
     if !m.silent {
         events.push(MobEvent::LevelEventSound {
             sound: "entity.wither.shoot",
-            at: [m.position.x, m.position.y, m.position.z],
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
             volume: 2.0,
             spread: 0.2,
         });
@@ -138,7 +142,7 @@ fn shoot(m: &mut Mob, head: usize, at: [f64; 3], dangerous: bool, events: &mut V
     let p = Projectile::fireball(
         ProjectileKind::WitherSkull { dangerous },
         Vec3::new(h[0], h[1], h[2]),
-        Some(Who::Mob(m.id)),
+        Some(Who::Mob(m.core.id)),
         dir,
     )
     .facing_shooter(m.yaw, m.head_pitch);
@@ -147,22 +151,26 @@ fn shoot(m: &mut Mob, head: usize, at: [f64; 3], dangerous: bool, events: &mut V
 /// `WitherBoss.aiStep` before travel: climb above and close in on the
 /// main target.
 pub fn steer(m: &mut Mob) {
-    let mut v = Vec3::new(m.velocity.x, m.velocity.y * 0.6, m.velocity.z);
+    let mut v = Vec3::new(
+        m.core.velocity.x,
+        m.core.velocity.y * 0.6,
+        m.core.velocity.z,
+    );
     if let (Some(t), Some(_)) = (m.extra.point, m.ai.target) {
         let mut yd = v.y;
-        if m.position.y < t[1] || !powered(m) && m.position.y < t[1] + 5.0 {
+        if m.core.position.y < t[1] || !powered(m) && m.core.position.y < t[1] + 5.0 {
             yd = yd.max(0.0);
             yd += 0.3 - yd * f64::from(0.6_f32);
         }
         v.y = yd;
-        let (dx, dz) = (t[0] - m.position.x, t[2] - m.position.z);
+        let (dx, dz) = (t[0] - m.core.position.x, t[2] - m.core.position.z);
         if dx * dx + dz * dz > 9.0 {
             let len = (dx * dx + dz * dz).sqrt();
             v.x += dx / len * 0.3 - v.x * 0.6;
             v.z += dz / len * 0.3 - v.z * 0.6;
         }
     }
-    m.velocity = v;
+    m.core.velocity = v;
     if v.x * v.x + v.z * v.z > 0.05 {
         // (float)Mth.atan2(z, x) * (180.0F / (float)Math.PI) - 90.0F
         m.yaw = (sunrise_core::geometry::trig::atan2(v.z, v.x) as f32)
@@ -246,7 +254,7 @@ pub fn ai_step(
 /// `WitherBoss.getHeadX/Y/Z`: the centre head is 3 blocks up, the side heads
 /// 2.2 up and 1.3 out, all scaled.
 fn particle_head(m: &Mob, index: usize, scale: f64) -> [f64; 3] {
-    let p = m.position;
+    let p = m.core.position;
     if index == 0 {
         return [p.x, p.y + 3.0 * scale, p.z];
     }
@@ -311,9 +319,9 @@ pub fn charging_particles(m: &mut Mob, events: &mut Vec<MobEvent>) {
     for _ in 0..3 {
         // `this.random`: a gaussian for x, a float for y, a gaussian for z.
         let at = [
-            m.position.x + m.random.next_gaussian(),
-            m.position.y + f64::from(m.random.next_float()) * spread,
-            m.position.z + m.random.next_gaussian(),
+            m.core.position.x + m.random.next_gaussian(),
+            m.core.position.y + f64::from(m.random.next_float()) * spread,
+            m.core.position.z + m.random.next_gaussian(),
         ];
         events.push(MobEvent::ParticleColored {
             at,
@@ -334,14 +342,14 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
                 None => crate::text::Text::translate("entity.minecraft.wither", &[]),
             };
             events.push(MobEvent::ExplosionSource {
-                mob: m.id,
+                mob: m.core.id,
                 charged: false,
                 name,
                 in_water: m.fluids.in_water,
                 kind: m.kind.id.clone(),
             });
             events.push(MobEvent::Explode(
-                [m.position.x, m.eye_y(), m.position.z],
+                [m.core.position.x, m.eye_y(), m.core.position.z],
                 7.0,
                 m.species(),
                 m.silent,
@@ -350,7 +358,7 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
             if !m.silent {
                 events.push(MobEvent::LevelEventSound {
                     sound: "entity.wither.spawn",
-                    at: [m.position.x, m.position.y, m.position.z],
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
                     volume: 1.0,
                     spread: 0.0,
                 });
@@ -382,7 +390,7 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
         }
         if idle_volleys && m.extra.ints[4 + k] > 16 {
             // Mth.nextDouble(random, min, max) = nextDouble * (max - min) + min.
-            let p = m.position;
+            let p = m.core.position;
             let r = &mut m.random;
             let mut between = |lo: f64, hi: f64| r.next_double() * (hi - lo) + lo;
             let at = [
@@ -398,9 +406,9 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
             match target_pos(w, id) {
                 // `hasLineOfSight` too: no volley through a wall.
                 Some((p, eye, _))
-                    if (p[0] - m.position.x).powi(2)
-                        + (p[1] - m.position.y).powi(2)
-                        + (p[2] - m.position.z).powi(2)
+                    if (p[0] - m.core.position.x).powi(2)
+                        + (p[1] - m.core.position.y).powi(2)
+                        + (p[2] - m.core.position.z).powi(2)
                         <= 900.0
                         && m.sees(
                             w,
@@ -420,7 +428,7 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
             }
         } else {
             // A random living thing within 20 (8 up or down), no undead.
-            let p = m.position;
+            let p = m.core.position;
             let near = |q: Vec3| {
                 (q.x - p.x).abs() <= 20.0 && (q.y - p.y).abs() <= 8.0 && (q.z - p.z).abs() <= 20.0
             };
@@ -429,7 +437,7 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
                 .iter()
                 .filter(|s| {
                     s.alive
-                        && s.id != m.id
+                        && s.id != m.core.id
                         && !undead(s.species)
                         && near(s.position)
                         && m.sees(w, Who::Mob(s.id))
@@ -453,13 +461,13 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
     }
     if m.extra.counter2 > 0 {
         m.extra.counter2 -= 1;
-        if m.extra.counter2 == 0 && w.can_grief(m.id) {
+        if m.extra.counter2 == 0 && w.can_grief(m.core.id) {
             let width = (m.width() / 2.0 + 1.0).floor() as i32;
             let height = m.height().floor() as i32;
             let b = [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ];
             let mut destroyed = false;
             for x in b[0] - width..=b[0] + width {
@@ -473,12 +481,12 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
                         // WitherBoss.canDestroy, or what the block's parts answer.
                         if name != "minecraft:air"
                             && !name.ends_with("_air")
-                            && w.can_entity_destroy(m.id, [x, y, z], !immune)
+                            && w.can_entity_destroy(m.core.id, [x, y, z], !immune)
                         {
                             events.push(MobEvent::BreakBlock {
                                 pos: [x, y, z],
                                 drop: true,
-                                by: Some(m.id),
+                                by: Some(m.core.id),
                                 breaker: None,
                             });
                             // destroyBlock is true when setBlock changed the
@@ -494,11 +502,11 @@ pub fn custom_server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEven
                 let start = events.len();
                 events.push(MobEvent::LevelEventSound {
                     sound: "entity.wither.break_block",
-                    at: [m.position.x, m.position.y, m.position.z],
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
                     volume: 1.0,
                     spread: 0.0,
                 });
-                super::after_break(events, w.asks_living_destroy_block, m.id, start);
+                super::after_break(events, w.asks_living_destroy_block, m.core.id, start);
             }
         }
     }
@@ -520,7 +528,7 @@ pub fn accepts(
     if powered(m) && attack.direct_is_arrow(source) {
         return false;
     }
-    if others_undead || matches!(source.attacker, Some(Who::Mob(id)) if id == m.id) {
+    if others_undead || matches!(source.attacker, Some(Who::Mob(id)) if id == m.core.id) {
         return false;
     }
     if m.extra.counter2 <= 0 {

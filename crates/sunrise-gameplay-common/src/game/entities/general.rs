@@ -18,7 +18,7 @@ pub use sunrise_core::geometry::{Aabb, Vec3};
 pub use sunrise_core::nbt::Tag;
 use sunrise_game_data::text::Text;
 use sunrise_sim::entity_rules::EntityRules;
-use sunrise_sim::impl_joined;
+use sunrise_sim::impl_joined_core;
 pub use sunrise_sim::join_seq::{JoinList, JoinSeq};
 use sunrise_world::move_gate::MoveGate;
 
@@ -689,20 +689,13 @@ pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
 /// (`entity_lookup`, `server_entity_lookup`), never a second index here.
 #[derive(Clone, Debug)]
 pub struct GeneralRow {
-    /// The row's runtime network id, from the game's one counter.
-    pub id: u32,
+    pub core: sunrise_sim::entity_core::EntityCore,
     /// The row's UUID; a reload continues the identity, not old handles.
     pub uuid: [i32; 4],
-    /// The row's join identity: its admission into the resident table.
-    pub join: JoinSeq,
     /// The frozen registry's slot for the row's type.
     pub type_slot: usize,
-    /// The position in blocks.
-    pub position: Vec3,
     /// Where the row stood when the last tick began.
     pub previous: Vec3,
-    /// The velocity in blocks per tick.
-    pub velocity: Vec3,
     /// The yaw and pitch in degrees.
     pub rotation: [f32; 2],
     /// The yaw and pitch when the last tick began (`Entity.yRotO`, `xRotO`).
@@ -755,7 +748,7 @@ pub struct GeneralRow {
 }
 
 impl EntityRules for GeneralRow {}
-impl_joined!(GeneralRow);
+impl_joined_core!(GeneralRow);
 
 impl GeneralRow {
     /// `Entity.getEyeY`: the feet plus `EntityDimensions.defaultEyeHeight`, `height * 0.85F`.
@@ -782,16 +775,19 @@ impl GeneralRow {
     ) -> bool {
         let first_tick = self.tick_count == 0;
         self.tick_count = self.tick_count.wrapping_add(1);
-        self.previous = self.position;
+        self.previous = self.core.position;
         self.previous_rotation = self.rotation;
         self.boarding_cooldown = (self.boarding_cooldown - 1).max(0);
         if mounted {
-            self.velocity = Vec3::ZERO;
+            self.core.velocity = Vec3::ZERO;
         }
         let was_eye_in_water = self.fluids.eye_in_water;
-        let (at, eye) = (self.position, Self::eye_y(self.position.y, height));
+        let (at, eye) = (
+            self.core.position,
+            Self::eye_y(self.core.position.y, height),
+        );
         // `Entity.isPushedByFluid` is true for a general row, so the scan pushes its velocity.
-        let mut fluids = scan(bounds, at, eye, &mut self.velocity);
+        let mut fluids = scan(bounds, at, eye, &mut self.core.velocity);
         // `Entity.isInLava` is false on the first tick (`firstTick`).
         fluids.in_lava &= !first_tick;
         if fluids.in_water {
@@ -802,7 +798,7 @@ impl GeneralRow {
         }
         self.under_water = was_eye_in_water && fluids.in_water;
         self.fluids = fluids;
-        self.position.y >= f64::from(min_y - 64)
+        self.core.position.y >= f64::from(min_y - 64)
     }
 
     /// The part of the end of `Entity.move` that needs no level, for a collided move that wanted
@@ -854,11 +850,11 @@ pub struct GeneralStore {
 
 impl GeneralStore {
     pub fn row(&self, id: u32) -> Option<&GeneralRow> {
-        self.rows.iter().find(|row| row.id == id)
+        self.rows.iter().find(|row| row.core.id == id)
     }
 
     pub fn row_mut(&mut self, id: u32) -> Option<&mut GeneralRow> {
-        self.rows.iter_mut().find(|row| row.id == id)
+        self.rows.iter_mut().find(|row| row.core.id == id)
     }
 }
 
@@ -923,7 +919,7 @@ impl RiderIndex {
         self.last_child.resize(rows.len(), None);
         self.places.clear();
         for (place, row) in rows.iter().enumerate() {
-            self.places.insert(row.id, place);
+            self.places.insert(row.core.id, place);
         }
         self.boarded.clear();
         self.boarded.extend(
@@ -932,7 +928,7 @@ impl RiderIndex {
                 .filter_map(|(place, row)| Some((place, row.mount?))),
         );
         self.boarded
-            .sort_unstable_by_key(|&(place, _)| (rows[place].vehicle_order, rows[place].id));
+            .sort_unstable_by_key(|&(place, _)| (rows[place].vehicle_order, rows[place].core.id));
         for &(place, vehicle) in &self.boarded {
             let vehicle_place = *self.places.entry(vehicle).or_insert_with(|| {
                 let place = self.first_child.len();
@@ -971,7 +967,10 @@ impl crate::game::CommonGame<'_> {
                     }
                 };
                 if self.persist.removals.is_empty()
-                    || !self.persist.removals.contains(&Target::General(row.id))
+                    || !self
+                        .persist
+                        .removals
+                        .contains(&Target::General(row.core.id))
                 {
                     return Some(row);
                 }
@@ -1001,7 +1000,7 @@ impl crate::game::CommonGame<'_> {
             let &place = store.riders.places.get(&id)?;
             return store.rows.get(place);
         }
-        store.rows.iter().find(|row| row.id == id)
+        store.rows.iter().find(|row| row.core.id == id)
     }
 }
 
@@ -1014,22 +1013,22 @@ pub fn quarantined_kind(kind: &str) -> bool {
 
 impl Entity for GeneralRow {
     fn id(&self) -> u32 {
-        self.id
+        self.core.id
     }
     fn position(&self) -> Vec3 {
-        self.position
+        self.core.position
     }
     fn position_mut(&mut self) -> &mut Vec3 {
-        &mut self.position
+        &mut self.core.position
     }
     fn previous_position(&self) -> Vec3 {
         self.previous
     }
     fn velocity(&self) -> Vec3 {
-        self.velocity
+        self.core.velocity
     }
     fn velocity_mut(&mut self) -> &mut Vec3 {
-        &mut self.velocity
+        &mut self.core.velocity
     }
     fn fall_distance(&self) -> f64 {
         self.fall_distance
@@ -1082,19 +1081,19 @@ impl Entity for GeneralRow {
         self.previous_rotation = rotation;
     }
     fn bounds(&self) -> Aabb {
-        general_type_catalog().bounds(self.type_slot, self.position)
+        general_type_catalog().bounds(self.type_slot, self.core.position)
     }
     fn is_pickable(&self) -> bool {
         general_type_catalog().pickable(self.type_slot)
     }
     fn fluid_eye_y(&self) -> f64 {
         Self::eye_y(
-            self.position.y,
+            self.core.position.y,
             general_type_catalog().dimensions(self.type_slot).1,
         )
     }
     fn selector_target(&self) -> Option<Target> {
-        Some(Target::General(self.id))
+        Some(Target::General(self.core.id))
     }
     fn get_piston_push_reaction(&self) -> sunrise_world::level::PushReaction {
         general_type_catalog().piston_push_reaction(self.type_slot)
@@ -1400,15 +1399,16 @@ pub mod tests {
             dimension: DimensionKey::OVERWORLD,
             kind: Kind::General,
         };
-        rows.bind_residency(&journal, owner, |row| (row.id, row.join));
+        rows.bind_residency(&journal, owner, |row| (row.core.id, row.core.join));
         rows.push(GeneralRow {
-            id: 42,
+            core: sunrise_sim::entity_core::EntityCore::new(
+                42,
+                Vec3::new(0.5, 64.0, 0.5),
+                Vec3::ZERO,
+            ),
             uuid: [1, 2, 3, 4],
-            join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
             type_slot: 0,
-            position: Vec3::new(0.5, 64.0, 0.5),
             previous: Vec3::new(0.5, 64.0, 0.5),
-            velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
             previous_rotation: [0.0, 0.0],
             owner: None,
@@ -1436,7 +1436,7 @@ pub mod tests {
             table.entity_lookup(&DimensionKey::OVERWORLD, 42, |at| {
                 rows.locate(at.join).and_then(|index| {
                     rows.get(index).map(|row| SourceEntity {
-                        id: row.id,
+                        id: row.core.id,
                         value: index,
                     })
                 })
@@ -1448,8 +1448,11 @@ pub mod tests {
         // The list keeps join order: removal is not a swap, and the row's
         // slot moves with it.
         let index = rows.len() - 1;
-        assert_eq!(rows[index].id, 42);
-        assert_ne!(rows[index].join, sunrise_sim::join_seq::JoinSeq::UNJOINED);
+        assert_eq!(rows[index].core.id, 42);
+        assert_ne!(
+            rows[index].core.join,
+            sunrise_sim::join_seq::JoinSeq::UNJOINED
+        );
     }
 
     /// A refusal leaves no partial state: the very next valid record checks

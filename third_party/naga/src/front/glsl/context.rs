@@ -703,6 +703,71 @@ impl<'a> Context<'a> {
             HirExprKind::Literal(literal) if pos != ExprPos::Lhs => {
                 self.add_expression(Expression::Literal(literal), meta)?
             }
+            // GLSL 4.60 section 5.9: `&&` and `||` short-circuit; side-effect-free right operands stay a plain Binary for identical IR.
+            HirExprKind::Binary {
+                left,
+                op: op @ (BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr),
+                right,
+            } if pos != ExprPos::Lhs && !self.is_const => {
+                let (left, left_meta) =
+                    self.lower_expect_inner(stmt, frontend, left, ExprPos::Rhs)?;
+                let (mut right_body, (right, right_meta)) = self.new_body_with_ret(|ctx| {
+                    ctx.lower_expect_inner(stmt, frontend, right, ExprPos::Rhs)
+                })?;
+
+                if right_body.iter().all(|s| matches!(*s, Statement::Emit(_))) {
+                    self.body.append(&mut right_body);
+                    self.add_expression(Expression::Binary { op, left, right }, meta)?
+                } else {
+                    let ty = self.resolve_type_handle(left, left_meta)?;
+                    let local = self.locals.append(
+                        LocalVariable {
+                            name: None,
+                            ty,
+                            init: None,
+                        },
+                        meta,
+                    );
+                    let local_expr = self.add_expression(Expression::LocalVariable(local), meta)?;
+
+                    self.body.push(
+                        Statement::Store {
+                            pointer: local_expr,
+                            value: left,
+                        },
+                        left_meta,
+                    );
+                    right_body.push(
+                        Statement::Store {
+                            pointer: local_expr,
+                            value: right,
+                        },
+                        right_meta,
+                    );
+
+                    let (accept, reject) = match op {
+                        BinaryOperator::LogicalAnd => (right_body, Block::new()),
+                        BinaryOperator::LogicalOr => (Block::new(), right_body),
+                        _ => unreachable!(),
+                    };
+                    self.body.push(
+                        Statement::If {
+                            condition: left,
+                            accept,
+                            reject,
+                        },
+                        meta,
+                    );
+
+                    // `Expression::Load` must be emitted after the `If`; the emitter is active here.
+                    self.add_expression(
+                        Expression::Load {
+                            pointer: local_expr,
+                        },
+                        meta,
+                    )?
+                }
+            }
             HirExprKind::Binary { left, op, right } if pos != ExprPos::Lhs => {
                 let (mut left, left_meta) =
                     self.lower_expect_inner(stmt, frontend, left, ExprPos::Rhs)?;

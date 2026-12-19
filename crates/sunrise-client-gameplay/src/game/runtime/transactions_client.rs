@@ -1,5 +1,6 @@
 use crate::game::ClientGame;
 use mod_api::TransactionLifecycle;
+use sunrise_gameplay_common::game::Screen;
 use sunrise_gameplay_common::game::transactions::{
     After, ClosingPhase, JournaledPlayer, Kept, KeptPlayer, Level, Pos, StorageSettlement, entities,
 };
@@ -49,6 +50,7 @@ impl ClientGame<'_> {
         let transactions = &mut guard.game.common.transactions;
         match (commit, transactions.levels.last_mut()) {
             (true, Some(outer)) => {
+                let mut level = *level;
                 outer.merge_level_writes(&mut level);
                 for (id, kept) in level.scratch_kept {
                     if transactions.scratch.contains_key(&id) {
@@ -64,8 +66,8 @@ impl ClientGame<'_> {
                 outer.captured_packets.extend(level.captured_packets);
                 outer.after.extend(level.after);
             }
-            (true, None) => guard.game.client_tx_root_commit(level),
-            (false, _) => guard.game.client_tx_roll_back(level),
+            (true, None) => guard.game.client_tx_root_commit(*level),
+            (false, _) => guard.game.client_tx_roll_back(*level),
         }
         if retire {
             guard.game.world.block_entities.publish_retirement();
@@ -117,10 +119,8 @@ impl ClientGame<'_> {
                 .world
                 .set_stored(pos.0, pos.1, pos.2, block.state);
         }
-        for ((x, y, z), group) in level.connection_groups {
-            self.common
-                .world
-                .set_connection_group_stored(x, y, z, group);
+        for ((x, y, z), cell) in level.connection_groups {
+            self.common.world.set_connection_cell_stored(x, y, z, cell);
         }
         for (owner, kept) in level.players {
             if matches!(owner, JournaledPlayer::Local(_)) {
@@ -137,9 +137,22 @@ impl ClientGame<'_> {
         match after {
             After::Payload(payload) => payload.publish(),
             After::Packet(packet, owner) => self.publish_mod_packet(packet, owner),
+            After::ClientMenuClose { menu, prepared } => {
+                if self.client.screen == Screen::Inventory
+                    && self.native_client_menu_name(menu).is_some()
+                {
+                    if let Some(packet) = prepared {
+                        self.publish_mod_packet(packet, None);
+                    }
+                    self.clear_container_screen_state();
+                    self.remote_close_local();
+                    self.set_screen(Screen::Playing);
+                    self.capture(true);
+                }
+            }
             After::Block(_)
             | After::BulkBlocks(..)
-            | After::ConnectionGroup(..)
+            | After::ConnectionCell(..)
             | After::Changed(_)
             | After::ChangedWithoutHook(_)
             | After::ChangedHolder { .. } => {}

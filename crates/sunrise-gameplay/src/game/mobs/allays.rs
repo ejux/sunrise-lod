@@ -35,7 +35,7 @@ impl crate::game::ServerGame<'_> {
         if m.species() != Species::Allay || !m.alive() {
             return false;
         }
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         let shard = item.is_some_and(|s| {
             self.items()
                 .item_tags
@@ -46,12 +46,17 @@ impl crate::game::ServerGame<'_> {
             let pos = at;
             self.common.entities.mobs[index].extra.egg_time = 6000;
             if let Some(id) = self.spawn_mob_raw("minecraft:allay", pos, true)
-                && let Some(c) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+                && let Some(c) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
             {
                 c.extra.egg_time = 6000;
             }
             // Allay.duplicateAllay: entity event 18, three spawnHeartParticle.
-            let id = self.common.entities.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             self.mob_event_particles(id, 18);
             self.play_allay_sound("minecraft:block.amethyst_block.chime", at, id);
             self.consume_held();
@@ -66,7 +71,7 @@ impl crate::game::ServerGame<'_> {
             m.extra.set_main_hand_stack(Some(given));
             // `Allay.mobInteract` remembers LIKED_PLAYER by UUID.
             allay::like_player(m, acting);
-            let id = m.id;
+            let id = m.core.id;
             self.play_allay_sound("minecraft:entity.allay.item_given", at, id);
 
             self.consume_held();
@@ -84,7 +89,7 @@ impl crate::game::ServerGame<'_> {
             m.extra.set_main_hand(None);
             let carried = m.extra.allay.as_mut().and_then(|st| st.inventory.take());
             allay::forget_liked_player(m);
-            let id = m.id;
+            let id = m.core.id;
             self.play_allay_sound("minecraft:entity.allay.item_taken", at, id);
 
             // Allay.mobInteract ends with swing(MAIN_HAND, ...).

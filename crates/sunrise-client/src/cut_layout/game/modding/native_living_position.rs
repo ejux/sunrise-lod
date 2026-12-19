@@ -187,7 +187,7 @@ pub(crate) mod tests {
                 Some(false),
                 "a wall in between"
             );
-            game.entities.mobs.retain(|m| m.id != 13);
+            game.entities.mobs.retain(|m| m.core.id != 13);
             assert_eq!(a.has_line_of_sight(game, b), None, "a gone target");
         });
     }
@@ -203,8 +203,9 @@ pub(crate) mod tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == 12)
+                        .find(|m| m.core.id == 12)
                         .unwrap()
+                        .core
                         .position
                 };
                 // From six blocks up it lands on the floor, one block lower per
@@ -221,7 +222,7 @@ pub(crate) mod tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == 12)
+                        .find(|m| m.core.id == 12)
                         .unwrap()
                         .previous,
                     at(game)
@@ -376,13 +377,18 @@ pub(crate) mod tests {
             // A camel that sits is in the sitting pose, so its own box is the
             // sitting one — but the standing pose still answers the standing
             // box, as `getDefaultDimensions` reads the pose asked for.
-            let mob = game.entities.mobs.iter_mut().find(|m| m.id == 20).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 20)
+                .unwrap();
             mob.extra.camel_sitting = true;
             let own = mob.dims();
             assert_eq!(own, (sitting[0], sitting[1], sitting[2]));
             let still_standing = camel.dimensions_for_pose(game, Pose::Standing).unwrap();
             assert_eq!(still_standing, standing);
-            game.entities.mobs.retain(|m| m.id != 20);
+            game.entities.mobs.retain(|m| m.core.id != 20);
             assert_eq!(camel.dimensions_for_pose(game, Pose::Sitting), None);
         });
     }
@@ -407,7 +413,12 @@ pub(crate) mod tests {
             }
             // The pose the goat is in (`Entity.setPose` of a long jump) gives
             // the same box through `dims`.
-            let mob = game.entities.mobs.iter_mut().find(|m| m.id == 21).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 21)
+                .unwrap();
             mob.extra.pose = sunrise_sim::mobs::sync::LONG_JUMPING;
             assert_eq!(mob.dims(), (long_jump[0], long_jump[1], long_jump[2]));
         });
@@ -428,7 +439,12 @@ pub(crate) mod tests {
                 .mobs
                 .push(Mob::new(22, ty, Vec3::new(0.5, 64.0, 0.5), 0.0));
             let warden = game.living(game.entity(22).unwrap()).unwrap();
-            let mob = game.entities.mobs.iter_mut().find(|m| m.id == 22).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 22)
+                .unwrap();
             sunrise_sim::mobs::sync::set_pose(mob, sunrise_sim::mobs::sync::DIGGING);
             // Warden.getDefaultDimensions reads its own state, not the pose
             // asked for: a metre tall, its eyes at 0.85, however asked —
@@ -461,7 +477,12 @@ pub(crate) mod tests {
                 .push(Mob::new(23, ty, Vec3::new(0.5, 64.0, 0.5), 0.0));
             let villager = game.living(game.entity(23).unwrap()).unwrap();
             let standing = villager.dimensions_for_pose(game, Pose::Standing).unwrap();
-            let mob = game.entities.mobs.iter_mut().find(|m| m.id == 23).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 23)
+                .unwrap();
             mob.extra.ints[1] = 1;
             let own = mob.dims();
             // LivingEntity.SLEEPING_DIMENSIONS, and the pose the villager is
@@ -493,7 +514,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 12)
+                    .find(|m| m.core.id == 12)
                     .unwrap()
                     .ai
                     .no_action_time,
@@ -517,7 +538,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 12)
+                    .find(|m| m.core.id == 12)
                     .unwrap()
                     .malus(PathType::Water),
                 -1.0,
@@ -526,7 +547,7 @@ pub(crate) mod tests {
             assert_eq!(mob.pathfinding_malus(game, PathType::Lava), Some(-1.0));
             assert!(!mob.set_pathfinding_malus(game, PathType::Water, f32::NAN));
 
-            game.entities.mobs.retain(|m| m.id != 12);
+            game.entities.mobs.retain(|m| m.core.id != 12);
             assert_eq!(mob.no_action_time(game), None);
             assert!(!mob.set_no_action_time(game, 1));
             assert_eq!(mob.pathfinding_malus(game, PathType::Water), None);

@@ -170,9 +170,7 @@ pub fn run_fresh_cases_with_env(
         });
         for (case, output) in group.iter().zip(outputs) {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            // The child's log, captured with this test's own output.
-            print!("{stdout}");
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            print_child_output(&name, case, &output);
             assert!(output.status.success(), "{name}: {case}");
             assert!(
                 ran_one_test(&stdout),
@@ -225,6 +223,27 @@ pub fn output_within(
         stdout: out.join().unwrap(),
         stderr: err.join().unwrap(),
     }
+}
+
+/// Print one child's captured output under boundaries that name it: its libtest report, then the log it wrote to
+/// stderr (with `--nocapture`, the panic text). A wrapper that reruns this test binary prints its children into its
+/// own captured output, where the diagnostics that read it would otherwise take a child's panic for the wrapper's and
+/// a passing sibling's caught panic for the failure; the boundaries keep each child's transcript its own.
+pub fn print_child_output(name: &str, case: &str, output: &std::process::Output) {
+    println!("---- {name}: {case} child output ----");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    print!("{stdout}");
+    // A child killed mid-report leaves its last line open: finish it, or the stderr text glued onto it and the
+    // diagnostics that read these boundaries from the start of a line miss both.
+    if !stdout.is_empty() && !stdout.ends_with('\n') {
+        println!();
+    }
+    eprint!("{stderr}");
+    if !stderr.is_empty() && !stderr.ends_with('\n') {
+        eprintln!();
+    }
+    eprintln!("---- {name}: {case} child output end ----");
 }
 
 /// Whether libtest's summary says exactly one test passed: `--exact` with a name no test
@@ -296,14 +315,46 @@ pub fn offline_profiles() -> Box<dyn sunrise_level::profile_lookup::ProfileResol
     Box::new(OfflineProfiles)
 }
 
-pub fn resolve_parts<'g>(game: &impl super::SideGame<'g>) -> Result<(), String> {
-    use super::tables::{GameItems as _, WorldTablesExt as _};
+/// Resolve the registry tables an installed fixture's Parts index against: block definitions,
+/// item keys, and the block entity types its mods declared. A fixture that stops before content
+/// loading never fills `sunrise_game_data::block_entity_types`, so its declarations are resolved
+/// directly; a loaded table names them too. Does nothing when no Parts are installed.
+pub fn resolve_fixture_key_tables<'g>(game: &impl super::SideGame<'g>) -> Result<(), String> {
+    use super::tables::GameItems as _;
+    if !mod_api::__private::parts_installation::parts_installed() {
+        return Ok(());
+    }
     super::api_values::resolve_block_definitions_for_role(
         game.pack.assets.registry,
         game.options.execution_role,
     )?;
     mod_api::__private::resolve_items(game.items().registry_order.iter().map(|id| &**id))
         .map_err(|errors| format!("fixture item keys refused: {errors:?}"))?;
+    let declared = mod_api::__private::block_entity_types();
+    if let Some(types) = sunrise_game_data::block_entity_types::current() {
+        mod_api::__private::resolve_block_entity_types(
+            types
+                .names()
+                .chain(declared.iter().map(|(_, kind)| kind.id.as_str())),
+            |id| {
+                (types.key(id).is_some() || declared.iter().any(|(_, kind)| kind.id == id))
+                    .then_some(())
+            },
+        )
+        .map_err(|errors| errors.join("\n"))?;
+    } else if !declared.is_empty() {
+        mod_api::__private::resolve_block_entity_types(
+            declared.iter().map(|(_, kind)| kind.id.as_str()),
+            |id| declared.iter().any(|(_, kind)| kind.id == id).then_some(()),
+        )
+        .map_err(|errors| errors.join("\n"))?;
+    }
+    Ok(())
+}
+
+pub fn resolve_parts<'g>(game: &impl super::SideGame<'g>) -> Result<(), String> {
+    use super::tables::WorldTablesExt as _;
+    resolve_fixture_key_tables(game)?;
     game.resolve_parts().map_err(|error| error.to_string())
 }
 

@@ -26,8 +26,14 @@ static VALUE: AttachmentType<i32> = AttachmentType {
 // published batch alive when dropping the actual owner: neither may retain
 // registration authority. Moving the actual owner out and back must retain it.
 macro_rules! check_list {
-    ($game:ident, $($field:tt).+) => {{
-        let id = $game$(.$field)+[0].id;
+    (core: $game:ident, $($field:tt).+) => {
+        check_list!(@id $game$(.$field)+[0].core.id, $game, $($field).+)
+    };
+    ($game:ident, $($field:tt).+) => {
+        check_list!(@id $game$(.$field)+[0].id, $game, $($field).+)
+    };
+    (@id $owner_id:expr, $game:ident, $($field:tt).+) => {{
+        let id = $owner_id;
         let holder = $game.entity(id).expect(stringify!($($field).+));
         let id = NonZeroU32::new(id).unwrap();
         let index = Arc::new(Mutex::new(AttachmentIndex::default()));
@@ -80,7 +86,7 @@ fn resident_new_family_lifetimes_bind_move_and_retire() {
         game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
             .unwrap();
         game.lan_assign_ids();
-        check_list!(game, entities.tnts);
+        check_list!(core: game, entities.tnts);
 
         game.server.next_entity += 1;
         let id = game.server.next_entity;
@@ -106,12 +112,12 @@ fn resident_new_family_lifetimes_bind_move_and_retire() {
         )
         .unwrap();
         game.lan_assign_ids();
-        check_list!(game, entities.rockets);
+        check_list!(core: game, entities.rockets);
 
         game.summon_with_nbt("minecraft:trident", [0.5, 70.0, 0.5], "{}")
             .unwrap();
         game.lan_assign_ids();
-        check_list!(game, entities.tridents);
+        check_list!(core: game, entities.tridents);
 
         game.add_ominous_item_spawner(ItemStack::new("minecraft:stone", 1), [0.5, 70.0, 0.5], 60);
         check_list!(game, entities.ominous_spawners);

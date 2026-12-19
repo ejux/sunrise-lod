@@ -118,7 +118,7 @@ fn remaining_hit_callers_observe_refusals_and_zero_damage() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 903)
+                    .find(|m| m.core.id == 903)
                     .unwrap()
                     .health,
                 0.0

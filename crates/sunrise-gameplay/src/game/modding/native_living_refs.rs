@@ -258,7 +258,7 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .position(|stand| stand.id == id)
+            .position(|stand| stand.core.id == id)
         else {
             return false;
         };
@@ -286,7 +286,7 @@ impl ServerGame<'_> {
         }
         let stand = &mut self.common.entities.armor_stands[index];
         knock.apply(
-            &mut stand.velocity,
+            &mut stand.core.velocity,
             resistance,
             stand.ground.on_ground,
             level.random(),
@@ -320,7 +320,7 @@ impl ServerGame<'_> {
                     .map(|(_, t)| t),
             ),
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(
                     sunrise_sim::mobs::spear_use::is_using_item(mob)
                         .then(|| mob.extra.using_item.unsigned_abs() - 1),
@@ -493,7 +493,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
+                    .find(|m| m.core.id == id && !m.removed)?;
                 Some(self.mob_portal_eligible(m))
             }
             _ => None,
@@ -519,7 +519,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         let [min, max] = self.entity_bounding_box(target)?;
         let bounds = sunrise_core::geometry::Aabb::new(
             sunrise_core::geometry::Vec3::new(min[0], min[1], min[2]),
@@ -542,7 +542,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
+                    .find(|m| m.core.id == id && !m.removed)?;
                 let w = self.mob_world_base(&[]);
                 Some(sunrise_sim::mobs::ai::can_freeze(m, &w))
             }
@@ -561,7 +561,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
+                    .find(|m| m.core.id == id && !m.removed)?;
                 Some(self.items().entity_type_tags.has_bit(
                     mob.kind.flags.entity_tag_slot,
                     EntityTypeTags::CAN_BREATHE_UNDER_WATER,
@@ -640,7 +640,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -682,7 +682,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -754,7 +754,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
+                    .find(|m| m.core.id == id && !m.removed)?;
                 let who = m.recent_hurt_by()?;
                 let attacker = match who {
                     Who::Mob(attacker) => {
@@ -882,7 +882,7 @@ impl ServerGame<'_> {
         let body = match target {
             // A removed mob still lends what it wears.
             Target::Mob(id) => sunrise_sim::health::LivingBody::Mob(
-                self.common.entities.mobs.iter().find(|m| m.id == id)?,
+                self.common.entities.mobs.iter().find(|m| m.core.id == id)?,
             ),
             target => self.native_living_body(target)?,
         };
@@ -901,7 +901,7 @@ impl ServerGame<'_> {
         let Target::Mob(id) = self.native_living_target(living)? else {
             return None;
         };
-        let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         let slot = match slot {
             EquipmentSlot::MainHand => "mainhand",
             EquipmentSlot::OffHand => "offhand",
@@ -951,7 +951,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|mob| mob.id == id)?
+                    .find(|mob| mob.core.id == id)?
                     .set_equipment_stack(slot as usize, updated);
             }
             Target::Stand(id) => {
@@ -959,7 +959,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|stand| stand.id == id)?
+                    .find(|stand| stand.core.id == id)?
                     .equipment
                     .set(slot as usize, updated);
             }
@@ -1115,7 +1115,13 @@ impl ServerGame<'_> {
         let stack = equipment_stack(stack);
         let equippable = stack.as_ref().and_then(|s| self.equippable_slot_sound(s));
         if let Target::Mob(id) = t {
-            let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+            let Some(mob) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            else {
                 return false;
             };
             let changed = {
@@ -1136,7 +1142,7 @@ impl ServerGame<'_> {
                 return false;
             }
             if changed && !mob.first_tick {
-                let at = mob.position;
+                let at = mob.core.position;
                 let sound = equippable.as_ref().and_then(|(equip_slot, sound)| {
                     (!mob.silent && *equip_slot as usize == slot as usize)
                         .then(|| {
@@ -1174,8 +1180,14 @@ impl ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
-                .map(|a| (a.equipment.get(slot as usize), a.position, a.first_tick)),
+                .find(|a| a.core.id == id)
+                .map(|a| {
+                    (
+                        a.equipment.get(slot as usize),
+                        a.core.position,
+                        a.first_tick,
+                    )
+                }),
             Target::Dragon(id) => self
                 .common
                 .entities
@@ -1324,7 +1336,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && m.is_tamable())
+            .find(|m| m.core.id == id && m.is_tamable())
     }
     /// Runs `f` as the player `target` names: the one acting now, or a guest
     /// in the level in place through `as_guest` (`native_as_player`). False
@@ -1367,14 +1379,23 @@ impl ServerGame<'_> {
         randomly: bool,
         thrown_from_hand: bool,
     ) -> Option<u32> {
-        let m = self.common.entities.mobs.iter_mut().find(|m| m.id == id)?;
+        let m = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)?;
         let v = sunrise_sim::entities::drop_motion(&mut m.random, m.yaw, m.head_pitch, randomly);
-        let at = [m.position.x, m.eye_y() - f64::from(0.3f32), m.position.z];
+        let at = [
+            m.core.position.x,
+            m.eye_y() - f64::from(0.3f32),
+            m.core.position.z,
+        ];
         let thrower = thrown_from_hand.then(|| self.uuid_for(id));
         self.spawn_item(stack, at, v, 40);
         let item = self.just_spawned_item()?;
         item.thrower = thrower;
-        Some(item.id)
+        Some(item.core.id)
     }
 }
 

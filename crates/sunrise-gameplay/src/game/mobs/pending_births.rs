@@ -7,6 +7,7 @@
 
 use super::native_pending_children::{BabyChildSlot, ChildConstraint, PendingMob, SplitChildList};
 use crate::game::ServerGame;
+use crate::game::server_side::lan_entities::{advance_entity_id_counter, commit_next_entity_id};
 use mod_api::{BabyEntitySpawnChild, MobSplitChildren, UnspawnedMob, UnspawnedMobError};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +39,7 @@ impl ServerGame<'_> {
     /// Move constructor state out of the level before lending a proposed child. Dropping
     /// the owned value now discards just this child's unpublished data.
     fn stash_pending_child(&mut self, mut mob: Mob, action: u64) -> PendingMob {
-        let id = std::mem::replace(&mut mob.id, 0);
+        let id = std::mem::replace(&mut mob.core.id, 0);
         let (uuid, attachments, initialized) = self.take_pending_state(id);
         PendingMob {
             mob,
@@ -127,17 +128,14 @@ impl ServerGame<'_> {
                 origin == action
                     && !self.common.persist.uuids.contains_key(&id)
                     && !self.common.entity_attachments.contains_key(&id)
-                    && !self.common.entities.mobs.iter().any(|m| m.id == id)
+                    && !self.common.entities.mobs.iter().any(|m| m.core.id == id)
             })
             .map(|(_, id)| id);
-        mob.id = match reused {
+        mob.core.id = match reused {
             Some(id) => id,
-            None => {
-                self.server.next_entity += 1;
-                self.server.next_entity
-            }
+            None => commit_next_entity_id(&mut self.server.next_entity),
         };
-        let id = mob.id;
+        let id = mob.core.id;
         if let Some(uuid) = uuid {
             self.common.persist.uuids.insert(id, uuid);
         }
@@ -165,17 +163,17 @@ impl ServerGame<'_> {
         action: u64,
         kind: &str,
     ) -> PendingMob {
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         let (random, uuid) = sunrise_sim::mobs::living_random();
         let mut child = Mob::with_random(
             self.server.next_entity,
             dying.kind.clone(),
-            dying.position,
+            dying.core.position,
             0.0,
             random,
         );
-        self.common.persist.uuids.insert(child.id, uuid);
-        self.initialize_unpublished_mob(child.id, kind);
+        self.common.persist.uuids.insert(child.core.id, uuid);
+        self.initialize_unpublished_mob(child.core.id, kind);
         sunrise_sim::mobs::cube::split_child(dying, &mut child, index);
         self.stash_pending_child(child, action)
     }
@@ -199,7 +197,7 @@ impl ServerGame<'_> {
         let dimension = self.common.dim;
         let resources = self.common.res.clone();
         let attributes = self.common.motion.attributes().clone();
-        let (parent, size) = (dying.id, dying.extra.size);
+        let (parent, size) = (dying.core.id, dying.extra.size);
         let mut pending = (0..drawn)
             .map(|i| self.split_proposal(dying, i, action, kind))
             .collect();

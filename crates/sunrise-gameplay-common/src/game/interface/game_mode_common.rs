@@ -34,6 +34,7 @@ pub fn relative(pos: [i32; 3], face: sunrise_core::geometry::Direction) -> [i32;
 
 impl crate::game::CommonGame<'_> {
     /// `MultiPlayerGameMode.isSpectator()` on a client; `ServerPlayer.isSpectator()` on a server.
+    #[inline(always)]
     pub fn spectator(&self) -> bool {
         self.mode == GameMode::Spectator
     }

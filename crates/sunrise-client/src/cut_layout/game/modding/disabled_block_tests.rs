@@ -266,13 +266,11 @@ pub(crate) mod tests {
                 id: "inert_test",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
-                builtin: false,
             },
             BuiltMod {
                 id: "namespace_claimant",
                 version: "1.0.0",
                 side: mod_api::Side::Both,
-                builtin: false,
             },
         ];
         let dir = tempfile::tempdir().unwrap();
@@ -294,7 +292,10 @@ pub(crate) mod tests {
             std::fs::write(path.join("src/lib.rs"), "").unwrap();
         }
         let sources = sunrise_gameplay_common::game::mods::ModsState {
-            native: Arc::new(Runtime::load(&dir.path().join("sunrise-client"), BUILT).unwrap()),
+            native: Arc::new(
+                Runtime::load_with_builtins(&dir.path().join("sunrise-client"), BUILT, &[])
+                    .unwrap(),
+            ),
             ..Default::default()
         };
         let probe = Arc::new(Probe::default());
@@ -642,15 +643,32 @@ pub(crate) mod tests {
                 let replacement = registry
                     .default_state("minecraft:stripped_oak_log")
                     .unwrap();
+                let block_maps = Arc::new(BlockMaps::from_values(
+                    [(
+                        "minecraft:observer",
+                        BlockMapValue::Waxable {
+                            waxed: "inert_test:machine".into(),
+                            generate_block_transform: true,
+                        },
+                    )],
+                    |_| 0,
+                ));
                 game.res
                     .behaviours()
-                    .set_block_maps(Some(Arc::new(BlockMaps::from_values(
-                        [(
-                            "minecraft:observer",
-                            BlockMapValue::Waxable("inert_test:machine".into()),
-                        )],
-                        |_| 0,
-                    ))));
+                    .set_block_maps(Some(block_maps.clone()));
+                let (ox, wax) = block_maps.generated_axe_transforms();
+                let bindings =
+                    sunrise_sim::block_transform::provider_bindings(registry, None).unwrap();
+                let extra = sunrise_sim::block_transform::assemble_extra_transformers(
+                    [],
+                    ox,
+                    wax,
+                    [],
+                    &bindings,
+                );
+                game.res.set_transformers(Arc::new(
+                    sunrise_sim::block_transform::Transformers::default().with_extra(extra, None),
+                ));
                 let hit = Hit {
                     pos: [POS.x, POS.y, POS.z],
                     face: [0, 1, 0],

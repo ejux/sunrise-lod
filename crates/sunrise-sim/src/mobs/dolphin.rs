@@ -33,9 +33,9 @@ impl SwimToTreasure {
     fn arrived(m: &Mob) -> bool {
         let Some(t) = m.extra.home else { return false };
         let d = [
-            f64::from(t[0]) + 0.5 - m.position.x,
-            m.position.y.floor() + 0.5 - m.position.y,
-            f64::from(t[2]) + 0.5 - m.position.z,
+            f64::from(t[0]) + 0.5 - m.core.position.x,
+            m.core.position.y.floor() + 0.5 - m.core.position.y,
+            f64::from(t[2]) + 0.5 - m.core.position.z,
         ];
         d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 16.0
     }
@@ -64,7 +64,7 @@ impl Goal for SwimToTreasure {
         m.nav_stop();
         // The game looks for the structure and sets the position, or none.
         m.extra.home = None;
-        cx.events.push(MobEvent::DolphinTreasure { mob: m.id });
+        cx.events.push(MobEvent::DolphinTreasure { mob: m.core.id });
     }
     #[inline]
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
@@ -77,9 +77,9 @@ impl Goal for SwimToTreasure {
         let Some(t) = m.extra.home else { return };
         let close = m.ai.nav.target_pos.is_some_and(|p| {
             let d = [
-                f64::from(p[0]) + 0.5 - m.position.x,
-                f64::from(p[1]) + 0.5 - m.position.y,
-                f64::from(p[2]) + 0.5 - m.position.z,
+                f64::from(p[0]) + 0.5 - m.core.position.x,
+                f64::from(p[1]) + 0.5 - m.core.position.y,
+                f64::from(p[2]) + 0.5 - m.core.position.z,
             ];
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 144.0
         });
@@ -119,10 +119,10 @@ impl Goal for SwimToTreasure {
         if cx.level.random().next_int_bound(reduced(80)).unwrap_or(1) == 0 {
             // Entity event 38: happy villager particles about the dolphin.
             cx.events.push(MobEvent::AroundSelf {
-                mob: m.id,
+                mob: m.core.id,
                 event: 38,
                 kind: "happy_villager",
-                feet: [m.position.x, m.position.y, m.position.z],
+                feet: [m.core.position.x, m.core.position.y, m.core.position.z],
                 width: f64::from(m.width()),
                 height: f64::from(m.height()),
                 burst: sunrise_level::particle_options::Burst::DOLPHIN,
@@ -231,9 +231,9 @@ impl Goal for Jump {
         }
         let [sx, sz] = motion_step(m.yaw);
         let (bx, by, bz) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         let w = cx.w;
         [0, 1, 4, 5, 6, 7].into_iter().all(|i| {
@@ -247,7 +247,7 @@ impl Goal for Jump {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        let yd = m.velocity.y;
+        let yd = m.core.velocity.y;
         (yd * yd >= f64::from(0.03f32)
             || m.head_pitch == 0.0
             || m.head_pitch.abs() >= 10.0
@@ -257,9 +257,9 @@ impl Goal for Jump {
     #[inline]
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
         let [sx, sz] = motion_step(m.yaw);
-        m.velocity.x += f64::from(sx) * 0.6;
-        m.velocity.y += 0.7;
-        m.velocity.z += f64::from(sz) * 0.6;
+        m.core.velocity.x += f64::from(sx) * 0.6;
+        m.core.velocity.y += 0.7;
+        m.core.velocity.z += f64::from(sz) * 0.6;
         m.nav_stop();
     }
     #[inline]
@@ -271,15 +271,15 @@ impl Goal for Jump {
         let already = self.breached;
         if !already {
             self.breached = cx.w.fluid(
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ) == Fluid::Water;
         }
         if self.breached && !already {
             m.sound("entity.dolphin.jump", cx.events);
         }
-        let v = m.velocity;
+        let v = m.core.velocity;
         if v.y * v.y < f64::from(0.03f32) && m.head_pitch != 0.0 {
             // Mth.rotLerp(0.2, xRot, 0).
             m.head_pitch += 0.2 * super::living::wrap(0.0 - m.head_pitch);
@@ -517,9 +517,9 @@ fn drop_item(m: &mut Mob, events: &mut Vec<MobEvent>) -> bool {
         f64::from(pow * yaw.mcos() * pitch.mcos() + dir.msin() * pow2),
     ];
     events.push(MobEvent::ThrowItem {
-        mob: m.id,
+        mob: m.core.id,
         stack,
-        at: [m.position.x, y_hand, m.position.z],
+        at: [m.core.position.x, y_hand, m.core.position.z],
         motion,
         pickup_delay: 40,
     });
@@ -781,7 +781,7 @@ mod treasure_play_tests {
                 if silent {
                     assert!(sounds.is_empty(), "a silent dolphin squeaked: {sounds:?}");
                 } else {
-                    let feet = [m.position.x, m.position.y, m.position.z];
+                    let feet = [m.core.position.x, m.core.position.y, m.core.position.z];
                     assert_eq!(sounds, vec![("entity.dolphin.play", feet, 1.0, 1.0)]);
                 }
             }
@@ -821,7 +821,7 @@ mod jump_turn_tests {
                 for pitch in [0.0f32, 30.0, -12.5] {
                     let kind = Arc::new(types.types["minecraft:dolphin"].clone());
                     let mut m = Mob::new(1, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
-                    m.velocity = Vec3::new(v[0], v[1], v[2]);
+                    m.core.velocity = Vec3::new(v[0], v[1], v[2]);
                     m.head_pitch = pitch;
                     let mut test_level = crate::health::TestLevel::new(0);
                     let level = &mut test_level.level();

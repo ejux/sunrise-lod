@@ -3,7 +3,7 @@ pub use parts::{BlockCapabilityProvider, BlockProvider, BlockProviders, block_pr
 mod __private {
     pub use crate::parts::{
         BlockEntityTickerSelector, RegisteredBlockEntityTickerSelector,
-        RegisteredBlockEntityTransform, block_entity_ticker_selectors, block_entity_transforms,
-        block_entity_type_listens, block_entity_types,
+        RegisteredBlockEntityTransform, block_entity_block_listens, block_entity_ticker_selectors,
+        block_entity_transforms, block_entity_type_listens, block_entity_types,
     };
 }

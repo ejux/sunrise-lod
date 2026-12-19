@@ -15,8 +15,8 @@ const VALUE: AttachmentType<i32> = AttachmentType {
     name: "value",
     default: || 0,
     codec: Some(AttachmentCodec {
-        encode: |value| Ok(Compound::from([("n".into(), Tag::Int(*value))])),
-        decode: |data| match data.get(&"n".into()) {
+        encode: |value, _| Ok(Some(Compound::from([("n".into(), Tag::Int(*value))]))),
+        decode: |data, _| match data.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -216,7 +216,9 @@ fn nested_player_turns_preserve_binding_and_rollback_whole_membership() {
             .test_attachment_slot(Holder::Player(112), AttachmentAccess::Existing)
             .unwrap()
             .clone();
-        let saved_nbt = saved.try_to_nbt().unwrap();
+        let saved_nbt = saved
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap();
         let before = index
             .lock()
             .unwrap()
@@ -247,7 +249,12 @@ fn nested_player_turns_preserve_binding_and_rollback_whole_membership() {
         assert_eq!(rows(&index, "value"), [(112, 7), (113, 8)]);
         assert_eq!(rows(&index, "other"), [(112, 4)]);
         assert_eq!(VALUE.get_existing(&mut saved, Holder::Level), Ok(Some(7)));
-        assert_eq!(saved.try_to_nbt().unwrap(), saved_nbt);
+        assert_eq!(
+            saved
+                .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                .unwrap(),
+            saved_nbt
+        );
         assert_eq!(before[0].entry.read(&VALUE), Ok(&7));
         for binding in bindings {
             assert!(

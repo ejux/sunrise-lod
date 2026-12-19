@@ -87,9 +87,9 @@ fn tempted(m: &Mob, w: &MobWorld) -> bool {
 /// `AnimalMakeLove.checkExtraStartConditions`: the goat is in love and an
 /// adult goat in love is near, so `BREED_TARGET` is set or about to be.
 fn breeding(m: &Mob, w: &MobWorld) -> bool {
-    let id = m.id;
+    let id = m.core.id;
     m.extra.in_love > 0
-        && w.nearby(m.position, 8.0, move |s| {
+        && w.nearby(m.core.position, 8.0, move |s| {
             s.id != id && s.species == super::Species::Goat && s.in_love && !s.baby
         })
         .next()
@@ -158,9 +158,9 @@ fn lower_head(m: &mut Mob, events: &mut Vec<MobEvent>, lower: bool) {
     if m.extra.goat.lowering_head != lower {
         let event: i8 = if lower { 58 } else { 59 };
         entity_event(m, event as u8);
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event,
             at,
         });
@@ -217,7 +217,7 @@ fn ramming_start(m: &mut Mob, w: &MobWorld, target: [i32; 3]) -> Option<[i32; 3]
             starts.push(p);
         }
     }
-    let here = block_of(m.position);
+    let here = block_of(m.core.position);
     let sqr = |p: &[i32; 3]| {
         (0..3)
             .map(|i| i64::from(p[i] - here[i]).pow(2))
@@ -251,15 +251,15 @@ fn nearest_target(m: &mut Mob, w: &MobWorld) -> Option<Who> {
         && p.alive
         && !p.creative
         && !p.spectator
-        && !p.allies.contains(&m.id)
+        && !p.allies.contains(&m.core.id)
         && m.distance_sqr(p.position) <= SENSE_RANGE * SENSE_RANGE
         && m.sees(w, Who::Player)
     {
         best = Some((Who::Player, m.distance_sqr(p.position)));
     }
-    let id = m.id;
+    let id = m.core.id;
     let mobs: Vec<(u32, f64)> = w
-        .nearby(m.position, SENSE_RANGE, |s| {
+        .nearby(m.core.position, SENSE_RANGE, |s| {
             s.id != id && s.species != super::Species::Goat && !s.playing_dead
         })
         .map(|s| (s.id, m.distance_sqr(s.position)))
@@ -346,7 +346,8 @@ impl Goal for Ram {
             Phase::Prepare => prepare_tick(m, cx),
             Phase::RamStart => {
                 // RamTarget.start: charge from here at the ram target.
-                let (Some(target), here) = (m.extra.goat.ram_target, block_of(m.position)) else {
+                let (Some(target), here) = (m.extra.goat.ram_target, block_of(m.core.position))
+                else {
                     return;
                 };
                 let d = Vec3::new(
@@ -380,7 +381,7 @@ fn prepare_tick(m: &mut Mob, cx: &mut Cx) {
         f64::from(c.start[1]),
         f64::from(c.start[2]) + 0.5,
     ];
-    if m.ai.nav.is_done() && block_of(m.position) != c.start {
+    if m.ai.nav.is_done() && block_of(m.core.position) != c.start {
         m.nav_move_to_entity(cx.w, at, 0, 1.25);
     }
     if block_of(t.position) != c.target_pos {
@@ -388,7 +389,7 @@ fn prepare_tick(m: &mut Mob, cx: &mut Cx) {
         lower_head(m, cx.events, false);
         m.nav_stop();
         choose(m, cx.w, c.target);
-    } else if block_of(m.position) == c.start {
+    } else if block_of(m.core.position) == c.start {
         lower_head(m, cx.events, true);
         let since = *m.extra.goat.reached_at.get_or_insert(now);
         if i64::from(now - since) >= RAM_PREPARE_TIME {
@@ -424,7 +425,7 @@ fn ram_tick(m: &mut Mob, cx: &mut Cx) {
     } else {
         "entity.goat.ram_impact"
     };
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     if let Some(target) = rammed(m, cx.w) {
         // hurtServer by `noAggroMobAttack`, then the knockback.
         let amount = m.attrs.attack_damage;
@@ -445,7 +446,7 @@ fn ram_tick(m: &mut Mob, cx: &mut Cx) {
                 source: Damage {
                     direct: None,
                     kind: DamageKind::MobAttackNoAggro,
-                    ..Damage::mob(m.id, from)
+                    ..Damage::mob(m.core.id, from)
                 },
             }),
         }
@@ -469,7 +470,7 @@ fn ram_tick(m: &mut Mob, cx: &mut Cx) {
             power,
             x: d.x,
             z: d.z,
-            source: Damage::mob(m.id, from),
+            source: Damage::mob(m.core.id, from),
             apply_blocking: Some(amount),
         };
         cx.events.push(if target == Who::Player {
@@ -498,14 +499,14 @@ fn rammed(m: &Mob, w: &MobWorld) -> Option<Who> {
         && p.alive
         && !p.creative
         && !p.spectator
-        && !p.allies.contains(&m.id)
+        && !p.allies.contains(&m.core.id)
         && p.bounds.intersects(bounds)
     {
         return Some(Who::Player);
     }
     w.others_near(bounds)
         .find(|s| {
-            s.id != m.id
+            s.id != m.core.id
                 && s.alive
                 && s.species != super::Species::Goat
                 && !s.playing_dead
@@ -516,8 +517,8 @@ fn rammed(m: &Mob, w: &MobWorld) -> Option<Who> {
 /// `RamTarget.hasRammedHornBreakingBlock`: the block one step ahead, or the
 /// one above it, snaps a horn.
 fn rammed_horn_block(m: &Mob, w: &MobWorld) -> bool {
-    let ahead = Vec3::new(m.velocity.x, 0.0, m.velocity.z).normalize();
-    let at = block_of(m.position.add_vector(ahead));
+    let ahead = Vec3::new(m.core.velocity.x, 0.0, m.core.velocity.z).normalize();
+    let at = block_of(m.core.position.add_vector(ahead));
     let snaps =
         |p: [i32; 3]| w.has_tag("minecraft:snaps_goat_horn", w.block_name(p[0], p[1], p[2]));
     snaps(at) || snaps([at[0], at[1] + 1, at[2]])
@@ -543,9 +544,9 @@ fn drop_horn(m: &mut Mob, events: &mut Vec<MobEvent>) -> bool {
     let mut between = |min: f32, max: f32| f64::from(m.random.next_float() * (max - min) + min);
     let motion = [between(-0.2, 0.2), between(0.3, 0.7), between(-0.2, 0.2)];
     events.push(MobEvent::DropGoatHorn {
-        mob: m.id,
+        mob: m.core.id,
         screaming: m.extra.screaming,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
         motion,
     });
     true

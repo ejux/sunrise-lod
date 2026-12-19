@@ -50,7 +50,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|other| other.id == mob)
+                .find(|other| other.core.id == mob)
                 .is_none_or(|other| other.ai.target.is_some())
         {
             return;
@@ -184,7 +184,7 @@ impl ServerGame<'_> {
         // setItemSlotAndDropWhenKilled, then persistenceRequired.
         set_drop_chance(m, slot, 2.0);
         m.persistent = true;
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         if let (true, Some(old)) = (drop_old, old) {
             self.spawn_item_own(old, at, 10);
         }
@@ -215,9 +215,9 @@ impl ServerGame<'_> {
         }
         let r = &mut self.common.world.random;
         let to = [
-            m.position.x + f64::from(r.next_float() * 8.0 - 4.0),
-            m.position.y + 1.0,
-            m.position.z + f64::from(r.next_float() * 8.0 - 4.0),
+            m.core.position.x + f64::from(r.next_float() * 8.0 - 4.0),
+            m.core.position.y + 1.0,
+            m.core.position.z + f64::from(r.next_float() * 8.0 - 4.0),
         ];
         self.piglin_throw(index, to, stack);
     }
@@ -236,11 +236,11 @@ impl ServerGame<'_> {
     /// Pickup delay is default (10 ticks). Hand Y pos is `eyeY - 0.3`.
     fn piglin_throw(&mut self, index: usize, target_pos: [f64; 3], stack: ItemStack) {
         let m = &self.common.entities.mobs[index];
-        let from = [m.position.x, m.eye_y() - 0.3, m.position.z];
+        let from = [m.core.position.x, m.eye_y() - 0.3, m.core.position.z];
         let d = [
-            target_pos[0] - m.position.x,
-            target_pos[1] - m.position.y,
-            target_pos[2] - m.position.z,
+            target_pos[0] - m.core.position.x,
+            target_pos[1] - m.core.position.y,
+            target_pos[2] - m.core.position.z,
         ];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
         const VELOCITY: f64 = 0.30000001192092896;
@@ -256,15 +256,9 @@ impl ServerGame<'_> {
     /// `#minecraft:piglin_safe_armor`, once the parts of its item answered
     /// (`ItemPart::makes_piglins_neutral`). An item with no part for it costs one
     /// table lookup.
+    #[inline(always)]
     pub(in crate::game::server_side) fn wearing_gold(&self) -> bool {
-        let tag = self
-            .common
-            .res
-            .items()
-            .item_tags
-            .get("minecraft:piglin_safe_armor");
-        self.common.armor.iter().rev().flatten().any(|s| {
-            let mut neutral = tag.is_some_and(|t| t.contains(&*s.item));
+        self.piglin_safe_armor(&self.common.armor, |s, mut neutral| {
             if mod_api::__private::item_listens(mod_api::HookId::MakesPiglinsNeutral, &s.item)
                 && let Some(epoch) = self.common.native_lifecycle.epoch()
                 && let Some(p) = self.common.player.as_ref()
@@ -275,6 +269,24 @@ impl ServerGame<'_> {
             }
             neutral
         })
+    }
+
+    pub(in crate::game::server_side) fn piglin_safe_armor(
+        &self,
+        armor: &[Option<ItemStack>; 4],
+        mut answer: impl FnMut(&ItemStack, bool) -> bool,
+    ) -> bool {
+        let tag = self
+            .common
+            .res
+            .items()
+            .item_tags
+            .get("minecraft:piglin_safe_armor");
+        armor
+            .iter()
+            .rev()
+            .flatten()
+            .any(|stack| answer(stack, tag.is_some_and(|t| t.contains(&*stack.item))))
     }
     /// Piglins notice wanted items on the ground within 9 blocks (`PiglinAi.wantsToPickup`:
     /// gold and other loved items, nuggets, food, gear), walk to them and
@@ -292,15 +304,15 @@ impl ServerGame<'_> {
             let m = &self.common.entities.mobs[i];
             if m.species() != Species::Piglin
                 || !m.alive()
-                || !self.common.creatures.ticked.contains(&m.id)
+                || !self.common.creatures.ticked.contains(&m.core.id)
             {
                 continue;
             }
             // `Piglin.wantsToPickUp`: NeoForge's `canEntityGrief` for the piglin.
-            if !self.entity_grief(m.id, griefing) {
+            if !self.entity_grief(m.core.id, griefing) {
                 continue;
             }
-            let pos = m.position;
+            let pos = m.core.position;
             // NearestItemSensor: the nearest wanted item within 32 that the piglin
             // sees (eye to eye); GoToWantedItem then walks to it within 9 blocks.
             let w = self.mob_world_base(&[]);
@@ -311,13 +323,17 @@ impl ServerGame<'_> {
                 .dropped
                 .iter()
                 .enumerate()
-                .map(|(j, e)| (j, e.position.distance_squared(pos)))
+                .map(|(j, e)| (j, e.core.position.distance_squared(pos)))
                 .filter(|(_, d)| *d < 32.0 * 32.0)
                 .filter(|&(j, _)| self.piglin_wants(m, &self.common.entities.dropped[j].stack))
                 .filter(|&(j, _)| {
                     // ItemEntity's eye height is 0.2125.
                     let e = &self.common.entities.dropped[j];
-                    let at = Vec3::new(e.position.x, e.position.y + 0.2125, e.position.z);
+                    let at = Vec3::new(
+                        e.core.position.x,
+                        e.core.position.y + 0.2125,
+                        e.core.position.z,
+                    );
                     w.line_of_sight(eye, at)
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -331,16 +347,16 @@ impl ServerGame<'_> {
                 continue;
             };
             let e = &self.common.entities.dropped[j];
-            let close = (e.position.x - pos.x).abs() <= 1.3
-                && (e.position.z - pos.z).abs() <= 1.3
-                && (e.position.y - pos.y).abs() <= 1.0;
+            let close = (e.core.position.x - pos.x).abs() <= 1.3
+                && (e.core.position.z - pos.z).abs() <= 1.3
+                && (e.core.position.y - pos.y).abs() <= 1.0;
             if !close || e.pickup_delay > 0 {
                 self.common.entities.mobs[i].extra.point =
-                    Some([e.position.x, e.position.y, e.position.z]);
+                    Some([e.core.position.x, e.core.position.y, e.core.position.z]);
                 continue;
             }
             // Nuggets come whole, anything else one at a time.
-            let (taken_item, id) = (e.clone(), self.common.entities.mobs[i].id);
+            let (taken_item, id) = (e.clone(), self.common.entities.mobs[i].core.id);
             let item = e.stack.item.clone();
             self.server_mob_take_item(&taken_item, id);
             // LivingEntity.onItemPickup, before PiglinAi.pickUpItem splits the stack.
@@ -393,7 +409,7 @@ impl ServerGame<'_> {
             m.extra
                 .set_slot_stack(sunrise_items::equipment::OFFHAND, None);
             set_slot_enchantments(m, OFFHAND, Vec::new());
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             self.spawn_item_own(old, at, 10);
         }
         let m = &mut self.common.entities.mobs[index];
@@ -437,7 +453,13 @@ impl ServerGame<'_> {
     /// after stashing or throwing the old item. An empty off hand (a second stop
     /// of the same hit) does nothing.
     pub fn finish_admiring(&mut self, mob: u32) {
-        let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+        let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == mob)
+        else {
             return;
         };
         let barter = !std::mem::take(&mut self.common.entities.mobs[i].extra.piglin.hit_stop);
@@ -503,7 +525,7 @@ impl ServerGame<'_> {
         // throws, so the barters leave the hand the piglin admires them in.
         self.common.entities.mobs[i].swing_hand_modified(true, SwingAnimation::DEFAULT);
         let m = &self.common.entities.mobs[i];
-        let at = m.position;
+        let at = m.core.position;
         let host = self
             .common
             .player
@@ -609,9 +631,9 @@ impl ServerGame<'_> {
                 || m.is_baby()
                 || !m.alive()
                 || !is_idle(m)
-                || (m.position.x - at.x).abs() > 16.0
-                || (m.position.y - at.y).abs() > 16.0
-                || (m.position.z - at.z).abs() > 16.0
+                || (m.core.position.x - at.x).abs() > 16.0
+                || (m.core.position.y - at.y).abs() > 16.0
+                || (m.core.position.z - at.z).abs() > 16.0
             {
                 continue;
             }
@@ -624,7 +646,7 @@ impl ServerGame<'_> {
             } else {
                 player_uuid
             };
-            let id = self.common.entities.mobs[i].id;
+            let id = self.common.entities.mobs[i].core.id;
             let change = if mod_api::__private::listened(mod_api::HookId::LivingChangeTarget) {
                 let original = self
                     .server
@@ -652,7 +674,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == id && !m.removed)
+                .position(|m| m.core.id == id && !m.removed)
             else {
                 continue;
             };

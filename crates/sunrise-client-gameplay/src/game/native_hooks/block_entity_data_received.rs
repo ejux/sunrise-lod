@@ -10,6 +10,7 @@ use sunrise_gameplay_common::game::native_hooks::block_entity_read::ResidentRead
 struct ClientDataReadAccess<'g, 'w> {
     game: &'g crate::game::ClientGame<'w>,
     subject: BlockEntityRef,
+    kind: Option<mod_api::BlockEntityTypeKey>,
 }
 
 impl BlockEntityClientReadAccess for ClientDataReadAccess<'_, '_> {
@@ -26,6 +27,10 @@ impl BlockEntityClientReadAccess for ClientDataReadAccess<'_, '_> {
             Some(BlockEntity::Mod(entity)) => Some(entity.id()),
             _ => None,
         }
+    }
+
+    fn route_kind_key(&self) -> Option<mod_api::BlockEntityTypeKey> {
+        self.kind
     }
 
     fn with_view(&self, call: &mut dyn FnMut(BlockEntityReadView<'_>)) {
@@ -76,16 +81,18 @@ impl crate::game::ClientGame<'_> {
         let Some(level) = self.native_client_level() else {
             return;
         };
-        let (Some(BlockEntity::Mod(_)), Some(generation)) = (
+        let (Some(BlockEntity::Mod(entity)), Some(generation)) = (
             self.common.world.block_entities.get(&key),
             self.common.world.block_entities.generation(&key),
         ) else {
             return;
         };
+        let kind = entity.kind();
         let subject = mod_api::__private::game::block_entity_ref(level, pos, generation);
         let access = ClientDataReadAccess {
             game: self,
             subject,
+            kind,
         };
         native_block_entity_data_received(BlockEntityClientReadScope::new(&access), source, tag);
     }

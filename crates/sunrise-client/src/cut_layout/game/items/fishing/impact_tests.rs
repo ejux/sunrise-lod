@@ -63,7 +63,7 @@ fn entity_impact_includes_items_and_cancel_skips_hooking() {
                         0.0,
                         ItemStack::new("minecraft:stone", 1),
                     );
-                    (game.entities.dropped[0].id, "minecraft:item", 2.875)
+                    (game.entities.dropped[0].core.id, "minecraft:item", 2.875)
                 } else {
                     let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
                     game.entities

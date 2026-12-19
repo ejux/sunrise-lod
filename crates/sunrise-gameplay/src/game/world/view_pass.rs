@@ -240,7 +240,7 @@ pub mod tests {
             .iter()
             .find(|m| m.kind.id == entity)
             .unwrap();
-        summoned.id as i32
+        summoned.core.id as i32
     }
 
     /// The viewer, a server player.

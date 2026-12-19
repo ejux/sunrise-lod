@@ -322,9 +322,21 @@ fn check_signs(game: &mut crate::game::ClientGame<'_>) {
             set_camera(game, SUBJECT);
             check(game, true);
             // Move after selection: removal must keep the last base position, not the first.
-            game.entities.armor_stands.last_mut().unwrap().position.x = FAR.x;
+            game.entities
+                .armor_stands
+                .last_mut()
+                .unwrap()
+                .core
+                .position
+                .x = FAR.x;
             check(game, false);
-            game.entities.armor_stands.last_mut().unwrap().position.x = 4.5;
+            game.entities
+                .armor_stands
+                .last_mut()
+                .unwrap()
+                .core
+                .position
+                .x = 4.5;
             remove(game, SUBJECT);
             assert!(game.entities.armor_stands.is_empty());
             assert_eq!(

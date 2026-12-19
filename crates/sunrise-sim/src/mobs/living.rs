@@ -356,15 +356,16 @@ impl TravelTail {
             }
             Self::Flying { drag } => {
                 mob.set_velocity(Vec3::new(
-                    mob.velocity.x * drag,
-                    mob.velocity.y * drag,
-                    mob.velocity.z * drag,
+                    mob.core.velocity.x * drag,
+                    mob.core.velocity.y * drag,
+                    mob.core.velocity.z * drag,
                 ));
             }
             Self::FallFlying { before } => {
                 if mob.ground.horizontal_collision {
                     let damage = ((before
-                        - (mob.velocity.x * mob.velocity.x + mob.velocity.z * mob.velocity.z)
+                        - (mob.core.velocity.x * mob.core.velocity.x
+                            + mob.core.velocity.z * mob.core.velocity.z)
                             .sqrt())
                         * 10.0
                         - 3.0) as f32;
@@ -379,7 +380,11 @@ impl TravelTail {
                         if !mob.silent {
                             events.push(MobEvent::Sound(
                                 sound,
-                                [mob.position.x, mob.position.y, mob.position.z],
+                                [
+                                    mob.core.position.x,
+                                    mob.core.position.y,
+                                    mob.core.position.z,
+                                ],
                                 1.0,
                                 1.0,
                             ));
@@ -567,9 +572,9 @@ impl Mob {
             return;
         }
         let center = Vec3::new(
-            self.position.x,
-            self.position.y + old_h / 2.0,
-            self.position.z,
+            self.core.position.x,
+            self.core.position.y + old_h / 2.0,
+            self.core.position.z,
         );
         let dw = (new_w - old_w).max(0.0) + 1.0e-6;
         let dh = (new_h - old_h).max(0.0) + 1.0e-6;
@@ -597,12 +602,13 @@ impl Mob {
         false
     }
     pub fn eye_y(&self) -> f64 {
-        self.position.y + self.eye_height()
+        self.core.position.y + self.eye_height()
     }
     /// `LivingEntity.getScale`: the `minecraft:scale` the server sent on this
     /// living entity (`extra.model_scale`, 0 when none came), through the
     /// species' `sanitizeScale` override. Every box, eye height, seat and
     /// shadow radius takes it.
+    #[inline]
     pub fn model_scale(&self) -> f32 {
         let scale = if self.extra.model_scale > 0.0 {
             self.extra.model_scale
@@ -622,6 +628,7 @@ impl Mob {
     /// `EntityDimensions` (float width, height and eye height) widened to double.
     /// An `entity_size` answer (`EntityEvent.Size`) replaces them while the mob is still in
     /// the pose and vanilla size it was asked for.
+    #[inline]
     pub fn dims(&self) -> (f64, f64, f64) {
         let pose = self.pose();
         let vanilla = self.dims_in_pose(pose);
@@ -675,13 +682,17 @@ impl Mob {
     /// do) times its `minecraft:scale` (`getScale`), width, height and eye
     /// height alike — except fixed boxes: sleeping, dying avatars and
     /// digging/emerging wardens (`EntityDimensions.fixed`).
+    #[inline]
     pub fn dims_in_pose(&self, pose: mod_api::Pose) -> (f64, f64, f64) {
         if pose == mod_api::Pose::Sleeping {
             return (f64::from(0.2_f32), f64::from(0.2_f32), f64::from(0.2_f32));
         }
         let k = &self.kind;
+        let species = k.species;
         let scale = self.model_scale();
-        if matches!(&*k.id, "minecraft:player" | "minecraft:mannequin") {
+        if species == super::Species::Mannequin
+            || (k.id.len() == "minecraft:player".len() && &*k.id == "minecraft:player")
+        {
             let d = crate::pose::Dimensions::avatar(pose, scale);
             return (
                 f64::from(d.width),
@@ -690,12 +701,12 @@ impl Mob {
             );
         }
         let (mut w, mut h, mut e) = (k.width as f32, k.height as f32, k.eye_height as f32);
-        // Sniffer.DIGGING_DIMENSIONS: 0.4 lower, its eyes at 0.81.
-        if k.species == super::Species::Sniffer && super::sniffer::digging(self) {
+        // Sniffer.DIGGING_DIMENSIONS: 0.4 lower, its eyes at 0.81 (before baby scale).
+        if species == super::Species::Sniffer && super::sniffer::digging(self) {
             (h, e) = (h - 0.4, 0.81);
         }
         if self.is_baby() {
-            match super::species::def(k.species).baby {
+            match super::species::def(species).baby {
                 super::species::Baby::Abs(bw, bh, be) => {
                     (w, h, e) = (bw as f32, bh as f32, be as f32)
                 }
@@ -706,49 +717,65 @@ impl Mob {
                 super::species::Baby::None => {}
             }
         }
-        // Goat.getDefaultDimensions: a long jump scales the box by 0.7.
-        if pose == mod_api::Pose::LongJumping && k.species == super::Species::Goat {
-            (w, h, e) = (w * 0.7_f32, h * 0.7_f32, e * 0.7_f32);
-        }
-        // Camel.getDefaultDimensions: a sitting camel is lower.
-        if super::camel::is_camel(k.species) && pose == mod_api::Pose::Sitting {
-            (w, h, e) = super::camel::sitting_dims(self.is_baby());
-        }
-        // Warden.getDefaultDimensions returns fixed dimensions while digging
-        // or emerging: EntityDimensions.scale leaves every component alone.
-        if k.species == super::Species::Warden && super::warden::digging_or_emerging(self) {
-            return (f64::from(w), 1.0, f64::from(0.85_f32));
-        }
-        if self.kind.species == super::Species::Pufferfish {
-            let s = super::aquatic::puff_scale(self.extra.size) as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        } else if self.kind.species == super::Species::Phantom {
-            // Phantom.getDefaultDimensions: 1 + 0.15 per size.
-            let s = 1.0 + 0.15 * self.extra.size as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        } else if self.extra.size > 0 {
-            let s = self.extra.size as f32;
-            (w, h, e) = (w * s, h * s, e * s);
-        }
-        // Shulker.getDefaultDimensions: the last scale, over everything
-        // above, is the lid opening upward on a shell attached to the floor.
-        if k.species == super::Species::Shulker
-            && let Some(s) = super::shulker::peek_height_scale(self)
-        {
-            (h, e) = (h * s, e * s);
-        }
-        // Salmon.getDefaultDimensions: the variant's bounding box scale (small
-        // 0.5, medium 1.0, large 1.5) over the whole fish box.
-        if k.species == super::Species::Salmon {
-            let s = super::aquatic::salmon_scale(self.extra.variant);
-            (w, h, e) = (w * s, h * s, e * s);
-        }
-        // PolarBear.getDefaultDimensions: the rear-up animation scales the box
-        // by (1, 1 + clientSideStandAnimation / 6), so a bear at full height is
-        // twice as tall, with its eyes twice as high and the same width.
-        if k.species == super::Species::PolarBear {
-            let f = super::polar_bear::stand_box_scale(self);
-            (h, e) = (h * f, e * f);
+        // The size every sized mob (slime, shulker, salmon, polar bear) scales its box by.
+        let size_scale = (self.extra.size > 0).then_some(self.extra.size as f32);
+        match species {
+            // Goat.getDefaultDimensions: a long jump scales the box by 0.7.
+            super::Species::Goat if pose == mod_api::Pose::LongJumping => {
+                (w, h, e) = (w * 0.7_f32, h * 0.7_f32, e * 0.7_f32);
+            }
+            // Camel.getDefaultDimensions: a sitting camel is lower.
+            super::Species::Camel | super::Species::CamelHusk if pose == mod_api::Pose::Sitting => {
+                (w, h, e) = super::camel::sitting_dims(self.is_baby());
+            }
+            // Warden.getDefaultDimensions returns fixed dimensions while digging
+            // or emerging: EntityDimensions.scale leaves every component alone.
+            super::Species::Warden if super::warden::digging_or_emerging(self) => {
+                return (f64::from(w), 1.0, f64::from(0.85_f32));
+            }
+            super::Species::Pufferfish => {
+                let s = super::aquatic::puff_scale(self.extra.size) as f32;
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            super::Species::Phantom => {
+                // Phantom.getDefaultDimensions: 1 + 0.15 per size.
+                let s = 1.0 + 0.15 * self.extra.size as f32;
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            // Shulker.getDefaultDimensions: the last scale, over everything
+            // above, is the lid opening upward on a shell attached to the floor.
+            super::Species::Shulker => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                if let Some(s) = super::shulker::peek_height_scale(self) {
+                    (h, e) = (h * s, e * s);
+                }
+            }
+            // Salmon.getDefaultDimensions: the variant's bounding box scale (small
+            // 0.5, medium 1.0, large 1.5) over the whole fish box.
+            super::Species::Salmon => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                let s = super::aquatic::salmon_scale(self.extra.variant);
+                (w, h, e) = (w * s, h * s, e * s);
+            }
+            // PolarBear.getDefaultDimensions: the rear-up animation scales the box
+            // by (1, 1 + clientSideStandAnimation / 6), so a bear at full height is
+            // twice as tall, with its eyes twice as high and the same width.
+            super::Species::PolarBear => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+                let f = super::polar_bear::stand_box_scale(self);
+                (h, e) = (h * f, e * f);
+            }
+            _ => {
+                if let Some(s) = size_scale {
+                    (w, h, e) = (w * s, h * s, e * s);
+                }
+            }
         }
         // `EntityDimensions.scale(getScale())`: width and height by the scale,
         // the eye height by its height factor (the same one).
@@ -768,7 +795,12 @@ impl Mob {
     /// tick's. A mob walking across a cell boundary is drawn lit by the cell it
     /// is drawn in.
     pub fn light_probe(&self, partial: f64) -> [i32; 3] {
-        eye_probe_cell(self.previous, self.position, self.eye_height(), partial)
+        eye_probe_cell(
+            self.previous,
+            self.core.position,
+            self.eye_height(),
+            partial,
+        )
     }
     pub fn width(&self) -> f32 {
         self.dims().0 as f32
@@ -877,13 +909,13 @@ impl Mob {
     /// `Entity.setDeltaMovement`: keep only finite values.
     pub(crate) fn set_velocity(&mut self, velocity: Vec3) {
         if velocity.is_finite() {
-            self.velocity = velocity;
+            self.core.velocity = velocity;
         }
     }
     /// Entity.moveRelative: input rotated by yaw and scaled to `speed`.
     pub fn move_relative(&mut self, speed: f32, input: Vec3) {
         let delta = sunrise_world::living_air::input_vector(input, speed, self.yaw);
-        self.set_velocity(self.velocity.add_vector(delta));
+        self.set_velocity(self.core.velocity.add_vector(delta));
     }
     /// Entity.move with block collisions and step-up; updates collision flags
     /// and fall distance (Entity.checkFallDamage).
@@ -900,7 +932,7 @@ impl Mob {
         let mut boxes = Vec::new();
         let solids = crate::entity_solids::Solids::new(
             crate::entity_solids::Mover::Mob {
-                id: self.id,
+                id: self.core.id,
                 happy_ghast: self.species() == super::Species::HappyGhast,
                 mount: self.extra.mount,
             },
@@ -947,10 +979,10 @@ impl Mob {
         crate::move_gate::arm_controlled(
             gate,
             w.loop_context,
-            self.id,
+            self.core.id,
             &self.kind.id,
             MoverType::SelfMovement,
-            self.velocity,
+            self.core.velocity,
             super::equine::controlled(self),
         );
         if gate.skipped() {
@@ -960,7 +992,7 @@ impl Mob {
         // Entity.move: with noPhysics the delta is applied through every block,
         // and no collision flag is set.
         if self.no_physics {
-            self.position = self.position.add_vector(wanted);
+            self.core.position = self.core.position.add_vector(wanted);
             self.ground.horizontal_collision = false;
             self.vertical_collision_below = false;
             return None;
@@ -973,7 +1005,7 @@ impl Mob {
             self.set_velocity(Vec3::ZERO);
         }
         let step = self.kind.step_height as f32;
-        let from = self.position;
+        let from = self.core.position;
         let scene = SceneCollisions {
             world: w.world,
             binding: w.collision,
@@ -983,7 +1015,9 @@ impl Mob {
         };
         // Entity.collide: the world border's walls stop the mob too, and so
         // do the entities it may not pass through.
-        let border = w.border.map(|b| (b, [self.position.x, self.position.z]));
+        let border = w
+            .border
+            .map(|b| (b, [self.core.position.x, self.core.position.z]));
         let entities = self.entity_collisions(w, wanted);
         let moved = crate::move_gate::scene_resolve_in_border_with(
             gate,
@@ -999,20 +1033,22 @@ impl Mob {
         let length = moved.x * moved.x + moved.y * moved.y + moved.z * moved.z;
         let wanted_length = wanted.x * wanted.x + wanted.y * wanted.y + wanted.z * wanted.z;
         if length > 1.0e-7 || wanted_length - length < 1.0e-7 {
-            if self.fall_distance != 0.0 && length >= 1.0 && fall_reset_hit(w, self.position, moved)
+            if self.fall_distance != 0.0
+                && length >= 1.0
+                && fall_reset_hit(w, self.core.position, moved)
             {
                 self.fall_distance = 0.0;
             }
-            self.position = Vec3::new(
-                self.position.x + moved.x,
-                self.position.y + moved.y,
-                self.position.z + moved.z,
+            self.core.position = Vec3::new(
+                self.core.position.x + moved.x,
+                self.core.position.y + moved.y,
+                self.core.position.z + moved.z,
             );
             super::living::section_writes::record_with(
-                self.id,
-                self.join,
+                self.core.id,
+                self.core.join,
                 from,
-                self.position,
+                self.core.position,
                 w.section_writer.clone(),
             );
         }
@@ -1062,7 +1098,7 @@ impl Mob {
         // horizontal speed of whatever the mob stands in or on.
         let factor = self.block_speed_factor(w);
         self.set_velocity(sunrise_world::entity_move::scale_by_block_speed(
-            self.velocity,
+            self.core.velocity,
             factor,
         ));
     }
@@ -1132,7 +1168,7 @@ impl Mob {
             w.world,
             w.movement,
             w.loop_context,
-            self.position,
+            self.core.position,
             self.ground.supporting_block,
         )
     }
@@ -1149,7 +1185,7 @@ impl Mob {
             w.facts,
             w.collision,
             self.bounds(),
-            &mut self.velocity,
+            &mut self.core.velocity,
             |pos| tops.push(pos),
         ) {
             self.fall_distance = 0.0;
@@ -1251,7 +1287,7 @@ impl Mob {
         if w.facts.is_air(state) {
             return;
         }
-        let at = landing_dust_at(self.position, pos);
+        let at = landing_dust_at(self.core.position, pos);
         events.push(MobEvent::LandingDust {
             state,
             at: [at.x, at.y, at.z],
@@ -1296,7 +1332,7 @@ impl Mob {
             && self.pushed_by_fluid()
             && self.species() != super::Species::Shulker
         {
-            self.velocity = w.pushed_by_currents(self.bounds(), self.velocity);
+            self.core.velocity = w.pushed_by_currents(self.bounds(), self.core.velocity);
         }
         if self.fluids.in_water {
             self.fall_distance = 0.0;
@@ -1347,7 +1383,11 @@ impl Mob {
                     && heard
                     && !self.silent
                 {
-                    let at = [self.position.x, self.position.y, self.position.z];
+                    let at = [
+                        self.core.position.x,
+                        self.core.position.y,
+                        self.core.position.z,
+                    ];
                     events.push(match sound {
                         std::borrow::Cow::Borrowed(name) => {
                             MobEvent::Sound(name, at, volume, pitch)
@@ -1360,8 +1400,12 @@ impl Mob {
                 // block is another.
                 events.push(MobEvent::GameEvent {
                     event: "minecraft:step",
-                    at: [self.position.x, self.position.y, self.position.z],
-                    source: self.id,
+                    at: [
+                        self.core.position.x,
+                        self.core.position.y,
+                        self.core.position.z,
+                    ],
+                    source: self.core.id,
                     state: if legacy == on { legacy_state } else { state },
                 });
                 self.ai.steps.next_step = self.next_step();
@@ -1369,7 +1413,7 @@ impl Mob {
                 self.ai.steps.next_step = self.next_step();
                 // Entity.waterSwimSound, and SkeletonHorse.playSwimSound's
                 // mapping of the volume it works out.
-                let v = self.velocity;
+                let v = self.core.velocity;
                 let speed =
                     (v.x * v.x * f64::from(0.2_f32) + v.y * v.y + v.z * v.z * f64::from(0.2_f32))
                         .sqrt() as f32;
@@ -1382,7 +1426,11 @@ impl Mob {
                 // when the mob is silent, and a skeleton horse counts there.
                 let sound = super::ai::swim_sound(self);
                 if !self.silent {
-                    let at = [self.position.x, self.position.y, self.position.z];
+                    let at = [
+                        self.core.position.x,
+                        self.core.position.y,
+                        self.core.position.z,
+                    ];
                     events.push(MobEvent::Sound(sound, at, volume, pitch));
                 }
             }
@@ -1395,8 +1443,12 @@ impl Mob {
             // every other tick (Bee.isFlapping, TICKS_PER_FLAP is 2).
             events.push(MobEvent::GameEvent {
                 event: "minecraft:flap",
-                at: [self.position.x, self.position.y, self.position.z],
-                source: self.id,
+                at: [
+                    self.core.position.x,
+                    self.core.position.y,
+                    self.core.position.z,
+                ],
+                source: self.core.id,
                 state: sunrise_world::registry::BlockStateId(0),
             });
         } else if w.facts.is_air(state) {
@@ -1410,8 +1462,12 @@ impl Mob {
             if flapped {
                 events.push(MobEvent::GameEvent {
                     event: "minecraft:flap",
-                    at: [self.position.x, self.position.y, self.position.z],
-                    source: self.id,
+                    at: [
+                        self.core.position.x,
+                        self.core.position.y,
+                        self.core.position.z,
+                    ],
+                    source: self.core.id,
                     state: sunrise_world::registry::BlockStateId(0),
                 });
             }
@@ -1447,7 +1503,7 @@ impl Mob {
         };
         let _ = scene.update_ground_support(
             &mut ground,
-            self.position,
+            self.core.position,
             self.bounds(),
             Some(moved),
             context,
@@ -1473,6 +1529,10 @@ impl Mob {
         if offset <= 1.0e-5 {
             return [p.x, p.y, p.z];
         }
+        let fallback_y = (self.core.position.y - f64::from(offset)).floor() as i32;
+        if offset > 0.5 || fallback_y == p.y {
+            return [p.x, fallback_y, p.z];
+        }
         let name = &w.facts.get(w.world.block(p.x, p.y, p.z)).name;
         let tall = [
             "minecraft:fences",
@@ -1481,22 +1541,18 @@ impl Mob {
         ]
         .iter()
         .any(|t| w.has_tag(t, name));
-        if offset <= 0.5 && tall {
+        if tall {
             [p.x, p.y, p.z]
         } else {
-            [
-                p.x,
-                (self.position.y - f64::from(offset)).floor() as i32,
-                p.z,
-            ]
+            [p.x, fallback_y, p.z]
         }
     }
     /// Entity.getOnPos(offset) without a supporting block record.
     pub fn on_pos(&self, offset: f32) -> [i32; 3] {
         [
-            self.position.x.floor() as i32,
-            (self.position.y - f64::from(offset)).floor() as i32,
-            self.position.z.floor() as i32,
+            self.core.position.x.floor() as i32,
+            (self.core.position.y - f64::from(offset)).floor() as i32,
+            self.core.position.z.floor() as i32,
         ]
     }
     /// `Block.fallOn` of the block under the mob (`Entity.checkFallDamage`):
@@ -1666,7 +1722,7 @@ impl Mob {
             crate::block_contact::fall(
                 level,
                 crate::block_contact::Contact {
-                    entity: self.id as i32,
+                    entity: self.core.id as i32,
                     kind: &self.kind.id,
                     state: w.world.block(p[0], p[1], p[2]),
                     position: sunrise_core::position::BlockPos::new(p[0], p[1], p[2]),
@@ -1771,7 +1827,11 @@ impl Mob {
     ) -> Result<bool, FallHurtStop> {
         // Breeze.causeFallDamage: a landing from higher than three blocks.
         if self.species() == super::Species::Breeze && distance > 3.0 {
-            let at = [self.position.x, self.position.y, self.position.z];
+            let at = [
+                self.core.position.x,
+                self.core.position.y,
+                self.core.position.z,
+            ];
             events.push(MobEvent::Sound("entity.breeze.land", at, 1.0, 1.0));
         }
         // Creeper.causeFallDamage: the fall swells the fuse, up to five ticks
@@ -1784,7 +1844,11 @@ impl Mob {
         let thud =
             super::equine::is_equine(self.species()) && !super::llama::is_llama(self.species());
         if thud && distance > 1.0 && !self.silent {
-            let at = [self.position.x, self.position.y, self.position.z];
+            let at = [
+                self.core.position.x,
+                self.core.position.y,
+                self.core.position.z,
+            ];
             let sound = if self.is_baby() {
                 "entity.baby_horse.land"
             } else {
@@ -1803,7 +1867,7 @@ impl Mob {
             let mut cancel = false;
             crate::landing::native_living_fall(
                 context,
-                self.id,
+                self.core.id,
                 &self.kind.id,
                 &mut distance,
                 &mut modifier,
@@ -1857,7 +1921,11 @@ impl Mob {
                 self.block_fall_sound(contact, events);
                 return Ok(true);
             }
-            let at = [self.position.x, self.position.y, self.position.z];
+            let at = [
+                self.core.position.x,
+                self.core.position.y,
+                self.core.position.z,
+            ];
             // Monster.getFallSounds: the hostile pair.
             let monster = super::ai::is_monster(self.species());
             let sound = match (monster, damage > 4.0) {
@@ -1931,7 +1999,11 @@ impl Mob {
             let state = w.world.block(pos[0], pos[1], pos[2]);
             if !w.facts.is_air(state) {
                 let sounds = w.block_sound_type(self, pos, state, mod_api::BlockSoundCause::Fall);
-                let at = [self.position.x, self.position.y, self.position.z];
+                let at = [
+                    self.core.position.x,
+                    self.core.position.y,
+                    self.core.position.z,
+                ];
                 events.push(MobEvent::SoundId(
                     sounds.fall.as_str().to_owned(),
                     at,
@@ -1956,7 +2028,7 @@ impl Mob {
             return true;
         }
         events.push(MobEvent::FallToPassengers {
-            mob: self.id,
+            mob: self.core.id,
             distance: fall.distance,
             modifier: fall.modifier,
         });
@@ -2005,7 +2077,9 @@ impl Mob {
     /// Slow Falling mob is on its way down.
     pub fn effective_gravity(&self) -> f64 {
         let gravity = self.gravity();
-        if self.velocity.y <= 0.0 && self.has_effect("minecraft:slow_falling") && !gravity.is_nan()
+        if self.core.velocity.y <= 0.0
+            && self.has_effect("minecraft:slow_falling")
+            && !gravity.is_nan()
         {
             gravity.min(0.01)
         } else {
@@ -2040,9 +2114,11 @@ impl Mob {
         events: &mut Vec<MobEvent>,
         pause: bool,
     ) -> ControlFlow<TravelPause> {
-        let before = (self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z).sqrt();
+        let before = (self.core.velocity.x * self.core.velocity.x
+            + self.core.velocity.z * self.core.velocity.z)
+            .sqrt();
         self.set_velocity(crate::motion::fall_flying_movement(
-            self.velocity,
+            self.core.velocity,
             self.head_pitch,
             self.yaw,
             self.effective_gravity(),
@@ -2142,7 +2218,7 @@ impl Mob {
     ) -> ControlFlow<TravelPause> {
         let start = TravelStart {
             mode,
-            position: self.position,
+            position: self.core.position,
             on_ground: self.ground.on_ground,
         };
         if let Some(movement) = self.move_until_pause(w, level, events, &mut MoveGate::new(), pause)
@@ -2163,14 +2239,14 @@ impl Mob {
         if self.removed {
             return;
         }
-        let mut velocity = self.velocity;
+        let mut velocity = self.core.velocity;
         crate::travel_gate::moved_controlled(
             w.loop_context,
-            self.id,
+            self.core.id,
             &self.kind.id,
             || start.mode,
             crate::travel_gate::Moved {
-                moved: self.position.subtract(start.position),
+                moved: self.core.position.subtract(start.position),
                 on_ground_before: start.on_ground,
                 on_ground: self.ground.on_ground,
                 jumping: self.ai.jumping,
@@ -2178,7 +2254,7 @@ impl Mob {
             &mut velocity,
             super::equine::controlled(self),
         );
-        if velocity != self.velocity {
+        if velocity != self.core.velocity {
             self.set_velocity(velocity);
         }
     }
@@ -2187,7 +2263,7 @@ impl Mob {
         crate::motion::block_support_at(
             w.world,
             Some(w.movement),
-            self.position,
+            self.core.position,
             self.ground.supporting_block,
             sunrise_world::movement_support::MOVEMENT_SUPPORT_OFFSET,
         )
@@ -2202,7 +2278,7 @@ impl Mob {
         crate::motion::block_friction(
             w.loop_context,
             w.side,
-            (self.id, &self.kind.id),
+            (self.core.id, &self.kind.id),
             w.world,
             w.registry,
             w.facts,
@@ -2262,7 +2338,7 @@ impl Mob {
         // handleOnClimbable, the move, then the climb up a wall.
         if self.on_climbable(w) {
             self.fall_distance = 0.0;
-            self.set_velocity(Self::climbable_velocity(self.velocity));
+            self.set_velocity(Self::climbable_velocity(self.core.velocity));
         }
         self.travel_move_with(
             w,
@@ -2278,7 +2354,7 @@ impl Mob {
     }
 
     fn finish_air_travel(&mut self, w: &MobWorld, friction: f32) {
-        let mut movement = self.velocity;
+        let mut movement = self.core.velocity;
         if (self.ground.horizontal_collision || self.ai.jumping) && self.on_climbable(w) {
             movement.y = 0.2;
         }
@@ -2326,8 +2402,8 @@ impl Mob {
         pause: bool,
         water: bool,
     ) -> ControlFlow<TravelPause> {
-        let falling = self.velocity.y <= 0.0;
-        let old_y = self.position.y;
+        let falling = self.core.velocity.y <= 0.0;
+        let old_y = self.core.position.y;
         let gravity = self.effective_gravity();
         let water_slow = if water {
             let mut slow = if self.extra.sprinting {
@@ -2378,7 +2454,7 @@ impl Mob {
         water_slow: Option<f32>,
     ) {
         if let Some(slow) = water_slow {
-            let mut m = self.velocity;
+            let mut m = self.core.velocity;
             // LivingEntity.travelInWater: `horizontalCollision && onClimbable()`,
             // a ladder or scaffolding under water as well as a climbing spider.
             if self.ground.horizontal_collision && self.on_climbable(w) {
@@ -2393,36 +2469,37 @@ impl Mob {
         } else {
             if self.fluids.lava <= self.fluid_jump_threshold() {
                 self.set_velocity(Vec3::new(
-                    self.velocity.x * 0.5,
-                    self.velocity.y * f64::from(0.8_f32),
-                    self.velocity.z * 0.5,
+                    self.core.velocity.x * 0.5,
+                    self.core.velocity.y * f64::from(0.8_f32),
+                    self.core.velocity.z * 0.5,
                 ));
                 self.set_velocity(fluid_falling(
                     gravity,
                     falling,
                     self.extra.sprinting,
-                    self.velocity,
+                    self.core.velocity,
                 ));
             } else {
                 self.set_velocity(Vec3::new(
-                    self.velocity.x * 0.5,
-                    self.velocity.y * 0.5,
-                    self.velocity.z * 0.5,
+                    self.core.velocity.x * 0.5,
+                    self.core.velocity.y * 0.5,
+                    self.core.velocity.z * 0.5,
                 ));
             }
             if gravity != 0.0 {
                 self.set_velocity(
-                    self.velocity
-                        .with_component(Axis::Y, self.velocity.y - gravity / 4.0),
+                    self.core
+                        .velocity
+                        .with_component(Axis::Y, self.core.velocity.y - gravity / 4.0),
                 );
             }
         }
         // jumpOutOfFluid: Entity.isFree wants the box dry and clear of the
         // entities a mob collides with (canBeCollidedWith: living shulkers).
-        let m = self.velocity;
+        let m = self.core.velocity;
         let ahead = self.bounds().move_by(Vec3::new(
             m.x,
-            m.y + f64::from(0.6_f32) - self.position.y + old_y,
+            m.y + f64::from(0.6_f32) - self.core.position.y + old_y,
             m.z,
         ));
         let wide = ahead.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
@@ -2430,13 +2507,17 @@ impl Mob {
             && w.no_collision(ahead)
             && !w.contains_any_liquid(ahead)
             && !w.others_near(wide).any(|s| {
-                s.id != self.id
+                s.id != self.core.id
                     && s.alive
                     && s.species == super::Species::Shulker
                     && s.bounds.intersects(wide)
             })
         {
-            self.set_velocity(self.velocity.with_component(Axis::Y, f64::from(0.3_f32)));
+            self.set_velocity(
+                self.core
+                    .velocity
+                    .with_component(Axis::Y, f64::from(0.3_f32)),
+            );
         }
         // `LivingEntity.travelInFluid` ends with
         // `floatInLiquidWhileRidden(FluidTags.ENTITY_FLOATABLE)`: a mount with
@@ -2451,8 +2532,9 @@ impl Mob {
             && self.fluids.water > self.fluid_jump_threshold()
         {
             self.set_velocity(
-                self.velocity
-                    .with_component(Axis::Y, self.velocity.y + f64::from(0.04_f32)),
+                self.core
+                    .velocity
+                    .with_component(Axis::Y, self.core.velocity.y + f64::from(0.04_f32)),
             );
         }
     }
@@ -2491,11 +2573,11 @@ impl Mob {
     /// (`MagmaCube.jumpInLiquid`).
     fn jump_in_liquid(&mut self, lava: bool) {
         if lava && self.species() == super::Species::MagmaCube {
-            self.velocity.y = f64::from(0.22_f32 + self.extra.size as f32 * 0.05);
+            self.core.velocity.y = f64::from(0.22_f32 + self.extra.size as f32 * 0.05);
             self.needs_sync = true;
             return;
         }
-        self.velocity.y += if self.species() == super::Species::Bee {
+        self.core.velocity.y += if self.species() == super::Species::Bee {
             0.01
         } else if self.ai.nav.can_float {
             // LivingEntity.jumpInLiquid adds 0.04F.
@@ -2522,12 +2604,12 @@ impl Mob {
         }
         let power = self.jump_power(w);
         if power > 1.0e-5 {
-            self.velocity.y = f64::from(power).max(self.velocity.y);
+            self.core.velocity.y = f64::from(power).max(self.core.velocity.y);
             // A sprint jump (a dashing cat or ocelot) adds 0.2 along its yaw.
             if self.extra.sprinting {
                 let angle = f64::from(self.yaw * trig::DEG_TO_RAD);
-                self.velocity.x += f64::from(-trig::sin(angle)) * 0.2;
-                self.velocity.z += f64::from(trig::cos(angle)) * 0.2;
+                self.core.velocity.x += f64::from(-trig::sin(angle)) * 0.2;
+                self.core.velocity.z += f64::from(trig::cos(angle)) * 0.2;
             }
             // LivingEntity.jumpFromGround ends with NeoForge's LivingJumpEvent, before the
             // sniffer's own push below.
@@ -2537,15 +2619,15 @@ impl Mob {
         // nearly standing still, carries a tenth of a block forward.
         if self.species() == super::Species::Sniffer
             && self.ai.mov.speed_modifier > 0.0
-            && self.velocity.horizontal_distance_squared() < 0.01
+            && self.core.velocity.horizontal_distance_squared() < 0.01
         {
             self.move_relative(0.1, Vec3::new(0.0, 0.0, 1.0));
         }
     }
     /// The `living_jump` hook for this mob, with its motion after the jump.
     pub(crate) fn living_jumped(&self, context: &LoopContext) {
-        let v = self.velocity;
-        crate::motion::native_living_jump(context, self.id, &self.kind.id, [v.x, v.y, v.z]);
+        let v = self.core.velocity;
+        crate::motion::native_living_jump(context, self.core.id, &self.kind.id, [v.x, v.y, v.z]);
     }
     /// `LivingEntity.getJumpPower`: the jump power with a multiplier of 1.0.
     pub fn jump_power(&self, w: &MobWorld) -> f32 {
@@ -2577,19 +2659,19 @@ impl Mob {
             w.world,
             w.movement,
             w.loop_context,
-            self.position,
+            self.core.position,
             supporting,
         )
     }
     /// LivingEntity.updateWalkAnimation (client calculateEntityAnimation).
     pub(crate) fn update_walk_animation(&mut self) {
         let dy = if self.kind.flags.omnidirectional {
-            self.position.y - self.previous.y
+            self.core.position.y - self.previous.y
         } else {
             0.0
         };
-        let dx = self.position.x - self.previous.x;
-        let dz = self.position.z - self.previous.z;
+        let dx = self.core.position.x - self.previous.x;
+        let dz = self.core.position.z - self.previous.z;
         let distance = (dx * dx + dy * dy + dz * dz).sqrt() as f32;
         self.previous_limb_speed = self.limb_speed;
         if self.alive() {
@@ -2682,7 +2764,7 @@ impl sunrise_world::water_splash::WaterSplashWorld for Splash<'_> {
         Ok(None)
     }
     fn velocity(&mut self, _: ()) -> Result<Vec3, Self::Error> {
-        Ok(self.mob.velocity)
+        Ok(self.mob.core.velocity)
     }
     fn splash_sound(&mut self, _high_speed: bool) -> Result<&'static str, Self::Error> {
         use super::Species;
@@ -2712,16 +2794,16 @@ impl sunrise_world::water_splash::WaterSplashWorld for Splash<'_> {
     ) -> Result<(), Self::Error> {
         if !self.mob.silent {
             let at = [
-                self.mob.position.x,
-                self.mob.position.y,
-                self.mob.position.z,
+                self.mob.core.position.x,
+                self.mob.core.position.y,
+                self.mob.core.position.z,
             ];
             self.events.push(MobEvent::Sound(sound, at, volume, pitch));
         }
         Ok(())
     }
     fn position(&self) -> Vec3 {
-        self.mob.position
+        self.mob.core.position
     }
     fn width(&self) -> f32 {
         self.mob.width()
@@ -2746,11 +2828,11 @@ impl sunrise_world::water_splash::WaterSplashWorld for Splash<'_> {
         self.events.push(MobEvent::GameEvent {
             event: "minecraft:splash",
             at: [
-                self.mob.position.x,
-                self.mob.position.y,
-                self.mob.position.z,
+                self.mob.core.position.x,
+                self.mob.core.position.y,
+                self.mob.core.position.z,
             ],
-            source: self.mob.id,
+            source: self.mob.core.id,
             state: sunrise_world::registry::BlockStateId(0),
         });
         Ok(())
@@ -2828,7 +2910,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         Ok(self.mob.entity_bounciness())
     }
     fn velocity(&mut self) -> Result<Vec3, ()> {
-        Ok(self.mob.velocity)
+        Ok(self.mob.core.velocity)
     }
     /// `living_motion::effective_gravity`: the gravity attribute, floored to
     /// 0.01 while a Slow Falling mob is on its way down.
@@ -2848,7 +2930,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
     ) -> Result<f32, ()> {
         let own = self.movement(state)?.coefficients.bounce_restitution;
         let contact = crate::block_contact::Contact {
-            entity: self.mob.id as i32,
+            entity: self.mob.core.id as i32,
             kind: &self.mob.kind.id,
             state,
             position,
@@ -2891,7 +2973,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         Ok(crate::block_contact::bounce(
             self.level,
             crate::block_contact::Contact {
-                entity: self.mob.id as i32,
+                entity: self.mob.core.id as i32,
                 kind: &self.mob.kind.id,
                 state,
                 position,
@@ -2995,9 +3077,9 @@ pub fn random_teleport(
     m.ai.nav.stop();
     // `randomTeleport(..., true)` broadcasts entity event 46.
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 46,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
     true
 }
@@ -3111,7 +3193,7 @@ mod tests {
             let strength = kind.jump_strength as f32;
             let mut m = Mob::new(1, kind, Vec3::new(0.5, 1.0, 0.5), 0.0);
             assert_eq!(m.jump_power(w).to_bits(), strength.to_bits());
-            m.position.x = 2.5;
+            m.core.position.x = 2.5;
             assert_eq!(m.jump_power(w), strength * 0.5);
         });
     }
@@ -3270,7 +3352,7 @@ mod tests {
             let kind = std::sync::Arc::new(types.types["minecraft:pig"].clone());
             let mut m = Mob::new(1, kind, Vec3::new(0.5, 1.0, 0.5), 0.0);
             // Falling faster than gravity, so the landing is hard enough.
-            m.velocity = Vec3::new(0.0, -1.0, 0.0);
+            m.core.velocity = Vec3::new(0.0, -1.0, 0.0);
             m.fall_distance = 8.0;
             m.do_move(&w, level, &mut Vec::new(), &mut MoveGate::new());
             assert_eq!(m.health, health, "{ground}: health after an 8 block fall");
@@ -3280,15 +3362,15 @@ mod tests {
             );
             if bounces {
                 assert!(
-                    m.velocity.y > 0.0,
+                    m.core.velocity.y > 0.0,
                     "{ground}: restitution sends the pig back up, got {}",
-                    m.velocity.y
+                    m.core.velocity.y
                 );
             } else {
                 assert!(
-                    m.velocity.y <= 0.0,
+                    m.core.velocity.y <= 0.0,
                     "{ground}: no bounce, got {}",
-                    m.velocity.y
+                    m.core.velocity.y
                 );
             }
         }
@@ -3407,16 +3489,16 @@ mod tests {
             };
             let kind = std::sync::Arc::new(types.types["minecraft:pig"].clone());
             let mut m = Mob::new(1, kind, Vec3::new(0.5, 1.0, 0.5), 0.0);
-            m.position = Vec3::new(1.1, 1.0, 0.5);
+            m.core.position = Vec3::new(1.1, 1.0, 0.5);
             m.ground.supporting_block = Some(sunrise_core::position::BlockPos::new(0, 0, 0));
-            m.velocity = Vec3::new(0.0, -1.0, 0.0);
+            m.core.velocity = Vec3::new(0.0, -1.0, 0.0);
             assert_eq!(m.on_pos(0.2), [1, 0, 0]);
             assert_eq!(m.block_on_legacy(&w), [0, 0, 0]);
             m.restitute_movement(&w, level, Vec3::new(0.0, -1.0, 0.0), Vec3::ZERO);
             assert!(
-                (m.velocity.y - expected).abs() < 1.0e-6,
+                (m.core.velocity.y - expected).abs() < 1.0e-6,
                 "{ground}: {}",
-                m.velocity.y
+                m.core.velocity.y
             );
         }
     }
@@ -3556,9 +3638,9 @@ mod tests {
             m.fluids.water = 1.0;
             m.travel(&w, level, Vec3::ZERO, &mut Vec::new());
             if ridden {
-                floated = m.velocity.y;
+                floated = m.core.velocity.y;
             } else {
-                sank = m.velocity.y;
+                sank = m.core.velocity.y;
             }
         }
         assert!(sank < 0.0, "an empty horse sinks, got {sank}");
@@ -3691,7 +3773,7 @@ mod tests {
             let top = below.bounds().max_position().y;
             let mut zombie = mob(1, "minecraft:zombie", Vec3::new(8.5, top + 3.0, 8.5));
             for _ in 0..20 {
-                zombie.velocity = Vec3::new(0.0, -0.5, 0.0);
+                zombie.core.velocity = Vec3::new(0.0, -0.5, 0.0);
                 zombie.do_move(
                     &w,
                     &mut DamageLevel::lent(
@@ -3706,7 +3788,7 @@ mod tests {
                     &mut MoveGate::new(),
                 );
             }
-            zombie.position.y - top
+            zombie.core.position.y - top
         };
         let mut shulker = mob(2, "minecraft:shulker", Vec3::new(8.5, 64.0, 8.5));
         assert_eq!(landing(&shulker), 0.0, "a living shulker holds it up");
@@ -3776,9 +3858,9 @@ mod tests {
                 m.fluids.in_water = true;
                 m.fluids.water = 1.0;
                 m.travel(w, level, Vec3::ZERO, &mut Vec::new());
-                let after_travel = m.velocity.y;
+                let after_travel = m.core.velocity.y;
                 m.apply_effects_from_blocks(w, &mut Vec::new());
-                out = Some((after_travel, m.velocity.y));
+                out = Some((after_travel, m.core.velocity.y));
             });
             out
         };
@@ -3828,13 +3910,13 @@ mod tests {
                 let kind = std::sync::Arc::new(types.types["minecraft:zombie"].clone());
                 let mut m = Mob::new(1, kind, Vec3::new(0.5, 1.0, 1.5), 0.0);
                 m.ground.on_ground = true;
-                m.velocity = Vec3::new(0.2, 0.0, 0.0);
+                m.core.velocity = Vec3::new(0.2, 0.0, 0.0);
                 m.do_move(w, level, &mut Vec::new(), &mut MoveGate::new());
                 let expected = f64::from(factor as f32) * 0.2;
                 assert!(
-                    (m.velocity.x - expected).abs() < 1.0e-9,
+                    (m.core.velocity.x - expected).abs() < 1.0e-9,
                     "{block}: velocity.x {} expected {expected}",
-                    m.velocity.x
+                    m.core.velocity.x
                 );
             });
         }
@@ -3923,9 +4005,9 @@ mod tests {
                     let mut mob = Mob::new(1, kind, Vec3::new(0.5, 80.0, 0.5), 0.0);
                     let mut test_level = crate::health::TestLevel::new(0);
                     mob.travel(&w, &mut test_level.level(), Vec3::ZERO, &mut Vec::new());
-                    assert_eq!(mob.position, Vec3::new(1.0, 80.0, 0.5));
+                    assert_eq!(mob.core.position, Vec3::new(1.0, 80.0, 0.5));
                     // Entity.move refuses the overflowing product as a whole; only the air drag applies.
-                    assert_eq!(mob.velocity.x, f64::MAX * f64::from(0.91_f32));
+                    assert_eq!(mob.core.velocity.x, f64::MAX * f64::from(0.91_f32));
                 },
             ));
         });
@@ -3963,7 +4045,7 @@ mod tests {
                 };
                 // 1.5 blocks east from x = 11.5: past the wall at 13 if nothing stops it.
                 let mut m = Mob::new(1, kind.clone(), Vec3::new(11.5, 64.0, 8.5), 0.0);
-                m.velocity = Vec3::new(1.5, 0.0, 0.0);
+                m.core.velocity = Vec3::new(1.5, 0.0, 0.0);
                 m.do_move(&w, level, &mut Vec::new(), &mut MoveGate::new());
                 east_edge[i] = m.bounds().max_position().x;
                 assert_eq!(m.ground.horizontal_collision, bordered);
@@ -4157,7 +4239,7 @@ mod tests {
             let mut m = Mob::new(1, std::sync::Arc::new(kind), Vec3::new(0.5, 64.0, 0.5), 0.0);
             // `MoveControl.getSpeedModifier` and the speed it moves at.
             m.ai.mov.speed_modifier = speed;
-            m.velocity = Vec3::new(0.0, 0.0, sideways);
+            m.core.velocity = Vec3::new(0.0, 0.0, sideways);
             m
         };
         // Yaw 0 faces south (+z), so the nudge lands on z.
@@ -4173,30 +4255,30 @@ mod tests {
             return;
         }
         assert!(
-            (m.velocity.z - 0.1).abs() < 1.0e-6 && m.velocity.x.abs() < 1.0e-6,
+            (m.core.velocity.z - 0.1).abs() < 1.0e-6 && m.core.velocity.x.abs() < 1.0e-6,
             "the hop goes forward: {:?}",
-            m.velocity
+            m.core.velocity
         );
-        assert!(m.velocity.y > 0.0, "and it is still a hop");
+        assert!(m.core.velocity.y > 0.0, "and it is still a hop");
         // Already moving sideways: `horizontalDistanceSqr` is over the 0.01.
         let mut moving = sniffer(1.0, 0.2);
         assert!(hop(&mut moving));
         assert!(
-            (moving.velocity.z - 0.2).abs() < 1.0e-6,
+            (moving.core.velocity.z - 0.2).abs() < 1.0e-6,
             "{:?}",
-            moving.velocity
+            moving.core.velocity
         );
         // The move control wanted nothing this tick.
         let mut still = sniffer(0.0, 0.0);
         assert!(hop(&mut still));
-        assert_eq!(still.velocity.z, 0.0);
+        assert_eq!(still.core.velocity.z, 0.0);
         // No other species gets the nudge.
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.jump_strength = 0.42;
         let mut cow = Mob::new(1, std::sync::Arc::new(kind), Vec3::new(0.5, 64.0, 0.5), 0.0);
         cow.ai.mov.speed_modifier = 1.0;
         assert!(hop(&mut cow));
-        assert_eq!(cow.velocity.z, 0.0);
+        assert_eq!(cow.core.velocity.z, 0.0);
     }
 
     /// #8140: `LivingEntity.handleOnClimbable` slows any mob in vines, not
@@ -4239,9 +4321,9 @@ mod tests {
                 m.ground.on_ground = false;
                 let mut drops = Vec::new();
                 for _ in 0..12 {
-                    let before = m.position.y;
+                    let before = m.core.position.y;
                     m.travel(w, level, Vec3::ZERO, &mut Vec::new());
-                    drops.push(before - m.position.y);
+                    drops.push(before - m.core.position.y);
                 }
                 out = Some((drops, m.fall_distance));
             });
@@ -4453,7 +4535,7 @@ mod tests {
             assert!(close(on_stone.jump_power(w), 0.42));
             on_stone.jump_from_ground(w);
             assert!(
-                (on_stone.velocity.y - 0.42).abs() < 1.0e-5,
+                (on_stone.core.velocity.y - 0.42).abs() < 1.0e-5,
                 "stone baseline velocity.y"
             );
 
@@ -4469,7 +4551,7 @@ mod tests {
             );
             on_honey.jump_from_ground(w);
             assert!(
-                (on_honey.velocity.y - 0.21).abs() < 1.0e-5,
+                (on_honey.core.velocity.y - 0.21).abs() < 1.0e-5,
                 "honey reduced velocity.y"
             );
 
@@ -4484,7 +4566,7 @@ mod tests {
             assert!(close(boosted_0.jump_boost_power(), 0.1));
             assert!(close(boosted_0.jump_power(w), 0.42 + 0.1));
             boosted_0.jump_from_ground(w);
-            assert!((boosted_0.velocity.y - 0.52).abs() < 1.0e-5);
+            assert!((boosted_0.core.velocity.y - 0.52).abs() < 1.0e-5);
 
             let mut boosted_1 = Mob::new(4, cow_kind.clone(), Vec3::new(0.5, 1.0, 0.5), 0.0);
             boosted_1.extra.effects.push(crate::mobs::StoredEffect::new(
@@ -4495,7 +4577,7 @@ mod tests {
             assert!(close(boosted_1.jump_boost_power(), 0.2));
             assert!(close(boosted_1.jump_power(w), 0.42 + 0.2));
             boosted_1.jump_from_ground(w);
-            assert!((boosted_1.velocity.y - 0.62).abs() < 1.0e-5);
+            assert!((boosted_1.core.velocity.y - 0.62).abs() < 1.0e-5);
 
             // 4. Edge / Special case: Combined honey block + jump boost and custom modified attrs.jump_strength.
             let mut combined = Mob::new(5, cow_kind.clone(), Vec3::new(2.5, 1.0, 0.5), 0.0);
@@ -4507,7 +4589,7 @@ mod tests {
             // jump_strength * 0.5 + 0.2 = 0.42 * 0.5 + 0.2 = 0.41
             assert!(close(combined.jump_power(w), 0.42 * 0.5 + 0.2));
             combined.jump_from_ground(w);
-            assert!((combined.velocity.y - 0.41).abs() < 1.0e-5);
+            assert!((combined.core.velocity.y - 0.41).abs() < 1.0e-5);
 
             // Custom modified attribute (e.g. 0.80) on honey with jump boost 0 (0.1)
             let mut custom_attr = Mob::new(6, cow_kind, Vec3::new(2.5, 1.0, 0.5), 0.0);
@@ -4523,18 +4605,18 @@ mod tests {
             // 0.80 * 0.5 + 0.1 = 0.50
             assert!(close(custom_attr.jump_power(w), 0.50));
             custom_attr.jump_from_ground(w);
-            assert!((custom_attr.velocity.y - 0.50).abs() < 1.0e-5);
+            assert!((custom_attr.core.velocity.y - 0.50).abs() < 1.0e-5);
 
             // 5. Cube jump verification (Slime & MagmaCube on honey vs stone)
             let slime_kind = std::sync::Arc::new(types.types["minecraft:slime"].clone());
             let mut slime_stone = Mob::new(7, slime_kind.clone(), Vec3::new(0.5, 1.0, 0.5), 0.0);
             slime_stone.jump_from_ground(w);
-            assert!((slime_stone.velocity.y - 0.42).abs() < 1.0e-5);
+            assert!((slime_stone.core.velocity.y - 0.42).abs() < 1.0e-5);
 
             let mut slime_honey = Mob::new(8, slime_kind, Vec3::new(2.5, 1.0, 0.5), 0.0);
             slime_honey.jump_from_ground(w);
             assert!(
-                (slime_honey.velocity.y - 0.21).abs() < 1.0e-5,
+                (slime_honey.core.velocity.y - 0.21).abs() < 1.0e-5,
                 "slime jump on honey"
             );
 
@@ -4544,7 +4626,7 @@ mod tests {
             magma_honey.jump_from_ground(w);
             // 0.42 * 0.5 + 0.2 = 0.41
             assert!(
-                (magma_honey.velocity.y - 0.41).abs() < 1.0e-5,
+                (magma_honey.core.velocity.y - 0.41).abs() < 1.0e-5,
                 "magma cube jump on honey"
             );
         });
@@ -4581,7 +4663,10 @@ mod tests {
                     "{kind} heard before its push"
                 );
                 assert!(y > 0.0, "{kind} jumped");
-                assert!(m.velocity.z > 0.0, "{kind} pushed forward after the event");
+                assert!(
+                    m.core.velocity.z > 0.0,
+                    "{kind} pushed forward after the event"
+                );
             }
         });
         assert!(ran, "test world ran");
@@ -4828,7 +4913,7 @@ mod farmland_event_tests {
     fn set_velocity_and_move_relative_follow_vanilla_finiteness_and_normalization() {
         let mut mob = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
         mob.set_velocity(Vec3::new(80.0, -70.0, 0.0));
-        assert_eq!(mob.velocity, Vec3::new(80.0, -70.0, 0.0));
+        assert_eq!(mob.core.velocity, Vec3::new(80.0, -70.0, 0.0));
 
         for bad in [
             Vec3::new(f64::NAN, 0.0, 0.0),
@@ -4836,14 +4921,14 @@ mod farmland_event_tests {
             Vec3::new(0.0, 0.0, f64::NEG_INFINITY),
         ] {
             mob.set_velocity(bad);
-            assert_eq!(mob.velocity, Vec3::new(80.0, -70.0, 0.0));
+            assert_eq!(mob.core.velocity, Vec3::new(80.0, -70.0, 0.0));
             mob.move_relative(0.1, bad);
-            assert_eq!(mob.velocity, Vec3::new(80.0, -70.0, 0.0));
+            assert_eq!(mob.core.velocity, Vec3::new(80.0, -70.0, 0.0));
         }
 
         mob.set_velocity(Vec3::ZERO);
         mob.move_relative(0.1, Vec3::new(2.0, 0.0, 0.0));
-        assert_eq!(mob.velocity, Vec3::new(f64::from(0.1_f32), 0.0, 0.0));
+        assert_eq!(mob.core.velocity, Vec3::new(f64::from(0.1_f32), 0.0, 0.0));
     }
 }
 

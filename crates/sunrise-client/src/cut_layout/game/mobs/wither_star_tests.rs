@@ -66,7 +66,7 @@ fn a_withers_nether_star_lives_12000_ticks() {
             .mobs
             .iter()
             .find(|m| m.species() == Species::Wither)
-            .map(|m| m.position)
+            .map(|m| m.core.position)
             .expect("the wither mob");
         // `Entity.kill` through `/kill`: the hit runs LivingEntity.die now.
         game.kill_target(wither);
@@ -75,7 +75,7 @@ fn a_withers_nether_star_lives_12000_ticks() {
                 .dropped
                 .iter()
                 .find(|i| &*i.stack.item == "minecraft:nether_star")
-                .map(|i| (i.age, i.position))
+                .map(|i| (i.age, i.core.position))
         };
         let (age, position) = star(game).expect("the wither drops its nether star");
         assert_eq!(age, -6000, "ItemEntity.setExtendedLifetime");

@@ -142,7 +142,12 @@ mod other {
     pub enum Stopped {}
 
     impl Sampling {
-        pub fn start(_: &'static str, _: f64, _: f32, _: &SamplerOptions) -> Option<Self> {
+        /// No sampler backend on this platform: the capture records why it has no samples
+        /// (`WARNING_CODE_SAMPLER_UNAVAILABLE`).
+        pub fn start(thread: &'static str, _: f64, _: f32, _: &SamplerOptions) -> Option<Self> {
+            log::warn!(
+                "Sunrise: this platform has no stack sampler for the {thread} thread; capturing without samples"
+            );
             None
         }
 

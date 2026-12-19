@@ -25,7 +25,7 @@ impl crate::game::ServerGame<'_> {
             return None;
         };
         self.common.entities.mobs.iter().position(|m| {
-            m.id == id
+            m.core.id == id
                 && !m.removed
                 && matches!(m.species(), Species::Villager | Species::WanderingTrader)
         })
@@ -67,7 +67,7 @@ impl crate::game::ServerGame<'_> {
             );
         }
         if let Some(session) = self
-            .lan_trade_conn(mob.id)
+            .lan_trade_conn(mob.core.id)
             .and_then(|conn| self.lan_trade_session(conn))
         {
             return read(&session.offers, session.xp, session.level);
@@ -99,7 +99,7 @@ impl crate::game::ServerGame<'_> {
         {
             return false;
         }
-        let id = mob.id;
+        let id = mob.core.id;
         if let Some(conn) = self.lan_trade_conn(id) {
             let mut done = false;
             let sent = self.lan_trade_edit(conn, |session| {
@@ -183,7 +183,7 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         if self
-            .lan_trade_conn(self.common.entities.mobs[mob].id)
+            .lan_trade_conn(self.common.entities.mobs[mob].core.id)
             .is_none()
             && !self.common.entities.mobs[mob].extra.flag2
         {
@@ -221,7 +221,7 @@ impl crate::game::ServerGame<'_> {
         merchant: MerchantRef,
     ) -> Option<PlayerRef> {
         let index = self.native_merchant_index(merchant)?;
-        let conn = self.lan_trade_conn(self.common.entities.mobs[index].id)?;
+        let conn = self.lan_trade_conn(self.common.entities.mobs[index].core.id)?;
         self.player(self.lan_trade_player(conn)?)
     }
 
@@ -250,7 +250,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return false;
         };
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         if self
             .stations()
             .professions
@@ -313,7 +313,7 @@ impl crate::game::ServerGame<'_> {
         let Some(kind) = registry_index(kind, &VILLAGER_TYPES) else {
             return false;
         };
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         if let Some(conn) = self.lan_trade_conn(id) {
             let variant = format!("minecraft:{}", VILLAGER_TYPES[kind as usize]);
             if !self.lan_trade_edit(conn, |session| session.variant = variant) {

@@ -66,7 +66,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == parent)
+            .find(|m| m.core.id == parent)
             .and_then(|m| m.random.next_int_bound(len as i32).ok())
             .map(|i| RegistryRef::new(i as u32))
     }

@@ -43,7 +43,7 @@ pub fn register(m: &mut Mob) {
             .interval(10)
             .when(|m, w| {
                 w.selected_player()
-                    .is_some_and(|p| (p.position.y - m.position.y).abs() <= 4.0)
+                    .is_some_and(|p| (p.position.y - m.core.position.y).abs() <= 4.0)
             }),
     );
     m.ai.targets
@@ -89,12 +89,12 @@ pub fn split_child(parent: &mut Mob, child: &mut Mob, index: u32) {
     let offset = parent.width() / 2.0;
     let xd = (index % 2) as f32 - 0.5;
     let zd = (index / 2) as f32 - 0.5;
-    child.position = Vec3::new(
-        parent.position.x + f64::from(xd * offset),
-        parent.position.y + 0.5,
-        parent.position.z + f64::from(zd * offset),
+    child.core.position = Vec3::new(
+        parent.core.position.x + f64::from(xd * offset),
+        parent.core.position.y + 0.5,
+        parent.core.position.z + f64::from(zd * offset),
     );
-    child.previous = child.position;
+    child.previous = child.core.position;
     if parent.species() == Species::SulfurCube {
         super::sulfur_cube::set_size(child, parent.extra.size / 2, true);
         super::finalize::set_baby(child, true);
@@ -191,6 +191,20 @@ pub(super) fn set_wanted(m: &mut Mob, speed: f64) {
     m.ai.mov.speed_modifier = speed;
     m.ai.mov.operation = Operation::MoveTo;
 }
+/// `SlimeMoveControl.setDirection(yRot, aggressive)` then `setWantedMovement(speed)`,
+/// for a mod: false, with nothing changed, unless the mob is a cube mob
+/// (slime, magma cube or sulfur cube).
+pub fn steer(m: &mut Mob, y_rot: f32, aggressive: bool, speed: f64) -> bool {
+    if !matches!(
+        m.species(),
+        Species::Slime | Species::MagmaCube | Species::SulfurCube
+    ) {
+        return false;
+    }
+    set_direction(m, y_rot, aggressive);
+    set_wanted(m, speed);
+    true
+}
 /// AbstractCubeMob.jumpFromGround (and MagmaCube's size boost).
 pub fn jump(m: &mut Mob, w: &MobWorld) {
     let boost = if m.species() == Species::MagmaCube {
@@ -198,7 +212,7 @@ pub fn jump(m: &mut Mob, w: &MobWorld) {
     } else {
         0.0
     };
-    m.velocity.y = f64::from(m.jump_power(w) + boost);
+    m.core.velocity.y = f64::from(m.jump_power(w) + boost);
 }
 /// `AbstractCubeMob.tick`'s landing splash: crumbs of goo (or flames) around
 /// the cube's feet, drawn by the side that ticks the mob.
@@ -219,9 +233,9 @@ fn landing_splash(m: &mut Mob, events: &mut Vec<MobEvent>) {
         events.push(MobEvent::Particles {
             kind,
             at: [
-                m.position.x + f64::from(xd),
-                m.position.y,
-                m.position.z + f64::from(zd),
+                m.core.position.x + f64::from(xd),
+                m.core.position.y,
+                m.core.position.z + f64::from(zd),
             ],
             count: 0,
         });
@@ -289,7 +303,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         && p.alive
         && !p.creative
         && crate::scoreboard::teams_allow_damage(
-            w.teams.of(Who::Mob(m.id)),
+            w.teams.of(Who::Mob(m.core.id)),
             w.teams.of(Who::Player),
         )
         // Player.touch: entities within the player's box grown by (1, 0.5, 1).
@@ -301,9 +315,9 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             && m.sees(w, Who::Player)
         {
             events.push(w.route_player_event(MobEvent::CubeHurtPlayer {
-                cube: m.id,
+                cube: m.core.id,
                 amount: attack_damage(m),
-                from: [m.position.x, m.position.y, m.position.z],
+                from: [m.core.position.x, m.core.position.y, m.core.position.z],
             }));
         }
     }
@@ -342,13 +356,13 @@ fn hurt_touching_golems(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         return;
     }
     let bounds = m.bounds();
-    let own = w.teams.of(Who::Mob(m.id));
+    let own = w.teams.of(Who::Mob(m.core.id));
     let pushable = m.pushable();
     let golems: Vec<u32> = w
         .others_near(bounds)
         .filter(|o| {
             let theirs = w.teams.of(Who::Mob(o.id));
-            o.id != m.id
+            o.id != m.core.id
                 && o.species == Species::IronGolem
                 && o.alive
                 && o.bounds.intersects(bounds)
@@ -358,14 +372,14 @@ fn hurt_touching_golems(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         })
         .map(|o| o.id)
         .collect();
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     for golem in golems {
         if m.sees(w, Who::Mob(golem)) {
             events.push(MobEvent::CubeHurtMob {
-                cube: m.id,
+                cube: m.core.id,
                 target: golem,
                 amount: attack_damage(m),
-                source: Damage::mob(m.id, from),
+                source: Damage::mob(m.core.id, from),
             });
         }
     }
@@ -525,11 +539,11 @@ mod golem_touch_tests {
                     parent.random = sunrise_core::random::LegacyRandom::new(0);
                     assert_eq!(split_count(&mut parent), 2);
                     for (i, bits) in [(0, 13_949_265), (1, 4_035_531)] {
-                        let mut child = Mob::new(i + 2, ty.clone(), parent.position, 0.0);
+                        let mut child = Mob::new(i + 2, ty.clone(), parent.core.position, 0.0);
                         split_child(&mut parent, &mut child, i);
                         let x = if i == 0 { -0.52_f32 } else { 0.52_f32 };
                         assert_eq!(
-                            child.position,
+                            child.core.position,
                             Vec3::new(10.0 + f64::from(x), 64.5, 20.0 - f64::from(0.52_f32))
                         );
                         assert_eq!(child.yaw, (bits as f32 / 16_777_216.0) * 360.0);
@@ -553,7 +567,7 @@ mod golem_touch_tests {
                 parent.random = sunrise_core::random::LegacyRandom::new(0);
                 assert_eq!(split_count(&mut parent), 2);
                 assert_eq!(parent.random.state(), 25_214_903_917);
-                let mut child = Mob::new(2, ty, parent.position, 0.0);
+                let mut child = Mob::new(2, ty, parent.core.position, 0.0);
                 split_child(&mut parent, &mut child, 0);
                 assert_eq!(child.yaw, (12_263_604_f32 / 16_777_216.0) * 360.0);
                 assert_eq!(parent.random.state(), 205_749_139_540_596);

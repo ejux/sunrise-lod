@@ -62,6 +62,17 @@ impl Binding {
         value: &mut Value,
         tags: &loot_tags::BoundTags,
     ) -> io::Result<bool> {
+        let kinds = crate::holder_set::HolderSetKinds::installed();
+        self.field_with_kinds(owner, registry, value, tags, &kinds)
+    }
+    pub(super) fn field_with_kinds(
+        &self,
+        owner: &str,
+        registry: &str,
+        value: &mut Value,
+        tags: &loot_tags::BoundTags,
+        kinds: &crate::holder_set::HolderSetKinds,
+    ) -> io::Result<bool> {
         if !value.is_object() {
             return Ok(false);
         }
@@ -73,6 +84,12 @@ impl Binding {
                 .cloned()
                 .unwrap_or_default())
         };
+        let defined_tag = |tag: &str| {
+            tags.get(registry)
+                .and_then(|tags| tags.get(tag))
+                .cloned()
+                .map(Ok)
+        };
         let entry = |id: &str| Ok(vec![id.to_owned()]);
         let lookup = crate::holder_set::StringLookup {
             what: registry,
@@ -82,10 +99,12 @@ impl Binding {
                 .then_some(&universe as &dyn Fn() -> Vec<String>),
             tag: &tag,
             entry: &entry,
+            defined_tag: Some(&defined_tag),
         };
-        let ids = crate::holder_set::resolve(value, &lookup).map_err(|error| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("{owner}: {error}"))
-        })?;
+        let ids =
+            crate::holder_set::resolve_with_kinds(value, &lookup, kinds).map_err(|error| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("{owner}: {error}"))
+            })?;
         *value = Value::Array(ids.into_iter().map(Value::String).collect());
         Ok(true)
     }
@@ -439,5 +458,61 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(custom, expected);
+    }
+
+    #[test]
+    fn custom_kind_binds_in_loot_predicate_biomes_field() {
+        use crate::holder_set::HolderSetKinds;
+        use mod_api::{
+            __private::{ErasedHolderSetKind, RegisteredHolderSetKind, game::CallbackOwner},
+            DatapackValue, HolderSetError, HolderSetLookup, Identifier,
+        };
+
+        struct AllExcept;
+        impl ErasedHolderSetKind for AllExcept {
+            fn resolve_data(
+                &self,
+                data: &DatapackValue,
+                lookup: &dyn HolderSetLookup,
+            ) -> Result<Vec<Identifier>, HolderSetError> {
+                let drop = data
+                    .get("drop")
+                    .and_then(DatapackValue::as_text)
+                    .and_then(Identifier::parse_namespaced)
+                    .ok_or_else(|| HolderSetError::field("drop", "expected id"))?;
+                Ok(lookup
+                    .entries()?
+                    .into_iter()
+                    .filter(|id| id != &drop)
+                    .collect())
+            }
+        }
+
+        let binding = Binding {
+            universes: HashMap::from([(
+                "worldgen/biome",
+                vec!["minecraft:desert".into(), "minecraft:plains".into()],
+            )]),
+        };
+        let tags = HashMap::new();
+        let kinds = HolderSetKinds::from_slice(&[RegisteredHolderSetKind::new(
+            Identifier::parse_namespaced("test:all_except").unwrap(),
+            "test",
+            CallbackOwner::for_mod("test"),
+            Arc::new(AllExcept),
+        )]);
+        let mut biomes = json!({"type": "test:all_except", "drop": "minecraft:plains"});
+        assert!(
+            binding
+                .field_with_kinds(
+                    "predicate test:where.predicate.biomes",
+                    "worldgen/biome",
+                    &mut biomes,
+                    &tags,
+                    &kinds,
+                )
+                .unwrap()
+        );
+        assert_eq!(biomes, json!(["minecraft:desert"]));
     }
 }

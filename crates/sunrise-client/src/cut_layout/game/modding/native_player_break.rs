@@ -367,7 +367,11 @@ mod tests {
                 };
                 let mut stacks: Vec<(String, u32)> = Vec::new();
                 for item in game.entities.dropped.iter() {
-                    let at = [item.position.x, item.position.y, item.position.z];
+                    let at = [
+                        item.core.position.x,
+                        item.core.position.y,
+                        item.core.position.z,
+                    ];
                     assert!(near(at, 0.5), "every drop pops at the origin: {at:?}");
                     stacks.push((item.stack.item.to_string(), item.stack.count));
                 }
@@ -387,7 +391,7 @@ mod tests {
                     "{points}"
                 );
                 assert!(game.entities.orbs.iter().all(|o| {
-                    let p = o.position;
+                    let p = o.core.position;
                     near([p.x, p.y, p.z], 0.01)
                 }));
             });

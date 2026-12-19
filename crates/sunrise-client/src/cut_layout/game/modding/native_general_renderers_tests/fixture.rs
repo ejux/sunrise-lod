@@ -1,16 +1,24 @@
 //! The general entity renderer used by the integrated scene.
 use mod_api::{
-    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockEntityDrawContext,
-    EntityRenderState, EntityRenderer, EntityRenderers, GeneralEntityCategory, GeneralSavePolicy,
-    Registrar, Tag,
+    AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec,
+    BlockEntityDrawContext, EntityRenderState, EntityRenderer, EntityRenderers,
+    GeneralEntityCategory, GeneralSavePolicy, Registrar, Tag,
 };
 use std::sync::Mutex;
 
 pub const KIND: &str = "general_render_fixture:render_probe";
 
 const FUEL_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |tag| match tag.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |tag, _| match tag.get(&"n".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(AttachmentError::Decode),
+    },
+};
+
+const FUEL_SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+    encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |tag, _| match tag.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -36,7 +44,7 @@ pub(crate) fn register(registrar: &mut dyn Registrar, keys: &Keys) {
         .register_attachment_type(
             AttachmentDescriptor::new("general_render_fixture:render_fuel", || 0i32)
                 .serialize(FUEL_CODEC)
-                .sync(FUEL_CODEC),
+                .sync(FUEL_SYNC_CODEC),
         )
         .unwrap();
     *keys.fuel.lock().unwrap() = Some(fuel);

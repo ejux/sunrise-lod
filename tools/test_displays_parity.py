@@ -3,7 +3,7 @@
 
 Compiles and runs VanillaDisplayParityOracle against the pinned 26.3 client jar on JDK 25,
 writing witness.json and meta.json into .local/witness/<version>/displays/, then runs the
-17 Rust parity tests across sunrise-client-render, sunrise-client-lib, and sunrise-client against it
+17 Rust parity tests across sunrise-client-render, sunrise-client-lib, and sunrise-client (its fixtures) against it
 via SUNRISE_DISPLAY_PARITY_WITNESS."""
 import argparse
 import json
@@ -34,15 +34,15 @@ LIB_TESTS = [
 ]
 
 CLIENT_TESTS = [
-    'game::client_side::text_displays::display_parity_tests::initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3',
-    'game::client_side::text_displays::display_parity_tests::teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_26_3',
-    'game::client_side::text_displays::display_parity_tests::display_shadow_respects_pre_tick_and_invisibility_flag_26_3',
-    'game::client_side::text_displays::display_parity_tests::display_camera_angles_and_billboard_use_active_camera_not_player_26_3',
-    'game::client_side::text_displays::display_parity_tests::display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3',
-    'game::client_side::text_displays::display_parity_tests::text_display_render_order_solid_split_and_see_through_sort_26_3',
-    'game::client_side::text_displays::display_parity_tests::text_display_resolves_inline_player_head_profiles_26_3',
-    'game::client_side::text_displays::display_parity_tests::bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3',
-    'game::client_side::text_displays::display_parity_tests::review_parity_witness_matches_vanilla_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::initial_start_min_value_and_duration_edge_cases_match_vanilla_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::teleport_duration_unclamped_negative_same_target_and_rotation_match_vanilla_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::display_shadow_respects_pre_tick_and_invisibility_flag_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::display_camera_angles_and_billboard_use_active_camera_not_player_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::display_lifecycle_pre_tick_deferred_swap_live_culling_and_culled_progress_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::text_display_render_order_solid_split_and_see_through_sort_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::text_display_resolves_inline_player_head_profiles_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::bold_missing_glyph_displays_and_block_display_83224_match_vanilla_26_3',
+    'cut_layout::game::client_side::text_displays::display_parity_tests::review_parity_witness_matches_vanilla_26_3',
 ]
 
 
@@ -71,35 +71,6 @@ def record(lock, jars, libraries, build):
     return witness
 
 
-def run_logged(command, build, name, cwd=lab.ROOT, env=None):
-    path = build / f'{name}.log'
-    with path.open('w', encoding='utf-8') as log:
-        result = subprocess.run([str(c) for c in command], cwd=cwd, env=env, timeout=3600,
-                                stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode:
-        tail = path.read_text(encoding='utf-8', errors='replace').splitlines()[-40:]
-        print('\n'.join(tail), file=sys.stderr, flush=True)
-        sys.exit(f'{name} failed: see {path}')
-    return path
-
-
-def build_test_binary(build, package, target_name, env):
-    compiled = run_logged(
-        ['cargo', 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
-        build, f'compile-{package}', env=env,
-    )
-    binaries = []
-    for line in compiled.read_text(encoding='utf-8').splitlines():
-        if not line.startswith('{'):
-            continue
-        row = json.loads(line)
-        if (row.get('reason') == 'compiler-artifact' and row.get('executable')
-                and row.get('target', {}).get('name') == target_name and row.get('profile', {}).get('test')):
-            binaries.append(Path(row['executable']))
-    assert len(binaries) == 1, f'expected one {target_name} test binary, found {binaries}'
-    return binaries[0]
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--resources', type=Path, default=Path(os.environ.get('SUNRISE_TEST_RESOURCES', lab.RESOURCES)))
@@ -120,15 +91,13 @@ def main():
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_DISPLAY_PARITY_WITNESS'] = str(witness.resolve())
 
-        for package, target_name, name, tests in (
-            ('sunrise-client-render', 'sunrise_client_render', 'render-tests', RENDER_TESTS),
-            ('sunrise-client-lib', 'sunrise_client_lib', 'client-lib-tests', LIB_TESTS),
-            ('sunrise-client', 'sunrise_client', 'client-tests', CLIENT_TESTS),
+        # sunrise-client's tests run from the fixtures program: a parity runner can't hold its lib test (#4896).
+        for binary, name, tests in (
+            (harness.lib_test_binary(build, 'sunrise-client-render', env), 'render-tests', RENDER_TESTS),
+            (harness.lib_test_binary(build, 'sunrise-client-lib', env), 'client-lib-tests', LIB_TESTS),
+            (lab.parity_fixtures(), 'client-tests', CLIENT_TESTS),
         ):
-            binary = build_test_binary(build, package, target_name, env)
-            log = run_logged([binary, '--ignored', '--exact', *tests], build, name, cwd=scratch, env=env)
-            expected = f'{len(tests)} passed; 0 failed'
-            assert expected in log.read_text(encoding='utf-8'), f'expected "{expected}" in {log}'
+            harness.run_tests([binary, '--ignored', '--exact', *tests], build, name, timeout=3600, cwd=scratch, env=env)
 
     total = len(RENDER_TESTS) + len(LIB_TESTS) + len(CLIENT_TESTS)
     print(f'Display parity passed ({total} tests against {witness})')

@@ -702,30 +702,15 @@ impl<'g> ServerGame<'g> {
     /// update asks a `dynamic_light` block's parts again (`ask_edited_light_emission`) and
     /// relights the cell, which `LightTables::differs` lets through for such a state set to
     /// itself. A check already queued there since the last ask queues nothing, as vanilla's
-    /// queue is a set. False off the level in place, for a stale handle, on a client and for a
-    /// position that isn't loaded.
+    /// queue is a set. False off the level in place, for a stale handle, and for a position
+    /// that isn't loaded.
     pub fn level_check_light(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
         if !self.native_level_write_allowed(level, pos)
             || self.common.dim.key() != level.dimension()
         {
             return false;
         }
-        let [x, y, z] = pos;
-        let edits = &self.common.world.light_edits;
-        if let Some(&i) = self.common.world.light_checks.get(&(x, y, z))
-            && edits.get(i).is_some_and(|edit| edit.0 == (x, y, z))
-        {
-            return true;
-        }
-        self.common
-            .world
-            .light_checks
-            .insert((x, y, z), edits.len());
-        let state = self.common.world.block(x, y, z).0;
-        self.common
-            .world
-            .light_edits
-            .push(((x, y, z), state, state));
+        self.common.queue_light_check(pos);
         true
     }
     /// The capability generation at `pos`, in an active or parked level. None for a stale
@@ -757,6 +742,36 @@ impl<'g> ServerGame<'g> {
             sunrise_gameplay_common::game::transactions::After::Capabilities((x, y, z)),
         );
         true
+    }
+    /// Register a push-invalidated validity flag pair `(pos_valid, session_valid)` for
+    /// `BlockCapabilityCache` at `at` when `at.level` is in place and loaded. Flipped to `false`
+    /// on block-state change, block-entity identity change, `invalidate_capabilities` commit,
+    /// chunk unload, level park, epoch reopen/retire, or level drop.
+    pub(in crate::game) fn level_register_capability_listener(
+        &mut self,
+        at: mod_api::BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )> {
+        let [x, y, z] = at.pos;
+        if !self.level_in_place(at.level)
+            || !self.common.world.loaded(x, z)
+            || !self.common.world.shape.contains_y(y)
+        {
+            return None;
+        }
+        let pos = (x, y, z);
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.common
+            .world
+            .capability_generations
+            .register_listener(pos, &flag);
+        self.common
+            .world
+            .block_entities
+            .register_capability_listener(pos, &flag);
+        Some((flag, self.common.native_lifecycle.session_retired_flag()))
     }
     /// `LivingEntity.hasLineOfSight`'s clip between two points (collider shapes, no fluids):
     /// whether it misses. None as for `level_clip`.

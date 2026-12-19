@@ -92,7 +92,7 @@ the renderer lacks or one that was not hidden on this target. Anything it drew r
 A layer attaches only to a living renderer, a mod's own included: `add` refuses a target that is no entity
 type, a type whose renderer isn't a living one (a boat, a display, a projectile), `minecraft:player`,
 whose layers go to a player model, and a living type that draws through a route of its own which doesn't
-run layers yet (the armour stand, the ender dragon); the `Err` names the target, and the game logs it too. An
+run layers yet (the ender dragon); the `Err` names the target, and the game logs it too. An
 entity whose `render_living_pre` or `render_player_pre` a mod canceled draws none of its layers, as
 NeoForge's canceled `RenderLivingEvent.Pre` skips them. Several mods may add to one target: their layers
 draw in successful registration order. A panic or phase refusal discards only that listener's added
@@ -106,8 +106,8 @@ active for later draws while the other layers still run. A layer that panics rol
 frame and disables the mod's layer instance for the rest of the session, with an error log and an
 in-game error toast naming the mod. Re-adding the same `Arc` on reload leaves it disabled regardless of
 its target or position. A new instance starts enabled. The layers draw on the mobs (vanilla's and the
-content mods' living types) and the players; the armour stand and the ender dragon take them once
-their own draws run layers, in a follow-up of #860, which lifts their refusal."#]
+content mods' living types), players, and armour stands (`minecraft:armor_stand`); the ender dragon takes
+them once its own draw runs layers, which lifts its refusal."#]
     #[hook(
         receiver = "associated",
         dispatch = "flat",

@@ -126,10 +126,14 @@ def checkout_base(base):
 
 
 def build(cwd, target, jobs):
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    command = BUILD + (['-j', str(jobs)] if jobs else [])
+    # The target folder on the command line, where tools/parity.py's record of the build keeps it.
+    try:
+        folder = os.path.relpath(target, cwd)
+    except ValueError:  # another drive (Windows)
+        folder = str(target)
+    command = BUILD + ['--target-dir', folder] + (['-j', str(jobs)] if jobs else [])
     started = time.monotonic()
-    subprocess.run(command, cwd=cwd, env=env, check=True)
+    subprocess.run(command, cwd=cwd, check=True)
     print(f'built {cwd} in {time.monotonic() - started:.0f} s', flush=True)
     return target / 'fast'
 
@@ -460,8 +464,20 @@ def shoot(game, out, scene):
 
 
 def set_hdr(game, on):
-    """Turn HDR output on or off from its settings page, as a player does."""
-    game.ctl('options', 'graphics-hdr')
+    """Turn HDR output on or off from Video+'s HDR tab, as a player does."""
+    game.ctl('options', 'video')
+    widgets = game.ctl('ui')
+    widgets = widgets.get('widgets', widgets) if isinstance(widgets, dict) else widgets
+    vp_btn = next((w for w in widgets if str(w.get('label', '')).startswith('Video+')), None)
+    if vp_btn is None:
+        raise RuntimeError(f'no Video+ button on Video Settings: {json.dumps(widgets)[:600]}')
+    game.ctl('click', vp_btn['id'])
+    widgets = game.ctl('ui')
+    widgets = widgets.get('widgets', widgets) if isinstance(widgets, dict) else widgets
+    hdr_tab = next((w for w in widgets if str(w.get('label', '')) == 'HDR'), None)
+    if hdr_tab is None:
+        raise RuntimeError(f'no HDR tab on Video+ screen: {json.dumps(widgets)[:600]}')
+    game.ctl('click', hdr_tab['id'])
     # 🤖 Agent: Both the base's switch and the three-state choice reach an explicit On or Off.
     for _ in range(3):
         widgets = game.ctl('ui')
@@ -1013,7 +1029,7 @@ def main():
 
     timings = {}
     started = time.monotonic()
-    head_bin = Path(args.bin_dir).resolve() if args.bin_dir else build(ROOT, lab.cargo_target(), args.jobs)
+    head_bin = Path(args.bin_dir).resolve() if args.bin_dir else build(ROOT, lab.extras_target(), args.jobs)
     timings['change_build_s'] = round(time.monotonic() - started)
     started = time.monotonic()
     own = needs_own_build(base)

@@ -62,10 +62,10 @@ impl ServerGame<'_> {
                     &runs,
                     matches,
                     track,
-                    |pos, old, new, clears_group, old_group| {
+                    |pos, old, new, clears_group, old_cell| {
                         frame.keep_bulk_block(pos, old);
-                        if old_group.is_some() {
-                            frame.keep_connection_group(pos, old_group);
+                        if let Some(cell) = old_cell {
+                            frame.keep_connection_cell(pos, cell);
                         }
                         let to = BlockStateId(new);
                         steps

@@ -102,7 +102,7 @@ fn a_mob_rides_a_minecart() {
             "the zombie rides the cart"
         );
         game.sync_riders();
-        let p = game.entities.mobs[0].position;
+        let p = game.entities.mobs[0].core.position;
         let want = at[1] + 0.1875 - f64::from(0.7_f32);
         assert_eq!(
             p.y, want,

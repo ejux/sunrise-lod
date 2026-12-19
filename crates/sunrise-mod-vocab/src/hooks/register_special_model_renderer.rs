@@ -17,7 +17,9 @@ Only registrations from a completed listener count when choosing the last factor
 replacements; a panic or phase refusal discards that listener's whole batch.
 
 On each draw, `SpecialModelRenderer::extract_argument` reads a borrowed `SpecialModelStack`
-and returns the argument for `submit`. Submit geometry or nested stacks through
+and `&SpecialModelContext` (including the display context, game time, partial tick and optional
+typed `holder: Option<EntityRef>`, which is `None` for GUI and other ownerless draws) and
+returns the argument for `submit`. Submit geometry or nested stacks through
 `SpecialModelCollector::submit_model` and `submit_stack`, using `with_pose` to scope local
 transforms. `SpecialModelSubmitOptions` lets each submission choose explicit `packed_light`
 (vanilla `LightCoordsUtil` layout; `None` inherits draw light and baked `light_emission`),
@@ -42,7 +44,7 @@ Only the outermost refused layer draws the missing model."#]
         staged_surface = "renderers",
         context = "registration",
         neoforge = "RegisterSpecialModelRendererEvent",
-        version = 3
+        version = 4
     )]
     fn register_special_model_renderer(renderers: &mut dyn SpecialModelRenderers);
 }

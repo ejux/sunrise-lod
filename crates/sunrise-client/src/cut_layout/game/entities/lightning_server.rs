@@ -143,12 +143,12 @@ pub(crate) mod tests {
                     |_, _| {},
                 )
                 .unwrap();
-            assert!(game.entity(old.id).is_none());
+            assert!(game.entity(old.core.id).is_none());
             assert!(
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == converted)
+                    .find(|mob| mob.core.id == converted)
                     .unwrap()
                     .has_effect("minecraft:nausea")
             );
@@ -227,7 +227,7 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == rider_id)
+                    .find(|m| m.core.id == rider_id)
                     .unwrap()
                     .extra
                     .mount,
@@ -238,7 +238,7 @@ pub(crate) mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == old_id)
+                    .find(|m| m.core.id == old_id)
                     .unwrap()
                     .removed
             );

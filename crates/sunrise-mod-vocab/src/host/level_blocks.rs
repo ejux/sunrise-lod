@@ -178,6 +178,18 @@ pub trait LevelBlocksBackend {
         level: LevelRef,
         pos: [i32; 3],
     ) -> Result<Option<u64>, LevelReadError>;
+    /// Side: both.
+    /// The appearance the block at `pos` presents to its neighbours' connected textures, or
+    /// `Ok(None)` when none is published, the position is unloaded or out of height. Errors as
+    /// `connection_group`. It is stored in the same per-position cell as the connection group,
+    /// so it is derived visual state, synced to Sunrise clients, never saved, and cleared when
+    /// the block at `pos` is replaced by a different block.
+    #[forward_api_output]
+    fn level_appearance(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<Option<Appearance>, LevelReadError>;
 }
 /// The handles' writes of the `level_blocks` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -410,5 +422,31 @@ pub trait LevelBlocksBackendMut {
         level: LevelRef,
         pos: [i32; 3],
         group: Option<u64>,
+    ) -> Result<bool, LevelWriteError>;
+    /// Side: server.
+    /// Set or clear the appearance the block at `pos` presents to its neighbours (`None` clears).
+    /// A connected-texture rule that reads a neighbour at `pos` reads `appearance.state` in
+    /// place of the neighbour's own state when a side of `pos` that faces the drawn block is in
+    /// `appearance.faces`: NeoForge's `BlockState.getAppearance`, with its directional part as
+    /// data. A copycat publishes its material this way.
+    ///
+    /// The appearance affects connected textures only: not culling, light, collision, selection
+    /// or the block's own model. It stays a known residual that one mask cannot express the
+    /// checks Create's copycat steps and panels also make on the neighbour's offset along the
+    /// facing axis.
+    ///
+    /// It follows the connection group's rules because it lives in the same cell: derived visual
+    /// state, never saved, synced to negotiated clients with the cell, cleared when the block is
+    /// replaced by a different block (a same-block state change keeps it), counted in the same
+    /// per-client cell limit, and part of open `Host` transactions. A change remeshes the cell's
+    /// section and its borders. Returns `Ok(true)` if the stored appearance changed, and
+    /// `Ok(false)` as `set_connection_group` does, or when the state is not a known block state.
+    /// Errors as `set_connection_group`.
+    #[forward_api_inputs]
+    fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<Appearance>,
     ) -> Result<bool, LevelWriteError>;
 }

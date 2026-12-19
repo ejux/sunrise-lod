@@ -76,7 +76,7 @@ pub(crate) fn run_portal_arrival_effects_merge_items_before_their_first_tick() {
                 0,
             );
             game.entities.dropped[0].age = incoming_age;
-            let id = game.entities.dropped[0].id;
+            let id = game.entities.dropped[0].core.id;
             let at = depart(game, id, restart);
             assert!(game.entities.dropped.is_empty());
             game.spawn_item_own(
@@ -103,7 +103,7 @@ pub(crate) fn run_portal_arrival_effects_merge_items_before_their_first_tick() {
 /// frame keeps neighbour updates from removing a protected portal indirectly.
 pub(crate) fn assert_tnt_blast(game: &mut sunrise_gameplay::game::ServerGame<'_>, protected: bool) {
     assert_eq!(game.entities.tnts.len(), 1);
-    let at = game.entities.tnts[0].position;
+    let at = game.entities.tnts[0].core.position;
     let (x, y, z) = (
         at.x.floor() as i32,
         at.y.floor() as i32,
@@ -134,7 +134,7 @@ pub(crate) fn assert_tnt_blast(game: &mut sunrise_gameplay::game::ServerGame<'_>
         }
     }
     game.world.set(x, y, z + 1, dirt).unwrap();
-    let id = game.entities.tnts[0].id;
+    let id = game.entities.tnts[0].core.id;
     game.server.portals.level.entities.insert(
         id,
         PortalState {
@@ -142,7 +142,7 @@ pub(crate) fn assert_tnt_blast(game: &mut sunrise_gameplay::game::ServerGame<'_>
             process: None,
         },
     );
-    game.entities.tnts[0].velocity = Vec3::ZERO;
+    game.entities.tnts[0].core.velocity = Vec3::ZERO;
     game.entities.tnts[0].no_gravity = true;
     game.entities.tnts[0].fuse = 1;
     game.tick_one_tnt(0, &[]).unwrap();
@@ -172,19 +172,19 @@ pub(crate) fn run_portal_arrival_effects_tnt_protection_is_live_but_not_saved() 
                 "{fuse:200s,NoGravity:1b}",
             )
             .unwrap();
-            let old = game.entities.tnts[0].id;
+            let old = game.entities.tnts[0].core.id;
             assert!(!game.entities.tnts[0].used_portal);
             depart(game, old, restart_waiting);
             game.resolve_arrivals();
             assert!(game.server.portals.arrivals.is_empty());
             assert_eq!(game.entities.tnts.len(), 1);
-            assert_ne!(game.entities.tnts[0].id, old);
+            assert_ne!(game.entities.tnts[0].core.id, old);
             assert!(game.entities.tnts[0].used_portal);
             let saved = game.tnt_nbt(0);
             for key in ["usedPortal", "used_portal", "UsedPortal"] {
                 assert!(saved.get(key).is_none());
             }
-            let id = game.entities.tnts[0].id;
+            let id = game.entities.tnts[0].core.id;
             game.apply_entity_nbt(
                 sunrise_gameplay_common::game::commands_common::Target::Tnt(id),
                 saved.clone(),
@@ -311,7 +311,7 @@ pub(crate) fn run_portal_arrival_effects_join_removals_cannot_consume_live_stack
                 with_game(|game| {
                     prepare(game);
                     game.spawn_item_own(ItemStack::new("minecraft:stick", 3), [8.5, 70.0, 8.5], 0);
-                    let id = game.entities.dropped[0].id;
+                    let id = game.entities.dropped[0].core.id;
                     let incoming_uuid = game.uuid_for(id);
                     let at = callback_destination(game, id, portal, false);
                     game.spawn_item_own(
@@ -319,7 +319,7 @@ pub(crate) fn run_portal_arrival_effects_join_removals_cannot_consume_live_stack
                         [at.x, at.y, at.z],
                         0,
                     );
-                    let waiting = game.entities.dropped[0].id;
+                    let waiting = game.entities.dropped[0].core.id;
                     let waiting_uuid = game.uuid_for(waiting);
                     game.native_joins_flush(false, 0);
                     victim.store(if remove_incoming { 0 } else { waiting }, Ordering::SeqCst);
@@ -331,7 +331,7 @@ pub(crate) fn run_portal_arrival_effects_join_removals_cannot_consume_live_stack
                     let survivor = &game.entities.dropped[0];
                     assert_eq!(survivor.stack.count, if remove_incoming { 5 } else { 3 });
                     assert_eq!(
-                        game.persist.uuids.get(&survivor.id),
+                        game.persist.uuids.get(&survivor.core.id),
                         Some(&if remove_incoming {
                             waiting_uuid
                         } else {
@@ -425,10 +425,10 @@ pub(crate) fn run_portal_arrival_effects_nested_spawns_do_not_hide_the_real_arri
             with_game(|game| {
                 prepare(game);
                 game.spawn_item_own(ItemStack::new("minecraft:stick", 3), [8.5, 70.0, 8.5], 0);
-                let id = game.entities.dropped[0].id;
+                let id = game.entities.dropped[0].core.id;
                 let at = callback_destination(game, id, portal, true);
                 game.spawn_item_own(ItemStack::new("minecraft:stick", 5), [at.x, at.y, at.z], 0);
-                let waiting = game.entities.dropped[0].id;
+                let waiting = game.entities.dropped[0].core.id;
                 game.native_joins_flush(false, 0);
                 *nested_at.lock().unwrap() = [at.x, at.y, at.z];
                 armed.store(true, Ordering::SeqCst);
@@ -439,7 +439,7 @@ pub(crate) fn run_portal_arrival_effects_nested_spawns_do_not_hide_the_real_arri
                     .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == waiting)
+                    .find(|item| item.core.id == waiting)
                     .unwrap();
                 assert_eq!(survivor.stack.count, 8);
                 assert_eq!(survivor.ticks, 0);

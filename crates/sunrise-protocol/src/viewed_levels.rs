@@ -1043,6 +1043,7 @@ mod tests {
             entries: vec![Entry {
                 cell: Cell::of([3, 64, 4]),
                 group: Some(99),
+                appearance: None,
             }],
         }
         .encode()

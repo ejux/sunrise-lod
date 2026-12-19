@@ -63,7 +63,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && m.alive() && !m.removed)?;
+            .find(|m| m.core.id == id && m.alive() && !m.removed)?;
         let stack = |s: &Option<ItemStack>| s.as_ref().map(|s| json!([s.item.as_ref(), s.count]));
         let session = &gm.merchant.session;
         Some((
@@ -345,7 +345,7 @@ impl crate::game::ServerGame<'_> {
         let opaque = gm
             .merchant
             .mob
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .is_some_and(|m| {
                 opaque_villager(
                     &self.stations().professions,
@@ -399,7 +399,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| Some(m.id) == gm.merchant.mob),
+                .find(|m| Some(m.core.id) == gm.merchant.mob),
         );
         let next_map = self.peek_map_id();
         let tag = |t: &str| self.structure_tag(t);
@@ -665,7 +665,7 @@ impl crate::game::ServerGame<'_> {
         let mob = gm
             .merchant
             .mob
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id));
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id));
         Self::merchant_sync_in(&mut gm.merchant.session, mob);
         self.merchant_closed(&mut gm.merchant);
         if removal == super::lan_crafting::MenuRemoval::Live {
@@ -693,7 +693,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .is_some_and(|m| {
                 m.alive()
                     && !opaque_villager(
@@ -701,7 +701,7 @@ impl crate::game::ServerGame<'_> {
                         m.species(),
                         &m.extra.profession,
                     )
-                    && guest_within_entity_range(g, &m.bounds(), 4.0)
+                    && guest_within_entity_range(&self.live_guest_view(g), &m.bounds(), 4.0)
             })
     }
 
@@ -864,7 +864,12 @@ impl crate::game::ServerGame<'_> {
             else {
                 continue;
             };
-            let mob = self.common.entities.mobs.iter_mut().find(|m| m.id == id);
+            let mob = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id);
             let session = &mut gm.merchant.session;
             Self::merchant_sync_in(session, mob.as_deref());
             session.reputation = reputation;

@@ -221,6 +221,36 @@ impl UnspawnedMobWrite for BorrowedUnspawnedMobMut<'_> {
             name,
         )
     }
+
+    fn set_no_ai(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        write_mob_set_no_ai(self.lent()?, on)
+    }
+
+    fn set_silent(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        write_mob_set_silent(self.lent()?, on)
+    }
+
+    fn set_baby(&mut self, baby: bool) -> Result<(), UnspawnedMobError> {
+        write_mob_set_baby(self.lent()?, baby, UnspawnedMobError::Unsupported)
+    }
+
+    fn set_health(&mut self, health: f32) -> Result<(), UnspawnedMobError> {
+        write_mob_set_health(self.lent()?, health)
+    }
+
+    fn set_fire_ticks(&mut self, ticks: i32) -> Result<(), UnspawnedMobError> {
+        write_mob_set_fire_ticks(self.lent()?, ticks)
+    }
+}
+
+impl BorrowedUnspawnedMobMut<'_> {
+    /// The lent mob, or `Unsupported` where the game keeps none behind the loan.
+    #[inline]
+    fn lent(&mut self) -> Result<&mut Mob, UnspawnedMobError> {
+        self.mob
+            .as_deref_mut()
+            .ok_or(UnspawnedMobError::Unsupported)
+    }
 }
 
 pub(super) fn read_mob_kind(mob: &Mob) -> Result<Identifier, UnspawnedMobError> {
@@ -228,7 +258,11 @@ pub(super) fn read_mob_kind(mob: &Mob) -> Result<Identifier, UnspawnedMobError> 
 }
 
 pub(super) fn read_mob_position(mob: &Mob) -> Result<[f64; 3], UnspawnedMobError> {
-    Ok([mob.position.x, mob.position.y, mob.position.z])
+    Ok([
+        mob.core.position.x,
+        mob.core.position.y,
+        mob.core.position.z,
+    ])
 }
 
 pub(super) fn read_mob_equipment(
@@ -420,6 +454,52 @@ pub(super) fn write_mob_set_custom_name(
     Ok(())
 }
 
+/// `Mob.setNoAi`.
+#[inline]
+pub(super) fn write_mob_set_no_ai(mob: &mut Mob, on: bool) -> Result<(), UnspawnedMobError> {
+    mob.no_ai = on;
+    Ok(())
+}
+
+/// `Entity.setSilent`.
+#[inline]
+pub(super) fn write_mob_set_silent(mob: &mut Mob, on: bool) -> Result<(), UnspawnedMobError> {
+    mob.silent = on;
+    Ok(())
+}
+
+/// `Mob.setBaby`, which a mob that cannot be a baby ignores: a baby state is refused with
+/// `refused` there, and an adult one changes nothing.
+#[inline]
+pub(super) fn write_mob_set_baby(
+    mob: &mut Mob,
+    baby: bool,
+    refused: UnspawnedMobError,
+) -> Result<(), UnspawnedMobError> {
+    if baby && !sunrise_sim::mobs::finalize::supports_baby(mob.species()) {
+        return Err(refused);
+    }
+    sunrise_sim::mobs::finalize::set_baby(mob, baby);
+    Ok(())
+}
+
+/// `LivingEntity.setHealth`: `Mth.clamp(health, 0, getMaxHealth())`.
+#[inline]
+pub(super) fn write_mob_set_health(mob: &mut Mob, health: f32) -> Result<(), UnspawnedMobError> {
+    if !health.is_finite() {
+        return Err(UnspawnedMobError::Invalid);
+    }
+    mob.health = health.max(0.0).min(mob.attrs.max_health);
+    Ok(())
+}
+
+/// `Entity.setRemainingFireTicks`.
+#[inline]
+pub(super) fn write_mob_set_fire_ticks(mob: &mut Mob, ticks: i32) -> Result<(), UnspawnedMobError> {
+    mob.fire_ticks = ticks;
+    Ok(())
+}
+
 impl ServerGame<'_> {
     /// Builds a read-only scoped borrow of an unspawned mob (or metadata-only when `mob` is `None`).
     pub fn borrowed_unspawned_mob<'a>(
@@ -469,7 +549,7 @@ impl ServerGame<'_> {
                 continue;
             }
             let given = std::mem::take(&mut self.common.entities.mobs[i].extra.spawn_tags);
-            let target = super::commands::Target::Mob(self.common.entities.mobs[i].id);
+            let target = super::commands::Target::Mob(self.common.entities.mobs[i].core.id);
             let mut tags = self.tags_of(target);
             for tag in given {
                 if !tags.contains(&tag) {
@@ -808,5 +888,77 @@ pub mod tests {
             variant: id("test:missing"),
         };
         assert_eq!(spawn_group(&unknown_wolf, &variants), None);
+    }
+
+    #[cfg(test)]
+    fn cow() -> Mob {
+        Mob::new(
+            1,
+            sunrise_sim::mobs::sensor_scan_tests::kind(),
+            sunrise_core::geometry::Vec3::ZERO,
+            0.0,
+        )
+    }
+
+    /// The flag and value writes land on the mob as `Mob.setNoAi`, `Entity.setSilent`,
+    /// `Mob.setBaby`, `LivingEntity.setHealth` and `Entity.setRemainingFireTicks` leave it.
+    #[cfg(test)]
+    #[test]
+    fn flag_and_value_writes_land_on_the_unspawned_mob() {
+        let mut mob = cow();
+        assert_eq!(write_mob_set_no_ai(&mut mob, true), Ok(()));
+        assert_eq!(write_mob_set_silent(&mut mob, true), Ok(()));
+        assert_eq!(
+            write_mob_set_baby(&mut mob, true, UnspawnedMobError::Unsupported),
+            Ok(())
+        );
+        assert_eq!(write_mob_set_health(&mut mob, 4.5), Ok(()));
+        assert_eq!(write_mob_set_fire_ticks(&mut mob, 160), Ok(()));
+        assert!(mob.no_ai && mob.silent && mob.is_baby());
+        assert_eq!(mob.health, 4.5);
+        assert_eq!(mob.fire_ticks, 160);
+        assert!(mob.is_on_fire());
+        assert_eq!(
+            write_mob_set_baby(&mut mob, false, UnspawnedMobError::Unsupported),
+            Ok(())
+        );
+        assert!(!mob.is_baby());
+        assert_eq!(write_mob_set_fire_ticks(&mut mob, -20), Ok(()));
+        assert_eq!(mob.fire_ticks, -20);
+        assert!(!mob.is_on_fire());
+    }
+
+    /// `LivingEntity.setHealth` clamps to 0 and the max health; a non-finite health and a baby
+    /// state for a mob that cannot be a baby are refused without changing the mob.
+    #[cfg(test)]
+    #[test]
+    fn health_is_clamped_and_impossible_writes_are_refused() {
+        let mut mob = cow();
+        let max = mob.attrs.max_health;
+        assert_eq!(write_mob_set_health(&mut mob, max + 50.0), Ok(()));
+        assert_eq!(mob.health, max);
+        assert_eq!(write_mob_set_health(&mut mob, -3.0), Ok(()));
+        assert_eq!(mob.health, 0.0);
+        assert_eq!(
+            write_mob_set_health(&mut mob, f32::NAN),
+            Err(UnspawnedMobError::Invalid)
+        );
+        assert_eq!(
+            write_mob_set_health(&mut mob, f32::INFINITY),
+            Err(UnspawnedMobError::Invalid)
+        );
+        assert_eq!(mob.health, 0.0);
+        let mut kind = (*sunrise_sim::mobs::sensor_scan_tests::kind()).clone();
+        kind.species = sunrise_sim::mobs::Species::Creeper;
+        let mut creeper = Mob::new(2, Arc::new(kind), sunrise_core::geometry::Vec3::ZERO, 0.0);
+        assert_eq!(
+            write_mob_set_baby(&mut creeper, true, UnspawnedMobError::Unsupported),
+            Err(UnspawnedMobError::Unsupported)
+        );
+        assert!(!creeper.is_baby());
+        assert_eq!(
+            write_mob_set_baby(&mut creeper, false, UnspawnedMobError::Unsupported),
+            Ok(())
+        );
     }
 }

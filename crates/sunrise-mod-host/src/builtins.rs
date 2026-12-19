@@ -3,7 +3,7 @@
 //! Built-ins are ordinary typed-API mods (`mod_api::Hooks`) whose package folders live beside
 //! the game executable under `sunrise-native-mods/<id>/` with `builtin = true` in
 //! `sunrise-mod.toml`. A built-in that is disabled in `sunrise-mods.txt` (`mod.<id>:false`) or
-//! does not run on the current installation side is dropped before `Runtime::load` without ever
+//! does not run on the current installation side is dropped before `Runtime::load_with_builtins` without ever
 //! calling its [`BuiltInMod::hooks`] factory.
 use mod_api::{__private::native::BuiltMod, Hooks};
 use sunrise_mod_package::Manifest;
@@ -41,7 +41,6 @@ impl BuiltInMod {
             id,
             version,
             side: manifest.side,
-            builtin: true,
         }
     }
 }

@@ -32,7 +32,7 @@ pub fn register(m: &mut Mob) {
 }
 /// `Breeze.isInvulnerableTo`: another breeze (or itself).
 pub fn accepts_damage(m: &Mob, source: &Damage) -> bool {
-    !(source.attacker == Some(Who::Mob(m.id))
+    !(source.attacker == Some(Who::Mob(m.core.id))
         || source.attacker_species == Some(crate::mobs::species::vanilla_id(Species::Breeze)))
 }
 pub fn pose(m: &Mob) -> u8 {
@@ -65,15 +65,15 @@ pub(super) fn set_pose_id(m: &mut Mob, id: u8) {
 }
 /// `Breeze.getFiringYPosition`.
 pub fn firing_y(m: &Mob) -> f64 {
-    m.position.y + f64::from(m.height()) / 2.0 + f64::from(0.3_f32)
+    m.core.position.y + f64::from(m.height()) / 2.0 + f64::from(0.3_f32)
 }
 /// `LongJump.canJumpFromCurrentPosition`: not on honey, and four blocks of
 /// air or water above.
 pub(super) fn can_jump_from_here(m: &Mob, w: &MobWorld) -> bool {
     let (x, y, z) = (
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
     if w.block_name(x, y, z) == "minecraft:honey_block" {
         return false;
@@ -122,7 +122,7 @@ pub(super) fn jump_vector(
     angle: i32,
     collide: Option<&MobWorld>,
 ) -> Option<Vec3> {
-    let pos = m.position;
+    let pos = m.core.position;
     let plane = Vec3::new(target.x - pos.x, 0.0, target.z - pos.z)
         .normalize()
         .scale(0.5);
@@ -242,7 +242,7 @@ fn whirl(m: &mut Mob, events: &mut Vec<MobEvent>) {
         if !m.silent {
             events.push(MobEvent::LocalSound(
                 "entity.breeze.whirl",
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 volume,
                 pitch,
             ));
@@ -267,7 +267,7 @@ pub fn emit_ground_particles(m: &Mob, w: &MobWorld, count: u32, events: &mut Vec
     if m.extra.passenger {
         return;
     }
-    let p = m.position;
+    let p = m.core.position;
     // `getInBlockState`, else `getBlockStateOn`.
     let cell = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
     let in_block = w.world.block(cell[0], cell[1], cell[2]);
@@ -332,7 +332,7 @@ pub fn client_sounds(m: &mut Mob, events: &mut Vec<MobEvent>) {
             if let Some(s) = ambient(m)
                 && !m.silent
             {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 events.push(MobEvent::LocalSound(s, at, 1.0, 1.0));
             }
         }
@@ -590,6 +590,7 @@ mod invulnerability_tests {
             attacker: Some(Who::Mob(2)),
             from: Some([1.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: Some(crate::mobs::species::vanilla_id(Species::Breeze)),
         };
         assert!(
@@ -649,7 +650,7 @@ mod invulnerability_tests {
         let initial_health = b.health;
 
         // Self-inflicted damage with no species tag
-        let self_hit_no_species = Damage::mob(b.id, [0.0, 0.0, 0.0]);
+        let self_hit_no_species = Damage::mob(b.core.id, [0.0, 0.0, 0.0]);
         assert!(
             !accepts_damage(&b, &self_hit_no_species),
             "breeze rejects self-hit even without species"
@@ -662,7 +663,7 @@ mod invulnerability_tests {
 
         // Self-inflicted damage with species tag
         let self_hit_with_species =
-            with_species(Damage::mob(b.id, [0.0, 0.0, 0.0]), Species::Breeze);
+            with_species(Damage::mob(b.core.id, [0.0, 0.0, 0.0]), Species::Breeze);
         assert!(
             !accepts_damage(&b, &self_hit_with_species),
             "breeze rejects self-hit with species"

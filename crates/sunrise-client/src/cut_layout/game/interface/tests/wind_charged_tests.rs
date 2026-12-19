@@ -89,8 +89,9 @@ pub(crate) fn boat_speed(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32)
         .entities
         .boats
         .iter()
-        .find(|b| b.id == id)
+        .find(|b| b.core.id == id)
         .unwrap()
+        .core
         .velocity;
     (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
 }

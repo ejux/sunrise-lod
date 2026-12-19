@@ -364,7 +364,7 @@ pub(crate) fn run_fangs_and_an_ominous_item_spawner_pause_on_scheduled_ticket_re
                 .entities
                 .dropped
                 .iter()
-                .filter(|d| in_chunk(d.position, pause.target_chunk))
+                .filter(|d| in_chunk(d.core.position, pause.target_chunk))
                 .collect();
             assert_eq!(
                 t_items.len(),
@@ -401,7 +401,7 @@ pub(crate) fn run_fangs_and_an_ominous_item_spawner_pause_on_scheduled_ticket_re
                 .entities
                 .dropped
                 .iter()
-                .filter(|d| in_chunk(d.position, pause.control_chunk))
+                .filter(|d| in_chunk(d.core.position, pause.control_chunk))
                 .collect();
             assert_eq!(
                 c_items.len(),

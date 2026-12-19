@@ -218,8 +218,8 @@ fn visible(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
             if !p.alive || p.spectator {
                 return false;
             }
-            let r =
-                (range * w.player_visibility(p, m.id, p.visibility_percent(m.species()))).max(2.0);
+            let r = (range * w.player_visibility(p, m.core.id, p.visibility_percent(m.species())))
+                .max(2.0);
             m.distance_sqr(p.position) <= r * r && m.sees(w, who)
         }
         Who::Mob(id) => {
@@ -646,7 +646,7 @@ fn mount(m: &mut Mob, cx: &mut Cx) {
         return;
     };
     let target = block_of(at);
-    let here = block_of(m.position);
+    let here = block_of(m.core.position);
     let reached = (0..3).map(|i| (target[i] - here[i]).abs()).sum::<i32>() <= 1;
     if !m.ai.nav.is_done() {
         let moved = ride.aimed.is_none_or(|a| {
@@ -664,7 +664,7 @@ fn mount(m: &mut Mob, cx: &mut Cx) {
     }
     if m.distance_sqr(at) < 1.0 {
         cx.events.push(MobEvent::StartRiding {
-            rider: m.id,
+            rider: m.core.id,
             vehicle: ride.vehicle,
         });
         return;
@@ -951,7 +951,7 @@ pub fn stop_admiring(m: &mut Mob) {
     }
     m.extra.using_item = 0;
     m.extra.piglin.hit_stop = true;
-    m.outbox.push(MobEvent::FinishAdmiring { mob: m.id });
+    m.outbox.push(MobEvent::FinishAdmiring { mob: m.core.id });
 }
 /// Whether two entities are of one type: both the player, or both mobs of
 /// one species.
@@ -975,9 +975,9 @@ fn broadcast_anger(m: &Mob, w: &MobWorld, by: Who, at: Vec3, events: &mut Vec<Mo
     if hoglin && !huntable {
         return;
     }
-    let id = m.id;
+    let id = m.core.id;
     let others: Vec<u32> = w
-        .nearby(m.position, range, move |s| {
+        .nearby(m.core.position, range, move |s| {
             s.id != id
                 && !s.baby
                 && s.target.is_none()
@@ -1157,14 +1157,14 @@ impl WalkAway {
             && let Some(end) = m.ai.nav.path.as_ref().and_then(|p| p.end())
         {
             let (cx0, cy0, cz0) = (
-                f64::from(end.x) + 0.5 - m.position.x,
-                f64::from(end.y) - m.position.y,
-                f64::from(end.z) + 0.5 - m.position.z,
+                f64::from(end.x) + 0.5 - m.core.position.x,
+                f64::from(end.y) - m.core.position.y,
+                f64::from(end.z) + 0.5 - m.core.position.z,
             );
             let (ax, ay, az) = (
-                from.x - m.position.x,
-                from.y - m.position.y,
-                from.z - m.position.z,
+                from.x - m.core.position.x,
+                from.y - m.core.position.y,
+                from.z - m.core.position.z,
             );
             if cx0 * ax + cy0 * ay + cz0 * az < 0.0 {
                 return false;
@@ -1391,7 +1391,7 @@ impl BackUpIfTooClose {
         }
         let who = m.ai.target?;
         let t = cx.w.target_info(who)?;
-        if !t.position.closer_than(m.position, 5.0) || !m.sees(cx.w, who) {
+        if !t.position.closer_than(m.core.position, 5.0) || !m.sees(cx.w, who) {
             return None;
         }
         Some([t.position.x, t.eye_y, t.position.z])
@@ -1502,8 +1502,8 @@ impl Goal for HuntHoglin {
             return false;
         }
         let range = m.attrs.follow_range;
-        let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
-        let id = m.id;
+        let pos = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
+        let id = m.core.id;
         if cx
             .w
             .nearby(pos, range, |s| {
@@ -1543,8 +1543,8 @@ impl Goal for HuntHoglin {
         m.extra.ints[0] = time_between_hunts(m);
         let Who::Mob(hoglin) = target else { return };
         let range = m.attrs.follow_range;
-        let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
-        let id = m.id;
+        let pos = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
+        let id = m.core.id;
         let others: Vec<u32> =
             cx.w.nearby(pos, range, |s| {
                 s.id != id && s.species == Species::Piglin && !s.baby
@@ -1973,9 +1973,9 @@ impl Goal for GoToWantedItem {
 fn find_hoglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
     let tag = w.block_tags.get("minecraft:hoglin_repellents")?;
     let at = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     w.nearest_block(at, 8, 4, |_, name| tag.contains(name))
 }
@@ -2059,7 +2059,7 @@ fn forget_outdated_memories(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent
     if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
         m.extra.using_item -= 1;
         if m.extra.using_item == 0 {
-            events.push(MobEvent::FinishAdmiring { mob: m.id });
+            events.push(MobEvent::FinishAdmiring { mob: m.core.id });
         }
     }
 }
@@ -2166,10 +2166,10 @@ pub(crate) fn zombification_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<Mob
                     && let Some(item) = m.extra.take_slot_id(sunrise_items::equipment::OFFHAND)
                 {
                     events.push(MobEvent::DropItem {
-                        mob: m.id,
+                        mob: m.core.id,
                         item,
                         count: 1,
-                        at: [m.position.x, m.position.y, m.position.z],
+                        at: [m.core.position.x, m.core.position.y, m.core.position.z],
                     });
                     m.extra.using_item = 0;
                 }
@@ -2205,8 +2205,8 @@ pub(crate) fn zombification_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<Mob
             // what it kept.
             if m.species() == Species::Piglin {
                 events.push(MobEvent::DropInventory {
-                    mob: m.id,
-                    at: [m.position.x, m.position.y, m.position.z],
+                    mob: m.core.id,
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
                 });
             }
             // `Hoglin.finishConversion` is `ConversionParams.single(this, true,
@@ -2234,9 +2234,9 @@ pub(crate) fn zombification_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<Mob
 fn find_piglin_repellent(m: &Mob, w: &MobWorld) -> Option<[i32; 3]> {
     let tag = w.block_tags.get("minecraft:piglin_repellents")?;
     let at = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     w.nearest_block(at, 8, 4, |p, name| {
         tag.contains(name)
@@ -2259,9 +2259,9 @@ fn throw_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         return;
     }
     let away = Vec3::new(
-        t.position.x - m.position.x,
+        t.position.x - m.core.position.x,
         0.0,
-        t.position.z - m.position.z,
+        t.position.z - m.core.position.z,
     );
     // `yRot` takes the random whole number of degrees as radians, as vanilla does.
     let angle = (m.random.next_int_bound(21).unwrap_or(10) - 10) as f32;
@@ -2299,9 +2299,9 @@ pub(crate) fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     m.extra.anim_ticks = 10;
     // Entity event 4: clients start the headbutt.
     cx.events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 4,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
     if m.species() == Species::Hoglin {
         on_hit_target(m, who, cx);
@@ -2312,7 +2312,7 @@ pub(crate) fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     } else {
         attack
     };
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     match who {
         Who::Player => cx
             .events
@@ -2320,7 +2320,7 @@ pub(crate) fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         Who::Mob(id) => cx.events.push(MobEvent::AttackMob {
             target: id,
             amount,
-            source: super::Damage::mob(m.id, from),
+            source: super::Damage::mob(m.core.id, from),
             remember_target: false,
         }),
     }
@@ -3433,7 +3433,7 @@ mod hoglin_pacified_feeding_tests {
             tick(&mut m, w, 20);
             assert!(pacified(&m));
             // Out of `HoglinSpecificSensor`'s reach (8 sideways, 4 up or down).
-            m.position = Vec3::new(40.5, 0.0, 0.5);
+            m.core.position = Vec3::new(40.5, 0.0, 0.5);
             tick(&mut m, w, 20);
             assert_eq!(m.extra.repellent, None, "the sensor lost the fungus");
             assert!(pacified(&m), "but PACIFIED still has 180 ticks left");

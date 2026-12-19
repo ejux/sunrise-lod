@@ -151,12 +151,12 @@ impl ServerGame<'_> {
                 if m.removed
                     || !(sensitive || m.is_on_fire())
                     || !reach.intersects(m.bounds())
-                    || !near(m.position)
+                    || !near(m.core.position)
                 {
                     continue;
                 }
                 if hurts && sensitive {
-                    let mob_id = m.id;
+                    let mob_id = m.core.id;
                     let invulnerable = m.invulnerable_flag;
                     let plan = self.prepare_knockback_credit(mob_id as i32, attacker, &attack);
                     let mut credit = plan.lend(&mut self.server.last_hurt_by_player);
@@ -203,10 +203,14 @@ impl ServerGame<'_> {
                 if stand.fire_ticks > 0
                     && stand.health > 0.5
                     && reach.intersects(stand.bounds())
-                    && near(stand.position)
+                    && near(stand.core.position)
                 {
                     stand.fire_ticks = 0;
-                    put_out.push([stand.position.x, stand.position.y, stand.position.z]);
+                    put_out.push([
+                        stand.core.position.x,
+                        stand.core.position.y,
+                        stand.core.position.z,
+                    ]);
                 }
             }
             for stand_at in put_out {
@@ -228,7 +232,7 @@ impl ServerGame<'_> {
             {
                 let (w, h, _) = m.dims();
                 let half = w / 2.0;
-                let (x, y, z) = (m.position.x, m.position.y, m.position.z);
+                let (x, y, z) = (m.core.position.x, m.core.position.y, m.core.position.z);
                 if x - half < hi[0]
                     && x + half > lo[0]
                     && y < hi[1]

@@ -44,9 +44,10 @@ same-file = { version = "1", optional = true }
 cap-std = { version = "3.4.6", optional = true }
 cap-fs-ext = { version = "3.4.6", optional = true }
 os_pipe = { version = "1.2.3", optional = true }
+# Process liveness (`durable`) on Unix, and the descriptor work of the runtime process.
+libc = "0.2"
 getrandom = { version = "0.4", optional = true }
 subtle = { version = "2.6", optional = true }
-libc = { version = "0.2", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
 # The SDK's `.tar.xz` assets (`sdk::unpack`): pure Rust, streaming through a bounded dictionary.
 xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"], optional = true }
@@ -56,8 +57,8 @@ socket2 = { version = "0.6", optional = true }
 rustix = { version = "1.1", features = ["fs", "net"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-# Durable replacement needs MoveFileExW even without runtime-process.
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+# Durable replacement and process liveness checks are needed without runtime-process.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [[example]]
 name = "holder_actor"
@@ -71,13 +72,13 @@ references = ["dep:sunrise-assets"]
 # Packing a mod folder (`Package::directory_files`, `pack_directory`): the mod tools and the launcher's
 # build, never the game, which reads a `.smod` or a folder as it is.
 folder = ["sunrise-mod-source/folder"]
-runtime-process = ["dep:cap-std", "dep:cap-fs-ext", "dep:os_pipe", "dep:libc", "windows-sys/Win32_Foundation", "windows-sys/Win32_System_Console", "windows-sys/Win32_Security_Authorization", "windows-sys/Win32_System_Pipes", "windows-sys/Win32_System_IO", "windows-sys/Win32_System_Threading", "dep:getrandom", "dep:subtle", "dep:socket2", "dep:rustix"]
+runtime-process = ["dep:cap-std", "dep:cap-fs-ext", "dep:os_pipe", "windows-sys/Win32_Foundation", "windows-sys/Win32_System_Console", "windows-sys/Win32_Security_Authorization", "windows-sys/Win32_System_Pipes", "windows-sys/Win32_System_IO", "windows-sys/Win32_System_Threading", "dep:getrandom", "dep:subtle", "dep:socket2", "dep:rustix"]
 prebuilt = ["dep:cap-std", "dep:cap-fs-ext", "dep:tar", "dep:xz4rust", "sunrise-mod-surface/scan", "sdk"]
 sdk = []
 # Reading `index.json`, `browser_state`, and native `.smod` bundles without registry-building tools (`tar`, `xz4rust`, `object`, `page`).
 index-read = ["dep:minisign-verify", "dep:same-file"]
 # The mod registry's index (docs/modding/src/reference/registry-index.md): the launcher and the registry's CI.
-index = ["index-read", "sdk", "dep:object", "dep:libc", "dep:tar", "dep:url", "dep:xz4rust", "dep:zune-jpeg"]
+index = ["index-read", "sdk", "dep:object", "dep:tar", "dep:url", "dep:xz4rust", "dep:zune-jpeg"]
 
 [dev-dependencies]
 sunrise-game-discovery = { path = "../sunrise-game-discovery" }

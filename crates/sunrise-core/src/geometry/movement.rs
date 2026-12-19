@@ -1,5 +1,65 @@
 //! Entity geometry helpers operating on an already selected collider list.
 use super::{Aabb, Axis, Vec3, VoxelShape, oriented::OrientedCollider};
+use crate::position::BlockPos;
+
+/// A static collision shape or an untranslated full-block unit cube
+/// participating in movement collision and step-up height collection.
+#[derive(Clone, Debug)]
+pub enum MovementCollider {
+    /// A full 1×1×1 block at this world position (`VoxelShape::block()` moved
+    /// by `Vec3::from_block(pos)`), stored without allocating or cloning a
+    /// translated [`VoxelShape`].
+    UnitCube(BlockPos),
+    Voxel(VoxelShape),
+}
+
+trait Collider {
+    fn collide_axis(&self, axis: Axis, aabb: Aabb, amount: f64) -> f64;
+    fn for_each_y_coordinate(&self, f: impl FnMut(f64) -> bool);
+}
+
+impl<S: std::borrow::Borrow<VoxelShape>> Collider for S {
+    #[inline]
+    fn collide_axis(&self, axis: Axis, aabb: Aabb, amount: f64) -> f64 {
+        self.borrow().collide(axis, aabb, amount)
+    }
+    #[inline]
+    fn for_each_y_coordinate(&self, mut f: impl FnMut(f64) -> bool) {
+        for &coordinate in self.borrow().coordinates(Axis::Y) {
+            if !f(coordinate) {
+                break;
+            }
+        }
+    }
+}
+
+impl Collider for MovementCollider {
+    #[inline]
+    fn collide_axis(&self, axis: Axis, aabb: Aabb, amount: f64) -> f64 {
+        match self {
+            Self::UnitCube(pos) => VoxelShape::collide_unit_cube(axis, aabb, *pos, amount),
+            Self::Voxel(shape) => shape.collide(axis, aabb, amount),
+        }
+    }
+    #[inline]
+    fn for_each_y_coordinate(&self, mut f: impl FnMut(f64) -> bool) {
+        match self {
+            Self::UnitCube(pos) => {
+                let y = f64::from(pos.y);
+                if f(y) {
+                    let _ = f(y + 1.0);
+                }
+            }
+            Self::Voxel(shape) => {
+                for &coordinate in shape.coordinates(Axis::Y) {
+                    if !f(coordinate) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// BlockGetter's floor-height decision for caller-selected collision shapes.
 /// The lower block is queried lazily only if the current shape is empty.
@@ -93,14 +153,45 @@ pub fn try_resolve_step_movement_oriented_into<S: std::borrow::Borrow<VoxelShape
     on_ground: bool,
     oriented: &[OrientedCollider],
     shapes: &mut Vec<S>,
-    mut collect: impl FnMut(Aabb, &mut Vec<S>) -> Result<(), E>,
+    collect: impl FnMut(Aabb, &mut Vec<S>) -> Result<(), E>,
+) -> Result<Vec3, E> {
+    try_resolve_step_movement_impl(
+        movement, aabb, max_step, on_ground, oriented, shapes, collect,
+    )
+}
+
+/// [`try_resolve_step_movement_oriented_into`] over [`MovementCollider`] entries,
+/// allowing full-block unit cubes to collide without allocating or cloning a
+/// translated [`VoxelShape`].
+pub fn try_resolve_step_movement_colliders_into<E>(
+    movement: Vec3,
+    aabb: Aabb,
+    max_step: f32,
+    on_ground: bool,
+    oriented: &[OrientedCollider],
+    colliders: &mut Vec<MovementCollider>,
+    collect: impl FnMut(Aabb, &mut Vec<MovementCollider>) -> Result<(), E>,
+) -> Result<Vec3, E> {
+    try_resolve_step_movement_impl(
+        movement, aabb, max_step, on_ground, oriented, colliders, collect,
+    )
+}
+
+fn try_resolve_step_movement_impl<C: Collider, E>(
+    movement: Vec3,
+    aabb: Aabb,
+    max_step: f32,
+    on_ground: bool,
+    oriented: &[OrientedCollider],
+    shapes: &mut Vec<C>,
+    mut collect: impl FnMut(Aabb, &mut Vec<C>) -> Result<(), E>,
 ) -> Result<Vec3, E> {
     let resolved = if movement.length_squared() == 0.0 {
         movement
     } else {
         shapes.clear();
         collect(aabb.expand_towards(movement), shapes)?;
-        resolve_borrowed_shape_movement(movement, aabb, shapes, oriented)
+        resolve_collider_movement(movement, aabb, shapes, oriented)
     };
     let landed = movement.y != resolved.y && movement.y < 0.0;
     if max_step > 0.0
@@ -119,7 +210,7 @@ pub fn try_resolve_step_movement_oriented_into<S: std::borrow::Borrow<VoxelShape
         shapes.clear();
         collect(query, shapes)?;
         let mut heights = StepHeights::take();
-        borrowed_step_heights_into(
+        collider_step_heights_into(
             step_box,
             shapes,
             oriented,
@@ -129,7 +220,7 @@ pub fn try_resolve_step_movement_oriented_into<S: std::borrow::Borrow<VoxelShape
             &mut heights.0,
         );
         for &height in &heights.0 {
-            let candidate = resolve_borrowed_shape_movement(
+            let candidate = resolve_collider_movement(
                 Vec3::new(movement.x, height as f64, movement.z),
                 step_box,
                 shapes,
@@ -153,12 +244,12 @@ pub fn try_resolve_step_movement_oriented_into<S: std::borrow::Borrow<VoxelShape
 /// This helper does not collect shapes, step up, set grounded flags, modify
 /// velocity, or apply inside-block effects.
 pub fn resolve_shape_movement(movement: Vec3, aabb: Aabb, shapes: &[&VoxelShape]) -> Vec3 {
-    resolve_borrowed_shape_movement(movement, aabb, shapes, &[])
+    resolve_collider_movement(movement, aabb, shapes, &[])
 }
-fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
+fn resolve_collider_movement<C: Collider>(
     movement: Vec3,
     aabb: Aabb,
-    shapes: &[S],
+    shapes: &[C],
     oriented: &[OrientedCollider],
 ) -> Vec3 {
     if shapes.is_empty() && oriented.is_empty() {
@@ -171,12 +262,9 @@ fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
             continue;
         }
         let moved = aabb.move_by(Vec3::new(result[0], result[1], result[2]));
-        let stopped = VoxelShape::collide_all(
-            axis,
-            moved,
-            shapes.iter().map(std::borrow::Borrow::borrow),
-            amount,
-        );
+        let stopped = VoxelShape::collide_each(shapes, amount, |shape, stopped| {
+            shape.collide_axis(axis, moved, stopped)
+        });
         result[axis as usize] = oriented.iter().fold(stopped, |left, collider| {
             collider.collide(moved, axis, left)
         });
@@ -193,7 +281,7 @@ pub fn candidate_step_heights(
     max_step: f32,
     current_y: f32,
 ) -> Vec<f32> {
-    borrowed_step_heights(aabb, shapes, &[], Vec3::ZERO, max_step, current_y)
+    collider_step_heights(aabb, shapes, &[], Vec3::ZERO, max_step, current_y)
 }
 
 thread_local! {
@@ -217,16 +305,16 @@ impl Drop for StepHeights {
     }
 }
 
-fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
+fn collider_step_heights<C: Collider>(
     aabb: Aabb,
-    shapes: &[S],
+    shapes: &[C],
     oriented: &[OrientedCollider],
     horizontal: Vec3,
     max_step: f32,
     current_y: f32,
 ) -> Vec<f32> {
     let mut heights = Vec::with_capacity(4);
-    borrowed_step_heights_into(
+    collider_step_heights_into(
         aabb,
         shapes,
         oriented,
@@ -238,9 +326,9 @@ fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
     heights
 }
 
-fn borrowed_step_heights_into<S: std::borrow::Borrow<VoxelShape>>(
+fn collider_step_heights_into<C: Collider>(
     aabb: Aabb,
-    shapes: &[S],
+    shapes: &[C],
     oriented: &[OrientedCollider],
     horizontal: Vec3,
     max_step: f32,
@@ -264,14 +352,13 @@ fn borrowed_step_heights_into<S: std::borrow::Borrow<VoxelShape>>(
         FOUND.with(|c| *c.borrow_mut() = found);
     }
     for shape in shapes {
-        let shape = shape.borrow();
-        for coordinate in shape.coordinates(Axis::Y) {
-            let height = (*coordinate - aabb.min(Axis::Y)) as f32;
+        shape.for_each_y_coordinate(|coordinate| {
+            let height = (coordinate - aabb.min(Axis::Y)) as f32;
             if height < 0.0 || height == current_y {
-                continue;
+                return true;
             }
             if height > max_step {
-                break;
+                return false;
             }
             // FloatArraySet uses Float.floatToIntBits, so NaNs compare equal
             // while positive and negative zero remain separate members.
@@ -279,7 +366,8 @@ fn borrowed_step_heights_into<S: std::borrow::Borrow<VoxelShape>>(
             if !heights.iter().any(|old| old.to_bits() == height.to_bits()) {
                 heights.push(height);
             }
-        }
+            true
+        });
     }
     heights.sort_unstable_by(f32::total_cmp);
 }
@@ -348,6 +436,52 @@ mod tests {
             resolve_step_movement(requested, b, 0.6, true, |_| panic!("unexpected query")),
             requested
         );
+    }
+
+    #[test]
+    fn unit_cube_colliders_match_translated_blocks_for_wall_and_step() {
+        let wall = BlockPos::new(1, 0, 0);
+        let floor = BlockPos::new(0, -1, 0);
+        let moved_wall = VoxelShape::block().moved(Vec3::from_block(wall));
+        let moved_floor = VoxelShape::block().moved(Vec3::from_block(floor));
+        let b = Aabb::new(Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.8, 1.8, 0.8));
+        for (movement, max_step, on_ground) in [
+            (Vec3::new(0.8, -0.1, 0.1), 0.6, true),
+            (Vec3::new(0.8, -0.1, 0.1), 1.0, true),
+            (Vec3::new(0.8, 0.0, -0.2), 1.0, false),
+        ] {
+            let mut voxel_buf = Vec::new();
+            let expected = try_resolve_step_movement_oriented_into(
+                movement,
+                b,
+                max_step,
+                on_ground,
+                &[],
+                &mut voxel_buf,
+                |_, out| {
+                    out.push(moved_floor.clone());
+                    out.push(moved_wall.clone());
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap();
+            let mut collider_buf = Vec::new();
+            let got = try_resolve_step_movement_colliders_into(
+                movement,
+                b,
+                max_step,
+                on_ground,
+                &[],
+                &mut collider_buf,
+                |_, out| {
+                    out.push(MovementCollider::UnitCube(floor));
+                    out.push(MovementCollider::UnitCube(wall));
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .unwrap();
+            assert_eq!(got, expected);
+        }
     }
     #[test]
     fn floor_height_defers_the_lower_lookup_until_empty() {

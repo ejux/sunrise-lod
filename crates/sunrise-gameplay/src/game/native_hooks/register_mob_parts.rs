@@ -37,7 +37,7 @@ impl MobTarget<'_> {
         match self {
             Self::Resident { id, join } => {
                 let idx = game.entities.mobs.locate(*join).filter(|&k| {
-                    game.entities.mobs[k].id == *id && !game.entities.mobs[k].removed
+                    game.entities.mobs[k].core.id == *id && !game.entities.mobs[k].removed
                 })?;
                 Some(&mut game.entities.mobs[idx])
             }
@@ -93,7 +93,7 @@ impl crate::game::ServerGame<'_> {
             target.get_mut(self).and_then(|mob| {
                 let expected_gen = mob.staged_parts.pending_goals.take()?;
                 Some((
-                    mob.id,
+                    mob.core.id,
                     expected_gen,
                     mob.kind.id.clone(),
                     mob.ai.goals.generation(),
@@ -374,10 +374,10 @@ mod tests {
                     .clone();
                 let mob = Mob::new(202, kind, Vec3::new(3.5, 65.0, 3.5), 0.0);
                 game.entities.mobs.push(mob);
-                let join = game.entities.mobs.last().unwrap().join;
+                let join = game.entities.mobs.last().unwrap().core.join;
                 game.flush_resident_mob_parts(202, join);
 
-                let mob = game.entities.mobs.iter().find(|m| m.id == 202);
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == 202);
                 assert!(
                     mob.is_none_or(|m| m.removed
                         && !m.ai.goals.entries().any(|(_, n, _)| n == "ShouldNotApply")),
@@ -542,7 +542,12 @@ mod tests {
                     game.world.air,
                     "panicking host write rolled back"
                 );
-                let mob = game.entities.mobs.iter().find(|m| m.id == 203).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 203)
+                    .unwrap();
                 let keys = sunrise_sim::mobs::villager_brain::entry_keys(mob).unwrap();
                 assert_eq!(
                     keys.iter().filter(|k| k.2).count(),
@@ -569,7 +574,12 @@ mod tests {
                     game.world.air,
                     "panicking host write still rolled back"
                 );
-                let mob = game.entities.mobs.iter().find(|m| m.id == 203).unwrap();
+                let mob = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 203)
+                    .unwrap();
                 let keys = sunrise_sim::mobs::villager_brain::entry_keys(mob).unwrap();
                 assert_eq!(
                     keys.iter().filter(|k| k.2).count(),

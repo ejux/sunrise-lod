@@ -39,6 +39,7 @@ fn registry(projects: &[(&str, &str, &[&str])]) -> Registry {
 
 fn libraries(local: &[Manifest], registry: Option<Registry>) -> Libraries {
     Libraries {
+        sdk_builtins: BTreeMap::new(),
         local: local
             .iter()
             .map(|manifest| {

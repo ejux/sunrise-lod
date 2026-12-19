@@ -324,7 +324,12 @@ fn mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering(
             .chunks
             .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
         seed(game, 71..=73, 1.5);
-        let original: Vec<_> = game.entities.mobs.iter().map(|m| (m.id, m.join)).collect();
+        let original: Vec<_> = game
+            .entities
+            .mobs
+            .iter()
+            .map(|m| (m.core.id, m.core.join))
+            .collect();
         // Synthetic additions at the actual lift, then the complete production
         // tick (not a reconstructed restore or a helper replacing that tick).
         with_spawn(
@@ -332,7 +337,11 @@ fn mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering(
             || game.tick_creature_entities().unwrap(),
         );
         assert_eq!(
-            game.entities.mobs.iter().map(|m| m.id).collect::<Vec<_>>(),
+            game.entities
+                .mobs
+                .iter()
+                .map(|m| m.core.id)
+                .collect::<Vec<_>>(),
             [81, 82, 71, 72, 73]
         );
         assert_eq!(
@@ -340,7 +349,7 @@ fn mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering(
                 .mobs
                 .iter()
                 .skip(2)
-                .map(|m| (m.id, m.join))
+                .map(|m| (m.core.id, m.core.join))
                 .collect::<Vec<_>>(),
             original
         );
@@ -348,13 +357,18 @@ fn mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering(
             game.entities.mobs.iter().map(|m| m.age).collect::<Vec<_>>(),
             [0, 0, 1, 1, 1]
         );
-        let all: Vec<_> = game.entities.mobs.iter().map(|m| (m.id, m.join)).collect();
+        let all: Vec<_> = game
+            .entities
+            .mobs
+            .iter()
+            .map(|m| (m.core.id, m.core.join))
+            .collect();
         game.tick_creature_entities().unwrap();
         assert_eq!(
             game.entities
                 .mobs
                 .iter()
-                .map(|m| (m.id, m.join))
+                .map(|m| (m.core.id, m.core.join))
                 .collect::<Vec<_>>(),
             all
         );

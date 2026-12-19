@@ -19,7 +19,7 @@ fn credited_push(hit: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) 
         credit_pig(game);
         sword_evoker(game);
         hit(game);
-        pushed = game.entities.mobs[0].velocity;
+        pushed = game.entities.mobs[0].core.velocity;
     });
     assert_sword_credit_reached_the_push(&heard, pushed);
 }
@@ -66,8 +66,12 @@ fn a_harming_area_cloud_credits_its_owner_and_its_sword() {
             sunrise_game_data::text::Text::translate("entity.minecraft.area_effect_cloud", &[]);
         game.cloud_affect(
             sunrise_gameplay_common::game::potions_common::Victim::Mob(100),
-            &[("instant_damage", 1, 0)],
-            (&[], &[], 1.0),
+            &[sunrise_level::effects::EffectInstance::new(
+                "instant_damage",
+                1,
+                0,
+            )],
+            1.0,
             [0.0, 0.0, 0.0],
             &text,
             (Some(Who::Mob(50)), None),

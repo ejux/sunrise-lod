@@ -59,9 +59,9 @@ fn the_enderman_itself_never_blocks_a_placement() {
     // EndermanLeaveBlockGoal.tick: x - 1 + 2d, y + 2d, z - 1 + 2d.
     let pick = |m: &Mob, d: [f64; 3]| {
         [
-            (m.position.x - 1.0 + d[0] * 2.0).floor() as i32,
-            (m.position.y + d[1] * 2.0).floor() as i32,
-            (m.position.z - 1.0 + d[2] * 2.0).floor() as i32,
+            (m.core.position.x - 1.0 + d[0] * 2.0).floor() as i32,
+            (m.core.position.y + d[1] * 2.0).floor() as i32,
+            (m.core.position.z - 1.0 + d[2] * 2.0).floor() as i32,
         ]
     };
     for (others, blocked) in [
@@ -102,9 +102,9 @@ fn take_block_reach_stops_at_outline_shapes() {
     // EndermanTakeBlockGoal.tick: x - 2 + 4d, y + 3d, z - 2 + 4d.
     let pick = |m: &Mob, d: [f64; 3]| {
         [
-            (m.position.x - 2.0 + d[0] * 4.0).floor() as i32,
-            (m.position.y + d[1] * 3.0).floor() as i32,
-            (m.position.z - 2.0 + d[2] * 4.0).floor() as i32,
+            (m.core.position.x - 2.0 + d[0] * 4.0).floor() as i32,
+            (m.core.position.y + d[1] * 3.0).floor() as i32,
+            (m.core.position.z - 2.0 + d[2] * 4.0).floor() as i32,
         ]
     };
     // (enderman column, pumpkin, block between, taken). Mth.getSeed(1, 0, 0)

@@ -13,8 +13,8 @@ pub mod wire;
 pub mod world;
 pub use answered::Answered;
 pub use backend::{
-    ActionOutcome, ActionRefused, BackendMutRef, BackendRef, ClientBackendMutRef, NoBackend,
-    backend_mut_of, backend_of, client_backend_mut_of,
+    ActionOutcome, ActionRefused, BackendMutRef, BackendRef, ClientBackendMutRef, HostSideMut,
+    NoBackend, backend_mut_of, backend_of, client_backend_mut_of,
 };
 pub use block::types::*;
 pub use client::types::*;

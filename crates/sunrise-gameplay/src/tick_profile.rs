@@ -38,6 +38,28 @@ thread_local! {
     static COSTS: RefCell<[Totals; 1]> = RefCell::default();
 }
 
+thread_local! {
+    static CAPTURE_GUEST_VIEWS: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct GuestViewCapture(bool);
+
+impl Drop for GuestViewCapture {
+    fn drop(&mut self) {
+        CAPTURE_GUEST_VIEWS.set(self.0);
+    }
+}
+
+#[inline(always)]
+pub(crate) fn capture_guest_views() -> GuestViewCapture {
+    GuestViewCapture(CAPTURE_GUEST_VIEWS.replace(true))
+}
+
+#[inline(always)]
+pub(crate) fn guest_views_captured() -> bool {
+    CAPTURE_GUEST_VIEWS.get()
+}
+
 /// Who wants the tick's spans recorded besides nobody: `SUNRISE_SPIKES` (the slow ring's steps),
 /// a report's recording.
 pub const SPANS_SPIKES: u8 = 1;

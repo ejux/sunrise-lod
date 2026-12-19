@@ -63,7 +63,7 @@ pub(crate) mod tests {
                     let before = mob.health;
                     game.entities.mobs.push(mob);
                     let mut shot = Projectile::new(kind, victim, Some(Who::Mob(41)));
-                    shot.id = 90;
+                    shot.core.id = 90;
                     shot.previous = victim.add_vector(Vec3::new(1.0, 1.0, 0.0));
                     game.projectile_hit(
                         &shot,

@@ -53,7 +53,7 @@ fn mob<'a>(game: &'a mut ClientGame<'_>, id: u32) -> &'a mut Mob {
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .expect("the mob")
 }
 
@@ -67,7 +67,7 @@ fn a_walking_villagers_previous_tick_on_a_client() {
             let entity = game.entity(401).expect("the tracked villager");
             game.tick_remote_entities(true);
             let m = mob(game, 401);
-            m.position = Vec3::new(3.0, 64.0, 2.25);
+            m.core.position = Vec3::new(3.0, 64.0, 2.25);
             m.yaw = 45.0;
             m.head_pitch = 20.0;
             let host = &*game as &dyn mod_api::ClientHost;

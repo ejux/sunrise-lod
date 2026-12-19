@@ -3602,6 +3602,23 @@ mod tests {
         assert!(!holds(&player, &ctx, &Flat));
         assert!(holds(&player, &ctx, &raining));
 
+        // `AdvancementRewards.CODEC`: an invalid reward identifier refuses the file.
+        let rewarding = |rewards| {
+            parse(
+                "test:rewards",
+                &serde_json::json!({"criteria": {"seen": {"trigger": "test:custom"}}, "rewards": rewards}),
+            )
+        };
+        assert!(rewarding(serde_json::json!({"loot": ["test:chests/gold", "#test:prizes"], "recipes": ["test:bread"], "function": "test:reward"})).is_some());
+        for invalid in [
+            serde_json::json!({"loot": ["no good"]}),
+            serde_json::json!({"loot": ["#bad tag"]}),
+            serde_json::json!({"recipes": ["test:ok", "no good"]}),
+            serde_json::json!({"function": "test:bad function"}),
+        ] {
+            assert!(rewarding(invalid.clone()).is_none(), "{invalid}");
+        }
+
         // Unresolved predicate references (top-level and nested) fail at load;
         // valid references in the active registry bind and evaluate.
         assert!(

@@ -76,7 +76,7 @@ pub(crate) mod datapack_damage_tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .ai
                     .last_hurt_by
@@ -168,8 +168,8 @@ pub(crate) mod vehicle_damage_command_tests {
                     .entities
                     .boats
                     .iter()
-                    .map(|b| b.id)
-                    .chain(game.entities.carts.iter().map(|c| c.id))
+                    .map(|b| b.core.id)
+                    .chain(game.entities.carts.iter().map(|c| c.core.id))
                     .find(|id| game.persist.uuid_of(*id) == Some([500, 0, 0, n]))
                     .unwrap();
                 assert!(
@@ -180,21 +180,21 @@ pub(crate) mod vehicle_damage_command_tests {
                     game.entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .unwrap()
                         .damage
                 } else {
                     game.entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .unwrap()
                         .damage
                 };
                 assert_eq!(damage, 10.0);
                 assert!(game.run_command(&format!("damage {uuid} 4 minecraft:generic")));
-                assert!(!game.entities.boats.iter().any(|b| b.id == id));
-                assert!(!game.entities.carts.iter().any(|c| c.id == id));
+                assert!(!game.entities.boats.iter().any(|b| b.core.id == id));
+                assert!(!game.entities.carts.iter().any(|c| c.core.id == id));
                 assert_eq!(
                     game.entities
                         .dropped
@@ -213,8 +213,8 @@ pub(crate) mod vehicle_damage_command_tests {
                     .entities
                     .boats
                     .iter()
-                    .map(|b| b.id)
-                    .chain(game.entities.carts.iter().map(|c| c.id))
+                    .map(|b| b.core.id)
+                    .chain(game.entities.carts.iter().map(|c| c.core.id))
                     .find(|id| game.persist.uuid_of(*id) == Some([500, 0, 0, n]))
                     .unwrap();
                 assert!(game.run_command(&format!("damage {uuid} 4 minecraft:generic")));
@@ -222,14 +222,14 @@ pub(crate) mod vehicle_damage_command_tests {
                     game.entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .unwrap()
                         .damage
                 } else {
                     game.entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .unwrap()
                         .damage
                 };
@@ -243,8 +243,8 @@ pub(crate) mod vehicle_damage_command_tests {
                     .entities
                     .boats
                     .iter()
-                    .map(|b| b.id)
-                    .chain(game.entities.carts.iter().map(|c| c.id))
+                    .map(|b| b.core.id)
+                    .chain(game.entities.carts.iter().map(|c| c.core.id))
                     .find(|id| game.persist.uuid_of(*id) == Some([500, 0, 0, n]))
                     .unwrap();
                 assert!(!game.run_command(&format!("damage {uuid} 4 minecraft:generic")));
@@ -252,14 +252,14 @@ pub(crate) mod vehicle_damage_command_tests {
                     game.entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
+                        .find(|b| b.core.id == id)
                         .unwrap()
                         .damage
                 } else {
                     game.entities
                         .carts
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.core.id == id)
                         .unwrap()
                         .damage
                 };

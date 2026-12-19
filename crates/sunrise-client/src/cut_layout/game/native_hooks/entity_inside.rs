@@ -85,7 +85,7 @@ pub(crate) mod entity_inside_tests {
             let dropped = &game.entities.dropped[drops_before];
             assert_eq!(dropped.stack.item.as_ref(), "minecraft:dirt");
             assert_eq!(
-                dropped.position.x.floor() as i32,
+                dropped.core.position.x.floor() as i32,
                 4,
                 "resources came from drop=true, not the neighboring drop=false block"
             );
@@ -442,7 +442,7 @@ pub(crate) mod sweep_tests {
             sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
                 let _ = sunrise_sim::block_contact::HOOKS.set(BLOCK_CONTACT_HOOKS);
                 let mut item = item_at_blocks(game);
-                let before = item.velocity.x;
+                let before = item.core.velocity.x;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -456,7 +456,7 @@ pub(crate) mod sweep_tests {
                     "one contact a block, in walk order"
                 );
                 assert!(
-                    (item.velocity.x - before - 1.0).abs() < 1e-9,
+                    (item.core.velocity.x - before - 1.0).abs() < 1e-9,
                     "both pushes reached the item"
                 );
                 assert!(sunrise_sim::block_contact::take_pending().is_empty());
@@ -484,7 +484,7 @@ pub(crate) mod sweep_tests {
                 game.entities.dropped.push(item);
                 let rows = game.entities.dropped.len();
                 let mut items = game.entities.dropped.lift();
-                let before = items[0].velocity.x;
+                let before = items[0].core.velocity.x;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -508,7 +508,7 @@ pub(crate) mod sweep_tests {
                 assert_eq!(game.entities.dropped.len(), rows, "the lifted row returned");
                 let item = game.entities.dropped.first().unwrap();
                 assert_eq!(
-                    item.velocity.x, before,
+                    item.core.velocity.x, before,
                     "the failed part's staged writes never applied"
                 );
                 // The level went back: its blocks read as they were.
@@ -531,7 +531,7 @@ pub(crate) mod sweep_tests {
         sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
             let _ = sunrise_sim::block_contact::HOOKS.set(BLOCK_CONTACT_HOOKS);
             let mut item = item_at_blocks(game);
-            let before = (item.velocity.x, item.health, item.fire_ticks);
+            let before = (item.core.velocity.x, item.health, item.fire_ticks);
             sunrise_sim::block_contact::in_level(
                 sunrise_sim::parallel::TickThread::mint(),
                 Some("minecraft:overworld"),
@@ -540,7 +540,7 @@ pub(crate) mod sweep_tests {
                 },
             );
             assert_eq!(
-                (item.velocity.x, item.health, item.fire_ticks),
+                (item.core.velocity.x, item.health, item.fire_ticks),
                 before,
                 "no writes without a part"
             );
@@ -578,9 +578,9 @@ pub(crate) mod sweep_tests {
                     sunrise_core::geometry::Vec3::new(2.5, 100.0, 0.5),
                     None,
                 );
-                shot.id = 9;
+                shot.core.id = 9;
                 shot.previous = sunrise_core::geometry::Vec3::new(0.5, 100.0, 0.5);
-                let before = shot.velocity.x;
+                let before = shot.core.velocity.x;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -594,7 +594,7 @@ pub(crate) mod sweep_tests {
                     "one contact a block, in walk order"
                 );
                 assert!(
-                    (shot.velocity.x - before - 1.0).abs() < 1e-9,
+                    (shot.core.velocity.x - before - 1.0).abs() < 1e-9,
                     "both pushes reached the projectile"
                 );
                 // A removed arrow's flush stops: nothing applies past its death.
@@ -608,14 +608,14 @@ pub(crate) mod sweep_tests {
                     sunrise_core::geometry::Vec3::new(2.5, 100.0, 0.5),
                     None,
                 );
-                arrow.id = 10;
+                arrow.core.id = 10;
                 arrow.previous = sunrise_core::geometry::Vec3::new(0.5, 100.0, 0.5);
-                arrow.velocity = sunrise_core::geometry::Vec3::ZERO;
+                arrow.core.velocity = sunrise_core::geometry::Vec3::ZERO;
                 let arrow_state = &mut arrow.arrow;
                 if let Some(a) = arrow_state.as_mut() {
                     a.removed = true;
                 }
-                let before = arrow.velocity.x;
+                let before = arrow.core.velocity.x;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -627,7 +627,7 @@ pub(crate) mod sweep_tests {
                     part.contacts.lock().unwrap().is_empty(),
                     "a removed projectile is not walked"
                 );
-                assert!((arrow.velocity.x - before).abs() < 1e-9);
+                assert!((arrow.core.velocity.x - before).abs() < 1e-9);
             });
         });
     }
@@ -658,7 +658,7 @@ pub(crate) mod sweep_tests {
                 None,
             );
             shot.previous = sunrise_core::geometry::Vec3::new(0.5, 100.0, 0.5);
-            let before = (shot.velocity.x, shot.fire_ticks, shot.fall_distance);
+            let before = (shot.core.velocity.x, shot.fire_ticks, shot.fall_distance);
             sunrise_sim::block_contact::in_level(
                 sunrise_sim::parallel::TickThread::mint(),
                 Some("minecraft:overworld"),
@@ -667,7 +667,7 @@ pub(crate) mod sweep_tests {
                 },
             );
             assert_eq!(
-                (shot.velocity.x, shot.fire_ticks, shot.fall_distance),
+                (shot.core.velocity.x, shot.fire_ticks, shot.fall_distance),
                 before,
                 "no writes without a part"
             );
@@ -702,7 +702,7 @@ pub(crate) mod sweep_tests {
                     game.world.set(x, 100, 0, stone).unwrap();
                 }
                 let flying = arrow_shot(9, (0.5, 100.0, 0.5), (2.5, 100.0, 0.5));
-                let before = flying.velocity.x;
+                let before = flying.core.velocity.x;
                 let mut flying = flying;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
@@ -717,13 +717,13 @@ pub(crate) mod sweep_tests {
                     "the flying arrow meets its blocks in walk order, once each"
                 );
                 assert!(
-                    (flying.velocity.x - before - 1.0).abs() < 1e-9,
+                    (flying.core.velocity.x - before - 1.0).abs() < 1e-9,
                     "the part's pushes applied to the arrow"
                 );
                 part.contacts.lock().unwrap().clear();
                 // A stuck arrow: no move, the block it sits in still tells the part.
                 let mut stuck = arrow_shot(10, (1.5, 100.0, 0.5), (1.5, 100.0, 0.5));
-                stuck.velocity = sunrise_core::geometry::Vec3::ZERO;
+                stuck.core.velocity = sunrise_core::geometry::Vec3::ZERO;
                 sunrise_sim::block_contact::in_level(
                     sunrise_sim::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -772,8 +772,8 @@ pub(crate) mod sweep_tests {
                 }
                 // The arrow joins the level's own list: the batch's lifted row.
                 let shot = arrow_shot(11, (0.5, 100.0, 0.5), (2.5, 100.0, 0.5));
-                let velocity = shot.velocity.x;
-                let id = shot.id;
+                let velocity = shot.core.velocity.x;
+                let id = shot.core.id;
                 game.entities.projectiles.push(shot);
                 let rows = game.entities.projectiles.len();
                 let mut projectiles = game.entities.projectiles.lift();
@@ -811,9 +811,9 @@ pub(crate) mod sweep_tests {
                     .iter()
                     .next()
                     .expect("the arrow is still in the list");
-                assert_eq!(arrow.id, id, "the same arrow, not lost nor duplicated");
+                assert_eq!(arrow.core.id, id, "the same arrow, not lost nor duplicated");
                 assert!(
-                    (arrow.velocity.x - velocity).abs() < 1e-9,
+                    (arrow.core.velocity.x - velocity).abs() < 1e-9,
                     "the panicking callback's staged writes never applied"
                 );
                 assert!(sunrise_sim::block_contact::take_pending().is_empty());

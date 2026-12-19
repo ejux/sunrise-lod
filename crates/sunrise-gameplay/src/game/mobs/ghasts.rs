@@ -13,11 +13,17 @@ impl ServerGame<'_> {
     pub(in crate::game) fn dismount_happy_ghast(&mut self, id: u32) {
         // removePassenger: held still for half a second, and with no one
         // aboard the ghast forgets its home.
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.extra.counter = 10;
             m.ai.clear_home();
         }
-        let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
         let top = crate::game::mounts::on_top(m);
@@ -49,7 +55,12 @@ impl ServerGame<'_> {
             _ => 0.0,
         };
         if let Some(id) = self.spawn_mob_raw("minecraft:happy_ghast", at, false)
-            && let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id)
+            && let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
         {
             // DriedGhastBlock.spawnGhastling sets the baby age before
             // addFreshEntity, so ageBoundaryReached runs the ghastling setup
@@ -62,7 +73,10 @@ impl ServerGame<'_> {
             m.head_yaw = yaw;
             // DriedGhastBlock.spawnGhastling: level.playSound(null, ghastling,
             // GHASTLING_SPAWN, BLOCKS, 1, 1).
-            let (id, at) = (m.id, [m.position.x, m.position.y, m.position.z]);
+            let (id, at) = (
+                m.core.id,
+                [m.core.position.x, m.core.position.y, m.core.position.z],
+            );
             let sound = LevelSound::new("minecraft:entity.ghastling.spawn", at, 1.0, 1.0)
                 .in_source(SoundSource::Blocks);
             self.play_bound_sound(sound, id, None);

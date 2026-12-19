@@ -19,7 +19,8 @@ mod tests {
     #[ignore = "daily"]
     fn moves_worked_out_ahead_match_those_made_at_each_turn() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let feet = sunrise_core::geometry::Vec3::new(8.5, 70.0, 8.5);
         game.player = Some(sunrise_sim::motion::PlayerMotion::new(game.motion, feet));
         // `ChunkMap.prepareEntityTickingChunk`: the chunks within 2 are loaded too.
@@ -46,7 +47,7 @@ mod tests {
                     0 => {
                         game.world.set(x, 65, z, stone).unwrap();
                         game.spawn_item(stack(1), [fx, 65.3, fz], [0.0; 3], 10);
-                        escaping.push(game.entities.dropped.last().unwrap().id);
+                        escaping.push(game.entities.dropped.last().unwrap().core.id);
                     }
                     1 => {
                         game.world.set(x, 65, z, water).unwrap();
@@ -77,7 +78,7 @@ mod tests {
             [0.0; 3],
             10,
         );
-        let caught = game.entities.dropped.last().unwrap().id;
+        let caught = game.entities.dropped.last().unwrap().core.id;
         escaping.push(caught);
         game.spawn_item(
             ItemStack::new("minecraft:gold_ingot", 1),
@@ -85,7 +86,7 @@ mod tests {
             [0.0, -1.0, 0.0],
             10,
         );
-        let landing = game.entities.dropped.last().unwrap().id;
+        let landing = game.entities.dropped.last().unwrap().core.id;
         // The border cuts the box even though the centre is still inside it.
         game.spawn_item(
             ItemStack::new("minecraft:diamond", 1),
@@ -93,12 +94,17 @@ mod tests {
             [0.0; 3],
             10,
         );
-        let border = game.entities.dropped.last().unwrap().id;
+        let border = game.entities.dropped.last().unwrap().core.id;
         escaping.push(border);
         let boxes =
             game.entity_collisions(sunrise_gameplay_common::game::collision_source::Mover::Passive);
         for id in [caught, border] {
-            let item = game.entities.dropped.iter().find(|i| i.id == id).unwrap();
+            let item = game
+                .entities
+                .dropped
+                .iter()
+                .find(|i| i.core.id == id)
+                .unwrap();
             assert!(item.inside_block(
                 &game.world,
                 game.collision,
@@ -118,7 +124,7 @@ mod tests {
         let obstacles = sunrise_sim::entities::ObstacleGrid::new(boxes);
         for changed in 0..3 {
             let mut moves = sunrise_gameplay::game::server_side::ahead::Moves::work_out(
-                &game,
+                &*game,
                 &items,
                 &obstacles,
                 &sunrise_gameplay_common::game::native_ticks::TickRound::default(),
@@ -153,25 +159,25 @@ mod tests {
             // The helper copy must consume exactly one float and return that
             // state at the turn; ordinary moves must consume none of it.
             for item in game.entities.dropped.iter() {
-                let before = items.iter().find(|i| i.id == item.id).unwrap();
+                let before = items.iter().find(|i| i.core.id == item.core.id).unwrap();
                 let mut expected = before.random.clone();
-                if escaping.contains(&item.id) {
+                if escaping.contains(&item.core.id) {
                     expected.next_float();
                 }
                 assert_eq!(
                     item.random.clone().next_int(),
                     expected.next_int(),
                     "item {}",
-                    item.id
+                    item.core.id
                 );
             }
             let landed = game
                 .entities
                 .dropped
                 .iter()
-                .find(|i| i.id == landing)
+                .find(|i| i.core.id == landing)
                 .unwrap();
-            assert_eq!(landed.position.y, boat_top);
+            assert_eq!(landed.core.position.y, boat_top);
             assert!(landed.ground.on_ground);
             assert_eq!(format!("{:?}", game.world.random), format!("{random:?}"));
             let left: Vec<String> = game

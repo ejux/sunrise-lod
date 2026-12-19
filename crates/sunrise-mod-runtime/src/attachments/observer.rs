@@ -68,7 +68,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
+    use crate::attachments::{AttachmentCodec, AttachmentError, AttachmentType, CodecContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use sunrise_core::nbt::Tag;
 
@@ -93,8 +93,8 @@ mod tests {
         name: "value",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n| Ok([("value".into(), Tag::Int(*n))].into()),
-            decode: |form| {
+            encode: |n, _| Ok(Some([("value".into(), Tag::Int(*n))].into())),
+            decode: |form, _| {
                 DECODES.fetch_add(1, Ordering::Relaxed);
                 match form.get(&"value".into()) {
                     Some(Tag::Int(n)) => Ok(*n),
@@ -117,7 +117,7 @@ mod tests {
         let holder = Holder::Chunk([30_000, -90_000]);
         let mut source = Attachments::default();
         VALUE.set(&mut source, holder, 42).unwrap();
-        let saved = source.try_to_nbt().unwrap();
+        let saved = source.try_to_nbt(CodecContext::empty()).unwrap();
         let mut map = Attachments::from_nbt(saved.clone());
         let registration = observer.bind(holder, &mut map).unwrap();
         let batch = index.lock().unwrap().snapshot(&key());
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(DECODES.load(Ordering::Relaxed), 0);
         assert_eq!(batch[0].entry.read(&VALUE), Ok(&42));
         assert_eq!(DECODES.load(Ordering::Relaxed), 1);
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.take_sync_changes(|_, _, _| None).is_empty());
         assert!(registration.unregister());
     }

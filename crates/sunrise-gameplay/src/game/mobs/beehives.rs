@@ -57,7 +57,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == id)
+            .find(|mob| mob.core.id == id)
             .is_some_and(|mob| sunrise_sim::mobs::ai::brain_target(mob).is_some());
         let mut chosen = target;
         let mut player_id = (target == Some(Who::Player))
@@ -111,7 +111,13 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
-        let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         if !is_brain || !sunrise_sim::mobs::ai::set_brain_target(mob, chosen, player_id) {
@@ -177,7 +183,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == mob && m.alive() && !m.removed)
+            .any(|m| m.core.id == mob && m.alive() && !m.removed)
         {
             return;
         };
@@ -197,7 +203,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == mob && !m.removed)
+            .position(|m| m.core.id == mob && !m.removed)
         else {
             return;
         };
@@ -276,12 +282,18 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .filter(|m| released.contains(&m.id) && m.distance_sqr(p) <= 16.0)
-                .map(|m| m.id)
+                .filter(|m| released.contains(&m.core.id) && m.distance_sqr(p) <= 16.0)
+                .map(|m| m.core.id)
                 .collect();
             for id in ids {
                 if sedated {
-                    if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                    if let Some(m) = self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                    {
                         bee::set_stay_out_of_hive_countdown(m);
                     }
                 } else {
@@ -396,8 +408,8 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .filter(|m| released.contains(&m.id) && m.distance_sqr(p) <= 16.0)
-                    .map(|m| m.id)
+                    .filter(|m| released.contains(&m.core.id) && m.distance_sqr(p) <= 16.0)
+                    .map(|m| m.core.id)
                     .collect();
                 for id in ids {
                     self.set_event_ai_target(id, Some(Who::Player), self.server.lan_acting);
@@ -456,7 +468,7 @@ impl crate::game::ServerGame<'_> {
                 .next_int_bound(players.len() as i32)
                 .unwrap_or(0) as usize;
             self.set_event_ai_target(
-                self.common.entities.mobs[i].id,
+                self.common.entities.mobs[i].core.id,
                 Some(Who::Player),
                 players[pick],
             );

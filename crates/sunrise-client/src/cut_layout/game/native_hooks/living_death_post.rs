@@ -111,6 +111,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                     attacker: Some(Who::Player),
                     from: Some([0.0; 3]),
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 let mut mob = sheep(game, player_blow);
@@ -130,7 +131,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                 );
                 {
                     let post = post.lock().unwrap();
-                    assert_eq!(post.entity, Some(mob.id));
+                    assert_eq!(post.entity, Some(mob.core.id));
                     assert_eq!(post.damage_type.as_deref(), Some("minecraft:player_attack"));
                     assert_eq!(post.attacker, Some(0), "no player entity is credited");
                     assert_eq!(post.kind.as_deref(), Some("minecraft:sheep"));
@@ -153,6 +154,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                     attacker: None,
                     from: None,
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 let mob = sheep(game, fall);
@@ -172,6 +174,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                         attacker: None,
                         from: None,
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: None,
                     },
                 );
@@ -179,7 +182,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                 game.entities.mobs.last_mut().unwrap().health = 20.0;
                 // `/kill` replaces the earlier damage source with generic_kill.
                 game.kill_target(sunrise_gameplay_common::game::commands_common::Target::Mob(
-                    mob.id,
+                    mob.core.id,
                 ));
                 assert_eq!(*heard.lock().unwrap(), ["death", "loot", "post"]);
                 assert_eq!(
@@ -197,6 +200,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::living_
                         attacker: Some(Who::Player),
                         from: Some([0.0; 3]),
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: None,
                     },
                 );

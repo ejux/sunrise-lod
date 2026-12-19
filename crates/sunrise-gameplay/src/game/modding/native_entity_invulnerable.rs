@@ -109,7 +109,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable_time,
             ),
             t @ (Target::Player | Target::Guest(_)) => {
@@ -125,7 +125,13 @@ impl crate::game::ServerGame<'_> {
         let ticks = ticks.max(0);
         match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                match self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                match self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     Some(m) => {
                         m.invulnerable_time = ticks;
                         true
@@ -314,7 +320,7 @@ impl crate::game::ServerGame<'_> {
         let Target::Mob(id) = self.native_entity_target(entity)? else {
             return None;
         };
-        let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         Some(self.mob_query_invulnerable(m, damage_type))
     }
 
@@ -406,7 +412,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .is_invulnerable(),
             ),
             t @ (Target::Player | Target::Guest(_)) => {
@@ -434,7 +440,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .invulnerable,
             ),
             t => Some(self.native_player_body(t)?.health.hurt.cooldown),
@@ -447,7 +453,13 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         match t {
-            Target::Mob(id) => match self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+            Target::Mob(id) => match self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            {
                 Some(m) => {
                     m.invulnerable = ticks;
                     true

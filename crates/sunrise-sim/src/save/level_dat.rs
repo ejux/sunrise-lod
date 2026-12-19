@@ -102,7 +102,7 @@ pub(super) fn restore_level_dat(dir: &Path) {
 }
 /// `PlayerDataStorage.backup`: a player file that fails to load is copied to
 /// `<uuid>_corrupted_<time>.dat` before it is written over.
-pub(super) fn back_up_unreadable_player(path: &Path) {
+pub(crate) fn back_up_unreadable_player(path: &Path) {
     if path.is_file()
         && read_dat(path).is_none()
         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
@@ -167,7 +167,11 @@ fn write_dat_as(path: &Path, tag: Tag, durable: bool) -> Result<()> {
             name: "".into(),
             tag,
         },
-        Limits::saved(),
+        // NbtIo.writeCompressed has no read accounter: deeper trees write but fail on load.
+        Limits {
+            max_depth: nbt::DISK_WRITE_NESTING_GUARD.max(Limits::saved().max_depth),
+            ..Limits::saved()
+        },
     )
     .map_err(|e| e.to_string())?;
     let compressed = Compression::Gzip.encode(&bytes)?;

@@ -158,13 +158,13 @@ impl crate::game::ClientGame<'_> {
                 ))
             }
             Who::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(glam::DVec3::new(
-                    m.previous.x + (m.position.x - m.previous.x) * alpha,
+                    m.previous.x + (m.core.position.x - m.previous.x) * alpha,
                     m.previous.y
-                        + (m.position.y - m.previous.y) * alpha
+                        + (m.core.position.y - m.previous.y) * alpha
                         + f64::from(m.height()) * 0.5,
-                    m.previous.z + (m.position.z - m.previous.z) * alpha,
+                    m.previous.z + (m.core.position.z - m.previous.z) * alpha,
                 ))
             }
         }
@@ -362,7 +362,7 @@ impl crate::game::ClientGame<'_> {
             if !m.alive() || !matches!(m.species(), Species::Guardian | Species::ElderGuardian) {
                 continue;
             }
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             if m.extra.flag2 && m.fluids.in_water {
                 let (width, height, _) = m.dims();
                 swimming.push((at, width, height, m.view_vector()));
@@ -562,8 +562,8 @@ impl crate::game::ClientGame<'_> {
                 self.mark_outline(&out[start..], rgb);
             }
             self.mark_entity(out.len(), a.entity_type());
-            if a.id != 0
-                && let Some(rgb) = self.thing_outline(a.id, a.kind.id())
+            if a.core.id != 0
+                && let Some(rgb) = self.thing_outline(a.core.id, a.kind.id())
             {
                 glowing = Some((out.len(), rgb));
             }
@@ -585,6 +585,25 @@ impl crate::game::ClientGame<'_> {
                 packed = (packed & 0xFF) | (u32::from(block) * 16) << 8;
             }
             if a.is_arrow() {
+                self.run_stock_render_state_modifiers(a.kind.id(), a.core.id, || {
+                    let partial = alpha as f32;
+                    let [width, height, eye_height] = a
+                        .size_answer
+                        .filter(|s| s.vanilla == a.kind.dimensions())
+                        .and_then(|s| s.size)
+                        .unwrap_or_else(|| a.kind.dimensions());
+                    crate::game::client_side::native_render_state_modifiers::basic_entity_render_state(
+                        a.core.id,
+                        partial,
+                        a.age as f32 + partial,
+                        a.previous_yaw + partial * (a.yaw - a.previous_yaw),
+                        a.previous_pitch + partial * (a.pitch - a.previous_pitch),
+                        at,
+                        [width, height],
+                        eye_height,
+                        camera,
+                    )
+                });
                 let Some(model) = self.client.arrow_model.as_ref() else {
                     continue;
                 };
@@ -768,7 +787,8 @@ impl crate::game::ClientGame<'_> {
             // at the renderer's scale for the kind. `packed` is already 15, the
             // renderer's full bright.
             if let Some(stack) = a.item.as_ref() {
-                let owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
+                let mut owner = super::item_draw::owner_at(at, 0.0, a.kind.id());
+                owner.entity_id = Some(a.core.id);
                 let state = self.resolve_item(stack, DisplayContext::Ground, Some(&owner), 0);
                 let pose = glam::Mat4::from_translation(c)
                     * glam::Mat4::from_quat(self.camera_orientation())
@@ -832,12 +852,12 @@ impl crate::game::ClientGame<'_> {
             .entities
             .projectiles
             .iter()
-            .filter(|a| !self.hides_as_camera(a.id))
+            .filter(|a| !self.hides_as_camera(a.core.id))
             .map(|a| {
                 let at = [
-                    a.previous.x + (a.position.x - a.previous.x) * alpha,
-                    a.previous.y + (a.position.y - a.previous.y) * alpha,
-                    a.previous.z + (a.position.z - a.previous.z) * alpha,
+                    a.previous.x + (a.core.position.x - a.previous.x) * alpha,
+                    a.previous.y + (a.core.position.y - a.previous.y) * alpha,
+                    a.previous.z + (a.core.position.z - a.previous.z) * alpha,
                 ];
                 (a, at)
             });

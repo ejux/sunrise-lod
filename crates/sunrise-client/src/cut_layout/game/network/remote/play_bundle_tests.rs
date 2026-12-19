@@ -498,6 +498,7 @@ fn a_grouped_column_split_across_tcp_reads_is_adopted_as_one_bundle() {
                 entries: vec![Entry {
                     cell: Cell::of([3, 70, 5]),
                     group: Some(78),
+                    appearance: None,
                 }],
             }
             .encode()

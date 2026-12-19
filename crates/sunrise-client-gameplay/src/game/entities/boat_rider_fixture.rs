@@ -42,7 +42,7 @@ impl crate::game::ClientGame<'_> {
             self.common.entities.boats.clear();
             let mut b = Boat::new(3, "oak".into(), Vec3::new(0.0, 100.0, 0.0), 0.0);
             let [x, y, z] = case.velocity;
-            b.velocity = Vec3::new(x, y, z);
+            b.core.velocity = Vec3::new(x, y, z);
             b.delta_rotation = case.spin;
             for key in self.client.keys.release_source(Source::Agent) {
                 self.release_device_key(&key, Source::Agent);
@@ -87,7 +87,7 @@ impl crate::game::ClientGame<'_> {
                     "moves": packets.iter().filter(|p| matches!(p, Serverbound::MoveVehicle(_))).count(),
                     "paddles": packets.iter().filter(|p| matches!(p, Serverbound::PaddleBoat(_))).count(),
                     "spin": format!("{:08x}", boat.delta_rotation.to_bits()),
-                    "velocity": boat.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
+                    "velocity": boat.core.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
                 }));
             }
             output.push(json!({"name": case.name, "steps": steps}));

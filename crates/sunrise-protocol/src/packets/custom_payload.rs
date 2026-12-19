@@ -56,6 +56,11 @@ pub const CLIENTBOUND_LIMIT: usize = 1_048_576;
 pub const CAULDRON_ENTRIES_CHANNEL: &str = "sunrise:cauldron_entries";
 pub const CAULDRON_USE_CHANNEL: &str = "sunrise:cauldron_use";
 
+/// Configuration and play payloads for synced registry data maps.
+pub const DATA_MAP_KNOWN_CHANNEL: &str = "sunrise:data_map_known";
+pub const DATA_MAP_KNOWN_REPLY_CHANNEL: &str = "sunrise:data_map_known_reply";
+pub const DATA_MAP_SYNC_CHANNEL: &str = "sunrise:data_map_sync";
+
 /// Common payload with a directional unknown-id limit, excluding the identifier.
 /// Registered payloads use their own codec constraints, not this discard cap.
 pub struct PayloadCodec<const CLIENTBOUND: bool, const PLAY: bool>;
@@ -91,7 +96,9 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         // Configuration both ways (the capability), play clientbound only.
         crate::menu_extra::CHANNEL => !play || clientbound,
         "sunrise:recipe_transfer" | CAULDRON_USE_CHANNEL => play,
-        CAULDRON_ENTRIES_CHANNEL => play && clientbound,
+        CAULDRON_ENTRIES_CHANNEL | DATA_MAP_SYNC_CHANNEL => play && clientbound,
+        DATA_MAP_KNOWN_CHANNEL => !play && clientbound,
+        DATA_MAP_KNOWN_REPLY_CHANNEL => !play && !clientbound,
         crate::passage_sync::CROSS_CHANNEL => play && !clientbound,
         crate::carry_age::CHANNEL => play && !clientbound,
         crate::custom_book::CHANNEL => play || clientbound,
@@ -253,6 +260,9 @@ mod tests {
             ("sunrise:recipe_transfer", [false, false, true, true]),
             ("sunrise:recipe_book_settings", [false, true, true, true]),
             ("sunrise:levels", [true, true, false, true]),
+            ("sunrise:data_map_known", [false, true, false, false]),
+            ("sunrise:data_map_known_reply", [true, false, false, false]),
+            ("sunrise:data_map_sync", [false, false, false, true]),
         ] {
             for ((play, clientbound), registered) in
                 [(false, false), (false, true), (true, false), (true, true)]
@@ -470,6 +480,42 @@ mod tests {
             payload.data.push(0);
             assert!(encode(payload).unwrap_err().0.contains("PayloadTooLarge"));
         }
+    }
+
+    #[test]
+    fn data_map_sync_channel_accepts_snapshots_above_discard_limit_only_in_play_clientbound() {
+        let payload = CustomPayload {
+            channel: DATA_MAP_SYNC_CHANNEL.into(),
+            data: vec![0x42; CLIENTBOUND_LIMIT + 1],
+        };
+        let encoded = play::Clientbound::CustomPayload(payload.clone())
+            .try_encode()
+            .unwrap();
+        let mut reader = Reader::new(&encoded);
+        let id = reader.varint().unwrap();
+        assert_eq!(
+            play::Clientbound::decode(id, reader.rest()).unwrap(),
+            play::Clientbound::CustomPayload(payload.clone())
+        );
+        // Wrong phase (configuration clientbound) and wrong direction (play serverbound)
+        // still enforce the discard limits.
+        assert!(
+            configuration::Clientbound::CustomPayload(payload.clone())
+                .try_encode()
+                .unwrap_err()
+                .payload_limit()
+                .is_some()
+        );
+        assert!(
+            play::Serverbound::CustomPayload(CustomPayload {
+                channel: DATA_MAP_SYNC_CHANNEL.into(),
+                data: vec![0x42; SERVERBOUND_LIMIT + 1],
+            })
+            .try_encode()
+            .unwrap_err()
+            .payload_limit()
+            .is_some()
+        );
     }
 
     fn check(limit: usize, decode: impl Fn(&[u8]) -> Result<()>) {

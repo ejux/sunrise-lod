@@ -47,6 +47,48 @@ fn draw_as(
     sky: [f32; 3],
     sun_peak: f32,
 ) -> Option<Vec<[f32; 3]>> {
+    let frame = render(Scene {
+        body,
+        lifted,
+        row,
+        tier,
+        sky,
+        sun_peak,
+        format: super::super::LINEAR_FRAME,
+        hdr_on: true,
+    })?;
+    Some(frame.into_iter().map(|[r, g, b, _]| [r, g, b]).collect())
+}
+
+/// What `render` draws: the quad's body, its texels and tier, the sky under it, the sun's peak, the
+/// frame's format and whether HDR output is on.
+struct Scene<'a> {
+    body: CelestialBody,
+    lifted: bool,
+    row: &'a [[u8; 3]],
+    tier: u8,
+    sky: [f32; 3],
+    sun_peak: f32,
+    format: wgpu::TextureFormat,
+    hdr_on: bool,
+}
+
+/// Every texel of `row` as the frame of `format` holds it (colour and alpha), drawn by the
+/// bodies' passes over `sky` with alpha 1, with HDR output on (`hdr_on`) or off.
+fn render(scene: Scene<'_>) -> Option<Vec<[f32; 4]>> {
+    let Scene {
+        body,
+        lifted,
+        row,
+        tier,
+        sky,
+        sun_peak,
+        format,
+        hdr_on,
+    } = scene;
+    // Every celestial test draws through here: hold the GPU test lock before any GPU object
+    // exists, so it outlives them all (test_gpu::lock); only CPU data leaves.
+    let _gpu = crate::gfx::test_gpu::lock();
     let (device, queue) = gpu()?;
     let width = row.len() as u32;
     let size = |width| wgpu::Extent3d {
@@ -122,12 +164,17 @@ fn draw_as(
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attributes,
         })],
-        (super::super::LINEAR_FRAME, false),
+        (format, false),
     );
     let globals = super::super::Globals {
         view_proj: glam::Mat4::IDENTITY.to_cols_array_2d(),
         hdr_windows: [TIERS.map(|t| t.start), TIERS.map(|t| t.full)],
-        hdr_light: [0.0, 0.0, 1.0, 1.0],
+        hdr_light: [
+            0.0,
+            0.0,
+            f32::from(u8::from(hdr_on)),
+            f32::from(u8::from(format == super::super::LINEAR_FRAME)),
+        ],
         hdr_settings: [sun_peak, 0.0, 1.0, 0.0],
         hdr_gains: TIERS.map(|t| t.gain),
         ..bytemuck::Zeroable::zeroed()
@@ -175,7 +222,7 @@ fn draw_as(
     let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
     let frame = texture(
         width,
-        super::super::LINEAR_FRAME,
+        format,
         attachment | wgpu::TextureUsages::COPY_SRC,
         None,
     );
@@ -213,7 +260,8 @@ fn draw_as(
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         celestial.draw_bodies(&mut pass, lifted, [(0, body)]);
     }
-    let bytes_per_row = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let texel_bytes = format.block_copy_size(None).unwrap();
+    let bytes_per_row = (width * texel_bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: u64::from(bytes_per_row),
@@ -237,12 +285,66 @@ fn draw_as(
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let data = read.get_mapped_range(..).unwrap();
     let half = |p: &[u8]| half::f16::from_le_bytes([p[0], p[1]]).to_f32();
-    Some(
-        data[..width as usize * 8]
-            .chunks(8)
-            .map(|p| [half(p), half(&p[2..]), half(&p[4..])])
-            .collect(),
-    )
+    let texels = data[..(width * texel_bytes) as usize].chunks(texel_bytes as usize);
+    Some(if format == super::super::LINEAR_FRAME {
+        texels
+            .map(|p| [half(p), half(&p[2..]), half(&p[4..]), half(&p[6..])])
+            .collect()
+    } else {
+        texels
+            .map(|p| [0, 1, 2, 3].map(|c| f32::from(p[c]) / 255.0))
+            .collect()
+    })
+}
+
+/// On the 8-bit frame, the sky's alpha is 1 and only HDR output may take it off for a disc's
+/// mark (hdr.wgsl): with it off the frame, which is what is presented, stays opaque.
+#[test]
+#[ignore = "daily"]
+fn the_suns_disc_leaves_the_frame_opaque_without_hdr_output() {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let halo = [40u8, 20, 4].map(|v| [v, v, v / 2]);
+    let row: Vec<_> = RINGS.into_iter().chain(halo).collect();
+    for sky in SKIES {
+        let (Some(off), Some(on)) = (
+            render(Scene {
+                body: CelestialBody::Sun,
+                lifted: false,
+                row: &row,
+                tier: VERY_BRIGHT,
+                sky,
+                sun_peak: S,
+                format,
+                hdr_on: false,
+            }),
+            render(Scene {
+                body: CelestialBody::Sun,
+                lifted: false,
+                row: &row,
+                tier: VERY_BRIGHT,
+                sky,
+                sun_peak: S,
+                format,
+                hdr_on: true,
+            }),
+        ) else {
+            eprintln!("celestial GPU unavailable");
+            return;
+        };
+        assert!(
+            off.iter().all(|texel| texel[3] == 1.0),
+            "sky {sky:?}: alpha with HDR output off: {off:?}"
+        );
+        // HDR output keeps its mark: the disc's centre is below 0.75.
+        assert!(
+            on[2][3] < 0.75,
+            "sky {sky:?}: alpha with HDR output on: {on:?}"
+        );
+        // The mark is all that differs: the colour added is the same.
+        for (off, on) in off.iter().zip(&on) {
+            assert_eq!(off[..3], on[..3], "sky {sky:?}");
+        }
+    }
 }
 
 #[test]

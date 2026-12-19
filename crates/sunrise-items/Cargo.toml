@@ -16,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 log = "0.4"
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 
+[dev-dependencies]
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
+
 [features]
 # Test helpers (`Items::for_tests`, `enchant::tests`) for sunrise-client's unit tests.
 test-support = []

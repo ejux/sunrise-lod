@@ -48,7 +48,7 @@ impl crate::game::ServerGame<'_> {
                 )
             })
             .chain(self.common.entities.carts.iter().map(|c| {
-                let p = c.position;
+                let p = c.core.position;
                 (
                     [p.x - 0.49, p.y, p.z - 0.49],
                     [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -77,14 +77,16 @@ impl crate::game::ServerGame<'_> {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    p.previous, p.position,
+                    p.previous,
+                    p.core.position,
                 ));
         }
         for t in &self.common.entities.tridents {
             scratch
                 .inside
                 .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    t.position, t.position,
+                    t.core.position,
+                    t.core.position,
                 ));
         }
         // BigDripleafBlock.entityInside also asks whether the player stands on
@@ -252,36 +254,44 @@ impl crate::game::ServerGame<'_> {
             sunrise_level::spans::time("random_ticks", || {
                 let _rng =
                     crate::rng_count::guard_consumer(crate::rng_count::Consumer::RandomBlockTicks);
-                for (x, z) in scratch.ticking.drain(..).filter(|_| !debug) {
-                    // The last answer, asked from Y `from` at a world revision:
-                    // the next ticking section. It stands for a later Y up to
-                    // that section's until a block changes; the mask itself is
-                    // retained by tick_chunk_random_masked between callback asks.
-                    let mut last: Option<(u64, i32, Option<i32>)> = None;
+                let speed = level.game_rules().random_tick_speed;
+                if debug || speed <= 0 {
+                    scratch.ticking.clear();
+                    return;
+                }
+                let (min_y_limit, max_y_limit) = (level.min_y(), level.max_y());
+                for (x, z) in scratch.ticking.drain(..) {
                     let pos = sunrise_core::position::ChunkPos::new(x, z);
-                    b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
-                        let revision = level.world.revision;
-                        let stands = last.as_ref().is_some_and(|(r, f, next_y)| {
-                            *r == revision && *f <= from && next_y.is_none_or(|y| from <= y)
-                        });
-                        if stands {
-                            return last.as_ref().and_then(|(_, _, next_y)| {
-                                next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
-                            });
-                        }
-                        let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
-                            level.random_tick_sections.next_masked(
-                                (x, z),
+                    b.tick_chunk_precipitation(level, ticks, pos);
+                    let mut draws = sunrise_sim::random_tick_sections::ChunkDraws::new(
+                        (x, z),
+                        speed,
+                        min_y_limit,
+                        max_y_limit,
+                    );
+                    loop {
+                        // The chunk and its cached `RandomTickMask`s are borrowed only while
+                        // the next candidate is drawn, so the tick of the hit sees the level.
+                        let hit = level.world.chunks.get(&(x, z)).map(|chunk| {
+                            level.random_tick_sections.next_hit(
+                                &mut draws,
                                 chunk,
                                 level.facts,
                                 |id| b.random_tick_candidate(BlockStateId(id)),
-                                from,
+                                ticks,
                             )
                         });
-                        let next_y = next.as_ref().map(|(y, _)| *y);
-                        last = Some((revision, from, next_y));
-                        next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
-                    });
+                        match hit {
+                            Some(Some((p, state))) => b.random_tick_state(level, ticks, p, state),
+                            Some(None) => break,
+                            None => {
+                                while let Some(p) = draws.owed(ticks) {
+                                    b.random_tick(level, ticks, p);
+                                }
+                                break;
+                            }
+                        }
+                    }
                 }
             });
         });
@@ -314,16 +324,23 @@ impl crate::game::ServerGame<'_> {
     /// table's slot order, which follows that table's whole history.
     pub fn random_tick_chunks(&self, out: &mut Vec<(i32, i32)>) {
         let levels = self.server.chunk_ticking.tickets.levels();
-        let bounds = levels.random_tick_bounds();
         out.clear();
-        out.extend(self.common.world.chunks.keys().copied().filter(|&(x, z)| {
-            if let Some((min_x, min_z, max_x, max_z)) = bounds
-                && (x < min_x || x > max_x || z < min_z || z > max_z)
-            {
-                return false;
-            }
-            levels.random_ticking(x, z) && ticking_chunk(&self.common.world, x, z)
-        }));
+        if let Some(keys) = levels.random_tick_keys() {
+            out.extend(
+                keys.iter()
+                    .copied()
+                    .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+            );
+            return;
+        }
+        out.extend(
+            self.common
+                .world
+                .chunks
+                .keys()
+                .copied()
+                .filter(|&(x, z)| ticking_chunk(&self.common.world, x, z)),
+        );
         out.sort_unstable();
     }
     /// Track which chunks are ticking (Ticks needs chunk load/unload).

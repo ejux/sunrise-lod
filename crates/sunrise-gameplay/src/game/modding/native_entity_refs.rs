@@ -4,7 +4,7 @@
 //! entity a handle names. They read where the world is simulated: on a client,
 //! with no world open, or for a handle of an earlier open, they return `None`,
 //! except the reads marked side `both` (`entity`, `level`, `entity_position`,
-//! `entity_rotation`, `entity_velocity`), which on a client answer from its own
+//! `entity_rotation`, `entity_delta_movement`), which on a client answer from its own
 //! copy: the local player and the entities the server told it of, in the level
 //! it shows. The entities are those of the level in place (the one a hook runs
 //! in) and the server's players, whatever their level.
@@ -31,6 +31,7 @@ use sunrise_gameplay_common::game::commands_common::target_id;
 use sunrise_gameplay_common::game::transactions::After;
 #[allow(unused_imports)]
 use sunrise_items::items::ItemStack;
+use sunrise_level::chunk::{CellAppearance, CellEdit};
 #[allow(unused_imports)]
 use sunrise_sim::join_seq::{
     JoinList, JoinSeq, Joined,
@@ -475,7 +476,34 @@ impl crate::game::ServerGame<'_> {
         if !self.native_level_write_position(level, pos)? {
             return Ok(false);
         }
-        Ok(self.journal_set_connection_group(pos, group))
+        Ok(self.journal_edit_connection_cell(pos, CellEdit::Group(group)))
+    }
+    /// Set or clear the mod-published appearance at `pos`, in the cell the connection group
+    /// lives in. Returns as [`Self::level_set_connection_group`]; a state the game does not
+    /// know is refused with `Ok(false)`.
+    pub(in crate::game) fn level_set_appearance(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        appearance: Option<mod_api::Appearance>,
+    ) -> Result<bool, mod_api::LevelWriteError> {
+        if !self.native_level_write_position(level, pos)? {
+            return Ok(false);
+        }
+        use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
+        let appearance = match appearance {
+            Some(appearance) => {
+                let Ok(state) = appearance.state.try_into_engine(&()) else {
+                    return Ok(false);
+                };
+                Some(CellAppearance {
+                    state: state.0,
+                    faces: appearance.faces,
+                })
+            }
+            None => None,
+        };
+        Ok(self.journal_edit_connection_cell(pos, CellEdit::Appearance(appearance)))
     }
 
     pub(in crate::game) fn level_set_block_property(

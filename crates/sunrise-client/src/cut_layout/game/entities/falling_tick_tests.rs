@@ -32,14 +32,11 @@ fn a_falling_part_hears_each_airborne_tick_and_not_the_landing() {
             sync_velocity: false,
             attachment_lifetime: Default::default(),
             rotation: [0.0; 2],
-            join: Default::default(),
-            id: 71,
+            core: sunrise_sim::entity_core::EntityCore::new(71, at, Vec3::ZERO),
             state: sand,
             blocks_building: true,
             start_pos: BlockPos::new(0, 70, 0),
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             age: 0,
             no_gravity: false,
             portal: Default::default(),
@@ -83,7 +80,12 @@ impl BlockPart for Recorder {
             .lock()
             .unwrap()
             .push((event.entity.id(), event.entity.position(host)));
-        assert!(event.entity.set_velocity(host, [0.0, 0.5, 0.0]));
+        assert!(
+            event
+                .entity
+                .set_delta_movement(host, [0.0, 0.5, 0.0])
+                .is_ok()
+        );
     }
 }
 
@@ -102,14 +104,11 @@ fn sand_at(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32) {
         sync_velocity: false,
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
-        join: Default::default(),
-        id,
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         state: sand,
         blocks_building: true,
         start_pos: BlockPos::new(0, 70, 0),
-        position: at,
         previous: at,
-        velocity: Vec3::ZERO,
         age: 0,
         no_gravity: false,
         portal: Default::default(),
@@ -151,7 +150,10 @@ fn a_falling_listener_reads_its_block_and_its_velocity_write_lands() {
         };
         assert_eq!((*id, *x, *z), (71, 0.5, 0.5));
         assert!(*y < 70.0, "the sand has fallen: {y}");
-        assert_eq!(game.entities.falling[0].velocity, Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!(
+            game.entities.falling[0].core.velocity,
+            Vec3::new(0.0, 0.5, 0.0)
+        );
     });
 }
 
@@ -162,7 +164,7 @@ fn a_falling_block_gone_before_delivery_is_skipped() {
     with_recorder(|game, heard| {
         sand_at(game, 71);
         game.tick_one_falling(0, &[]).unwrap();
-        game.entities.falling.retain(|block| block.id != 71);
+        game.entities.falling.retain(|block| block.core.id != 71);
         game.deliver_falling_ticks();
         assert!(heard.lock().unwrap().is_empty());
         game.deliver_falling_ticks();

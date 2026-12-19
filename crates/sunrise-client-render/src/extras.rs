@@ -7,16 +7,11 @@
 use std::path::Path;
 
 pub const FILE: &str = "sunrise-extras.txt";
-/// The name the options screen uses while the sort key waits for a key.
-pub const SORT_KEY: &str = "sunrise.sort";
 /// The name the options screen uses while the shader pack key waits for a key.
 pub const SHADER_PACK_KEY: &str = "sunrise.shader_pack_key";
 /// Sunrise's own key bindings and their captions, in the order Controls -> Key Binds lists
 /// them under its "Sunrise" category, after vanilla's: the same bindings the Gameplay page sets.
-pub const KEYS: [(&str, &str); 2] = [
-    (SHADER_PACK_KEY, "sunrise.extras.shader_pack_key"),
-    (SORT_KEY, "sunrise.extras.sort_key"),
-];
+pub const KEYS: [(&str, &str); 1] = [(SHADER_PACK_KEY, "sunrise.extras.shader_pack_key")];
 /// The caption of Sunrise's own category on Controls -> Key Binds.
 pub const KEY_CATEGORY: &str = "sunrise.key.category";
 
@@ -61,14 +56,6 @@ pub struct Extras {
     pub skip_modded_splashes_if_vanilla_modified: bool,
     /// No particles from breaking or mining a block (other particles stay).
     pub hide_block_particles: bool,
-    /// Mouse Tweaks-style drags in the inventory and storage containers.
-    pub mouse_tweaks: bool,
-    /// With them, the wheel over a slot moves its items one at a time.
-    pub mouse_tweaks_wheel: bool,
-    /// Sort buttons on the inventory and chest-like containers.
-    pub sort: bool,
-    /// A vanilla key name: sorts the part under the cursor.
-    pub sort_key: String,
     /// A vanilla key name: turns the picked shader pack off and on.
     pub shader_pack_key: String,
     /// The last non-empty shader pack pick, for the toggle key to resume. It follows every
@@ -114,10 +101,6 @@ impl Default for Extras {
             own_name_tag: false,
             skip_modded_splashes_if_vanilla_modified: true,
             hide_block_particles: false,
-            mouse_tweaks: false,
-            mouse_tweaks_wheel: true,
-            sort: false,
-            sort_key: "key.keyboard.unknown".into(),
             shader_pack_key: "key.keyboard.k".into(),
             last_shader_pack: String::new(),
             chat_animation: false,
@@ -167,14 +150,6 @@ impl Extras {
                         flag(e.skip_modded_splashes_if_vanilla_modified)
                 }
                 "hideBlockParticles" => e.hide_block_particles = flag(e.hide_block_particles),
-                "mouseTweaks" => e.mouse_tweaks = flag(e.mouse_tweaks),
-                "mouseTweaksWheel" => e.mouse_tweaks_wheel = flag(e.mouse_tweaks_wheel),
-                "sort" => e.sort = flag(e.sort),
-                "sortKey" => {
-                    if value.starts_with("key.") {
-                        e.sort_key = value.to_owned();
-                    }
-                }
                 "shaderPackKey" => {
                     if value.starts_with("key.") {
                         e.shader_pack_key = value.to_owned();
@@ -228,10 +203,6 @@ impl Extras {
             &bool_text(self.skip_modded_splashes_if_vanilla_modified),
         );
         push("hideBlockParticles", &bool_text(self.hide_block_particles));
-        push("mouseTweaks", &bool_text(self.mouse_tweaks));
-        push("mouseTweaksWheel", &bool_text(self.mouse_tweaks_wheel));
-        push("sort", &bool_text(self.sort));
-        push("sortKey", &self.sort_key);
         push("shaderPackKey", &self.shader_pack_key);
         push("lastShaderPack", &self.last_shader_pack);
         push("chatAnimation", &bool_text(self.chat_animation));
@@ -257,7 +228,6 @@ impl Extras {
     /// The binding of Sunrise's own key `name` (one of [`KEYS`]); none for another name.
     pub fn key(&self, name: &str) -> Option<&str> {
         Some(match name {
-            SORT_KEY => &self.sort_key,
             SHADER_PACK_KEY => &self.shader_pack_key,
             _ => return None,
         })
@@ -269,11 +239,10 @@ impl Extras {
             None => false,
         }
     }
-    /// Binds the extra key `name` (`SORT_KEY`); false for
+    /// Binds the extra key `name` (`SHADER_PACK_KEY`); false for
     /// another name (a vanilla mapping).
     pub fn set_key(&mut self, name: &str, value: String) -> bool {
         match name {
-            SORT_KEY => self.sort_key = value,
             SHADER_PACK_KEY => self.shader_pack_key = value,
             _ => return false,
         }
@@ -343,10 +312,6 @@ pub enum Item {
     UiSoundReserve,
     /// The Music... page on Music & Sounds (`Music page`).
     MusicPage,
-    MouseTweaks,
-    MouseTweaksWheel,
-    Sort,
-    SortKey,
     /// Turns the picked shader pack off and on: its key is on Sunrise Settings' Shaders page.
     ShaderPackKey,
     /// A new chat line slides in and fades in (`Chat::layout`).
@@ -367,16 +332,11 @@ pub enum Item {
 pub fn rows() -> Vec<Result<Item, &'static str>> {
     use Item::*;
     // Dynamic lights and Hide block-break particles change the picture: they
-    // are on the graphics screen's Quality page (`graphics_ui::rows`), not here. A section a crate
-    // adds joins the group its title names (`sunrise_hooks::pages::Place::Extras`).
+    // live in the built-in Video+ mod until their own built-ins take them over, not here. A
+    // section a crate adds joins the group its title names (`sunrise_hooks::pages::Place::Extras`).
     let mut rows = vec![
         Err("sunrise.extras.header.third_person"),
         Ok(OwnNameTag),
-        Err("sunrise.extras.header.inventory"),
-        Ok(MouseTweaks),
-        Ok(MouseTweaksWheel),
-        Ok(Sort),
-        Ok(SortKey),
         Err("sunrise.extras.header.chat"),
         Ok(ChatAnimation),
         Ok(ChatIndicator),
@@ -408,10 +368,6 @@ impl Item {
             Item::HideBlockParticles => "sunrise.extras.hide_block_particles",
             Item::UiSoundReserve => "sunrise.extras.ui_sound_reserve",
             Item::MusicPage => "sunrise.extras.music_page",
-            Item::MouseTweaks => "sunrise.extras.mouse_tweaks",
-            Item::MouseTweaksWheel => "sunrise.extras.mouse_tweaks_wheel",
-            Item::Sort => "sunrise.extras.sort",
-            Item::SortKey => "sunrise.extras.sort_key",
             Item::ShaderPackKey => "sunrise.extras.shader_pack_key",
             Item::NoAi => "sunrise.extras.no_ai",
             Item::AgentControl => "sunrise.extras.agent_control",
@@ -431,10 +387,6 @@ impl Item {
             Item::HideBlockParticles => "sunrise.extras.hide_block_particles.tooltip",
             Item::UiSoundReserve => "sunrise.extras.ui_sound_reserve.tooltip",
             Item::MusicPage => "sunrise.extras.music_page.tooltip",
-            Item::MouseTweaks => "sunrise.extras.mouse_tweaks.tooltip",
-            Item::MouseTweaksWheel => "sunrise.extras.mouse_tweaks_wheel.tooltip",
-            Item::Sort => "sunrise.extras.sort.tooltip",
-            Item::SortKey => "sunrise.extras.sort_key.tooltip",
             Item::ShaderPackKey => "sunrise.extras.shader_pack_key.tooltip",
             Item::NoAi => "sunrise.extras.no_ai.tooltip",
             Item::AgentControl => "sunrise.extras.agent_control.tooltip",
@@ -463,10 +415,6 @@ impl Item {
             Item::HideBlockParticles => "Hide block-break particles",
             Item::UiSoundReserve => "Keep channels for UI sounds",
             Item::MusicPage => "Music page",
-            Item::MouseTweaks => "Mouse Tweaks controls",
-            Item::MouseTweaksWheel => "Scroll wheel moves items",
-            Item::Sort => "Sort buttons",
-            Item::SortKey => "Sort key",
             Item::ShaderPackKey => "Shader pack key",
             Item::ChatAnimation => "Smooth chat",
             Item::ChatIndicator => "Message indicator",
@@ -480,18 +428,8 @@ impl Item {
     }
     /// The switch this setting belongs to: it does nothing while that is off.
     pub fn parent(self) -> Option<Item> {
-        use Item::*;
-        Some(match self {
-            UiSoundReserve => return None,
-            MouseTweaksWheel => MouseTweaks,
-            SortKey => Sort,
-            Chat(_) => return None,
-            DynamicLights | OwnNameTag | HideBlockParticles | MouseTweaks | Sort
-            | ChatAnimation | ChatIndicator | NoAi | AgentControl | ReproKeys
-            | WheelCyclesSettings | MusicPage | Pregen | ShaderPackKey => {
-                return None;
-            }
-        })
+        let _ = self;
+        None
     }
     /// The English description: the fallback of [`Item::description_text`].
     pub fn description(self) -> &'static str {
@@ -513,18 +451,6 @@ impl Item {
             }
             Item::MusicPage => {
                 "Music & Sounds gets a Music... page: play any built-in track now, or turn one off so the game stops picking it. Nothing changes until you turn a track off."
-            }
-            Item::MouseTweaks => {
-                "Right-drag places one per slot, left-drag gathers the held item, Shift + left-drag moves every slot."
-            }
-            Item::MouseTweaksWheel => {
-                "Down sends one item of the slot to the other side, up brings one back."
-            }
-            Item::Sort => {
-                "Sorts the inventory, chests, barrels, ender chests and shulker boxes in creative tab order, merging stacks."
-            }
-            Item::SortKey => {
-                "Sorts the part under the cursor. Click, then press a key; Escape unbinds it."
             }
             Item::ShaderPackKey => {
                 "Turns the picked shader pack off and on. Click, then press a key; Escape unbinds it. The pick is remembered across restarts."
@@ -556,11 +482,9 @@ impl Item {
             Item::MusicPage => Some(Cost::None),
             Item::DynamicLights => Some(Cost::Low),
             Item::ChatAnimation => Some(Cost::None),
-            Item::OwnNameTag
-            | Item::HideBlockParticles
-            | Item::MouseTweaks
-            | Item::Sort
-            | Item::WheelCyclesSettings => Some(Cost::None),
+            Item::OwnNameTag | Item::HideBlockParticles | Item::WheelCyclesSettings => {
+                Some(Cost::None)
+            }
             _ => None,
         }
     }
@@ -572,9 +496,6 @@ impl Item {
             Item::HideBlockParticles => e.hide_block_particles,
             Item::UiSoundReserve => e.ui_sound_reserve,
             Item::MusicPage => e.music_page,
-            Item::MouseTweaks => e.mouse_tweaks,
-            Item::MouseTweaksWheel => e.mouse_tweaks_wheel,
-            Item::Sort => e.sort,
             Item::ChatAnimation => e.chat_animation,
             Item::ChatIndicator => e.chat_indicator,
             Item::NoAi => e.no_ai,
@@ -589,7 +510,6 @@ impl Item {
     /// The value of the other items, as their button shows it.
     pub fn value(self, e: &Extras) -> String {
         match self {
-            Item::SortKey => crate::keybinds::display_name(&e.sort_key).plain(),
             Item::ShaderPackKey => crate::keybinds::display_name(&e.shader_pack_key).plain(),
             other => match other.switch(e) {
                 Some(true) => crate::lang::get_or("On", "On"),
@@ -597,7 +517,7 @@ impl Item {
             },
         }
     }
-    /// A click toggles a switch. The sort key binds instead.
+    /// A click toggles a switch. The shader pack key binds instead.
     pub fn cycle(self, e: &mut Extras) {
         match self {
             Item::DynamicLights => e.dynamic_lights = !e.dynamic_lights,
@@ -605,9 +525,6 @@ impl Item {
             Item::HideBlockParticles => e.hide_block_particles = !e.hide_block_particles,
             Item::UiSoundReserve => e.ui_sound_reserve = !e.ui_sound_reserve,
             Item::MusicPage => e.music_page = !e.music_page,
-            Item::MouseTweaks => e.mouse_tweaks = !e.mouse_tweaks,
-            Item::MouseTweaksWheel => e.mouse_tweaks_wheel = !e.mouse_tweaks_wheel,
-            Item::Sort => e.sort = !e.sort,
             Item::ChatAnimation => e.chat_animation = !e.chat_animation,
             Item::ChatIndicator => e.chat_indicator = !e.chat_indicator,
             Item::NoAi => e.no_ai = !e.no_ai,
@@ -616,13 +533,12 @@ impl Item {
             Item::WheelCyclesSettings => e.wheel_cycles_settings = !e.wheel_cycles_settings,
             Item::Pregen => e.pregen = !e.pregen,
             Item::Chat(o) => o.cycle(&mut e.chat),
-            Item::SortKey | Item::ShaderPackKey => {}
+            Item::ShaderPackKey => {}
         }
     }
     /// The key name the options screen waits on for a key item.
     pub fn key_name(self) -> Option<&'static str> {
         match self {
-            Item::SortKey => Some(SORT_KEY),
             Item::ShaderPackKey => Some(SHADER_PACK_KEY),
             _ => None,
         }
@@ -681,10 +597,10 @@ mod tests {
 
     #[test]
     fn a_bad_value_for_a_known_key_is_dropped_not_kept() {
-        let e = Extras::parse("sortKey:foo\n");
+        let e = Extras::parse("shaderPackKey:foo\n");
         assert!(e.unknown.is_empty());
         let out = e.serialize();
-        assert_eq!(out.matches("\nsortKey:").count(), 1, "{out}");
+        assert_eq!(out.matches("\nshaderPackKey:").count(), 1, "{out}");
         assert!(!out.contains("foo"));
     }
 
@@ -769,7 +685,7 @@ mod tests {
     fn everything_is_off_by_default_and_round_trips() {
         let d = Extras::default();
         assert!(!d.dynamic_lights);
-        assert!(!d.mouse_tweaks && !d.sort && !d.own_name_tag && !d.ui_sound_reserve);
+        assert!(!d.own_name_tag && !d.ui_sound_reserve);
         assert!(!d.hide_block_particles && !d.pregen);
         assert!(!d.music_page && d.music_off.is_empty());
         assert!(!d.wheel_cycles_settings);
@@ -789,10 +705,6 @@ mod tests {
         assert_eq!(Item::HideBlockParticles.switch(&e), Some(true));
         let only = Extras::parse("hideBlockParticles:true\n");
         assert!(only.hide_block_particles && !only.own_name_tag);
-        e.mouse_tweaks = true;
-        e.mouse_tweaks_wheel = false;
-        e.sort = true;
-        e.sort_key = "key.keyboard.r".into();
         e.chat_animation = true;
         e.chat_indicator = false;
         Item::WheelCyclesSettings.cycle(&mut e);
@@ -809,16 +721,16 @@ mod tests {
 
     #[test]
     fn bad_lines_keep_defaults() {
-        let e = Extras::parse("sort:maybe\nsortKey:r\nnoise");
-        assert!(!e.sort);
-        assert_eq!(e.sort_key, "key.keyboard.unknown");
+        let e = Extras::parse("ownNameTag:maybe\nshaderPackKey:r\nnoise");
+        assert!(!e.own_name_tag);
+        assert_eq!(e.shader_pack_key, "key.keyboard.k");
     }
 
     #[test]
     fn items_cycle_through_their_values() {
         let mut e = Extras::default();
-        Item::Sort.cycle(&mut e);
-        assert_eq!(Item::Sort.value(&e), "On");
+        Item::OwnNameTag.cycle(&mut e);
+        assert_eq!(Item::OwnNameTag.value(&e), "On");
         for item in rows().into_iter().flatten() {
             assert!(!item.caption().is_empty() && !item.description().is_empty());
         }

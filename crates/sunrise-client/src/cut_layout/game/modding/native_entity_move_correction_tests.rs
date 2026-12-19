@@ -73,7 +73,8 @@ fn hosted_guest_starting<R>(
 ) -> R {
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         let stone = game
@@ -100,7 +101,7 @@ fn hosted_guest_starting<R>(
                 "summon minecraft:oak_boat {} {} {}",
                 starting[0], starting[1], starting[2]
             )));
-            let start = game.entities.boats[0].position;
+            let start = game.entities.boats[0].core.position;
             [start.x, start.y, start.z]
         } else {
             starting
@@ -159,7 +160,7 @@ fn hosted_guest_starting<R>(
         if boat {
             // Seated as the driver (the first seat, `vehicle_order` 1), its
             // client the one that drives the boat.
-            (guest.vehicle, guest.vehicle_order) = (Some(game.entities.boats[0].id), 1);
+            (guest.vehicle, guest.vehicle_order) = (Some(game.entities.boats[0].core.id), 1);
             guest.vehicle_good = Some(at);
         }
         game.server.lan.as_mut().unwrap().hub.guests.push(guest);
@@ -172,7 +173,7 @@ fn hosted_guest_starting<R>(
             .update(0, |g| g.game_mode = mode);
         game.sync_tick_chunks();
         game.server.ticked_entities_through = game.server.next_entity;
-        body(&mut game, rx, at)
+        body(game, rx, at)
     })
 }
 
@@ -377,9 +378,9 @@ fn a_cancelled_small_vehicle_move_sends_the_driver_a_correction() {
             driver_moves_vehicle(game, 0.2);
             assert!(
                 [
-                    game.entities.boats[0].position.x,
-                    game.entities.boats[0].position.y,
-                    game.entities.boats[0].position.z
+                    game.entities.boats[0].core.position.x,
+                    game.entities.boats[0].core.position.y,
+                    game.entities.boats[0].core.position.z
                 ] == at,
                 "the cancelled small vehicle move did not move the boat"
             );
@@ -404,9 +405,9 @@ fn a_replaced_small_vehicle_move_sends_the_driver_a_correction() {
             driver_moves_vehicle(game, 0.2);
             assert!(
                 [
-                    game.entities.boats[0].position.x,
-                    game.entities.boats[0].position.y,
-                    game.entities.boats[0].position.z
+                    game.entities.boats[0].core.position.x,
+                    game.entities.boats[0].core.position.y,
+                    game.entities.boats[0].core.position.z
                 ] == at,
                 "the replaced small vehicle move did not move the boat"
             );
@@ -433,9 +434,9 @@ fn a_vehicle_replacement_equal_to_the_request_sends_no_correction() {
             driver_moves_vehicle(game, 0.125);
             assert!(
                 [
-                    game.entities.boats[0].position.x,
-                    game.entities.boats[0].position.y,
-                    game.entities.boats[0].position.z
+                    game.entities.boats[0].core.position.x,
+                    game.entities.boats[0].core.position.y,
+                    game.entities.boats[0].core.position.z
                 ] == [at[0] + 0.125, at[1], at[2]],
                 "the equal replacement's vehicle move went through"
             );
@@ -584,9 +585,9 @@ fn a_cancelled_vehicle_move_from_an_obstructed_start_sends_the_put_back() {
             driver_moves_vehicle(game, 0.2);
             assert!(
                 [
-                    game.entities.boats[0].position.x,
-                    game.entities.boats[0].position.y,
-                    game.entities.boats[0].position.z
+                    game.entities.boats[0].core.position.x,
+                    game.entities.boats[0].core.position.y,
+                    game.entities.boats[0].core.position.z
                 ] == at,
                 "the cancelled vehicle move of a stuck boat did not move it"
             );

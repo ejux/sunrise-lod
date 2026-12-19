@@ -123,7 +123,7 @@ fn navigation_flags_refuse_client() {
 // the public coordinate move_to normally allows a path within one block.
 fn path_to_exact_goal(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32) -> bool {
     let mut mobs = game.entities.mobs.lift();
-    let index = mobs.iter().position(|m| m.id == id).unwrap();
+    let index = mobs.iter().position(|m| m.core.id == id).unwrap();
     let started = {
         let world = game.mob_world_base(&[]);
         let path = mobs[index].create_path_to(&world, [10, 65, 3], 0);
@@ -211,15 +211,16 @@ fn navigation_flags_closed_door_path_reaches_goal_only_when_passable() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| (m.position, m.health));
+                    .find(|m| m.core.id == id)
+                    .map(|m| (m.core.position, m.health));
                 game.tick().unwrap();
                 let at = game
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap_or_else(|| panic!("zombie removed at tick {tick}, before={before:?}"))
+                    .core
                     .position;
                 if [
                     at.x.floor() as i32,
@@ -235,11 +236,11 @@ fn navigation_flags_closed_door_path_reaches_goal_only_when_passable() {
                 reached,
                 passable,
                 "600 ticks, can_pass_doors={passable}, final={:?}",
-                game.entities.mobs.iter().find(|m| m.id == id).map(|m| (
-                    m.position,
-                    m.health,
-                    m.ai.nav.is_done()
-                ))
+                game.entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)
+                    .map(|m| (m.core.position, m.health, m.ai.nav.is_done()))
             );
         });
     }

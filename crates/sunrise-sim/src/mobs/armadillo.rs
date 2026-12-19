@@ -260,7 +260,7 @@ fn can_stay_rolled_up(m: &Mob) -> bool {
 /// `Entity.playSound(sound)`.
 fn play(m: &Mob, events: &mut Vec<MobEvent>, sound: &'static str) {
     if !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
     }
 }
@@ -268,8 +268,8 @@ fn play(m: &Mob, events: &mut Vec<MobEvent>, sound: &'static str) {
 fn entity_action(m: &Mob, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::GameEvent {
         event: "minecraft:entity_action",
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
 }
@@ -390,7 +390,7 @@ fn scared_by_someone(m: &Mob, w: &MobWorld) -> bool {
         return true;
     }
     w.others_near(area).any(|s| {
-        s.id != m.id
+        s.id != m.core.id
             && s.alive
             && s.bounds.intersects(area)
             && (undead(s.species) || attacker == Some(Who::Mob(s.id)))
@@ -486,9 +486,9 @@ fn next_peek_timer(m: &mut Mob) -> i32 {
 /// `playLocalSound`, which the server plays for everyone here.
 fn peek(m: &mut Mob, events: &mut Vec<MobEvent>) {
     entity_event(m, 64);
-    let at = [m.position.x, m.position.y, m.position.z];
+    let at = [m.core.position.x, m.core.position.y, m.core.position.z];
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 64,
         at,
     });

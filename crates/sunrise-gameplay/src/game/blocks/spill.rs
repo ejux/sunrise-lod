@@ -204,6 +204,44 @@ impl crate::game::ServerGame<'_> {
             )
         })
     }
+    pub(in crate::game) fn entity_interact_loot_at(
+        &mut self,
+        table: &str,
+        target: sunrise_world::loot::LootEntity,
+        interacting: Option<sunrise_world::loot::LootEntity>,
+        held: Option<&ItemStack>,
+    ) -> Vec<ItemStack> {
+        let loot = self.server.server_loot.0.get();
+        let matcher = |predicate: &serde_json::Value, entity: &sunrise_world::loot::LootEntity| {
+            loot.as_ref()
+                .is_some_and(|data| data.entity_matches(predicate, Some(entity)))
+        };
+        let m = &matcher as &dyn Fn(&serde_json::Value, &sunrise_world::loot::LootEntity) -> bool;
+        let target = (&target, m);
+        let interacting = interacting.as_ref().map(|e| (e, m));
+        match server_world_items!(self).loot_sequence(table) {
+            Some(sequence) => {
+                let random = self
+                    .server
+                    .rand_sequences
+                    .get(&sequence, self.common.level.seed);
+                server_world_items!(self).entity_interact_loot(
+                    table,
+                    target,
+                    interacting,
+                    held,
+                    random,
+                )
+            }
+            None => server_world_items!(self).entity_interact_loot(
+                table,
+                target,
+                interacting,
+                held,
+                &mut self.common.world.random,
+            ),
+        }
+    }
     /// The handle of `LootContextParams.THIS_ENTITY`, by its id.
     pub(in crate::game) fn loot_entity_ref(&self, id: Option<u32>) -> Option<EntityRef> {
         let epoch = self.common.native_lifecycle.epoch()?;

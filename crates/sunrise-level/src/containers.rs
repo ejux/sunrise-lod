@@ -273,8 +273,10 @@ pub const HOPPER_SLOTS: usize = 5;
 /// `getDefaultName` of the `BaseContainerBlockEntity` that `block` holds: the
 /// translation key of its menu's title when it has no custom name. Copper
 /// chests hold a `ChestBlockEntity`, shulker boxes of every colour a
-/// `ShulkerBoxBlockEntity`.
+/// `ShulkerBoxBlockEntity`. `minecraft:` ids only: `None` for any other
+/// namespace, whatever the id ends in.
 pub fn default_name_key(block: &str) -> Option<&'static str> {
+    let block = stock_factory(block)?;
     Some(match block {
         "minecraft:chest" | "minecraft:trapped_chest" => "container.chest",
         n if n.ends_with("copper_chest") => "container.chest",
@@ -323,8 +325,10 @@ pub fn locked_message(title: &sunrise_core::nbt::Tag) -> sunrise_core::nbt::Tag 
 /// The menu a container vehicle's `createMenu` builds (`ContainerEntity`):
 /// `AbstractChestBoat.createMenu` and `MinecartChest.createMenu` are
 /// `ChestMenu.threeRows` (a 9x3 menu), `MinecartHopper.createMenu` is a
-/// `HopperMenu` (five slots). `None` for any other entity type.
+/// `HopperMenu` (five slots). `None` for any other entity type, and for any
+/// id outside the `minecraft:` namespace.
 pub fn vehicle_menu(entity_type: &str) -> Option<(&'static str, usize)> {
+    let entity_type = vanilla_factory(entity_type)?;
     match entity_type {
         "minecraft:chest_minecart" => Some(("minecraft:generic_9x3", 27)),
         "minecraft:hopper_minecart" => Some(("minecraft:hopper", HOPPER_SLOTS)),
@@ -405,7 +409,7 @@ impl Skull {
         note_block_sound: Option<String>,
         custom_name: Option<sunrise_core::nbt::Tag>,
     ) -> Self {
-        let skin = profile.as_ref().map(SkullSkin::of);
+        let skin = profile.as_ref().and_then(SkullSkin::of);
         Self {
             profile,
             note_block_sound,
@@ -415,41 +419,57 @@ impl Skull {
     }
 }
 impl SkullSkin {
-    pub fn of(profile: &sunrise_core::nbt::Tag) -> Self {
-        let download = crate::profile_lookup::profile_skin_url_nbt(
-            profile,
-            &crate::profile_lookup::TEXTURE_URIS,
-        )
-        .and_then(|url| {
-            let location =
-                crate::profile_lookup::skin_location(&crate::profile_lookup::texture_hash(&url)?);
-            Some((url, location))
-        });
-        // A `Dynamic` profile (a name or id only) resolves through the
-        // services when the skull is drawn.
-        let dynamic = crate::profile_lookup::dynamic_nbt(profile);
-        // DefaultPlayerSkin.get(id), or getDefaultSkin (slim steve) without an id.
-        let fallback = crate::profile_lookup::profile_uuid_nbt(profile)
-            .or_else(|| {
-                crate::profile_lookup::nbt_text(profile.get("name"))
-                    .map(|name| sunrise_protocol::crypto::offline_uuid(&name))
+    /// The skin of a skull's `profile` NBT, from one decode of it
+    /// ([`crate::profile_lookup::skull_profile_nbt`]). `None` when
+    /// `SkullBlockEntity.loadAdditional` keeps no profile: the owner is null,
+    /// so `SkullBlockRenderer.resolveSkullRenderType` draws the head type's
+    /// own texture, with no skin, lookup or skin patch.
+    pub fn of(profile: &sunrise_core::nbt::Tag) -> Option<Self> {
+        let decoded = crate::profile_lookup::skull_profile_nbt(profile)?;
+        let download = decoded
+            .textures
+            .as_deref()
+            .and_then(|value| {
+                crate::profile_lookup::unpack(
+                    value,
+                    crate::profile_lookup::Signature::Unsigned,
+                    &crate::profile_lookup::TEXTURE_URIS,
+                )
+                .skin
             })
-            .map_or(
-                "entity/player/slim/steve",
-                crate::profile_lookup::default_skin,
-            );
-        Self {
+            .and_then(|url| {
+                let location = crate::profile_lookup::skin_location(
+                    &crate::profile_lookup::texture_hash(&url)?,
+                );
+                Some((url, location))
+            });
+        Some(Self {
             download,
-            dynamic,
+            // A `Dynamic` profile (a name or id only) resolves through the
+            // services when the skull is drawn.
+            dynamic: decoded.dynamic,
             texture: crate::profile_lookup::profile_texture_nbt(profile),
-            fallback,
-        }
+            // `PlayerSkinRenderCache.getOrDefault`: `DefaultPlayerSkin.get` of
+            // the partial profile's id until the skin is there.
+            fallback: crate::profile_lookup::default_skin(decoded.id),
+        })
     }
 }
 /// Stock factories interpret names only in vanilla's namespace. Call after resolving
 /// an explicitly registered mod block's stock factory, before suffix-based dispatch.
 fn vanilla_factory(name: &str) -> Option<&str> {
     name.starts_with("minecraft:").then_some(name)
+}
+/// The stock factory `name`'s block entity is built from: its declared vanilla template, or
+/// itself, in vanilla's namespace only; `None` when the block's factory is refused. A mod block
+/// on no vanilla template is `None` whatever its id ends in, and one on a template gets the
+/// template's stock answer whatever its id: `BlockEntity::for_block`'s rule, and the engine's
+/// model of vanilla keying these on the block entity type's valid blocks.
+pub fn stock_factory(name: &str) -> Option<&str> {
+    if crate::block_entity_types::factory_valid(name) == Some(false) {
+        return None;
+    }
+    vanilla_factory(crate::block_entity_types::factory_block(name))
 }
 /// The item slots of the container `name`'s block carries, if any.
 fn container_size(name: &str) -> Option<usize> {
@@ -580,8 +600,9 @@ impl Crafter {
 impl BlockEntity {
     /// Whether the stock factory gives this block item slots. Shares the factory's
     /// classifier without constructing an entity or consulting a world instance.
+    /// `minecraft:` ids only: `false` for any other namespace, whatever the id ends in.
     pub fn has_builtin_item_container(name: &str) -> bool {
-        StockItemContainer::for_factory(name).is_some()
+        vanilla_factory(name).is_some_and(|name| StockItemContainer::for_factory(name).is_some())
     }
 
     /// The item-bearing stock factory's entity identity, before the block-specific
@@ -591,11 +612,7 @@ impl BlockEntity {
     }
 
     pub fn for_block(name: &str) -> Option<Self> {
-        let factory = crate::block_entity_types::factory_block(name);
-        if crate::block_entity_types::factory_valid(name) == Some(false) {
-            return None;
-        }
-        Self::for_factory(factory)
+        Self::for_factory(stock_factory(name)?)
     }
 
     fn for_factory(name: &str) -> Option<Self> {
@@ -961,9 +978,13 @@ pub use crate::providers::Providers;
 
 /// A `ChestBlock`, which `ChestBlock.combine` can join into a double chest:
 /// chests, trapped chests and copper chests in every weathering state, waxed
-/// or not (`CopperChestBlock` extends `ChestBlock`). Ender chests are
-/// `EnderChestBlock`s and always single.
+/// or not (`CopperChestBlock` extends `ChestBlock`).
+/// Ender chests are `EnderChestBlock`s and always single. `minecraft:` ids
+/// only: `false` for any other namespace, whatever the id ends in.
 pub fn is_chest_block(name: &str) -> bool {
+    let Some(name) = stock_factory(name) else {
+        return false;
+    };
     matches!(name, "minecraft:chest" | "minecraft:trapped_chest") || name.ends_with("copper_chest")
 }
 
@@ -1032,8 +1053,10 @@ pub fn create_experience(
 /// (`createMenu`): `ChestMenu.threeRows` for chests, trapped and copper chests
 /// and barrels, `ShulkerBoxMenu` for shulker boxes of any colour (its
 /// `ShulkerBoxSlot`s refuse shulker boxes), `DispenserMenu` for dispensers
-/// and droppers, `HopperMenu` for hoppers. None for other blocks.
+/// and droppers, `HopperMenu` for hoppers. None for other blocks, and for any
+/// id outside the `minecraft:` namespace.
 pub fn block_menu_type(block: &str) -> Option<&'static str> {
+    let block = stock_factory(block)?;
     Some(match block {
         "minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" => {
             "minecraft:generic_9x3"
@@ -1322,6 +1345,132 @@ mod tests {
 }
 
 #[cfg(test)]
+mod vanilla_namespace_tests {
+    use super::*;
+
+    const COPPER: [&str; 8] = [
+        "minecraft:copper_chest",
+        "minecraft:exposed_copper_chest",
+        "minecraft:weathered_copper_chest",
+        "minecraft:oxidized_copper_chest",
+        "minecraft:waxed_copper_chest",
+        "minecraft:waxed_exposed_copper_chest",
+        "minecraft:waxed_weathered_copper_chest",
+        "minecraft:waxed_oxidized_copper_chest",
+    ];
+
+    #[test]
+    fn a_mod_block_ending_like_a_stock_container_keeps_its_own_menu_and_title() {
+        for block in ["mymod:copper_chest", "mymod:red_shulker_box"] {
+            assert_eq!(default_name_key(block), None, "{block}");
+            assert_eq!(block_menu_type(block), None, "{block}");
+        }
+    }
+
+    #[test]
+    fn a_mod_copper_chest_does_not_pair_with_a_neighbouring_chest() {
+        assert!(!is_chest_block("mymod:copper_chest"));
+        let own = ChestHalf {
+            block: "mymod:copper_chest",
+            kind: "left",
+            facing: "north",
+        };
+        let other = ChestHalf {
+            block: "mymod:copper_chest",
+            kind: "right",
+            facing: "north",
+        };
+        assert!(!own.pairs_with(&other));
+    }
+
+    #[test]
+    fn a_mod_block_ending_like_a_stock_item_container_has_no_builtin_one() {
+        assert!(BlockEntity::has_builtin_item_container(
+            "minecraft:oak_shelf"
+        ));
+        assert!(BlockEntity::has_builtin_item_container(
+            "minecraft:red_shulker_box"
+        ));
+        for block in [
+            "mymod:oak_shelf",
+            "mymod:red_shulker_box",
+            "mymod:copper_chest",
+        ] {
+            assert!(!BlockEntity::has_builtin_item_container(block), "{block}");
+        }
+    }
+
+    #[test]
+    fn a_mod_entity_ending_like_a_chest_boat_has_no_stock_menu() {
+        assert_eq!(vehicle_menu("mymod:oak_chest_boat"), None);
+        assert_eq!(vehicle_menu("mymod:bamboo_chest_raft"), None);
+    }
+
+    #[test]
+    fn every_vanilla_copper_chest_shulker_box_and_chest_boat_keeps_its_answers() {
+        for block in COPPER {
+            assert_eq!(default_name_key(block), Some("container.chest"), "{block}");
+            assert_eq!(
+                block_menu_type(block),
+                Some("minecraft:generic_9x3"),
+                "{block}"
+            );
+            assert!(is_chest_block(block), "{block}");
+        }
+        for colour in [
+            "",
+            "white_",
+            "orange_",
+            "magenta_",
+            "light_blue_",
+            "yellow_",
+            "lime_",
+            "pink_",
+            "gray_",
+            "light_gray_",
+            "cyan_",
+            "purple_",
+            "blue_",
+            "brown_",
+            "green_",
+            "red_",
+            "black_",
+        ] {
+            let block = format!("minecraft:{colour}shulker_box");
+            assert_eq!(
+                default_name_key(&block),
+                Some("container.shulkerBox"),
+                "{block}"
+            );
+            assert_eq!(
+                block_menu_type(&block),
+                Some("minecraft:shulker_box"),
+                "{block}"
+            );
+            assert!(!is_chest_block(&block), "{block}");
+        }
+        for wood in [
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "pale_oak", "mangrove",
+            "cherry",
+        ] {
+            let boat = format!("minecraft:{wood}_chest_boat");
+            assert_eq!(
+                vehicle_menu(&boat),
+                Some(("minecraft:generic_9x3", 27)),
+                "{boat}"
+            );
+        }
+        assert_eq!(
+            vehicle_menu("minecraft:bamboo_chest_raft"),
+            Some(("minecraft:generic_9x3", 27))
+        );
+        assert!(is_chest_block("minecraft:chest"));
+        assert!(is_chest_block("minecraft:trapped_chest"));
+        assert!(!is_chest_block("minecraft:ender_chest"));
+    }
+}
+
+#[cfg(test)]
 mod cooldown_negative_tests {
     use super::*;
 
@@ -1339,5 +1488,95 @@ mod cooldown_negative_tests {
             c.progress[0], -1,
             "Mth.clamp(3, 0, -1) is -1, as vanilla answers"
         );
+    }
+}
+
+/// A content mod's block can declare its block entity factory on a vanilla template: the stock
+/// answers then come from that template. Filling the process table is not an option for a test,
+/// so these run inside [`scope`], which answers this thread from the given table and leaves the
+/// process's own alone.
+#[cfg(test)]
+mod template_scope_tests {
+    use super::*;
+    use crate::block_entity_types::{BlockEntityTypes, factory_block, factory_valid, scope};
+    use std::collections::BTreeMap;
+
+    /// A chest template the mod accepts, a shulker box one it accepts, and a barrel one it
+    /// declares without accepting the barrel's factory.
+    fn declared_templates() -> BlockEntityTypes {
+        let mut types = BlockEntityTypes::new(
+            BTreeMap::new(),
+            [
+                "minecraft:chest",
+                "minecraft:shulker_box",
+                "minecraft:barrel",
+            ]
+            .map(str::to_owned)
+            .into(),
+            [],
+        );
+        for (block, template) in [
+            ("mymod:crate", "minecraft:chest"),
+            ("mymod:shell", "minecraft:shulker_box"),
+            ("mymod:refused", "minecraft:barrel"),
+        ] {
+            types.template(block.into(), template.into(), template.into());
+        }
+        types.add_valid("mymod:crate", "minecraft:chest").unwrap();
+        types
+            .add_valid("mymod:shell", "minecraft:shulker_box")
+            .unwrap();
+        types
+    }
+
+    #[test]
+    fn a_mod_block_on_a_chest_or_shulker_template_answers_from_it() {
+        let _scoped = scope(declared_templates());
+        assert_eq!(stock_factory("mymod:crate"), Some("minecraft:chest"));
+        assert_eq!(default_name_key("mymod:crate"), Some("container.chest"));
+        assert_eq!(
+            block_menu_type("mymod:crate"),
+            Some("minecraft:generic_9x3")
+        );
+        assert!(is_chest_block("mymod:crate"));
+        let entity = BlockEntity::for_block("mymod:crate").expect("a chest entity");
+        assert_eq!(entity.id(), "minecraft:chest");
+        assert_eq!(entity.slots().len(), 27);
+        assert!(entity.fits("mymod:crate"));
+
+        assert_eq!(stock_factory("mymod:shell"), Some("minecraft:shulker_box"));
+        assert_eq!(
+            default_name_key("mymod:shell"),
+            Some("container.shulkerBox")
+        );
+        assert_eq!(
+            block_menu_type("mymod:shell"),
+            Some("minecraft:shulker_box")
+        );
+        assert!(!is_chest_block("mymod:shell"));
+    }
+
+    #[test]
+    fn a_mod_block_whose_template_factory_is_refused_has_no_stock_answer_and_leaks_nothing() {
+        {
+            let _scoped = scope(declared_templates());
+            // On the barrel template, but the mod never accepted the barrel's factory.
+            assert_eq!(factory_block("mymod:refused"), "minecraft:barrel");
+            assert_eq!(factory_valid("mymod:refused"), Some(false));
+            assert_eq!(stock_factory("mymod:refused"), None);
+            assert_eq!(default_name_key("mymod:refused"), None);
+            assert_eq!(block_menu_type("mymod:refused"), None);
+            assert!(!is_chest_block("mymod:refused"));
+            assert!(BlockEntity::for_block("mymod:refused").is_none());
+        }
+        // No process table is installed in this test binary, so the scoped answers go with the
+        // scope and every template-keyed question is the plain one again.
+        assert_eq!(stock_factory("mymod:crate"), None);
+        assert_eq!(default_name_key("mymod:crate"), None);
+        assert_eq!(block_menu_type("mymod:crate"), None);
+        assert!(!is_chest_block("mymod:crate"));
+        assert!(BlockEntity::for_block("mymod:crate").is_none());
+        assert_eq!(factory_block("mymod:crate"), "mymod:crate");
+        assert_eq!(factory_valid("mymod:crate"), None);
     }
 }

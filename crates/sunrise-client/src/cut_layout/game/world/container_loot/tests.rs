@@ -452,12 +452,17 @@ fn chest_minecart_open_uses_opener_once() {
             p.attributes
                 .edit(&h, |a, o| a.set_base_value(2.0, o))
                 .unwrap();
-            let i = g.entities.carts.iter().position(|c| c.id == id).unwrap();
+            let i = g
+                .entities
+                .carts
+                .iter()
+                .position(|c| c.core.id == id)
+                .unwrap();
             g.open_cart_container(i);
             g.open_cart_container(i);
         })
         .unwrap();
-        let c = g.entities.carts.iter().find(|c| c.id == id).unwrap();
+        let c = g.entities.carts.iter().find(|c| c.core.id == id).unwrap();
         assert!(c.loot.is_none());
         assert_eq!(
             c.items
@@ -474,7 +479,7 @@ fn chest_minecart_break_unpacks_before_drop() {
     with_game(|g| {
         let id = cart(g);
         for _ in 0..2 {
-            if let Some(i) = g.entities.carts.iter().position(|c| c.id == id) {
+            if let Some(i) = g.entities.carts.iter().position(|c| c.core.id == id) {
                 g.hurt_cart(
                     i,
                     100.0,
@@ -484,7 +489,7 @@ fn chest_minecart_break_unpacks_before_drop() {
                 );
             }
         }
-        assert!(!g.entities.carts.iter().any(|c| c.id == id));
+        assert!(!g.entities.carts.iter().any(|c| c.core.id == id));
         assert_eq!(dropped(g, "minecraft:diamond"), 1);
     });
 }
@@ -583,7 +588,7 @@ fn detector_rail_comparator_unpacks_cart_once() {
             g.entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .unwrap()
                 .loot
                 .is_some()
@@ -591,7 +596,7 @@ fn detector_rail_comparator_unpacks_cart_once() {
         assert!(g.run_command("setblock 9 64 8 minecraft:comparator[facing=west]"));
         for _ in 0..2 {
             g.with_level(|b, l, t| b.scheduled_block_tick(l, t, BlockPos::new(9, 64, 8)));
-            let c = g.entities.carts.iter().find(|c| c.id == id).unwrap();
+            let c = g.entities.carts.iter().find(|c| c.core.id == id).unwrap();
             assert!(c.loot.is_none());
             assert_eq!(
                 c.items
@@ -1144,7 +1149,7 @@ fn vehicle_slot_read_fills_without_opener_while_acting() {
             .entities
             .carts
             .iter()
-            .position(|cart| cart.id == cart_id)
+            .position(|cart| cart.core.id == cart_id)
             .unwrap();
         let resident = ItemStack::new("minecraft:stick", 4);
         game.entities
@@ -1156,7 +1161,7 @@ fn vehicle_slot_read_fills_without_opener_while_acting() {
         .unwrap();
         game.load_boat(tag, None, "minecraft:oak_chest_boat");
         let boat = game.entities.boats.len() - 1;
-        let boat_id = game.entities.boats[boat].id;
+        let boat_id = game.entities.boats[boat].core.id;
         assert!(game.persist.raw[&boat_id].get("LootTable").is_some());
         assert_eq!(
             game.persist.raw[&boat_id].get("LootTableSeed"),

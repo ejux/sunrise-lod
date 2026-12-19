@@ -252,6 +252,10 @@ impl HolderLookup for BlockHolderLookup<'_> {
         "block"
     }
 
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:block")
+    }
+
     fn entry(&self, id: &str) -> Result<Vec<BlockStateId>, String> {
         let canonical = Identifier::parse(id)
             .map_err(|_| format!("invalid block identifier {id:?}"))?
@@ -291,6 +295,24 @@ impl HolderLookup for BlockHolderLookup<'_> {
             }
         }
         Ok(defaults.into_iter().collect())
+    }
+
+    fn entry_keys(&self) -> Option<Result<Vec<String>, String>> {
+        let mut names = BTreeSet::new();
+        for index in 0..self.registry.len() {
+            if let Some(state) = self.registry.state(BlockStateId(index as u32)) {
+                names.insert(state.name.clone());
+            }
+        }
+        Some(Ok(names.into_iter().collect()))
+    }
+
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, String>> {
+        let canonical = match Identifier::parse(tag) {
+            Ok(id) => id.to_string(),
+            Err(_) => return Some(Err(format!("invalid block tag {tag:?}"))),
+        };
+        self.tags.get(&canonical).cloned().map(Ok)
     }
 }
 

@@ -81,8 +81,8 @@ impl Goal for FollowCaravan {
             return false;
         }
         let area = m.bounds().inflate(Vec3::new(9.0, 4.0, 9.0));
-        let mine = m.position;
-        let id = m.id;
+        let mine = m.core.position;
+        let id = m.core.id;
         let candidates: Vec<&Seen> = cx
             .w
             .others
@@ -141,11 +141,11 @@ impl Goal for FollowCaravan {
             .w
             .others
             .iter()
-            .any(|o| o.id < m.id && is_llama(o.species) && o.alive && o.caravan == caravan)
+            .any(|o| o.id < m.core.id && is_llama(o.species) && o.alive && o.caravan == caravan)
         {
             return false;
         }
-        let dist_sqr = m.position.distance_squared(head.position);
+        let dist_sqr = m.core.position.distance_squared(head.position);
         if dist_sqr > 676.0 {
             if self.speed <= 3.0 {
                 self.speed *= 1.2;
@@ -181,18 +181,18 @@ impl Goal for FollowCaravan {
             return;
         };
         let to = Vec3::new(
-            head.position.x - m.position.x,
-            head.position.y - m.position.y,
-            head.position.z - m.position.z,
+            head.position.x - m.core.position.x,
+            head.position.y - m.core.position.y,
+            head.position.z - m.core.position.z,
         );
         let distance = to.length();
         let delta = to.normalize().scale((distance - 2.0).max(0.0));
         m.nav_move_to(
             cx.w,
             [
-                m.position.x + delta.x,
-                m.position.y + delta.y,
-                m.position.z + delta.z,
+                m.core.position.x + delta.x,
+                m.core.position.y + delta.y,
+                m.core.position.z + delta.z,
             ],
             self.speed,
         );

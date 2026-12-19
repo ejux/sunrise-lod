@@ -11,7 +11,11 @@ impl crate::game::ServerGame<'_> {
         let Target::Cart(id) = self.native_entity_target(cart.entity())? else {
             return None;
         };
-        self.common.entities.carts.iter().position(|c| c.id == id)
+        self.common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
     }
 
     fn native_minecart(&self, cart: MinecartRef) -> Option<&Minecart> {
@@ -253,7 +257,7 @@ impl crate::game::ServerGame<'_> {
         let Some(id) = self
             .native_minecart(cart)
             .filter(|c| c.kind == CartKind::CommandBlock)
-            .map(|c| c.id)
+            .map(|c| c.core.id)
         else {
             return false;
         };

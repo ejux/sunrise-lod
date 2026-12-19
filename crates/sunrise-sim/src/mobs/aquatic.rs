@@ -44,7 +44,7 @@ pub(crate) fn spawn_ink(m: &mut Mob) {
     // makeSound draws the voice pitch even for a silent squid.
     let pitch = m.voice_pitch();
     if !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         m.outbox.push(MobEvent::Sound(
             sound,
             at,
@@ -59,7 +59,7 @@ pub(crate) fn spawn_ink(m: &mut Mob) {
         -m.previous_body_yaw * to_radians,
     );
     let rotate = |v: Vec3| v.rotate_x(x_rot).rotate_y(y_rot);
-    let pos = rotate(Vec3::new(0.0, -1.0, 0.0)).add_vector(m.position);
+    let pos = rotate(Vec3::new(0.0, -1.0, 0.0)).add_vector(m.core.position);
     let offset_scale: f32 = if m.is_baby() { 0.1 } else { 0.3 };
     for _ in 0..30 {
         let x = f64::from(m.random.next_float()) * 0.6 - 0.3;
@@ -125,7 +125,7 @@ pub fn register(m: &mut Mob) {
             // `Axolotl()`: water costs nothing, so swim targets in water pass
             // DefaultRandomPos's malus check.
             m.set_malus(super::path::PathType::Water, 0.0);
-            super::animal_brain::init(m, i64::from(m.id));
+            super::animal_brain::init(m, i64::from(m.core.id));
         }
         S::Tadpole => {
             // `Tadpole()`: `SmoothSwimmingMoveControl(this, 85, 10, 0.02, 0.1, true)`,
@@ -146,7 +146,7 @@ pub fn register(m: &mut Mob) {
             g.add(0, Panic::new(1.25));
             g.add(2, AvoidEntity::new(Avoid::Player, 8.0, 1.6, 1.4));
             g.add(4, FishSwim(Stroll::swimming(1.0, 40)));
-            super::animal_brain::init(m, i64::from(m.id));
+            super::animal_brain::init(m, i64::from(m.core.id));
         }
         S::Cod | S::Salmon | S::TropicalFish | S::Pufferfish => {
             let puffer = m.species() == S::Pufferfish;
@@ -295,7 +295,7 @@ fn grow_up(m: &mut Mob, events: &mut Vec<MobEvent>) {
             // Tadpole.ageUp: playSound at its feet, volume 0.15 (not
             // when silent: Entity.playSound).
             if !m.silent {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 events.push(MobEvent::Sound("entity.tadpole.grow_up", at, 0.15, 1.0));
             }
             // `ConversionParams.single(this, false, false)`; the game
@@ -333,10 +333,10 @@ pub(super) fn ai_step(
             grow_up(m, events);
             if !m.fluids.in_water && m.ground.on_ground && m.vertical_collision_below {
                 let (a, b) = (m.random.next_float(), m.random.next_float());
-                m.velocity = Vec3::new(
-                    m.velocity.x + f64::from((a * 2.0 - 1.0) * 0.05),
-                    m.velocity.y + 0.4,
-                    m.velocity.z + f64::from((b * 2.0 - 1.0) * 0.05),
+                m.core.velocity = Vec3::new(
+                    m.core.velocity.x + f64::from((a * 2.0 - 1.0) * 0.05),
+                    m.core.velocity.y + 0.4,
+                    m.core.velocity.z + f64::from((b * 2.0 - 1.0) * 0.05),
                 );
                 m.ground.on_ground = false;
                 m.voice("entity.tadpole.flop", events);
@@ -348,10 +348,10 @@ pub(super) fn ai_step(
             // AbstractFish.aiStep flops on land (applied before travel next tick).
             if !m.fluids.in_water && m.ground.on_ground && m.vertical_collision_below {
                 let (a, b) = (m.random.next_float(), m.random.next_float());
-                m.velocity = Vec3::new(
-                    m.velocity.x + f64::from((a * 2.0 - 1.0) * 0.05),
-                    m.velocity.y + 0.4,
-                    m.velocity.z + f64::from((b * 2.0 - 1.0) * 0.05),
+                m.core.velocity = Vec3::new(
+                    m.core.velocity.x + f64::from((a * 2.0 - 1.0) * 0.05),
+                    m.core.velocity.y + 0.4,
+                    m.core.velocity.z + f64::from((b * 2.0 - 1.0) * 0.05),
                 );
                 m.ground.on_ground = false;
                 let flop = match m.species() {
@@ -389,10 +389,10 @@ pub(super) fn ai_step(
 pub(super) fn dolphin_hop(m: &mut Mob) {
     if m.ground.on_ground {
         let (a, b) = (m.random.next_float(), m.random.next_float());
-        m.velocity = Vec3::new(
-            m.velocity.x + f64::from((a * 2.0 - 1.0) * 0.2),
-            m.velocity.y + 0.5,
-            m.velocity.z + f64::from((b * 2.0 - 1.0) * 0.2),
+        m.core.velocity = Vec3::new(
+            m.core.velocity.x + f64::from((a * 2.0 - 1.0) * 0.2),
+            m.core.velocity.y + 0.5,
+            m.core.velocity.z + f64::from((b * 2.0 - 1.0) * 0.2),
         );
         m.yaw = m.random.next_float() * 360.0;
         m.ground.on_ground = false;
@@ -433,7 +433,7 @@ pub(super) fn sting_touching_mobs(m: &mut Mob, w: &MobWorld, events: &mut Vec<Mo
         return;
     }
     let area = m.bounds().inflate(Vec3::new(0.3, 0.3, 0.3));
-    let mob_id = m.id;
+    let mob_id = m.core.id;
     for o in w.others_near(area) {
         if o.id != mob_id
             && o.alive
@@ -502,9 +502,9 @@ fn glow_squid_ai_step(m: &mut Mob, events: &mut Vec<MobEvent>) {
     glow_squid_dark_tick(m);
     let (w, h) = (f64::from(m.width()), f64::from(m.height()));
     let r = &mut m.random;
-    let x = m.position.x + w * ((2.0 * r.next_double() - 1.0) * 0.6);
-    let y = m.position.y + h * r.next_double();
-    let z = m.position.z + w * ((2.0 * r.next_double() - 1.0) * 0.6);
+    let x = m.core.position.x + w * ((2.0 * r.next_double() - 1.0) * 0.6);
+    let y = m.core.position.y + h * r.next_double();
+    let z = m.core.position.z + w * ((2.0 * r.next_double() - 1.0) * 0.6);
     events.push(MobEvent::ParticleAt {
         kind: ParticleType::Glow.name(),
         at: [x, y, z],
@@ -547,8 +547,8 @@ fn squid_step(m: &mut Mob, client: bool) {
                 m.anim.v[TENTACLE_SPEED] = 1.0 / (m.random.next_float() + 1.0) * 0.2;
             }
             m.outbox.push(MobEvent::SquidCycle {
-                mob: m.id,
-                at: [m.position.x, m.position.y, m.position.z],
+                mob: m.core.id,
+                at: [m.core.position.x, m.core.position.y, m.core.position.z],
             });
         }
     }
@@ -560,7 +560,7 @@ fn squid_step(m: &mut Mob, client: bool) {
             if scale > 0.75 {
                 if !client {
                     let mv = m.extra.vector;
-                    m.velocity = Vec3::new(mv[0], mv[1], mv[2]);
+                    m.core.velocity = Vec3::new(mv[0], mv[1], mv[2]);
                 }
                 m.anim.v[ROTATE_SPEED] = 1.0;
             } else {
@@ -569,11 +569,15 @@ fn squid_step(m: &mut Mob, client: bool) {
         } else {
             v[TENTACLE_ANGLE] = 0.0;
             if !client {
-                m.velocity = Vec3::new(m.velocity.x * 0.9, m.velocity.y * 0.9, m.velocity.z * 0.9);
+                m.core.velocity = Vec3::new(
+                    m.core.velocity.x * 0.9,
+                    m.core.velocity.y * 0.9,
+                    m.core.velocity.z * 0.9,
+                );
             }
             m.anim.v[ROTATE_SPEED] *= 0.99;
         }
-        let mv = m.velocity;
+        let mv = m.core.velocity;
         let horizontal = (mv.x * mv.x + mv.z * mv.z).sqrt();
         m.body_yaw += (-(sunrise_core::geometry::trig::atan2(mv.x, mv.z) as f32) * 57.295776
             - m.body_yaw)
@@ -596,9 +600,9 @@ fn squid_step(m: &mut Mob, client: bool) {
             {
                 0.05 * f64::from(effect.amplifier + 1)
             } else {
-                m.velocity.y - m.gravity()
+                m.core.velocity.y - m.gravity()
             };
-            m.velocity = Vec3::new(0.0, yd * f64::from(0.98_f32), 0.0);
+            m.core.velocity = Vec3::new(0.0, yd * f64::from(0.98_f32), 0.0);
         }
         let v = &mut m.anim.v;
         v[X_BODY_ROT] += (-90.0 - v[X_BODY_ROT]) * 0.02;
@@ -626,17 +630,17 @@ pub(super) fn travel_in_water(
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
             m.set_velocity(Vec3::new(
-                m.velocity.x * 0.9,
-                m.velocity.y * 0.9,
-                m.velocity.z * 0.9,
+                m.core.velocity.x * 0.9,
+                m.core.velocity.y * 0.9,
+                m.core.velocity.z * 0.9,
             ));
             // Axolotl.travelInWater has no fish sinking or generic water gravity.
             if m.species() != Species::Axolotl && m.ai.target.is_none() {
                 // `Vec3.add(0.0, -0.005, 0.0)`: adding 0.0 turns a -0.0 into 0.0.
                 m.set_velocity(Vec3::new(
-                    m.velocity.x + 0.0,
-                    m.velocity.y - 0.005,
-                    m.velocity.z + 0.0,
+                    m.core.velocity.x + 0.0,
+                    m.core.velocity.y - 0.005,
+                    m.core.velocity.z + 0.0,
                 ));
             }
         },
@@ -651,17 +655,21 @@ pub(crate) fn fish_move_control(m: &mut Mob) {
         return;
     }
     if m.fluids.eye_in_water {
-        m.velocity.y += 0.005;
+        m.core.velocity.y += 0.005;
     }
     if m.ai.mov.operation == super::control::Operation::MoveTo && !m.ai.nav.is_done() {
         let target = (m.ai.mov.speed_modifier * m.movement_speed()) as f32;
         let speed = m.ai.speed + (target - m.ai.speed) * 0.125;
         m.set_speed(speed);
         let [wx, wy, wz] = m.ai.mov.wanted;
-        let (xd, yd, zd) = (wx - m.position.x, wy - m.position.y, wz - m.position.z);
+        let (xd, yd, zd) = (
+            wx - m.core.position.x,
+            wy - m.core.position.y,
+            wz - m.core.position.z,
+        );
         if yd != 0.0 {
             let dd = (xd * xd + yd * yd + zd * zd).sqrt();
-            m.velocity.y += f64::from(m.ai.speed) * (yd / dd) * 0.1;
+            m.core.velocity.y += f64::from(m.ai.speed) * (yd / dd) * 0.1;
         }
         if xd != 0.0 || zd != 0.0 {
             let y_rot = sunrise_core::geometry::trig::atan2_degrees(zd, xd) - 90.0;
@@ -740,14 +748,14 @@ impl Goal for SquidFlee {
             return;
         };
         let mut f = [
-            m.position.x - by.position.x,
-            m.position.y - by.position.y,
-            m.position.z - by.position.z,
+            m.core.position.x - by.position.x,
+            m.core.position.y - by.position.y,
+            m.core.position.z - by.position.z,
         ];
         let at = [
-            (m.position.x + f[0]).floor() as i32,
-            (m.position.y + f[1]).floor() as i32,
-            (m.position.z + f[2]).floor() as i32,
+            (m.core.position.x + f[0]).floor() as i32,
+            (m.core.position.y + f[1]).floor() as i32,
+            (m.core.position.z + f[2]).floor() as i32,
         ];
         let air = cx.w.facts.is_air(cx.w.world.block(at[0], at[1], at[2]));
         if cx.w.fluid(at[0], at[1], at[2]) == Fluid::Water || air {
@@ -803,17 +811,24 @@ fn can_be_followed(s: Species, followers: i32) -> bool {
 /// `startFollowing` on a recruit, applied after the recruiter's tick. A fish
 /// another leader took this tick (its snapshot was older) stays with it.
 pub(crate) fn start_following(mobs: &mut JoinList<Mob>, fish: u32, leader: u32) {
-    let alive = |mobs: &[Mob], id: u32| mobs.iter().any(|m| m.id == id && m.alive() && !m.removed);
-    let Some(current) = mobs.iter().find(|m| m.id == fish).map(|m| m.extra.leader) else {
+    let alive = |mobs: &[Mob], id: u32| {
+        mobs.iter()
+            .any(|m| m.core.id == id && m.alive() && !m.removed)
+    };
+    let Some(current) = mobs
+        .iter()
+        .find(|m| m.core.id == fish)
+        .map(|m| m.extra.leader)
+    else {
         return;
     };
     if current.is_some_and(|l| alive(mobs, l)) {
         return;
     }
-    if let Some(m) = mobs.iter_mut().find(|m| m.id == fish) {
+    if let Some(m) = mobs.iter_mut().find(|m| m.core.id == fish) {
         m.extra.leader = Some(leader);
     }
-    if let Some(m) = mobs.iter_mut().find(|m| m.id == leader) {
+    if let Some(m) = mobs.iter_mut().find(|m| m.core.id == leader) {
         m.extra.followers += 1;
     }
 }
@@ -829,7 +844,7 @@ pub(crate) fn school_tick(m: &mut Mob, w: &MobWorld, level_random: &mut impl Ran
         let others = w
             .others_near(area)
             .filter(|s| {
-                s.id != m.id && s.species == species && s.alive && s.bounds.intersects(area)
+                s.id != m.core.id && s.species == species && s.alive && s.bounds.intersects(area)
             })
             .count();
         if others == 0 {
@@ -932,7 +947,7 @@ impl Goal for FollowFlockLeader {
         let candidates: Vec<(u32, Option<u32>, i32)> = near
             .into_iter()
             .map(|s| {
-                if s.id == m.id {
+                if s.id == m.core.id {
                     (s.id, m.extra.leader, m.extra.followers)
                 } else {
                     (s.id, s.school.0, s.school.1)
@@ -945,7 +960,7 @@ impl Goal for FollowFlockLeader {
         let (leader, school_size) = candidates
             .iter()
             .find(|c| can_be_followed(species, c.2))
-            .map_or((m.id, m.extra.followers + 1), |c| (c.0, c.2 + 1));
+            .map_or((m.core.id, m.extra.followers + 1), |c| (c.0, c.2 + 1));
         // addFollowers: the limit counts the leader before it is skipped.
         let room = (max_school_size(species) - school_size).max(0) as usize;
         for &(id, ..) in candidates
@@ -954,7 +969,7 @@ impl Goal for FollowFlockLeader {
             .take(room)
             .filter(|c| c.0 != leader)
         {
-            if id == m.id {
+            if id == m.core.id {
                 m.extra.leader = Some(leader);
                 cx.events.push(MobEvent::SchoolSize { leader, by: 1 });
             } else {
@@ -1018,7 +1033,7 @@ impl Goal for PufferfishPuff {
             .is_some_and(|p| p.alive && !p.creative && !p.spectator && area.intersects(p.bounds));
         // TARGETING_CONDITIONS: not #not_scary_for_pufferfish, and alive.
         let mob = cx.w.others_near(area).any(|s| {
-            s.id != m.id
+            s.id != m.core.id
                 && s.alive
                 && !not_scary_for_pufferfish(s.species)
                 && area.intersects(s.bounds)
@@ -1116,7 +1131,9 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses) {
         S::Dolphin => {
             p.xrot("body", s.x_rot.to_radians());
             p.yrot("body", s.y_rot.to_radians());
-            let moving = m.velocity.x * m.velocity.x + m.velocity.z * m.velocity.z > 1.0e-7;
+            let moving = m.core.velocity.x * m.core.velocity.x
+                + m.core.velocity.z * m.core.velocity.z
+                > 1.0e-7;
             if moving {
                 p.get("body")[3] += -0.05 - 0.05 * (s.age * 0.3).mcos();
                 p.xrot("tail", -0.1 * (s.age * 0.3).mcos());
@@ -1409,7 +1426,7 @@ mod pufferfish_sting_tests {
                 .skip(1)
                 .zip(expected_health)
                 .filter_map(|(mob, health)| {
-                    (mob.health != health).then_some((mob.id, health - mob.health))
+                    (mob.health != health).then_some((mob.core.id, health - mob.health))
                 })
                 .collect(),
         )
@@ -1802,7 +1819,10 @@ mod squid_tests {
         let mut squid = Mob::new(1, k, Vec3::ZERO, 0.0);
         squid.no_ai = true;
         squid_ai_step(&mut squid);
-        assert_eq!(squid.velocity, Vec3::new(0.0, -0.0784000015258789, 0.0));
+        assert_eq!(
+            squid.core.velocity,
+            Vec3::new(0.0, -0.0784000015258789, 0.0)
+        );
     }
 
     /// The same sinking velocity through a whole mob tick in a world.
@@ -1820,7 +1840,10 @@ mod squid_tests {
                     &mut crate::health::TestLevel::new(0).level(),
                     &mut Vec::new(),
                 );
-                assert_eq!(squid.velocity, Vec3::new(0.0, -0.0784000015258789, 0.0));
+                assert_eq!(
+                    squid.core.velocity,
+                    Vec3::new(0.0, -0.0784000015258789, 0.0)
+                );
             }),
             "vanilla data is missing"
         );

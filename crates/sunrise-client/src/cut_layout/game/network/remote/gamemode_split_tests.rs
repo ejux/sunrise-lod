@@ -703,7 +703,9 @@ fn player_info_hook_fires_after_motion_clear_and_for_tab_only_profiles() {
                     let read: &dyn mod_api::Host = host;
                     let me = host.local_player();
                     let mode = me.and_then(|p| p.game_mode(read));
-                    let vy = me.and_then(|p| p.entity().velocity(read)).map(|v| v[1]);
+                    let vy = me
+                        .and_then(|p| p.entity().delta_movement(read))
+                        .map(|v| v[1]);
                     self.0.lock().unwrap().push((
                         event.player_id,
                         event.player_uuid,
@@ -1279,7 +1281,7 @@ pub(crate) fn spawn_mob(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id as u32)
+        .find(|m| m.core.id == id as u32)
         .expect("spawned mob");
     mob.health = health;
     mob.extra.set_saddled(saddled);

@@ -48,10 +48,11 @@ fn int(tag: Option<&Tag>) -> Option<i32> {
         _ => return None,
     })
 }
+/// `CompoundTag.getLongOr`: a float truncates and a double floors.
 fn long(tag: Option<&Tag>) -> Option<i64> {
     Some(match tag? {
         Tag::Long(v) => *v,
-        Tag::Float(b) => f32::from_bits(*b).floor() as i64,
+        Tag::Float(b) => f32::from_bits(*b) as i64,
         Tag::Double(b) => f64::from_bits(*b).floor() as i64,
         other => i64::from(int(Some(other))?),
     })
@@ -861,7 +862,21 @@ fn is_record(item: &Compound) -> bool {
 /// table follows the live writer; unchanged values keep their original tables.
 /// A slotless mod's `Items` field is payload, not inventory: the current value
 /// (or its absence) is authoritative, including the order of any list it holds.
+/// An unchanged number field is saved as vanilla saves the loaded block entity
+/// ([`canonical`]): in its field's type, through vanilla's conversion.
 pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: bool) -> Tag {
+    let saved = canonical_with_stack(original, &stack, None);
+    merge(original, loaded, current, items_are_payload, saved.as_ref())
+}
+
+/// [`overlay`] of one compound level; `saved` is vanilla's save of `original` at the top level.
+fn merge(
+    original: &Tag,
+    loaded: &Tag,
+    current: &Tag,
+    items_are_payload: bool,
+    saved: Option<&Compound>,
+) -> Tag {
     match (original, loaded, current) {
         (Tag::Compound(o), Tag::Compound(l), Tag::Compound(c)) => {
             let payload_key = items_are_payload.then(|| "Items".into());
@@ -870,7 +885,7 @@ pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: b
                 if payload_key.as_ref() != Some(key)
                     && let (Some(ov), Some(lv)) = (o.get(key), l.get(key))
                 {
-                    *value = overlay_value(ov, lv, value);
+                    *value = overlay_value(ov, lv, value, saved.and_then(|s| s.get(key)));
                 }
             });
             // Keys the game never models (or models only when present) survive;
@@ -883,17 +898,22 @@ pub fn overlay(original: &Tag, loaded: &Tag, current: &Tag, items_are_payload: b
             }
             Tag::Compound(out)
         }
-        _ => overlay_value(original, loaded, current),
+        _ => overlay_value(original, loaded, current, None),
     }
 }
 
-fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
+/// One value of [`merge`]; `saved` is vanilla's save of this field, when it saves one.
+fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag, saved: Option<&Tag>) -> Tag {
     if current == loaded {
+        // `TransferCooldown:23s` saves as 23 and `is_waxed:2b` as 1b.
+        if let Some(saved) = saved.filter(|s| is_number(s) && is_number(loaded)) {
+            return saved.clone();
+        }
         return original.clone();
     }
     match (original, loaded, current) {
         (Tag::Compound(_), Tag::Compound(_), Tag::Compound(_)) => {
-            overlay(original, loaded, current, false)
+            merge(original, loaded, current, false, None)
         }
         (Tag::List(o), Tag::List(l), Tag::List(c)) if keyed_by_slot(c) && keyed_by_slot(l) => {
             // A row's identity is its whole `Slot` tag, type and value: an `Int` row and a
@@ -914,7 +934,7 @@ fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
                             take(o, &mut taken_original, slot),
                             take(l, &mut taken_loaded, slot),
                         ) {
-                            (Some(ov), Some(lv)) => overlay_value(ov, lv, cv),
+                            (Some(ov), Some(lv)) => overlay_value(ov, lv, cv, None),
                             _ => cv.clone(),
                         }
                     })
@@ -923,6 +943,12 @@ fn overlay_value(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
         }
         _ => current.clone(),
     }
+}
+fn is_number(tag: &Tag) -> bool {
+    matches!(
+        tag,
+        Tag::Byte(_) | Tag::Short(_) | Tag::Int(_) | Tag::Long(_) | Tag::Float(_) | Tag::Double(_)
+    )
 }
 fn keyed_by_slot(list: &[Tag]) -> bool {
     list.iter().all(|t| t.get("Slot").is_some())
@@ -1167,6 +1193,57 @@ mod tests {
         assert_eq!(merged.get("front_text"), original.get("front_text"));
         assert_eq!(merged.get("back_text"), current.get("back_text"));
         assert_eq!(merged.get("extra"), original.get("extra"));
+    }
+
+    /// An unchanged number saves as vanilla's `get*Or` read it, whatever Sunrise's decoder made of it.
+    #[test]
+    fn an_unchanged_number_saves_as_vanilla_saves_it() {
+        let saved = |id: &str, original: &str, loaded: &str, key: &str| {
+            let tag =
+                |field: &str| snbt(&format!(r#"{{id:"minecraft:{id}",x:1,y:2,z:3,{field}}}"#));
+            let loaded = tag(loaded);
+            overlay(&tag(original), &loaded, &loaded, false)
+                .get(key)
+                .cloned()
+        };
+        let cooldown = |original: &str, loaded: &str| {
+            saved(
+                "hopper",
+                &format!("TransferCooldown:{original}"),
+                &format!("TransferCooldown:{loaded}"),
+                "TransferCooldown",
+            )
+        };
+        assert_eq!(cooldown("23s", "23"), Some(Tag::Int(23)));
+        assert_eq!(cooldown("-1.5f", "-2"), Some(Tag::Int(-2)));
+        assert_eq!(
+            cooldown(r#""wrong""#, "-1"),
+            Some(Tag::Int(-1)),
+            "a string reads as the default"
+        );
+        assert_eq!(
+            saved(
+                "shelf",
+                "align_items_to_bottom:256",
+                "align_items_to_bottom:1b",
+                "align_items_to_bottom"
+            ),
+            Some(Tag::Byte(0)),
+            "a flag is its number's byte"
+        );
+        assert_eq!(
+            saved("mob_spawner", "Delay:10000000000d", "Delay:-7168s", "Delay"),
+            Some(Tag::Short(-1)),
+            "a double floors to an int before it is cut to a short"
+        );
+        let age =
+            |original: &str| saved("end_gateway", &format!("Age:{original}"), "Age:-1L", "Age");
+        assert_eq!(age("-1.5d"), Some(Tag::Long(-2)), "a double floors");
+        assert_eq!(age("-1.5f"), Some(Tag::Long(-1)), "a float truncates");
+        assert_eq!(
+            saved("sign", "is_waxed:2b", "is_waxed:1b", "is_waxed"),
+            Some(Tag::Byte(1))
+        );
     }
 
     #[test]

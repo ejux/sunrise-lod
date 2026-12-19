@@ -105,7 +105,7 @@ fn shoot_listener_panic_after_admission_preserves_owned_rows() {
                 };
                 game.entities
                     .projectiles
-                    .bind_residency(&journal, owner, |p| (p.id, p.join));
+                    .bind_residency(&journal, owner, |p| (p.core.id, p.core.join));
                 for i in 0..3 {
                     let x = if i == 2 { 5.5 } else { 0.5 };
                     let kind = if i == 2 {
@@ -120,15 +120,15 @@ fn shoot_listener_panic_after_admission_preserves_owned_rows() {
                         }
                     };
                     let mut p = Projectile::new(kind, Vec3::new(x, 64.5, 0.5), None);
-                    p.id = 71 + i;
-                    p.velocity = Vec3::new(3.0, 0.0, 0.0);
+                    p.core.id = 71 + i;
+                    p.core.velocity = Vec3::new(3.0, 0.0, 0.0);
                     game.entities.projectiles.push(p);
                 }
                 let before: Vec<_> = game
                     .entities
                     .projectiles
                     .iter()
-                    .map(|p| (p.id, p.join))
+                    .map(|p| (p.core.id, p.core.join))
                     .collect();
                 game.tick_projectiles().unwrap();
                 assert_eq!(
@@ -165,7 +165,7 @@ fn shoot_listener_panic_after_admission_preserves_owned_rows() {
                     .entities
                     .projectiles
                     .iter()
-                    .map(|p| (p.id, p.join))
+                    .map(|p| (p.core.id, p.core.join))
                     .collect();
                 assert!(!game.has_open_transaction());
                 // The contained panic cannot retire a live owner or publish the aborted spawn.
@@ -176,8 +176,8 @@ fn shoot_listener_panic_after_admission_preserves_owned_rows() {
                         let list = &game.entities.projectiles;
                         let entity = &list[list.locate(at.join)?];
                         Some(SourceEntity {
-                            id: entity.id,
-                            value: (entity.id, entity.join),
+                            id: entity.core.id,
+                            value: (entity.core.id, entity.core.join),
                         })
                     });
                     let EntityLookup::Found { location, value } = found else {
@@ -208,33 +208,35 @@ fn normal_dispatch_returns_the_owned_pass_for_explicit_restore() {
             };
             game.entities
                 .projectiles
-                .bind_residency(&journal, owner, |p| (p.id, p.join));
+                .bind_residency(&journal, owner, |p| (p.core.id, p.core.join));
             let mut original = Projectile::new(
                 sunrise_sim::projectiles::ProjectileKind::Egg,
                 Vec3::new(3.5, 80.0, 0.5),
                 None,
             );
-            original.id = 7;
+            original.core.id = 7;
             game.entities.projectiles.push(original);
-            let identity = (7, game.entities.projectiles[0].join);
+            let identity = (7, game.entities.projectiles[0].core.join);
             let mut pass = game.entities.projectiles.lift();
             let mut child = pass[0].clone();
-            child.id = 8;
-            child.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
+            child.core.id = 8;
+            child.core.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
             game.entities.projectiles.push(child);
-            let child_identity = (8, game.entities.projectiles[0].join);
+            let child_identity = (8, game.entities.projectiles[0].core.join);
             game.with_projectile_dispatch(&mut pass, |game| {
                 assert_eq!(
                     game.entities
                         .projectiles
                         .iter()
-                        .map(|p| (p.id, p.join))
+                        .map(|p| (p.core.id, p.core.join))
                         .collect::<Vec<_>>(),
                     [child_identity]
                 );
             });
             assert_eq!(
-                pass.iter().map(|p| (p.id, p.join)).collect::<Vec<_>>(),
+                pass.iter()
+                    .map(|p| (p.core.id, p.core.join))
+                    .collect::<Vec<_>>(),
                 [identity]
             );
             assert_eq!(
@@ -249,7 +251,7 @@ fn normal_dispatch_returns_the_owned_pass_for_explicit_restore() {
                 game.entities
                     .projectiles
                     .iter()
-                    .map(|p| (p.id, p.join))
+                    .map(|p| (p.core.id, p.core.join))
                     .collect::<Vec<_>>(),
                 [child_identity, identity]
             );
@@ -266,7 +268,7 @@ fn normal_dispatch_returns_the_owned_pass_for_explicit_restore() {
                 game.entities
                     .projectiles
                     .iter()
-                    .map(|p| (p.id, p.join))
+                    .map(|p| (p.core.id, p.core.join))
                     .collect::<Vec<_>>(),
                 [child_identity, identity]
             );

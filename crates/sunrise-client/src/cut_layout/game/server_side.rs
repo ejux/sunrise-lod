@@ -93,7 +93,7 @@ pub(crate) mod item_pickup_shape_tests;
 #[cfg(test)]
 #[path = "entities/item_void_tests.rs"]
 pub(crate) mod item_void_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "entities/kill_die_vibration_tests.rs"]
 pub(crate) mod kill_die_vibration_tests;
 #[cfg(test)]
@@ -195,6 +195,9 @@ pub(crate) mod native_mob_wanted_position_tests;
 #[cfg(test)]
 #[path = "modding/native_move_by_tests.rs"]
 pub(crate) mod native_move_by_tests;
+#[cfg(test)]
+#[path = "modding/native_movement_writes_server_tests.rs"]
+pub(crate) mod native_movement_writes_server_tests;
 #[cfg(test)]
 #[path = "modding/native_path_types_tests.rs"]
 pub(crate) mod native_path_types_tests;

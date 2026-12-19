@@ -139,11 +139,15 @@ fn server_close_keeps_shown_native_screen_alive_for_closing_and_veto() {
                                         game,
                                         C::CustomPayload(CustomPayload {
                                             channel: CHANNEL.into(),
-                                            data: menu_extra::encode(&Message {
-                                                window,
-                                                pos: Some(POS),
-                                                data: Vec::new(),
-                                            })
+                                            data: menu_extra::encode(
+                                                &Message {
+                                                    window,
+                                                    pos: Some(POS),
+                                                    data: Vec::new(),
+                                                    opening: None,
+                                                },
+                                                1,
+                                            )
                                             .unwrap(),
                                         }),
                                     );
@@ -521,6 +525,99 @@ fn server_close_runs_sign_and_inventory_removal_without_echo() {
                         .iter()
                         .any(|p| matches!(p, S::ContainerClose(_)))
                 );
+            });
+        },
+    );
+}
+
+/// #6603: the death screen replacing a stock chest, with chat over the chest or not.
+/// `handlePlayerCombatKill` opens it, and `Gui.setScreen` runs the chest screen's `removed()`,
+/// which sends nothing, so death sends no `ServerboundContainerClose`. `handleRespawn` then calls
+/// `oldPlayer.closeContainer()` for the chest still open: one close for its window, and the new
+/// player has no chest.
+#[test]
+#[ignore = "daily"]
+fn death_over_a_stock_chest_sends_no_close_and_respawn_closes_it() {
+    isolated(
+        "cut_layout::game::client_side::remote_client::tests::client_close_tests::death_over_a_stock_chest_sends_no_close_and_respawn_closes_it",
+        || {
+            with_client_game(|game| {
+                let mut reader = logged_in(game);
+                let open_chest = chest(game);
+                for chat_over_it in [false, true] {
+                    deliver(game, open_chest.clone());
+                    assert_eq!(game.client.screen, Screen::Inventory);
+                    assert_eq!(game.remote_menu().0, 12);
+                    if chat_over_it {
+                        game.begin_chat_screen("", false);
+                        assert_eq!(game.client.screen, Screen::Chat);
+                    }
+                    deliver(
+                        game,
+                        C::PlayerCombatKill(play::PlayerCombatKill {
+                            id: 7,
+                            message: Tag::String("died".into()),
+                        }),
+                    );
+                    assert_eq!(
+                        game.client.screen,
+                        Screen::Dead,
+                        "chat over it: {chat_over_it}"
+                    );
+                    assert!(
+                        !sent(&mut reader)
+                            .iter()
+                            .any(|packet| matches!(packet, S::ContainerClose(_))),
+                        "death sends no close, chat over it: {chat_over_it}"
+                    );
+                    deliver(
+                        game,
+                        C::Respawn(play::Respawn {
+                            spawn: play::SpawnInfo {
+                                dimension_type: 0,
+                                dimension: "minecraft:overworld".into(),
+                                seed: 1,
+                                game_type: 0,
+                                previous_game_type: None,
+                                debug: false,
+                                flat: false,
+                                last_death: None,
+                                portal_cooldown: 0,
+                                sea_level: 63,
+                            },
+                            keep: 0,
+                        }),
+                    );
+                    deliver(
+                        game,
+                        C::PlayerPosition(play::PlayerPosition {
+                            teleport: 2,
+                            position: [0.5, 65.0, 0.5],
+                            delta: [0.0; 3],
+                            yaw: 0.0,
+                            pitch: 0.0,
+                            relatives: 0,
+                        }),
+                    );
+                    assert_eq!(
+                        game.remote_menu().0,
+                        0,
+                        "the new player has no chest, chat over it: {chat_over_it}"
+                    );
+                    assert_ne!(game.client.screen, Screen::Inventory);
+                    let closes: Vec<_> = sent(&mut reader)
+                        .into_iter()
+                        .filter_map(|packet| match packet {
+                            S::ContainerClose(close) => Some(close.container),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        closes,
+                        [12],
+                        "respawn closes the chest once, chat over it: {chat_over_it}"
+                    );
+                }
             });
         },
     );

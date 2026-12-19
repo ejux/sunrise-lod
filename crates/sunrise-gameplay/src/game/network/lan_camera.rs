@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|x| x.id == m && x.alive())
+                .any(|x| x.core.id == m && x.alive())
         {
             return None;
         }
@@ -47,22 +47,36 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game::server_side) fn camera_extra(&self, id: i32) -> Option<CameraExtra> {
         let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
         let at = |v: Vec3| [v.x, v.y, v.z];
-        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             return Some(CameraExtra {
-                position: at(t.position),
+                position: at(t.core.position),
                 rotation: [0.0; 2],
                 bounds: t.bounds(),
             });
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             // EntityType.FALLING_BLOCK: 0.98 x 0.98.
             let h = 0.49;
             return Some(CameraExtra {
-                position: at(f.position),
+                position: at(f.core.position),
                 rotation: [0.0; 2],
                 bounds: Aabb::new(
-                    Vec3::new(f.position.x - h, f.position.y, f.position.z - h),
-                    Vec3::new(f.position.x + h, f.position.y + 0.98, f.position.z + h),
+                    Vec3::new(
+                        f.core.position.x - h,
+                        f.core.position.y,
+                        f.core.position.z - h,
+                    ),
+                    Vec3::new(
+                        f.core.position.x + h,
+                        f.core.position.y + 0.98,
+                        f.core.position.z + h,
+                    ),
                 ),
             });
         }
@@ -93,13 +107,13 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .is_some_and(|p| self.projectile_is_pickable(p)),
             Some(Target::Trident(id)) => self
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .is_some_and(|t| self.trident_is_pickable(t)),
             Some(Target::Rocket(_)) => self.rocket_is_pickable(),
             // LivingEntity: not removed. ArmorStand: not a marker.
@@ -109,7 +123,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == s && !a.marker),
+                .any(|a| a.core.id == s && !a.marker),
             // BlockAttachedEntity, minecarts, boats, end crystals.
             Some(Target::Frame(_) | Target::Painting(_) | Target::Boat(_) | Target::Cart(_))
             | Some(Target::Crystal(_)) => true,

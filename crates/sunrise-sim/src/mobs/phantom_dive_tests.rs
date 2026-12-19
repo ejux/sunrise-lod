@@ -106,9 +106,9 @@ fn a_bite_is_level_event_1039_at_the_phantoms_block_unless_it_is_silent() {
             m.silent = true;
             let quiet = bite(&mut m);
             let block = [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ];
             outcomes = Some((loud, quiet, block));
         },

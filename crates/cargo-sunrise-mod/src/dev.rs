@@ -453,7 +453,9 @@ fn prepare(
     let registry = matches!(Route::of(std::slice::from_ref(cargo)), Route::Registry);
     let side = sunrise_native_build::prebuilt::side(target.into());
     let cache = cache_dir()?;
-    let dependencies = libraries::Libraries::read(
+    let sdk_builtin_root = project.join(".sunrise/sdk/api/builtin");
+    let sdk_builtins = libraries::discover_sdk_builtins(&[sdk_builtin_root.as_path()]);
+    let dependencies = libraries::Libraries::read_with_sdk_builtins(
         &bundle.manifest,
         with,
         match target {
@@ -461,6 +463,7 @@ fn prepare(
             contract::TargetName::Server => sunrise_mod_package::manifest::Side::Server,
         },
         &cache,
+        sdk_builtins,
     )?;
     let work = work_dir(&cache, &id, project);
     fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;

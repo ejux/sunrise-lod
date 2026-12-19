@@ -84,8 +84,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         2.0,
         65.7,
@@ -108,8 +109,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         12.0,
         68.7,
@@ -129,8 +131,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         20.0,
         71.7,
@@ -144,8 +147,9 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
+            .core
             .position,
         12.0,
         68.2,
@@ -158,7 +162,7 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == 41)
+            .find(|m| m.core.id == 41)
             .unwrap()
             .extra
             .mount,
@@ -220,7 +224,7 @@ fn a_stand_position_snap_keeps_the_first_draws_body_yaw() {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == 40)
+            .find(|a| a.core.id == 40)
             .unwrap();
         assert_eq!(stand.render_position(0.25), Vec3::new(80.5, 64.0, 0.5));
         assert_eq!([stand.previous_yaw, stand.yaw], [135.0; 2]);
@@ -491,13 +495,13 @@ fn entity_interpolate_to_steps_observed_boat_and_refuses_simulated_bodies() {
             assert!(boat_ref.interpolate_to(host, [13.0, 64.0, 5.0], Some([90.0, 0.0])));
         }
         assert_eq!(
-            game.common.entities.boats[0].position,
+            game.common.entities.boats[0].core.position,
             Vec3::new(10.0, 64.0, 5.0)
         );
         for _ in 0..3 {
             game.tick_remote_entities(true);
         }
-        let at = game.common.entities.boats[0].position;
+        let at = game.common.entities.boats[0].core.position;
         assert!(
             (at.x - 13.0).abs() < 1e-6 && (at.y - 64.0).abs() < 1e-6 && (at.z - 5.0).abs() < 1e-6,
             "boat should reach interpolation target after 3 steps, got {at:?}"
@@ -509,12 +513,12 @@ fn entity_interpolate_to_steps_observed_boat_and_refuses_simulated_bodies() {
             passengers: vec![7],
         }))
         .unwrap();
-        let before = game.common.entities.boats[0].position;
+        let before = game.common.entities.boats[0].core.position;
         {
             let host: &mut dyn ClientHost = game;
             assert!(!boat_ref.interpolate_to(host, [20.0, 64.0, 5.0], None));
         }
-        assert_eq!(game.common.entities.boats[0].position, before);
+        assert_eq!(game.common.entities.boats[0].core.position, before);
     });
 }
 

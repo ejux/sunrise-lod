@@ -192,7 +192,7 @@ impl<'a> HitLend<'a> {
     }
     fn id(&self) -> u32 {
         match &self.body {
-            LentBody::Mob(mob) => mob.id,
+            LentBody::Mob(mob) => mob.core.id,
             LentBody::Player { motion, .. } => motion.entity_id() as u32,
             LentBody::Parked(guest) => guest.entity_id as u32,
         }
@@ -203,7 +203,7 @@ impl<'a> HitLend<'a> {
         &mut self,
     ) -> Option<([f64; 3], &mut sunrise_core::random::LegacyRandom)> {
         let (position, random) = match &mut self.body {
-            LentBody::Mob(mob) => (mob.position, &mut mob.random),
+            LentBody::Mob(mob) => (mob.core.position, &mut mob.random),
             LentBody::Player { motion, .. } => (motion.position(), motion.random()),
             LentBody::Parked(_) => return None,
         };
@@ -792,7 +792,7 @@ impl<'a> DamageLevel<'a> {
         let body = self.effects.as_ref()?.lent_body()?;
         let id = match body {
             LivingBody::Mob(mob) if mob.removed => return None,
-            LivingBody::Mob(mob) => mob.id,
+            LivingBody::Mob(mob) => mob.core.id,
             LivingBody::Player(player) => player.id as u32,
             LivingBody::Stand(_) | LivingBody::Dragon(_) => return None,
         };
@@ -856,7 +856,7 @@ impl<'a> DamageLevel<'a> {
         if mob.ai.last_hurt_by_player > 0 {
             mob.ai.last_hurt_by_player -= 1;
         } else if let Some((_, memory)) = &mut self.players {
-            memory.forget(mob.id);
+            memory.forget(mob.core.id);
         }
     }
     /// Commit this accepted hit's responsibility at vanilla's pre-push memory point.
@@ -897,7 +897,7 @@ impl<'a> DamageLevel<'a> {
                 by_player
                     || self.players.as_ref().is_some_and(|(resolver, memory)| {
                         memory
-                            .remembered(mob.id)
+                            .remembered(mob.core.id)
                             .is_some_and(|uuid| resolver.resolve(uuid).is_some())
                     })
             }

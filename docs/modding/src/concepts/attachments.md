@@ -15,9 +15,10 @@ The registrar records refusals even if you ignore the result. Any valid lowercas
 `namespace:path` ID not already declared is accepted, and the submitting package becomes its
 declaring owner, whatever the key's namespace; a package that depends on the owner looks up
 the same typed handle with `registrar.attachment_key::<T>("namespace:name")`. An undeclared
-use reports `AttachmentError::Undeclared`. `.serialize(codec)` persists, `.sync(codec)`
-synchronizes to clients and `.copy_on_death()` copies on respawn, independently of each other;
-the last needs a persistence codec. Declaring a synced type requires a client-compared package;
+use reports `AttachmentError::Undeclared`. `.serialize(codec)` persists with an
+`AttachmentCodec<T>`, `.sync(codec)` synchronizes to clients with an `AttachmentSyncCodec<T>`, and
+`.copy_on_death()` copies on respawn, independently of each other; the last needs a persistence
+codec. Declaring a synced type requires a client-compared package;
 a `side = "server"` package can use another package's synced type but cannot declare its own.
 A key belongs to the installation that issued it: one kept from an earlier installation is
 refused with `AttachmentError::StaleKey`.
@@ -28,8 +29,10 @@ Reads and `set` need `T: Send + Sync + 'static`; `remove` also needs `Clone` to 
 previous value. `get` inserts the default when no value is stored and lends `&T` to a read
 closure, which returns only what it projects; copy what you need beyond the call. To inspect
 without creating a default, use `has` or `get_existing`; neither allocates a holder map, and
-`has` can report a saved entry even before it's decoded. `set` runs the persistence codec, if supplied, before changing the stored
-value. The same ID cannot be decoded as two different Rust types.
+`has` can report a saved entry even before it's decoded. `set` stores the value and marks the
+holder dirty without running the persistence codec; persistence encoding runs when the holder is
+saved or copied, not inside `set` or a mod transaction. The same ID cannot be decoded as two
+different Rust types.
 
 ```rust,ignore
 use mod_api::{AttachmentKey, Holder};
@@ -51,11 +54,20 @@ relevant storage scope. To retain a world-scoped identity, use `AttachmentHolder
 the typed handle; it does not keep the object loaded. Mutable level hosts can reach their level,
 loaded chunks and block entities. Read-only level hosts cannot access attachments.
 
-Call `.serialize(codec)` on the descriptor to persist the value as a compound: saving encodes the
-value as it is then, including changes made through its interior mutability. Without a codec the
-value is lost on unload or restart. Unknown mods' encoded entries survive load and save without
-being decoded. Holder data is stored under `sunrise:attachments`, by namespace and name; each level
-uses the dimension's `data/sunrise/attachments.dat` file rather than `level.dat`. See
+Call `.serialize(codec)` on the descriptor to persist the value as a compound. `encode(&T,
+&CodecContext) -> Result<Option<Compound>, AttachmentError>` runs on the owning server thread when
+the holder is snapshotted for saving (never on `set`, inside a transaction, or on a region-writer
+I/O worker thread), encoding the value as it is then — including changes made through interior
+mutability. Return `Ok(Some(compound))` to write it or `Ok(None)` to omit (and clear any previously
+saved entry for) that key. If `encode` returns `Err`, the failure is logged at `error` level naming
+the mod, attachment, and holder, and only that key is skipped with no last-good fallback while
+sibling attachments and the holder still save. `decode(&Compound, &CodecContext)` runs lazily on
+the first typed read. `CodecContext` provides read-only registry lookups (`BlockState`, `ItemKey`,
+`FluidKey`, `EntityTypeKey`, dynamic and datapack registries) and nothing else; store typed keys or
+canonical identifiers in `T` rather than caching name-to-index tables across restarts. Without a
+codec the value is lost on unload or restart. Unknown mods' encoded entries survive load and save
+without being decoded. Holder data is stored under `sunrise:attachments`, by namespace and name;
+each level uses the dimension's `data/sunrise/attachments.dat` file rather than `level.dat`. See
 `Holder::Entity` in the [generated API reference](../reference/api.md) for entity persistence
 details.
 
@@ -75,14 +87,17 @@ batches, selectors or write tokens.
 
 ## Synchronization
 
-Persistence alone does not make a value synced. Set `.sync(codec)` on the descriptor: syncing
-uses that codec's compound, which can differ from the saved one. Defaults created by `get`,
-writes, removals and explicit `sync_data` requests are sent at the end of the tick in the order
-accepted, with a block entity's changes coalesced to their final state; rolled-back changes are
-not sent. Removing an absent synced key, or syncing one that holds no value, sends a removal
-marker that also clears a client's local default. Clients receive the current value when they
-start tracking its holder. A sync codec that panics is disabled for the session, and the mod is
-reported in the log and in a local error toast.
+Persistence alone does not make a value synced. Set `.sync(codec)` on the descriptor with an
+`AttachmentSyncCodec<T>`: syncing uses that codec's compound, which can differ from the saved one.
+Its `encode(&T, &CodecContext, initial)` receives read-only registry lookups and `initial == true`
+for initial tracking snapshots vs. `false` for incremental updates, returning `Ok(None)` to skip
+sending; its `decode(&Compound, &CodecContext)` decodes with the client's registries. Defaults
+created by `get`, writes, removals and explicit `sync_data` requests are sent at the end of the
+tick in the order accepted, with a block entity's changes coalesced to their final state;
+rolled-back changes are not sent. Removing an absent synced key, or syncing one that holds no
+value, sends a removal marker that also clears a client's local default. Clients receive the
+current value when they start tracking its holder. A sync codec that panics is disabled for the
+session, and the mod is reported in the log and in a local error toast.
 
 Recipients are the clients that track the entity or chunk, the player and their trackers for
 player data, or everyone in the level for level data. The connection must negotiate attachment

@@ -25,9 +25,9 @@ fn projectile_handle_pierce_level_changes_real_hits() {
             Vec3::new(0.0, 64.5, 0.0),
             None,
         );
-        shot.velocity = Vec3::new(4.0, 0.0, 0.0);
+        shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
         game.add_projectile(shot);
-        let id = game.entities.projectiles[0].id;
+        let id = game.entities.projectiles[0].core.id;
         let handle = game.projectile(game.entity(id).unwrap()).unwrap();
         assert_eq!(handle.pierce_level(game), Ok(0));
         assert_eq!(handle.set_pierce_level(game, 1), Ok(()));
@@ -55,11 +55,11 @@ fn breeze_deflection_does_not_draw_from_level_random() {
             .push(Mob::new(1, breeze, Vec3::new(0.0, 64.0, 0.0), 0.0));
         let mut projectile =
             Projectile::new(ProjectileKind::Snowball, Vec3::new(-2.0, 64.5, 0.0), None);
-        projectile.velocity = Vec3::new(3.0, 0.0, 0.0);
+        projectile.core.velocity = Vec3::new(3.0, 0.0, 0.0);
         game.entities.projectiles.push(projectile);
         let before = game.world.random.state();
         game.tick_projectiles().unwrap();
-        assert!(game.entities.projectiles[0].velocity.x < 0.0);
+        assert!(game.entities.projectiles[0].core.velocity.x < 0.0);
         assert_eq!(game.world.random.state(), before);
     });
 }

@@ -126,9 +126,8 @@ fn a_disk_encoder_panic_leaves_the_original_readable_and_siblings_durable() {
         let save = open();
         context(&save);
         let key = (2, -3);
-        let mut wrapped = save
-            .capture_disk_record(Record::Chunk(Arc::new(chunk(0)), encoding, None))
-            .expect("disk capture must succeed");
+        let mut wrapped =
+            save.capture_disk_record(Record::Chunk(Arc::new(chunk(0)), encoding, None));
         let Record::Disk(disk) = &mut wrapped else {
             panic!("save callback must be captured")
         };
@@ -562,7 +561,7 @@ mod invalid_nbt {
             *self.value.lock().unwrap() = Some(fixture::register(r));
             let descriptor = mod_api::AttachmentDescriptor::new("chunk_disk_fixture:invalid", || 0)
                 .serialize(mod_api::AttachmentCodec {
-                    encode: |kind| {
+                    encode: |kind, _| {
                         let mut payload = Tag::End;
                         if *kind == 10 {
                             payload = Tag::Int(1);
@@ -570,9 +569,9 @@ mod invalid_nbt {
                                 payload = Tag::List(vec![payload]);
                             }
                         }
-                        Ok(Compound::from([("bad".into(), payload)]))
+                        Ok(Some(Compound::from([("bad".into(), payload)])))
                     },
-                    decode: |_| Ok(33),
+                    decode: |_, _| Ok(33),
                 });
             *self.invalid.lock().unwrap() = Some(r.register_attachment_type(descriptor).unwrap());
         }

@@ -12,6 +12,9 @@ struct Ground {
     writes: Vec<([i32; 3], BlockStateId, i32)>,
     entities: Vec<([i32; 3], Compound)>,
     biomes: [Option<BiomeKey>; 2],
+    /// What `seed` and `dimension` answer.
+    seed: Option<i64>,
+    dimension: Option<&'static str>,
 }
 impl ModFeatureTarget for Ground {
     fn registry(&self) -> Option<&'static BlockRegistry> {
@@ -48,6 +51,12 @@ impl ModFeatureTarget for Ground {
     }
     fn max_y(&mut self) -> Option<i32> {
         Some(319)
+    }
+    fn seed(&mut self) -> Option<i64> {
+        self.seed
+    }
+    fn dimension(&mut self) -> Option<&'static str> {
+        self.dimension
     }
     fn height(
         &mut self,
@@ -119,6 +128,8 @@ fn the_books_pillar_places_through_the_adapter_on_a_worker() {
                 writes: Vec::new(),
                 entities: Vec::new(),
                 biomes: [None, None],
+                seed: None,
+                dimension: None,
             };
             let result = adapter.place(
                 &mut ground,
@@ -181,6 +192,8 @@ fn block_entity_data_must_fit_its_block_and_a_registry_is_required() {
             writes: vec![(log, BlockStateId(2), 3), (chest, BlockStateId(5), 3)],
             entities: Vec::new(),
             biomes: [None, None],
+            seed: None,
+            dimension: None,
         };
         let mut random = Random(LegacyRandom::new(0));
         assert!(
@@ -212,6 +225,8 @@ fn block_entity_data_must_fit_its_block_and_a_registry_is_required() {
             writes: Vec::new(),
             entities: Vec::new(),
             biomes: [None, None],
+            seed: None,
+            dimension: None,
         };
         let placed = adapter.place(
             &mut bare,
@@ -310,6 +325,8 @@ fn a_panicking_feature_preserves_its_work_and_disables_only_its_registration() {
                 writes: Vec::new(),
                 entities: Vec::new(),
                 biomes: [None, None],
+                seed: None,
+                dimension: None,
             };
             let mut random = Random(LegacyRandom::new(0));
             let mut place = |adapter: &dyn ModFeatureType, id, pos| {
@@ -399,6 +416,8 @@ fn a_feature_places_by_the_biome_it_reads() {
                 writes: Vec::new(),
                 entities: Vec::new(),
                 biomes: [Some(plains.clone()), Some(desert.clone())],
+                seed: None,
+                dimension: None,
             };
             let result = adapter.place(
                 &mut ground,
@@ -422,6 +441,64 @@ fn a_feature_places_by_the_biome_it_reads() {
     })
     .join()
     .unwrap();
+}
+
+/// #7442: a feature reads the world's seed and the level's id from its context, on a worker,
+/// as the level gives them; where the level gives none it reads `None`.
+#[test]
+fn a_feature_reads_the_seed_and_the_dimension() {
+    let registry = registry(&[mod_api::ModEntry::new("keyedmod", Box::new(KeyedMod))]);
+    let adapter = installed_feature_types()["keyedmod:keyed"].ty.clone();
+    std::thread::spawn(move || {
+        let config = adapter
+            .prepare_config(&serde_json::json!({"type": "keyedmod:keyed"}))
+            .unwrap();
+        let place = |seed, dimension| {
+            let mut ground = Ground {
+                registry: Some(registry),
+                writes: Vec::new(),
+                entities: Vec::new(),
+                biomes: [None, None],
+                seed,
+                dimension,
+            };
+            adapter
+                .place(
+                    &mut ground,
+                    &mut Random(LegacyRandom::new(0)),
+                    [0, 64, 0],
+                    &*config,
+                )
+                .unwrap()
+        };
+        // Only the mining level of the world with seed 42 places.
+        assert!(place(Some(42), Some("mymod:mining")));
+        assert!(!place(Some(43), Some("mymod:mining")));
+        assert!(!place(Some(42), Some("minecraft:overworld")));
+        assert!(!place(None, None));
+    })
+    .join()
+    .unwrap();
+}
+
+/// Places (answers true) only in the `mymod:mining` level of the world whose seed is 42.
+struct Keyed;
+impl FeatureType for Keyed {
+    fn place(
+        &self,
+        context: &mut dyn FeatureContext,
+        origin: [i32; 3],
+    ) -> Result<bool, mod_api::FeatureError> {
+        let _ = origin;
+        Ok(context.seed() == Some(42) && context.dimension() == Some("mymod:mining"))
+    }
+}
+struct KeyedMod;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for KeyedMod {
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        r.register_feature_type("keyed", vec![], Keyed);
+    }
 }
 
 /// A feature that tries to give the current block a chest's data without placing a block.

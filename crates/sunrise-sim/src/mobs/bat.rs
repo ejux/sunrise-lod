@@ -42,9 +42,9 @@ fn take_off(m: &Mob, p: [i32; 3], events: &mut Vec<MobEvent>) {
 /// `Bat.customServerAiStep`.
 pub fn server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let pos = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     let above = [pos[0], pos[1] + 1, pos[2]];
     let conductor =
@@ -73,9 +73,9 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let near = |t: [i32; 3]| {
         let d = |a: i32, b: f64| f64::from(a) + 0.5 - b;
         let (dx, dy, dz) = (
-            d(t[0], m.position.x),
-            d(t[1], m.position.y),
-            d(t[2], m.position.z),
+            d(t[0], m.core.position.x),
+            d(t[1], m.core.position.y),
+            d(t[2], m.core.position.z),
         );
         dx * dx + dy * dy + dz * dz < 4.0
     };
@@ -86,26 +86,26 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     {
         let r = &mut m.random;
         let mut offset = |bound: i32| r.next_int_bound(bound).unwrap_or(0);
-        let x = m.position.x + f64::from(offset(7)) - f64::from(offset(7));
-        let y = m.position.y + f64::from(offset(6)) - 2.0;
-        let z = m.position.z + f64::from(offset(7)) - f64::from(offset(7));
+        let x = m.core.position.x + f64::from(offset(7)) - f64::from(offset(7));
+        let y = m.core.position.y + f64::from(offset(6)) - 2.0;
+        let z = m.core.position.z + f64::from(offset(7)) - f64::from(offset(7));
         m.extra.positions.clear();
         m.extra
             .positions
             .push([x.floor() as i32, y.floor() as i32, z.floor() as i32]);
     }
     let t = m.extra.positions[0];
-    let dx = f64::from(t[0]) + 0.5 - m.position.x;
-    let dy = f64::from(t[1]) + 0.1 - m.position.y;
-    let dz = f64::from(t[2]) + 0.5 - m.position.z;
-    let v = m.velocity;
+    let dx = f64::from(t[0]) + 0.5 - m.core.position.x;
+    let dy = f64::from(t[1]) + 0.1 - m.core.position.y;
+    let dz = f64::from(t[2]) + 0.5 - m.core.position.z;
+    let v = m.core.velocity;
     let tenth = f64::from(0.1_f32);
     let v = Vec3::new(
         v.x + (signum(dx) * 0.5 - v.x) * tenth,
         v.y + (signum(dy) * f64::from(0.7_f32) - v.y) * tenth,
         v.z + (signum(dz) * 0.5 - v.z) * tenth,
     );
-    m.velocity = v;
+    m.core.velocity = v;
     let y_rot = trig::atan2_degrees(v.z, v.x) - 90.0;
     let diff = wrap(y_rot - m.yaw);
     m.ai.zza = 0.5;
@@ -127,10 +127,10 @@ fn signum(v: f64) -> f64 {
 /// `setupAnimationStates`.
 pub fn tick(m: &mut Mob) {
     if resting(m) {
-        m.velocity = Vec3::ZERO;
-        m.position.y = m.position.y.floor() + 1.0 - f64::from(m.height());
+        m.core.velocity = Vec3::ZERO;
+        m.core.position.y = m.core.position.y.floor() + 1.0 - f64::from(m.height());
     } else {
-        m.velocity.y *= 0.6;
+        m.core.velocity.y *= 0.6;
     }
     setup_animation_states(m);
 }

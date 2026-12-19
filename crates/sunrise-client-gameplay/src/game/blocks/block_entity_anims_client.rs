@@ -92,7 +92,7 @@ impl ClientGame<'_> {
         }
         for m in &self.common.entities.mobs {
             if !m.removed && m.bounds().intersects(area) {
-                out.push(u64::from(m.id));
+                out.push(u64::from(m.core.id));
             }
         }
         out
@@ -113,9 +113,9 @@ impl ClientGame<'_> {
             if h == PLAYER {
                 return player;
             }
-            let m = mobs.iter().find(|m| u64::from(m.id) == h)?;
+            let m = mobs.iter().find(|m| u64::from(m.core.id) == h)?;
             Some(BellEntity {
-                position: [m.position.x, m.position.y, m.position.z],
+                position: [m.core.position.x, m.core.position.y, m.core.position.z],
                 alive: m.alive() && !m.removed,
                 raider: tags.has_bit(
                     m.kind.flags.entity_tag_slot,
@@ -173,9 +173,9 @@ impl ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         Some(ConduitTarget {
-            position: [m.position.x, m.position.y, m.position.z],
+            position: [m.core.position.x, m.core.position.y, m.core.position.z],
             eye_y: m.eye_y(),
             width: m.width(),
             height: m.height(),

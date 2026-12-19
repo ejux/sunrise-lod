@@ -157,7 +157,13 @@ impl crate::game::ClientGame<'_> {
         let player_team = board.players_team(&r.profile_name);
         let mut push = Vec3::ZERO;
         let order = |id: u32| r.ticked_before_player.contains(&id) == before_player;
-        for m in self.common.entities.mobs.iter().filter(|m| order(m.id)) {
+        for m in self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .filter(|m| order(m.core.id))
+        {
             // Bats never push, nor passengers of one vehicle, nor a spectator; the
             // box test comes before the lookups that far mobs never need (#14053).
             if !m.alive()
@@ -165,26 +171,29 @@ impl crate::game::ClientGame<'_> {
                 || self
                     .common
                     .riding
-                    .is_some_and(|v| v == m.id || m.extra.mount == Some(v))
+                    .is_some_and(|v| v == m.core.id || m.extra.mount == Some(v))
                 || !m.bounds().intersects(bounds)
             {
                 continue;
             }
             let listed = r
                 .level_players
-                .get(&(m.id as i32))
+                .get(&(m.core.id as i32))
                 .and_then(|uuid| r.tab_players.get(uuid));
             let mob_team = listed.map_or_else(
                 || self.client_mob_team_of(m),
                 |t| board.players_team(&t.name),
             );
-            if r.remote_player_info_game_mode(m.id as i32) == Some(SPECTATOR)
+            if r.remote_player_info_game_mode(m.core.id as i32) == Some(SPECTATOR)
                 || !sunrise_game_data::scoreboard::pushable_by(mob_team, player_team, true)
             {
                 continue;
             }
             // Entity.push(Entity), `this` the player.
-            let (mut xa, mut za) = (m.position.x - p.position.x, m.position.z - p.position.z);
+            let (mut xa, mut za) = (
+                m.core.position.x - p.position.x,
+                m.core.position.z - p.position.z,
+            );
             let mut dd = xa.abs().max(za.abs());
             if dd < f64::from(0.01_f32) {
                 continue;
@@ -208,7 +217,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .boats
             .iter()
-            .filter(|b| order(b.id) && self.common.riding != Some(b.id))
+            .filter(|b| order(b.core.id) && self.common.riding != Some(b.core.id))
         {
             let bb = b.bounds();
             let times = usize::from(
@@ -221,7 +230,8 @@ impl crate::game::ClientGame<'_> {
             if times > 0
                 && sunrise_gameplay_common::game::boats_common::boat_pushes(bb, bounds, false)
                 && let Some(v) = sunrise_gameplay_common::game::boats_common::push_impulse(
-                    b.position, p.position,
+                    b.core.position,
+                    p.position,
                 )
             {
                 push = push.add_vector(v.scale(times as f64));
@@ -428,7 +438,7 @@ impl crate::game::ClientGame<'_> {
             .mob_index
             .get(&self.common.entities.mobs, id as u32)
             .map(|m| sunrise_game_data::sound_source::SoundEntityState {
-                position: [m.position.x, m.position.y, m.position.z],
+                position: [m.core.position.x, m.core.position.y, m.core.position.z],
                 silent: m.silent,
                 removed: m.removed,
             });

@@ -98,7 +98,12 @@ pub(crate) mod player_leave_tests {
                 let mut saved = guest(12);
                 saved.uuid = 12;
                 assert!(playerdata::load(&mut saved, &game.server.world_root));
-                let attachments = Tag::Compound(saved.attachments.try_to_nbt().unwrap());
+                let attachments = Tag::Compound(
+                    saved
+                        .attachments
+                        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                        .unwrap(),
+                );
                 assert_eq!(
                     attachments
                         .get("leave_test")

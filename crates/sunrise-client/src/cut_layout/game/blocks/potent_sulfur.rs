@@ -109,7 +109,10 @@ pub(crate) mod pass_tests {
             mod_platform::testing::with_mods(mods, || {
                 game.server.pass_mobs = Some(PassMobs::default());
                 game.server_nausea_effect_ticker((1, 63, 1));
-                assert_eq!(game.entities.mobs[1].position, Vec3::new(33.5, 64.0, 1.5));
+                assert_eq!(
+                    game.entities.mobs[1].core.position,
+                    Vec3::new(33.5, 64.0, 1.5)
+                );
                 assert!(game.entities.mobs[1].extra.effects.is_empty());
                 let second_area = nearby_living_area([33, 65, 1]);
                 assert_eq!(
@@ -164,17 +167,17 @@ pub(crate) mod pass_tests {
                 }
             };
             check(game, "as built");
-            game.entities.mobs[7].position = areas[0].center();
+            game.entities.mobs[7].core.position = areas[0].center();
             check(game, "a mob moved into a geyser");
             let kind = kinds[2].clone();
             game.entities
                 .mobs
                 .insert(0, Mob::new(100, kind, areas[1].center(), 0.0));
             check(game, "a mob added in front");
-            game.entities.mobs.retain(|m| m.id % 5 != 0);
+            game.entities.mobs.retain(|m| m.core.id % 5 != 0);
             check(game, "some removed");
             // A geyser's own write leaves the boxes as they were.
-            game.entities.mobs[3].velocity.y += 0.2;
+            game.entities.mobs[3].core.velocity.y += 0.2;
             game.server
                 .pass_mobs
                 .as_mut()

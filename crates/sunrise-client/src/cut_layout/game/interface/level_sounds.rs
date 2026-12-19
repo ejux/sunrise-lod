@@ -192,7 +192,7 @@ pub(crate) mod tests {
                 mob(game, 51, "minecraft:snow_golem", 4.0);
 
                 // RamTarget: level.playSound(null, goat, RAM_IMPACT, NEUTRAL, 1, 1).
-                let goat = game.entities.mobs.iter().find(|m| m.id == 50).unwrap();
+                let goat = game.entities.mobs.iter().find(|m| m.core.id == 50).unwrap();
                 let ram = MobEvent::bound_sound(
                     goat,
                     "entity.goat.ram_impact",

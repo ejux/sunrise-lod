@@ -42,7 +42,7 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item_model(&mut self, item: ItemKey, model: &str, at: [f32; 2], size: f32) -> bool {
-        let Some(item) = mod_api::__private::item_key_id(item) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(item) else {
             return false;
         };
         self.game
@@ -68,10 +68,11 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item(&mut self, item: ItemKey, at: [f32; 2], size: f32) -> bool {
-        let Some(item) = mod_api::__private::item_key_id(item) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(item) else {
             return false;
         };
-        self.game.native_item(&mut *self.surface, item, at, size)
+        self.game
+            .native_item_registered(&mut *self.surface, item, at, size)
     }
     #[inline]
     fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
@@ -127,11 +128,17 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
-        let Ok(stack) = sunrise_gameplay_common::game::api_values::stack_value(stack) else {
+        let Some((item, true)) = self.game.lookup_gui_item_id(stack.item()) else {
+            return false;
+        };
+        let Ok(stack) = self
+            .game
+            .gui_encode_stack(stack, item, self.surface.scale.max(1.0))
+        else {
             return false;
         };
         self.game
-            .native_item_stack(&mut *self.surface, &stack, at, size)
+            .native_item_stack_registered(&mut *self.surface, &stack, at, size)
     }
     #[inline]
     fn draw_gui(
@@ -289,7 +296,13 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     #[inline]
     fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
-        let Ok(stack) = sunrise_gameplay_common::game::api_values::stack_value(stack) else {
+        let Some((item, _)) = self.game.lookup_gui_item_id(stack.item()) else {
+            return;
+        };
+        let Ok(stack) = self
+            .game
+            .gui_encode_stack(stack, item, self.surface.scale.max(1.0))
+        else {
             return;
         };
         self.game

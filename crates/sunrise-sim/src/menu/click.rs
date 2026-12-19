@@ -604,7 +604,7 @@ impl Menu {
                         let dropped = self.state.carried.take().expect("some");
                         self.drop_stack(&dropped, env.items);
                     } else {
-                        let one = split(carried, 1);
+                        let one = carried.split_off(1);
                         self.drop_stack(&one, env.items);
                         tidy(&mut self.state.carried);
                     }
@@ -649,8 +649,7 @@ impl Menu {
                 return Err(OUT_OF_BOUNDS);
             }
             if let Some(stack) = self.slot(slot_index as usize) {
-                let mut copy = stack.clone();
-                copy.count = Self::max_stack(env, stack);
+                let mut copy = stack.clone_with_count(Self::max_stack(env, stack));
                 // The cartography result's safeClone runs onCraftedBy.
                 if self.state.slots[slot_index as usize].role == Role::CartoResult {
                     Self::map_crafted(env.maps, &mut copy);
@@ -991,7 +990,7 @@ impl Menu {
                 if self.may_place(env, target, &source) {
                     let max = self.slot_max(env, target, &source);
                     if source.count > max {
-                        let part = split(&mut source, max);
+                        let part = source.split_off(max);
                         self.state.containers[PLAYER][inv_slot] = Some(source);
                         self.set_by_player(env, target, Some(part));
                     } else {
@@ -1004,7 +1003,7 @@ impl Menu {
                 if self.may_pickup(env, target) && self.may_place(env, target, &source) {
                     let max = self.slot_max(env, target, &source);
                     if source.count > max {
-                        let part = split(&mut source, max);
+                        let part = source.split_off(max);
                         self.state.containers[PLAYER][inv_slot] = Some(source);
                         self.set_by_player(env, target, Some(part));
                         self.on_take(env, target, &mut taken);

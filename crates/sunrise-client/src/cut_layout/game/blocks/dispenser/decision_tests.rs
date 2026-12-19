@@ -74,9 +74,9 @@ fn crown_is_prepared_once_for_three_and_eight_dispenser_candidates() {
                     .entities
                     .mobs
                     .iter()
-                    .filter(|mob| ids.contains(&mob.id))
+                    .filter(|mob| ids.contains(&mob.core.id))
                 {
-                    assert_eq!(mob_slot_item(mob, Slot::Head).is_some(), mob.id == 23);
+                    assert_eq!(mob_slot_item(mob, Slot::Head).is_some(), mob.core.id == 23);
                 }
             });
         });

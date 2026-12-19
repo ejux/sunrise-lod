@@ -66,16 +66,18 @@ pub struct ModCompute {
     warned: HashSet<u32>,
 }
 
+/// The binding each declared entry of `built`'s bind group starts at, as the shader translation
+/// assigned them.
+fn entry_starts(built: &BuiltCompute) -> Vec<u32> {
+    let bindings = crate::mod_pipelines::mod_bindings_from_layout(&built.bind_group_layout);
+    sunrise_mod_pipeline::assign_set1_bindings(&bindings, 0).starts
+}
+
 /// The texel format the shader declares for the storage image of declared entry `entry` of
-/// `built`'s bind group, `None` when it declares none the renderer supports.
+/// `built`'s bind group, `None` when `entry` was dropped, is out of range, or declares none the
+/// renderer supports.
 pub fn declared_storage_format(built: &BuiltCompute, entry: usize) -> Option<wgpu::TextureFormat> {
-    let binding: u32 = built.bind_group_layout.entries[..entry]
-        .iter()
-        .map(|before| match before.kind {
-            BindingKind::CombinedImageSampler { .. } => 2,
-            _ => 1,
-        })
-        .sum();
+    let binding = *entry_starts(built).get(entry)?;
     storage_format(built, binding)
 }
 
@@ -114,6 +116,13 @@ fn check_limits(device: &wgpu::Device, built: &BuiltCompute) -> Result<(), (Refu
         return Err((
             Refusal::UnsupportedFeature,
             "it uses subgroup operations the adapter lacks".to_owned(),
+        ));
+    }
+    if shader.uses_subgroup_barrier && !device.features().contains(wgpu::Features::SUBGROUP_BARRIER)
+    {
+        return Err((
+            Refusal::UnsupportedFeature,
+            "it uses subgroup barriers the adapter lacks".to_owned(),
         ));
     }
     let invalid = |reason: String| Err((Refusal::Invalid, reason));
@@ -236,10 +245,17 @@ fn compile_now(
     let compute = wgpu::ShaderStages::COMPUTE;
     let mut layout_entries = Vec::new();
     let mut bindings = Vec::new();
-    let mut next = 0u32;
+    // Shader translation uses the same filtered list, so a dropped entry means the pipeline must be refused.
+    let starts = entry_starts(built);
+    if starts.len() != built.bind_group_layout.entries.len() {
+        return Err((
+            Refusal::Invalid,
+            "a bind-group entry has an unsupported kind or storage-image access".into(),
+        ));
+    }
     let mut sampled = 0;
     let mut samplers = HashMap::new();
-    for entry in &built.bind_group_layout.entries {
+    for (entry, &next) in built.bind_group_layout.entries.iter().zip(&starts) {
         bindings.push((next, entry.kind));
         match entry.kind {
             BindingKind::UniformBuffer { min_size } => {
@@ -253,14 +269,12 @@ fn compile_now(
                     },
                     count: None,
                 });
-                next += 1;
             }
             BindingKind::CombinedImageSampler { sampler } => {
                 let nearest = sampler_layout.needs_nearest(sampled);
                 sampled += 1;
                 layout_entries.extend(sampled_layout_entries(next, compute, &sampler, nearest));
                 samplers.insert(next, create_mod_sampler(device, &sampler, nearest));
-                next += 2;
             }
             BindingKind::TexelBuffer { .. } | BindingKind::StorageBuffer { .. } => {
                 let read_only = !matches!(
@@ -284,7 +298,6 @@ fn compile_now(
                     },
                     count: None,
                 });
-                next += 1;
             }
             BindingKind::StorageImage { access } => {
                 let Some(format) = storage_format(built, next) else {
@@ -317,7 +330,6 @@ fn compile_now(
                     },
                     count: None,
                 });
-                next += 1;
             }
             _ => unreachable!("check_limits refuses unknown entry kinds"),
         }
@@ -691,12 +703,19 @@ mod tests {
                 })
             },
         );
+        let sub = set.built()[1]
+            .as_ref()
+            .expect("the subgroup compute shader t:sub should translate");
+        assert!(
+            sub.shader.uses_subgroup,
+            "t:sub should be marked as using subgroup operations"
+        );
         let mut compute = ModCompute::default();
         compute.build(&device, &set);
         let subgroup = device.features().contains(wgpu::Features::SUBGROUP);
         assert_eq!(
             set.resolve(&Identifier::parse("t:sub").unwrap()).is_ok(),
-            set.built()[1].is_some() && subgroup,
+            subgroup,
             "adapter subgroup support: {}",
             adapter.features().contains(wgpu::Features::SUBGROUP)
         );

@@ -56,8 +56,9 @@
   "x11_mouse_look": "real-time XTEST mouse-look capture on Xvfb: a loaded runner delays frames past the spacing"
  },
  "named_only": {
-  "frame_identity": "fails any change that moves the picture on purpose; a change that must leave it alone (HDR, shader packs) runs it by name",
-  "hdr_auto_flip": "Sunrise's own HDR output, with no vanilla oracle: two games drawn offscreen on the float frame, about 5 min; run it by name on a change to HDR output or to how a renderer is replaced (#12989)",
+  "friends_integration": "Sunrise Extra, not vanilla parity: Play with Friends, built as the official game with the relay; no vanilla oracle. Run it by name until it moves with the feature",
+  "frame_identity": "its shader-pack and HDR scenes are Sunrise Extra; fails any change that moves the picture on purpose; a change that must leave it alone (HDR, shader packs) runs it by name",
+  "hdr_auto_flip": "Sunrise Extra, not vanilla parity: Sunrise's own HDR output, with no vanilla oracle: two games drawn offscreen on the float frame, about 5 min; run it by name on a change to HDR output or to how a renderer is replaced (#12989)",
   "lan_integration": "the whole lan_e2e suite: ~40 min a run on a loaded runner, and single checks flake under load; run it by name, or tools/lan_e2e.py",
   "wire_stream": "a real vanilla 26.3 client on a virtual screen beside a vanilla server and a headless Sunrise client, ~15 min a run; run it by name (before a pull request that changes what the client sends)",
   "x11_mouse_look": "runs real vanilla 26.3 and Sunrise clients on Xvfb with XTEST mouse input; run by name on X11, winit, or mouse-look changes (#3022)",

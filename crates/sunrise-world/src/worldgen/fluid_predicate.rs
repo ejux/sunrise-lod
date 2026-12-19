@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct FluidPredicateBindings {
     table: Arc<FluidStateTable>,
     tags: BTreeMap<String, u8>,
+    tag_keys: BTreeMap<String, Vec<String>>,
 }
 impl FluidPredicateBindings {
     pub fn new(registry: &BlockRegistry) -> Result<Self, DecodeError> {
@@ -17,6 +18,7 @@ impl FluidPredicateBindings {
                 FluidStateTable::new(registry).map_err(|e| DecodeError::Registry(e.to_string()))?,
             ),
             tags: BTreeMap::new(),
+            tag_keys: BTreeMap::new(),
         })
     }
     pub fn with_resolved_tags(
@@ -24,19 +26,23 @@ impl FluidPredicateBindings {
         tags: &BTreeMap<String, Vec<String>>,
     ) -> Result<Self, DecodeError> {
         let mut resolved = BTreeMap::new();
+        let mut resolved_keys = BTreeMap::new();
         for (tag, names) in tags {
             let mut mask = 0;
+            let mut canonical_names = Vec::with_capacity(names.len());
             for name in names {
-                mask |= fluid(name)?.mask();
+                let canonical = identifier(name)?;
+                mask |= fluid(&canonical)?.mask();
+                canonical_names.push(canonical);
             }
-            if resolved
-                .insert(super::tags::identifier(tag)?, mask)
-                .is_some()
-            {
+            let tag_id = super::tags::identifier(tag)?;
+            if resolved.insert(tag_id.clone(), mask).is_some() {
                 return Err(DecodeError::Field("duplicate fluid tag"));
             }
+            resolved_keys.insert(tag_id, canonical_names);
         }
         self.tags = resolved;
+        self.tag_keys = resolved_keys;
         Ok(self)
     }
     pub(crate) fn table(&self) -> &Arc<FluidStateTable> {
@@ -72,6 +78,9 @@ impl crate::holder_set::HolderLookup for FluidPredicateBindings {
     fn what(&self) -> &str {
         "fluid"
     }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:fluid")
+    }
     fn entry(&self, id: &str) -> Result<Vec<u8>, String> {
         fluid(id)
             .map(|kind| bits(kind.mask()))
@@ -86,6 +95,23 @@ impl crate::holder_set::HolderLookup for FluidPredicateBindings {
     }
     fn all(&self) -> Result<Vec<u8>, String> {
         Ok(bits(u8::MAX))
+    }
+    fn entry_keys(&self) -> Option<Result<Vec<String>, String>> {
+        // Vanilla `net.minecraft.world.level.material.Fluids` registration order.
+        Some(Ok(vec![
+            "minecraft:empty".into(),
+            "minecraft:flowing_water".into(),
+            "minecraft:water".into(),
+            "minecraft:flowing_lava".into(),
+            "minecraft:lava".into(),
+        ]))
+    }
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, String>> {
+        let tag = match super::tags::identifier(tag) {
+            Ok(tag) => tag,
+            Err(err) => return Some(Err(err.to_string())),
+        };
+        Some(Ok(self.tag_keys.get(&tag)?.clone()))
     }
 }
 fn bits(mask: u8) -> Vec<u8> {
@@ -221,5 +247,38 @@ mod tests {
         let set = blocks.fluids.resolve(&explicit).unwrap();
         assert!(set.contains(water));
         assert!(!set.contains(lava));
+    }
+
+    #[test]
+    fn fluid_holder_lookup_preserves_registry_and_tag_order() {
+        use crate::holder_set::HolderLookup;
+
+        let registry = registry();
+        let tags = BTreeMap::from([(
+            "test:hot_then_cold".to_owned(),
+            vec!["minecraft:lava".to_owned(), "minecraft:water".to_owned()],
+        )]);
+        let bindings = FluidPredicateBindings::new(&registry)
+            .unwrap()
+            .with_resolved_tags(&tags)
+            .unwrap();
+        assert_eq!(
+            bindings.entry_keys().unwrap().unwrap(),
+            vec![
+                "minecraft:empty",
+                "minecraft:flowing_water",
+                "minecraft:water",
+                "minecraft:flowing_lava",
+                "minecraft:lava",
+            ]
+        );
+        assert_eq!(
+            bindings
+                .defined_tag_keys("test:hot_then_cold")
+                .unwrap()
+                .unwrap(),
+            vec!["minecraft:lava", "minecraft:water"]
+        );
+        assert!(bindings.defined_tag_keys("test:missing").is_none());
     }
 }

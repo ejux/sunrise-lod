@@ -376,6 +376,9 @@ impl crate::holder_set::HolderLookup<DecodeError> for PlacedFeatureHolders<'_> {
     fn what(&self) -> &str {
         "placed feature"
     }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:worldgen/placed_feature")
+    }
     fn entry(&self, id: &str) -> Result<Vec<Self::Id>, DecodeError> {
         let id = identifier(id)?;
         self.catalog.placed_source(&id)?;
@@ -397,6 +400,16 @@ impl crate::holder_set::HolderLookup<DecodeError> for PlacedFeatureHolders<'_> {
             .placed_names()
             .map(|id| self.named(id.to_owned()))
             .collect()
+    }
+    fn entry_keys(&self) -> Option<Result<Vec<String>, DecodeError>> {
+        Some(Ok(self.catalog.placed_names().map(str::to_owned).collect()))
+    }
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, DecodeError>> {
+        let tag = match super::tags::identifier(tag) {
+            Ok(tag) => tag,
+            Err(err) => return Some(Err(err)),
+        };
+        self.catalog.tags.get(&tag).cloned().map(Ok)
     }
 }
 

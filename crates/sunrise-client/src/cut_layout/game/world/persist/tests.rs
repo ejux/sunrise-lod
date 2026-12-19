@@ -26,13 +26,13 @@ mod refused_entity_unload {
             fail: Arc::new(AtomicBool::new(false)),
         },
         codec: Some(AttachmentCodec {
-            encode: |v: &Fallible| {
+            encode: |v: &Fallible, _| {
                 if v.fail.load(Ordering::Relaxed) {
                     return Err(AttachmentError::Encode);
                 }
-                Ok([("value".into(), Tag::Int(v.value))].into())
+                Ok(Some([("value".into(), Tag::Int(v.value))].into()))
             },
-            decode: |c| match c.get(&"value".into()) {
+            decode: |c, _| match c.get(&"value".into()) {
                 Some(Tag::Int(value)) => Ok(Fallible {
                     value: *value,
                     fail: Arc::new(AtomicBool::new(false)),
@@ -78,9 +78,24 @@ mod refused_entity_unload {
         }
     }
 
+    static SIBLING: AttachmentType<i32> = AttachmentType {
+        namespace: "refusal",
+        name: "sibling",
+        default: || 0,
+        codec: Some(AttachmentCodec {
+            encode: |v: &i32, _| Ok(Some([("value".into(), Tag::Int(*v))].into())),
+            decode: |c, _| match c.get(&"value".into()) {
+                Some(Tag::Int(value)) => Ok(*value),
+                _ => Err(AttachmentError::Decode),
+            },
+        }),
+        copy_on_death: false,
+        sync_codec: None,
+    };
+
     #[test]
     #[ignore = "daily"]
-    fn an_unload_keeps_a_column_whose_entity_record_was_refused() {
+    fn an_unload_saves_the_entity_and_siblings_when_an_attachment_encode_fails() {
         let scratch = tempfile::tempdir().unwrap();
         mod_platform::testing::with_mods(Default::default(), || {
             with_game_at(fixture_root(), |game| {
@@ -101,9 +116,10 @@ mod refused_entity_unload {
                 let id = game.resident_target_id(target).unwrap();
 
                 let fail = Arc::new(AtomicBool::new(false));
+                let map = game.entity_attachments.entry(id).or_default();
                 FALLIBLE
                     .set(
-                        game.entity_attachments.entry(id).or_default(),
+                        map,
                         Holder::Entity(id),
                         Fallible {
                             value: 7,
@@ -111,45 +127,36 @@ mod refused_entity_unload {
                         },
                     )
                     .unwrap();
+                SIBLING.set(map, Holder::Entity(id), 19).unwrap();
+
+                // Save once while healthy so a prior on-disk value exists, then fail on unload:
+                // the failing key is skipped with no last-good fallback while sibling keys and
+                // the entity still save and the column unloads.
+                game.save_level(true).unwrap();
                 fail.store(true, Ordering::Relaxed);
 
                 assert!(game.run_command("forceload remove 1600 1600"));
-                for _ in 0..40 {
-                    game.server.streaming.wait(Duration::from_millis(5));
-                    game.server_update_world();
-                }
-                assert!(
-                    game.world.chunks.contains_key(&CHUNK),
-                    "a refused entity record keeps its column"
-                );
-                assert!(game.entity(id).is_some(), "and the entity in it");
-                game.server.save.0.flush().unwrap();
-                assert!(
-                    game.server
-                        .save
-                        .0
-                        .load_entities(CHUNK.0, CHUNK.1)
-                        .unwrap()
-                        .is_empty(),
-                    "no partial record was written"
-                );
-
-                fail.store(false, Ordering::Relaxed);
                 pump_until(game, |game| !game.world.chunks.contains_key(&CHUNK));
                 assert!(game.entity(id).is_none());
                 game.server.save.0.flush().unwrap();
                 let records = game.server.save.0.load_entities(CHUNK.0, CHUNK.1).unwrap();
                 assert_eq!(records.len(), 1);
                 let Some(Tag::Compound(saved)) = records[0].get(ATTACHMENTS_KEY) else {
-                    panic!("the entity saved without its attachments");
+                    panic!("the entity saved without its sibling attachment");
                 };
                 let mut reloaded = Attachments::from_nbt(saved.clone());
-                assert_eq!(
+                assert!(
                     FALLIBLE
                         .get_existing(&mut reloaded, Holder::Entity(id))
                         .unwrap()
-                        .map(|v| v.value),
-                    Some(7)
+                        .is_none(),
+                    "a failing encode is skipped with no last-good fallback"
+                );
+                assert_eq!(
+                    SIBLING
+                        .get_existing(&mut reloaded, Holder::Entity(id))
+                        .unwrap(),
+                    Some(19)
                 );
             });
         });
@@ -510,7 +517,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == live)
+                .find(|mob| mob.core.id == live)
                 .unwrap()
                 .ai
                 .target,
@@ -520,7 +527,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             game.entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == absent)
+                .find(|mob| mob.core.id == absent)
                 .unwrap()
                 .ai
                 .target,
@@ -531,7 +538,7 @@ fn neutral_load_restores_only_the_saved_live_target_with_or_without_listeners() 
             .entities
             .mobs
             .iter()
-            .find(|mob| mob.id == enderman)
+            .find(|mob| mob.core.id == enderman)
             .unwrap();
         assert_eq!(
             enderman_state.ai.target,
@@ -930,7 +937,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
             );
         }
         let id = game.load_mob(tag, None).unwrap();
-        let zombie = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+        let zombie = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
         assert_eq!(zombie.extra.profession.id(), "example:engineer");
         let saved = entity_nbt::mob_to_nbt(
             zombie,
@@ -954,7 +961,7 @@ fn deferred_zombie_finalization_keeps_unknown_profession_through_save_and_cure()
                 .get("minecraft:villager")
                 .unwrap()
                 .clone(),
-            restored.position,
+            restored.core.position,
             0.0,
         );
         sunrise_gameplay::game::server_side::zombie_villagers::convert_to_villager(
@@ -1046,8 +1053,8 @@ fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
         name: "counter",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-            decode: |c| match c.get(&"count".into()) {
+            encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+            decode: |c, _| match c.get(&"count".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1071,7 +1078,12 @@ fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
             )])]),
         ),
     ]);
-    write_attachments(&mut root, 12, &maps).unwrap();
+    write_attachments(
+        &mut root,
+        12,
+        &maps,
+        sunrise_mod_runtime::attachments::CodecContext::empty(),
+    );
     let Some(Tag::List(children)) = root.get("Passengers") else {
         panic!("passenger missing");
     };
@@ -1095,8 +1107,8 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
             name,
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-                decode: |c| match c.get(&"count".into()) {
+                encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+                decode: |c, _| match c.get(&"count".into()) {
                     Some(Tag::Int(n)) => Ok(*n),
                     _ => Err(AttachmentError::Decode),
                 },
@@ -1111,7 +1123,13 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
     saved.set(&mut data, Holder::Level, 7).unwrap();
     let tag = Tag::compound([
         ("UUID", Tag::IntArray(uuid.to_vec())),
-        (ATTACHMENTS_KEY, Tag::Compound(data.try_to_nbt().unwrap())),
+        (
+            ATTACHMENTS_KEY,
+            Tag::Compound(
+                data.try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                    .unwrap(),
+            ),
+        ),
     ]);
     let listener = || {
         let mut map = Attachments::default();
@@ -1180,8 +1198,8 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
         name: "mark",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n: &i32| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |c| match c.get(&"n".into()) {
+            encode: |n: &i32, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |c, _| match c.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1273,7 +1291,9 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
         .iter()
         .find(|(_, u)| **u == zombie)
         .map(|(id, _)| *id);
-    game.entities.mobs.retain(|mob| Some(mob.id) != zombie_id);
+    game.entities
+        .mobs
+        .retain(|mob| Some(mob.core.id) != zombie_id);
     game.prune_entity_attachments();
     for (kind, uuid, _) in uuids {
         let kept = game
@@ -1536,7 +1556,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
             .0,
             Some([9, 0, 0, 1]),
         );
-        let id = game.entities.orbs[0].id;
+        let id = game.entities.orbs[0].core.id;
         // One tick: the orb's own (ordered) tick, then Entity.handlePortal's
         // pass over the entities.
         game.server.ordered.announced = sunrise_sim::join_seq::JoinSeq::MAX;
@@ -1578,7 +1598,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         assert_eq!(game.entities.orbs[0].air, 299, "and the air");
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("PortalCooldown"), Some(&Tag::Int(19)));
@@ -1611,7 +1631,7 @@ fn an_orb_saves_its_live_portal_cooldown() {
         );
         let read = game
             .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Orb(
-                game.entities.orbs[0].id,
+                game.entities.orbs[0].core.id,
             ))
             .unwrap();
         assert_eq!(read.get("Invulnerable"), Some(&Tag::Byte(1)));

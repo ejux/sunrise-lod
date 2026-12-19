@@ -199,3 +199,32 @@ fn one_tick_by_id_gives_its_span_tree_and_an_unknown_one_lists_the_worst() {
     assert!(!missing.ok);
     assert_eq!(missing.candidates[0], Candidate::new("k:7", "312.4 ms"));
 }
+
+#[test]
+fn a_span_with_one_unmeasured_block_has_no_combined_cpu_or_waited_time() {
+    let dir = TempDir::new("spans-mixed-cpu");
+    let names = Names::new(&NAMES);
+    let mut fields = capture(&names);
+    for field in &mut fields {
+        if let Field::SpanBlock(block) = field
+            && block.block == 1
+        {
+            let row = block
+                .span
+                .iter()
+                .position(|&id| id == names.id("tick_lan"))
+                .unwrap();
+            block.cpu_unmeasured_rows.push(row as u32);
+            block.cpu_ms[row] = 0.0;
+        }
+    }
+    let file = save(&dir, "mixed.hzperf", &fields);
+    let full = query(&["spans", "--from", "0", &file]);
+    let row = span(&full, "s:tick_lan");
+    assert_eq!(
+        (row.values[0], row.cpu[0], row.waited[0]),
+        (Some(40.0), None, None)
+    );
+    let first = query(&["spans", "--to", "5", &file]);
+    assert_eq!(span(&first, "s:tick_lan").cpu[0], Some(28.0));
+}

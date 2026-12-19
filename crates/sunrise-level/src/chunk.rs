@@ -744,6 +744,48 @@ impl StoredLight {
     }
 }
 
+/// A published appearance (`LevelRef::set_appearance`): the block state a connected texture
+/// reads in place of the cell's own, and the sides (one `Direction` ordinal bit each) it is
+/// presented toward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellAppearance {
+    pub state: u32,
+    pub faces: u8,
+}
+
+/// What a mod published at one position for connected textures: a group, an appearance, or
+/// both. The empty cell is never stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionCell {
+    pub group: Option<u64>,
+    pub appearance: Option<CellAppearance>,
+}
+
+impl ConnectionCell {
+    pub const fn is_empty(&self) -> bool {
+        self.group.is_none() && self.appearance.is_none()
+    }
+}
+
+/// One change of a [`ConnectionCell`]: its group or its appearance (the other kept), or all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellEdit {
+    Group(Option<u64>),
+    Appearance(Option<CellAppearance>),
+    Cell(ConnectionCell),
+}
+
+impl CellEdit {
+    pub fn apply(self, mut cell: ConnectionCell) -> ConnectionCell {
+        match self {
+            Self::Group(group) => cell.group = group,
+            Self::Appearance(appearance) => cell.appearance = appearance,
+            Self::Cell(cell) => return cell,
+        }
+        cell
+    }
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
@@ -809,11 +851,12 @@ pub struct Chunk {
     /// The chunk came in holding a `dynamic_light` state and its cells are not asked yet: no light
     /// job reads it until they are (`streaming::light_region_ready`).
     pub dynamic_pending: bool,
-    /// Mod-published per-position connection groups (`LevelRef::set_connection_group`), by
-    /// [`Self::dynamic_cell`]. Read by the mesher when evaluating rules with `connect_group`;
-    /// synced to Sunrise clients over `sunrise:connection_groups`; dropped with the chunk and
-    /// never saved to disk.
-    pub connection_groups: crate::fast_hash::FxHashMap<u32, u64>,
+    /// Mod-published per-position connection cells (`LevelRef::set_connection_group` and
+    /// `set_appearance`), by [`Self::dynamic_cell`]. An entry holds at least one of the two, so
+    /// the map's length is the cell count the per-client limit charges. Read by the mesher when
+    /// evaluating connected-texture rules; synced to Sunrise clients over
+    /// `sunrise:connection_groups`; dropped with the chunk and never saved to disk.
+    pub connection_groups: crate::fast_hash::FxHashMap<u32, ConnectionCell>,
     /// The standalone models a client mod draws as part of a cell's block
     /// (`ClientRenderClientHost::set_block_extra_models`), by [`Self::dynamic_cell`]: the mesher
     /// draws them after the block's own models. A change of the cell's state drops its list;
@@ -875,17 +918,24 @@ impl Chunk {
         let local_y = (idx >> 8) & 15;
         (local_x, self.min_y + s * 16 + local_y, local_z)
     }
+    /// Read the mod-published connection cell at chunk-local `(x, z)` and world `y`; the empty
+    /// cell when none is published or `y` is outside the column.
+    #[inline]
+    pub fn connection_cell(&self, x: i32, y: i32, z: i32) -> ConnectionCell {
+        if self.connection_groups.is_empty() {
+            return ConnectionCell::default();
+        }
+        self.dynamic_cell(x, y, z)
+            .and_then(|cell| self.connection_groups.get(&cell).copied())
+            .unwrap_or_default()
+    }
     /// Read the mod-published connection group at chunk-local `(x, z)` and world `y`.
     #[inline]
     pub fn connection_group(&self, x: i32, y: i32, z: i32) -> Option<u64> {
-        if self.connection_groups.is_empty() {
-            return None;
-        }
-        let cell = self.dynamic_cell(x, y, z)?;
-        self.connection_groups.get(&cell).copied()
+        self.connection_cell(x, y, z).group
     }
-    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`.
-    /// Returns `None` if `y` is outside the column, else `Some(changed)`.
+    /// Set or clear the connection group at chunk-local `(x, z)` and world `y`, keeping the
+    /// cell's appearance. Returns `None` if `y` is outside the column, else `Some(changed)`.
     pub fn set_connection_group(
         &mut self,
         x: i32,
@@ -894,12 +944,30 @@ impl Chunk {
         group: Option<u64>,
     ) -> Option<bool> {
         let cell = self.dynamic_cell(x, y, z)?;
-        Some(self.write_group(cell, group))
+        let mut next = self
+            .connection_groups
+            .get(&cell)
+            .copied()
+            .unwrap_or_default();
+        next.group = group;
+        Some(self.write_connection_cell(cell, next))
+    }
+    /// Set or clear the whole connection cell at chunk-local `(x, z)` and world `y`. Returns
+    /// `None` if `y` is outside the column, else `Some(changed)`.
+    pub fn set_connection_cell(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        value: ConnectionCell,
+    ) -> Option<bool> {
+        let cell = self.dynamic_cell(x, y, z)?;
+        Some(self.write_connection_cell(cell, value))
     }
 
-    pub(crate) fn write_group(&mut self, cell: u32, group: Option<u64>) -> bool {
-        if let Some(group) = group {
-            self.connection_groups.insert(cell, group) != Some(group)
+    pub(crate) fn write_connection_cell(&mut self, cell: u32, value: ConnectionCell) -> bool {
+        if !value.is_empty() {
+            self.connection_groups.insert(cell, value) != Some(value)
         } else if self.connection_groups.remove(&cell).is_some() {
             if self.connection_groups.is_empty() {
                 self.connection_groups = Default::default();
@@ -1065,7 +1133,10 @@ impl Chunk {
     /// [`Self::prime`] for column `i` alone.
     fn column_height(&self, i: usize, counts: impl Fn(u32) -> bool) -> i16 {
         for (s, section) in self.sections.iter().enumerate().rev() {
-            if section.blocks.uniform().is_some_and(|v| !counts(v)) {
+            if section.blocks.palette_len() == 1 {
+                if counts(section.blocks.get(0)) {
+                    return (self.min_y + s as i32 * 16 + 16) as i16;
+                }
                 continue;
             }
             let base = self.min_y + s as i32 * 16;
@@ -1079,29 +1150,56 @@ impl Chunk {
         self.min_y as i16
     }
     /// `Heightmap.primeHeightmaps`: each section from the top, skipping
-    /// those of one state that doesn't count, until every column is found.
+    /// those whose palette holds no counting state, until every column is found.
     fn prime(&self, counts: impl Fn(u32) -> bool) -> Box<[i16; 256]> {
         let mut surface = Box::new([self.min_y as i16; 256]);
-        let mut found = [false; 256];
-        let mut left = 256;
+        let mut remaining = [u64::MAX; 4];
+        let mut left = 256usize;
         let mut values = [0u32; 4096];
         for (s, section) in self.sections.iter().enumerate().rev() {
             if left == 0 {
                 break;
             }
-            if section.blocks.uniform().is_some_and(|v| !counts(v)) {
+            let base = self.min_y + s as i32 * 16;
+            if section.blocks.palette_len() == 1 {
+                if counts(section.blocks.get(0)) {
+                    let top = (base + 16) as i16;
+                    for (w, bits) in remaining.iter_mut().enumerate() {
+                        let mut b = *bits;
+                        while b != 0 {
+                            let tz = b.trailing_zeros() as usize;
+                            surface[(w << 6) | tz] = top;
+                            b &= b - 1;
+                        }
+                        *bits = 0;
+                    }
+                    break;
+                }
+                continue;
+            }
+            if !section.blocks.is_global() && !section.blocks.maybe_has(&counts) {
                 continue;
             }
             section.unpack(&mut values);
-            let base = self.min_y + s as i32 * 16;
-            for i in 0..256 {
-                if found[i] {
-                    continue;
+            for dy in (0..16).rev() {
+                let row = &values[dy << 8..(dy + 1) << 8];
+                let y = (base + dy as i32 + 1) as i16;
+                for (w, bits) in remaining.iter_mut().enumerate() {
+                    let mut b = *bits;
+                    let col_base = w << 6;
+                    while b != 0 {
+                        let tz = b.trailing_zeros() as usize;
+                        let col = col_base | tz;
+                        if counts(row[col]) {
+                            surface[col] = y;
+                            *bits &= !(1u64 << tz);
+                            left -= 1;
+                        }
+                        b &= b - 1;
+                    }
                 }
-                if let Some(dy) = (0..16).rev().find(|&dy| counts(values[dy << 8 | i])) {
-                    surface[i] = (base + dy as i32 + 1) as i16;
-                    found[i] = true;
-                    left -= 1;
+                if left == 0 {
+                    break;
                 }
             }
         }
@@ -1704,5 +1802,51 @@ mod tests {
         assert_eq!(chunk.light(0, -65, 0), 0xF0);
         chunk.set_biome_cell(0, 130 * 4 + 3, 0, 9);
         assert_eq!(chunk.biome(0, 5000, 0), 9);
+    }
+
+    #[test]
+    fn prime_and_column_height_match_scan_across_uniform_multi_air_and_edits() {
+        let mut chunk = Chunk::empty(0, 0);
+        // Section 0 (-64..-48): uniform solid stone (id 1).
+        Arc::make_mut(&mut chunk.sections[0]).blocks = Section::from_blocks(&[1; 4096]);
+        // Section 2 (-32..-16): two air-like states (0 and 2) with no solid blocks.
+        let mut multi_air = [0u32; 4096];
+        multi_air[100] = 2;
+        Arc::make_mut(&mut chunk.sections[2]).blocks = Section::from_blocks(&multi_air);
+        // Section 5 (16..32): sparse pillars at varied heights.
+        let mut sparse = [0u32; 4096];
+        for x in 0..16 {
+            for z in 0..16 {
+                if (x + z) % 3 == 0 {
+                    let dy = (x * 7 + z * 3) % 16;
+                    sparse[(dy << 8) | (z << 4) | x] = 5;
+                }
+            }
+        }
+        Arc::make_mut(&mut chunk.sections[5]).blocks = Section::from_blocks(&sparse);
+
+        let is_air = |v: u32| v == 0 || v == 2;
+        let expected = |c: &Chunk, x: i32, z: i32| -> i32 {
+            for y in (c.min_y()..c.max_y()).rev() {
+                if !is_air(c.get(x, y, z)) {
+                    return y + 1;
+                }
+            }
+            c.min_y()
+        };
+        for z in 0..16 {
+            for x in 0..16 {
+                assert_eq!(
+                    chunk.world_surface(x, z, is_air),
+                    expected(&chunk, x, z),
+                    "prime mismatch at ({x}, {z})"
+                );
+            }
+        }
+        // Edit both raising and clearing a column so column_height runs on stale bits.
+        chunk.set(3, 120, 4, 7);
+        assert_eq!(chunk.world_surface(3, 4, is_air), 121);
+        chunk.set(3, 120, 4, 2);
+        assert_eq!(chunk.world_surface(3, 4, is_air), expected(&chunk, 3, 4));
     }
 }

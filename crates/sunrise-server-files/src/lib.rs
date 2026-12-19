@@ -13,6 +13,6 @@ pub mod missing_mods;
 pub mod private_file;
 pub mod profiles;
 pub mod properties;
-mod seed_text;
+pub mod seed_text;
 pub mod user_cache;
 pub mod user_lists;

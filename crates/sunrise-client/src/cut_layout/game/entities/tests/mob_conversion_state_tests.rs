@@ -12,8 +12,9 @@ use sunrise_sim::motion::PlayerMotion;
 
 fn game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
-) -> sunrise_gameplay::game::ServerGame<'a> {
-    let mut game = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+) -> sunrise_gameplay::game::game_tests::tests::TestServerGame<'a> {
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     game.world
@@ -25,7 +26,7 @@ fn game<'a>(
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)));
     game.selected = 0;
     game.set_mode_id(0);
-    game
+    fixture
 }
 
 /// `Pig.thunderHit`: the pig becomes a zombified piglin that keeps its name,
@@ -37,7 +38,8 @@ fn game<'a>(
 #[ignore = "daily"]
 fn a_struck_pig_leaves_a_zombified_piglin_that_keeps_its_state() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     // Easy: `Pig.thunderHit` converts outside peaceful, and the strike itself
     // only starts fires on normal and hard.
     game.ui.difficulty = 1;
@@ -113,7 +115,8 @@ fn a_struck_pig_leaves_a_zombified_piglin_that_keeps_its_state() {
 #[ignore = "daily"]
 fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     assert!(game.run_command(
         "summon minecraft:mooshroom 2.5 64 2.5 {CustomName:{text:\"Bessie\"},NoAI:1b,Silent:1b}"
     ));
@@ -123,6 +126,7 @@ fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
         .iter()
         .find(|m| m.species() == Species::Mooshroom)
         .expect("the mooshroom was summoned")
+        .core
         .id;
     game.inventory[0] = Some(ItemStack::new("minecraft:shears", 1));
     assert!(
@@ -143,7 +147,7 @@ fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
     assert!(cow.silent, "the silence is carried over");
     assert!(cow.no_ai, "the no-AI flag is carried over");
     assert!(!cow.persistent, "the summoned mooshroom was not persistent");
-    assert_eq!(cow.position, Vec3::new(2.5, 64.0, 2.5), "in its place");
+    assert_eq!(cow.core.position, Vec3::new(2.5, 64.0, 2.5), "in its place");
 }
 
 /// `Villager.thunderHit`: `single(this, false, false)`, then
@@ -153,7 +157,8 @@ fn a_sheared_mooshroom_leaves_a_cow_that_keeps_its_state() {
 #[ignore = "daily"]
 fn a_struck_villager_leaves_a_witch_that_keeps_its_state() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     game.ui.difficulty = 1;
     assert!(game.run_command(
         "summon minecraft:villager 2.5 64 2.5 {CustomName:{text:\"Elder\"},Silent:1b}"
@@ -183,7 +188,8 @@ fn a_struck_villager_leaves_a_witch_that_keeps_its_state() {
 #[ignore = "daily"]
 fn a_zombifying_piglin_leaves_a_nauseous_zombified_piglin() {
     let mut resources = None;
-    let mut game = game(&mut resources);
+    let mut fixture = game(&mut resources);
+    let game = fixture.game_mut();
     assert!(game.run_command("summon minecraft:piglin 2.5 64 2.5 {}"));
     let index = game
         .entities

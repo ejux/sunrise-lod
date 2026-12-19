@@ -467,7 +467,7 @@ def main():
     build.mkdir(parents=True)
     # `--bin` applies to every package named, so each package names its own.
     oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client',
-                   '-p', 'sunrise-bots', '--bin', 'sunrise-bots'], build, 'compile-rust')
+                   '-p', 'sunrise-bots', '--bin', 'sunrise-bots', *lab.VANILLA_GAME], build, 'compile-rust')
     exe = '.exe' if os.name == 'nt' else ''
     fast = lab.cargo_target() / 'fast'
     dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))

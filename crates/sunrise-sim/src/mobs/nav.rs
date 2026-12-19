@@ -152,7 +152,7 @@ impl Mob {
             return redirect.body.clone();
         }
         PathMob {
-            position: self.position,
+            position: self.core.position,
             width: self.width(),
             height: self.height(),
             on_ground: self.ground.on_ground,
@@ -191,7 +191,7 @@ impl Mob {
         self.ai
             .navigation_redirect
             .as_ref()
-            .map_or(self.position, |r| r.body.position)
+            .map_or(self.core.position, |r| r.body.position)
     }
     fn navigation_height(&self) -> f32 {
         self.ai
@@ -579,14 +579,14 @@ impl Mob {
                 let width = f64::from(self.width());
                 let center = |p: [i32; 3]| {
                     let (dx, dy, dz) = (
-                        f64::from(p[0]) + 0.5 - self.position.x,
-                        f64::from(p[1]) + 0.5 - self.position.y,
-                        f64::from(p[2]) + 0.5 - self.position.z,
+                        f64::from(p[0]) + 0.5 - self.core.position.x,
+                        f64::from(p[1]) + 0.5 - self.core.position.y,
+                        f64::from(p[2]) + 0.5 - self.core.position.z,
                     );
                     dx * dx + dy * dy + dz * dz < width * width
                 };
-                let same_level = [t[0], self.position.y.floor() as i32, t[2]];
-                if !center(t) && (self.position.y <= f64::from(t[1]) || !center(same_level)) {
+                let same_level = [t[0], self.core.position.y.floor() as i32, t[2]];
+                if !center(t) && (self.core.position.y <= f64::from(t[1]) || !center(same_level)) {
                     let speed = self.ai.nav.speed_modifier;
                     self.ai.mov.set_wanted(
                         f64::from(t[0]),
@@ -612,9 +612,9 @@ impl Mob {
             let pos = path.entity_pos_at(path.next, self.width());
             let advance = match self.ai.nav.kind {
                 NavKind::Flying => {
-                    self.position.x.floor() == pos.x.floor()
-                        && self.position.y.floor() == pos.y.floor()
-                        && self.position.z.floor() == pos.z.floor()
+                    self.core.position.x.floor() == pos.x.floor()
+                        && self.core.position.y.floor() == pos.y.floor()
+                        && self.core.position.z.floor() == pos.z.floor()
                 }
                 _ => {
                     mob.y > pos.y
@@ -666,9 +666,9 @@ impl Mob {
             return;
         };
         let n = path.next_node();
-        let xd = (self.position.x - (f64::from(n.x) + 0.5)).abs();
-        let yd = (self.position.y - f64::from(n.y)).abs();
-        let zd = (self.position.z - (f64::from(n.z) + 0.5)).abs();
+        let xd = (self.core.position.x - (f64::from(n.x) + 0.5)).abs();
+        let yd = (self.core.position.y - f64::from(n.y)).abs();
+        let zd = (self.core.position.z - (f64::from(n.z) + 0.5)).abs();
         let max = f64::from(self.ai.nav.max_distance_to_waypoint);
         let close = xd < max && zd < max && yd < vertical;
         if (close || Navigation::can_cut_corner(n.kind) && self.should_target_next_node(w, mob_pos))
@@ -1032,7 +1032,7 @@ mod supplied_path_tests {
                 "classifying an unloaded node loads no chunk"
             );
             for (index, x) in [0.5, 1.5, 2.5].into_iter().enumerate() {
-                m.position = Vec3::new(x, 64.0, 0.5);
+                m.core.position = Vec3::new(x, 64.0, 0.5);
                 m.nav_tick(w);
                 assert_eq!(m.ai.nav.path.as_ref().unwrap().next, index + 1);
             }

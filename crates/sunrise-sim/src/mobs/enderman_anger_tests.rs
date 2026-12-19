@@ -24,7 +24,10 @@ fn look_goal() -> LookForPlayer {
 fn world_with_player<'a>(w: &MobWorld<'a>, m: &Mob, at: Vec3) -> MobWorld<'a> {
     let mut world = w.clone();
     let mut p = test_player(at);
-    let (dx, dz) = (p.position.x - m.position.x, p.position.z - m.position.z);
+    let (dx, dz) = (
+        p.position.x - m.core.position.x,
+        p.position.z - m.core.position.z,
+    );
     let len = (dx * dx + dz * dz).sqrt();
     p.look = [dx / len, 0.0, dz / len];
     world.player = Some(p);

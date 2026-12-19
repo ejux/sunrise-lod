@@ -276,20 +276,20 @@ pub struct ItemProps {
 pub struct Enchantments {
     pub list: Vec<Enchantment>,
     index: BTreeMap<Arc<str>, usize>,
-    bound_effects: HashMap<Arc<str>, BoundEffects>,
+    bound_effects: Arc<HashMap<Arc<str>, BoundEffects>>,
     /// Enchantment tags in vanilla `HolderSet` order (nested tags expanded in place).
     pub tags: HashMap<String, Vec<Arc<str>>>,
     pub entity_tags: Arc<HashMap<String, HashSet<String>>>,
-    pub damage_tags: HashMap<String, HashSet<String>>,
-    pub props: HashMap<Arc<str>, ItemProps>,
-    lang: HashMap<String, String>,
+    pub damage_tags: Arc<HashMap<String, HashSet<String>>>,
+    pub props: Arc<HashMap<Arc<str>, ItemProps>>,
+    lang: Arc<HashMap<String, String>>,
     /// The mods' `isPrimaryItemFor` answers resolved for this snapshot
     /// (`ItemPart::is_primary_item_for`).
     primary_answers: sunrise_world::enchantment_answers::AnswerTable,
     /// The item's support answer, resolved at install for this registry snapshot.
     support_answers: sunrise_world::enchantment_answers::AnswerTable,
     /// `minecraft:enchantment_provider` registry entries frozen for this world.
-    providers: BTreeMap<String, EnchantmentProvider>,
+    providers: Arc<BTreeMap<String, EnchantmentProvider>>,
 }
 
 fn string_list(v: &Value) -> Vec<String> {
@@ -491,15 +491,17 @@ fn parse_entry(
 impl Enchantments {
     /// Use the same frozen registry and resolved tags as player damage.
     pub fn bind_damage_catalog(&mut self, catalog: &sunrise_world::damage_source::Catalog) {
-        self.damage_tags = catalog
-            .tags()
-            .map(|tag| {
-                (
-                    tag.to_owned(),
-                    catalog.tag_members(tag).map(str::to_owned).collect(),
-                )
-            })
-            .collect();
+        self.damage_tags = Arc::new(
+            catalog
+                .tags()
+                .map(|tag| {
+                    (
+                        tag.to_owned(),
+                        catalog.tag_members(tag).map(str::to_owned).collect(),
+                    )
+                })
+                .collect(),
+        );
     }
     /// Load and bind the selected enchantment effects; decode errors name the definition.
     pub fn load(
@@ -666,20 +668,20 @@ impl Enchantments {
         Ok(Self {
             list,
             index,
-            bound_effects,
+            bound_effects: Arc::new(bound_effects),
             tags,
             entity_tags: Default::default(),
-            damage_tags,
-            props,
-            lang,
+            damage_tags: Arc::new(damage_tags),
+            props: Arc::new(props),
+            lang: Arc::new(lang),
             primary_answers: Default::default(),
             support_answers: Default::default(),
-            providers: BTreeMap::new(),
+            providers: Arc::default(),
         })
     }
     /// Replace the `minecraft:enchantment_provider` table for this snapshot.
     pub fn install_providers(&mut self, providers: BTreeMap<String, EnchantmentProvider>) {
-        self.providers = providers;
+        self.providers = Arc::new(providers);
     }
     /// Look up one `minecraft:enchantment_provider` by canonical id.
     pub fn provider(&self, id: &str) -> Option<&EnchantmentProvider> {
@@ -2105,15 +2107,15 @@ pub mod tests {
         Enchantments {
             list,
             index,
-            bound_effects: HashMap::new(),
+            bound_effects: Arc::default(),
             tags,
             entity_tags: Arc::new(entity_tags),
-            damage_tags,
-            props,
-            lang: HashMap::new(),
+            damage_tags: Arc::new(damage_tags),
+            props: Arc::new(props),
+            lang: Arc::default(),
             primary_answers: Default::default(),
             support_answers: Default::default(),
-            providers: BTreeMap::new(),
+            providers: Arc::default(),
         }
     }
     pub fn sample_items() -> Items {
@@ -2525,7 +2527,7 @@ pub mod tests {
         );
         // A pack may supply names beyond vanilla's I through X, including
         // the English fallback used when no client language is loaded.
-        e.lang.insert("enchantment.level.11".into(), "XI".into());
+        Arc::make_mut(&mut e.lang).insert("enchantment.level.11".into(), "XI".into());
         assert_eq!(
             e.full_name_in(None, "minecraft:sharpness", 11).0,
             "sharpness XI"

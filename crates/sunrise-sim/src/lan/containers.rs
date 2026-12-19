@@ -2,18 +2,19 @@
 //! level events, animations and block containers with their clicks.
 use super::{
     hub::Hub,
-    menu::{self, Menu, NativeMenuEvent, Rules, Slots, View},
+    menu::{self, BlockOpeners, Menu, NativeMenuEvent, Rules, Slots, View},
 };
 use crate::{
     containers::{BlockEntity, ModContainerInsertRule, ModMenuType},
     items::ItemStack,
     world::World,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
 use sunrise_protocol::{
     item::{Hashed, Stack},
+    menu_extra,
     packets::{
         configuration::CustomPayload,
         play::{self, Clientbound as C},
@@ -387,6 +388,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn open_container(
         &mut self,
+        world: &World,
         conn: u32,
         menu_kind: &str,
         title: Tag,
@@ -395,7 +397,16 @@ impl Hub {
         items: Vec<Option<ItemStack>>,
         extra: Option<Vec<u8>>,
     ) {
-        self.open_menu_window(conn, menu_kind, title, Some(pos), slots, items, extra);
+        self.open_menu_window(
+            world,
+            conn,
+            menu_kind,
+            title,
+            Some(pos),
+            slots,
+            items,
+            extra,
+        );
     }
 
     /// Open menu type `menu_kind` for a guest, of a block at `pos` or of none:
@@ -404,6 +415,7 @@ impl Hub {
     #[allow(clippy::too_many_arguments)]
     pub fn open_menu_window(
         &mut self,
+        world: &World,
         conn: u32,
         menu_kind: &str,
         title: Tag,
@@ -421,6 +433,7 @@ impl Hub {
             items,
             extra,
             crate::containers::mod_menu_type(menu_kind),
+            slots.block_openers(world, pos),
         )
     }
 
@@ -437,36 +450,38 @@ impl Hub {
         items: Vec<Option<ItemStack>>,
         extra: Option<Vec<u8>>,
         mod_type: Option<&'static ModMenuType>,
+        block_openers: Option<Arc<BlockOpeners>>,
     ) -> Option<i32> {
         let kind = self.registry_id("minecraft:menu", menu_kind)?;
         let i = self.guests.iter().position(|g| g.conn == conn)?;
-        let encoded_extra = match extra {
-            Some(data) => {
-                let next_window = self.guests[i].next_window % 100 + 1;
-                let message = sunrise_protocol::menu_extra::Message {
-                    window: next_window,
-                    pos: pos.map(|p| [p.0, p.1, p.2]),
-                    data,
-                };
-                match sunrise_protocol::menu_extra::encode(&message) {
-                    Ok(bytes) => Some(bytes),
-                    Err(e) => {
-                        log::error!("Sunrise: {menu_kind}'s extra data refused: {e}");
-                        return None;
-                    }
-                }
-            }
-            None => None,
-        };
+        let revision = self.guests[i].sender.menu_extra_rev;
+        if extra
+            .as_ref()
+            .is_some_and(|data| data.len() > menu_extra::max_data(revision))
+        {
+            log::error!(
+                "Sunrise: {menu_kind}'s extra data exceeds {} bytes",
+                menu_extra::max_data(revision)
+            );
+            return None;
+        }
         self.close_container_at(i);
         let window = self.guests.update(i, |g| {
             let window = g.next_menu_window();
             if slots == Slots::Native {
                 g.native_menu = items.clone();
             }
-            if let Some(data) = encoded_extra {
+            let opening = (revision >= menu_extra::OPENING_REVISION).then_some(g.menu_generation);
+            if opening.is_some() || extra.is_some() {
+                let message = menu_extra::Message {
+                    window,
+                    pos: extra.as_ref().and(pos).map(|(x, y, z)| [x, y, z]),
+                    data: extra.unwrap_or_default(),
+                    opening,
+                };
+                let data = menu_extra::encode(&message, revision).expect("validated menu extra");
                 g.send(&C::CustomPayload(CustomPayload {
-                    channel: sunrise_protocol::menu_extra::CHANNEL.into(),
+                    channel: menu_extra::CHANNEL.into(),
                     data,
                 }));
             }
@@ -487,6 +502,7 @@ impl Hub {
                 registry_id: menu_kind.into(),
                 pos,
                 slots,
+                block_openers,
                 size: items.len(),
                 state: 0,
                 sent: Vec::new(),
@@ -530,6 +546,7 @@ impl Hub {
             None,
             Slots::Native,
             items,
+            None,
             None,
             None,
         )
@@ -1484,8 +1501,8 @@ impl Hub {
             else {
                 continue;
             };
-            let (total, window, slots) = (menu.slot_count(), menu.window, menu.slots);
-            if !slots.valid(world) {
+            let (total, window) = (menu.slot_count(), menu.window);
+            if !menu.backing_valid(world) {
                 let guest = &self.guests[i];
                 events.push(super::hub::HostEvent::CloseInvalidContainer {
                     conn: guest.conn,
@@ -1634,6 +1651,7 @@ mod tests {
             vec![None; 2],
             None,
             Some(kind),
+            None,
         )
         .unwrap();
         let world = crate::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
@@ -1702,6 +1720,7 @@ mod tests {
                             items.clone(),
                             None,
                             mod_type,
+                            None,
                         )
                         .unwrap();
                     let menu = hub.guest(conn).unwrap().menu.as_ref().unwrap();
@@ -1714,6 +1733,55 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn replacing_either_chest_half_invalidates_the_open_container() {
+        use super::{BlockEntity, World};
+        use sunrise_world::registry::BlockStateId;
+
+        const KIND: &str = "minecraft:generic_9x6";
+        let mut sync = SyncData::empty();
+        sync.builtin
+            .registries
+            .insert("minecraft:menu".into(), Ids::from_names(vec![KIND.into()]));
+        let (mut hub, _packets) = hub_with_sync(sync);
+        let conn = hub.guests[0].conn;
+        let mut world = World::new(BlockStateId(0), 0);
+        let (first, second) = ((0, 64, 0), (1, 64, 0));
+        for replaced in [first, second] {
+            for pos in [first, second] {
+                world
+                    .block_entities
+                    .insert(pos, BlockEntity::Chest(vec![None; 27]));
+            }
+            hub.open_menu_window(
+                &world,
+                conn,
+                KIND,
+                Tag::String("Chest".into()),
+                Some(first),
+                Slots::Double(first, second),
+                vec![None; 54],
+                None,
+            )
+            .unwrap();
+            let menu = hub.guest(conn).unwrap().menu.as_ref().unwrap();
+            assert!(menu.backing_valid(&world));
+            assert_eq!(
+                menu.live_opener_positions(&world).collect::<Vec<_>>(),
+                [first, second]
+            );
+
+            world
+                .block_entities
+                .replace(replaced, BlockEntity::Chest(vec![None; 27]));
+            assert!(!menu.backing_valid(&world));
+            assert_eq!(
+                menu.live_opener_positions(&world).collect::<Vec<_>>(),
+                [if replaced == first { second } else { first }]
+            );
+        }
     }
 
     #[test]

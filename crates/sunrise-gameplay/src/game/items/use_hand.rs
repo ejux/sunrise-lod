@@ -2,6 +2,7 @@ use super::*;
 use sunrise_gameplay_common::game::native_hooks::block_use_item_on::GameHooks as _;
 use sunrise_gameplay_common::game::native_hooks::block_use_without_item::GameHooks as _;
 use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
+use sunrise_gameplay_common::game::remote::dry_level::DryLevelGameExt1 as _;
 use sunrise_gameplay_common::game::{api_values, native_hooks};
 
 impl crate::game::ServerGame<'_> {
@@ -174,7 +175,7 @@ impl crate::game::ServerGame<'_> {
                     self.swing_arm();
                     return Ok(true);
                 }
-                block_answer = self.use_redstone_ore(hit.pos, held.as_ref())?;
+                block_answer = self.use_redstone_ore(hit, held.as_ref())?;
                 match self.use_respawn_anchor(hit.pos, held.as_ref())? {
                     respawn_anchor::AnchorUse::Charged => {
                         self.swing_arm();
@@ -645,28 +646,8 @@ impl crate::game::ServerGame<'_> {
             // ItemStack.useOn passes in adventure mode; useItem eats.
             return Ok(!on_block && self.server_start_eating(&info));
         }
-        let face = match hit.face {
-            [0, 1, 0] => Direction::Up,
-            [0, -1, 0] => Direction::Down,
-            [0, 0, -1] => Direction::North,
-            [0, 0, 1] => Direction::South,
-            [-1, 0, 0] => Direction::West,
-            _ => Direction::East,
-        };
         // BlockItem.place through the vanilla placement rules.
-        let ctx = PlaceContext {
-            clicked_pos: BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]),
-            face,
-            hit: Vec3::new(hit.point[0], hit.point[1], hit.point[2]),
-            inside: hit.inside,
-            source: sunrise_world::level::PlacementSource::Player {
-                yaw: self.common.yaw,
-                pitch: self.common.pitch,
-                sneaking: self.server_acting_sneak(),
-            },
-            item: stack.item.to_string(),
-            can_use_game_master_blocks: self.common.can_use_game_master_blocks(),
-        };
+        let ctx = self.block_place_context(hit, &stack.item, self.server_acting_sneak());
         let Some(placed) = self.place_item_block(&ctx, true, &stack)? else {
             self.server_process_level_events()?;
             // BlockItem.useOn: a consumable that could not be placed is used,
@@ -719,7 +700,7 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .mobs
                             .iter_mut()
-                            .find(|m| m.id == id)?
+                            .find(|m| m.core.id == id)?
                             .random
                             .next_float()
                     }
@@ -798,8 +779,8 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == id)
-                            .map(|m| m.position)?
+                            .find(|m| m.core.id == id)
+                            .map(|m| m.core.position)?
                     }
                     None => self.common.player.as_ref()?.position,
                 };

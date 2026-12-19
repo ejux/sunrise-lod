@@ -63,7 +63,7 @@ fn zombie<'a>(game: &'a sunrise_gameplay::game::ServerGame<'_>, x: f64) -> &'a M
     game.entities
         .mobs
         .iter()
-        .find(|m| m.species() == Species::Zombie && m.position.x == x)
+        .find(|m| m.species() == Species::Zombie && m.core.position.x == x)
         .unwrap_or_else(|| panic!("no zombie at x={x}"))
 }
 

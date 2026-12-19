@@ -525,11 +525,7 @@ impl ServerGame<'_> {
         self.containers().get(view, slot)?;
         let target = self.slot_mut_at(view, slot)?;
         let current = target.as_mut()?;
-        let one = ItemStack {
-            count: 1,
-            ..current.clone()
-        };
-        current.count -= 1;
+        let one = current.split_off(1);
         if current.count == 0 {
             *target = None;
         }
@@ -542,11 +538,7 @@ impl ServerGame<'_> {
         if item.count == 0 {
             return None;
         }
-        let one = ItemStack {
-            count: 1,
-            ..item.clone()
-        };
-        item.count -= 1;
+        let one = item.split_off(1);
         self.pot_store(pos, &mut tag, (item.count > 0).then_some(item));
         Some(one)
     }
@@ -789,7 +781,7 @@ impl ServerGame<'_> {
             .entities
             .dropped
             .last()
-            .filter(|item| item.id == id)
+            .filter(|item| item.core.id == id)
         else {
             return;
         };
@@ -818,8 +810,8 @@ impl ServerGame<'_> {
             let item = &self.common.entities.dropped[i];
             // `ItemEntity.tick` moves 1 of 4 ticks while resting;
             // `checkInsideBlocks` only follows a move.
-            let moved = item.position != item.previous
-                || item.ticks.wrapping_add(item.id).is_multiple_of(4);
+            let moved = item.core.position != item.previous
+                || item.ticks.wrapping_add(item.core.id).is_multiple_of(4);
             if !moved || item.stack.count == 0 {
                 i += 1;
                 continue;
@@ -1129,15 +1121,15 @@ impl ServerGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.position)
+                .find(|c| c.core.id == id)
+                .map(|c| c.core.position)
                 .or_else(|| {
                     self.common
                         .entities
                         .boats
                         .iter()
-                        .find(|b| b.id == id)
-                        .map(|b| b.position)
+                        .find(|b| b.core.id == id)
+                        .map(|b| b.core.position)
                 });
             if let Some(p) = at {
                 return [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
@@ -1373,7 +1365,7 @@ impl ServerGame<'_> {
                     super::minecarts::CartKind::Chest | super::minecarts::CartKind::Hopper
                 ) && meets(c.bounds())
             })
-            .map(|c| c.id)
+            .map(|c| c.core.id)
             .collect();
         found.extend(
             self.common
@@ -1381,7 +1373,7 @@ impl ServerGame<'_> {
                 .boats
                 .iter()
                 .filter(|b| b.chest && meets(b.bounds()))
-                .map(|b| b.id),
+                .map(|b| b.core.id),
         );
         found
     }
@@ -1468,7 +1460,12 @@ impl ServerGame<'_> {
         id: u32,
         f: impl FnOnce(&mut Self, &View) -> R,
     ) -> Option<R> {
-        let mut items = if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id)
+        let mut items = if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
         {
             self.unpack_loot(
                 sunrise_gameplay_common::game::container_loot_level::LootTarget::Cart(id),
@@ -1479,7 +1476,12 @@ impl ServerGame<'_> {
                 .carts
                 .update(i, |c| std::mem::take(&mut c.items))
         } else {
-            let i = self.common.entities.boats.iter().position(|b| b.id == id)?;
+            let i = self
+                .common
+                .entities
+                .boats
+                .iter()
+                .position(|b| b.core.id == id)?;
             self.unpack_boat_loot(i, false);
             self.common
                 .entities
@@ -1490,9 +1492,21 @@ impl ServerGame<'_> {
         let (view, open) = self.lend_items(key, &mut items);
         let result = f(self, &view);
         self.reclaim_items(key, open, &mut items);
-        if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|c| c.core.id == id)
+        {
             self.common.entities.carts.update(i, |c| c.items = items);
-        } else if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+        } else if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|b| b.core.id == id)
+        {
             self.common.entities.boats.update(i, |b| b.items = items);
         }
         Some(result)
@@ -1637,9 +1651,13 @@ impl ServerGame<'_> {
         }
         // The cart's slots are edited as a container under the placeholder key
         // its menu uses; when that menu is open the placeholder is the live copy.
-        let key = (i32::MAX - 15, super::minecarts::CART_KEY_Y, cart.id as i32);
+        let key = (
+            i32::MAX - 15,
+            super::minecarts::CART_KEY_Y,
+            cart.core.id as i32,
+        );
         let (view, open) = self.lend_items(key, &mut cart.items);
-        let p = cart.position;
+        let p = cart.core.position;
         // getLevelY is the cart's y + 0.5, so the container is the block at
         // y + 1.5, and Hopper.SUCK_AABB (moved by getLevel - 0.5) starts 11/16
         // above the cart.
@@ -1809,17 +1827,14 @@ pub(in crate::game) mod item_column_tests {
             fall_distance: 0.0,
             random: sunrise_core::random::LegacyRandom::new(0),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
             no_gravity: false,
             health: 5,
             fire_ticks: 0,
-            id,
             stack: ItemStack::new("minecraft:stone", 1),
             thrower: None,
             target: None,
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
             vertical_collision: false,
             age: 0,
@@ -1866,7 +1881,7 @@ pub(in crate::game) mod item_column_tests {
         assert!(columns.may_reach_area(&items, far.0, far.1));
         assert!(!columns.may_reach_area(&items, far.0, far.1));
         items.update(0, |item| {
-            item.position = sunrise_core::geometry::Vec3::new(100.5, 64.0, 100.5)
+            item.core.position = sunrise_core::geometry::Vec3::new(100.5, 64.0, 100.5)
         });
         assert!(columns.may_reach_area(&items, far.0, far.1));
         assert!(columns.may_reach_area(&items, far.0, far.1));
@@ -1877,9 +1892,9 @@ pub(in crate::game) mod item_column_tests {
     fn no_player_with_an_item_in_reach_is_skipped() {
         // guest_pickups' horizontal test, on every item.
         let touches = |items: &[ItemEntity], p: [f64; 3]| {
-            items
-                .iter()
-                .any(|d| (d.position.x - p[0]).abs() < 1.5 && (d.position.z - p[2]).abs() < 1.5)
+            items.iter().any(|d| {
+                (d.core.position.x - p[0]).abs() < 1.5 && (d.core.position.z - p[2]).abs() < 1.5
+            })
         };
         let mut seed = 0x0bad_5eed_u64;
         let mut next = |range: f64| {

@@ -34,7 +34,7 @@ mod tests {
                 .update(0, |c| c.command.set_command("kill @s"));
             assert!(game.perform_cart_command(41));
             assert_eq!(game.entities.carts.len(), 1);
-            assert_eq!(game.entities.carts[0].id, 42);
+            assert_eq!(game.entities.carts[0].core.id, 42);
             assert_eq!(game.entities.carts[0].command.success_count, 0);
         });
     }

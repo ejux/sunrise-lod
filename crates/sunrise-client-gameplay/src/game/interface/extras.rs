@@ -1,9 +1,5 @@
 //! Sunrise's extras in the game (`docs/extras.md`).
 //! Each hook does nothing while its extra is off and no mod uses it.
-#[path = "extras/mouse_tweaks.rs"]
-pub mod mouse_tweaks;
-#[path = "extras/sorting.rs"]
-mod sorting;
 
 use super::Screen;
 use std::time::Duration;

@@ -7,6 +7,21 @@ impl crate::game::CommonGame<'_> {
     pub fn store_light_emission(&mut self, key: (i32, i32), cell: u32, emission: Option<u8>) {
         store_light_emission(&mut self.world, key, cell, emission);
     }
+
+    /// Queue `pos` for a light check (`LevelLightEngine.checkBlock`) at the next light update,
+    /// deduplicating repeated checks at the same position before the next ask.
+    pub fn queue_light_check(&mut self, pos: [i32; 3]) {
+        let [x, y, z] = pos;
+        let edits = &self.world.light_edits;
+        if let Some(&i) = self.world.light_checks.get(&(x, y, z))
+            && edits.get(i).is_some_and(|edit| edit.0 == (x, y, z))
+        {
+            return;
+        }
+        self.world.light_checks.insert((x, y, z), edits.len());
+        let state = self.world.block(x, y, z).0;
+        self.world.light_edits.push(((x, y, z), state, state));
+    }
 }
 
 pub fn store_light_emission(

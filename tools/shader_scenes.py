@@ -31,11 +31,13 @@ command line is wrong.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -47,10 +49,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tools import shader_scenes_supervise as sv  # noqa: E402
 from tools.shader_scenes_report import (  # noqa: E402
-    INVALID, RENDERER_KEYS, RUN_MARK, SETUP_FAILED, SIDES, compare, scene_hash, sha256_file, summary)
+    INVALID, RENDERER_KEYS, RUN_MARK, SETUP_FAILED, SIDES, compare, inside_out, scene_hash, sha256_file, summary)
 
 SCENES = ROOT / "tools/shader-scenes/scenes.json"
+SUPERVISOR = ROOT / "tools/shader_scenes_supervise.py"
 FREEZE = "tick freeze"
 # Vanilla's commands.tick.status.* lines that `tick query` answers with (assets/minecraft/lang/en_us.json).
 TICK_FROZEN = "The game is frozen"
@@ -89,6 +93,12 @@ LOADING_REFUSAL = "nothing left to load"
 # one): taken again, at most this many times in all.
 CHANGED_REFUSAL = "changed while it ran"
 CAPTURE_ATTEMPTS = 3
+# 🤖 Agent: how long stopping a game waits, each step bounded (stop_game): for the reply to its quit, for it to exit
+# after that quit (the save included), after SIGTERM to every process of the launch, and after SIGKILL to those left
+# (the kernel ends a killed process without its help; this last wait only bounds one stuck in the kernel). It is
+# also how long a sunrise-ctl that outlived its reply's timeout gets to exit once killed.
+# These are tooling bounds chosen here, not vanilla or NeoForge values.
+QUIT_REPLY_WAIT, QUIT_WAIT, TERM_WAIT, KILL_WAIT = 120, 60, 30, 10
 
 
 # options.txt lines the tool sets over the scene's: PackWatch reads each teleport's feedback in the log, which the
@@ -510,10 +520,13 @@ def stage_pack(pack, game_dir):
 
 # Runs ------------------------------------------------------------------------------------------------------------
 
-def fresh_folder(folder, replace, mark=RUN_MARK):
-    """A fresh folder for a run. An existing one is only removed with --replace, and only when it carries this
-    tool's mark (a folder some earlier run of this tool made)."""
-    folder = Path(folder)
+def fresh_folder(out, folder, replace, mark=RUN_MARK):
+    """A fresh folder for a run, under `out` (--out). An existing one is only removed with --replace, and only when
+    it carries this tool's mark (a folder some earlier run of this tool made). A symbolic link on the way from `out`
+    to the folder or its mark is refused before anything is read through it (inside_out), so --replace never
+    removes another run's folder that a link points at."""
+    # 🤖 Agent: checks every part from `out` down to the mark, the folder included; only the path checked is used.
+    folder = inside_out(out, Path(folder) / mark).parent
     if folder.exists():
         if not replace:
             raise SystemExit(f"{folder} exists: pass --replace to run it again")
@@ -582,11 +595,19 @@ class Sunrise:
         self.ctl, self.socket, self.env = ctl, socket, env
 
     def __call__(self, *words, check=True, timeout=600):
-        done = subprocess.run([str(self.ctl), "--socket", str(self.socket), *map(str, words)], env=self.env,
-                              capture_output=True, text=True, timeout=timeout)
-        lines = [l for l in done.stdout.splitlines() if l.startswith("{")]
+        ctl = subprocess.Popen([str(self.ctl), "--socket", str(self.socket), *map(str, words)], env=self.env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            reply = json.loads(lines[-1]) if lines else {"error": done.stderr.strip() or "no reply"}
+            stdout, stderr = ctl.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as late:
+            # 🤖 Agent: killed, then waited for only so long (subprocess.run would wait for it without a deadline).
+            ctl.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                ctl.communicate(timeout=KILL_WAIT)
+            raise late
+        lines = [l for l in stdout.splitlines() if l.startswith("{")]
+        try:
+            reply = json.loads(lines[-1]) if lines else {"error": stderr.strip() or "no reply"}
         except ValueError as error:
             reply = {"error": f"a reply that is not JSON ({error})"}
         if not isinstance(reply, dict):
@@ -1060,22 +1081,97 @@ def game_environment(folder, extra_env):
     return env
 
 
-def start_game(args, scenes, command, env, log_path, cwd):
+def supervised():
+    """Whether launches run under tools/shader_scenes_supervise.py: on Linux, with a /proc to read and working
+    pidfds (the supervisor signals through them alone)."""
+    return sys.platform.startswith("linux") and (sv.PROC / "self" / "stat").exists() and sv.pidfds_work()
+
+
+def start_game(args, scenes, command, env, log_path, cwd, status_path):
+    """Starts the game (in its display wrapper) in a session of its own. Where supervised(), it runs under the launch
+    supervisor, which keeps every process the launch starts in its own tree (a detached one included) and stops
+    them all when stop_game asks; its status lines go to `status_path`."""
+    command = display_command(args, scenes, command)
+    if supervised():
+        command = [sys.executable, "-I", str(SUPERVISOR), str(status_path), str(TERM_WAIT), str(KILL_WAIT), "--",
+                   *command]
     with open(log_path, "w") as log:
-        return subprocess.Popen(display_command(args, scenes, command), cwd=cwd, env=env, stdout=log,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        return subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=os.name == "posix")
 
 
-def stop_game(proc, timeout=60):
+def launch_status(status_path):
+    """What the supervisor wrote to `status_path` (its JSON lines, later values over earlier ones); {} when it wrote
+    nothing readable."""
+    status = {}
+    try:
+        lines = Path(status_path).read_text(errors="replace").splitlines()
+    except OSError:
+        return status
+    for line in lines:
+        try:
+            values = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(values, dict):
+            status.update(values)
+    return status
+
+
+def _wait(proc, timeout):
+    """proc.wait, bounded: True once it exited."""
     try:
         proc.wait(timeout=timeout)
+        return True
     except subprocess.TimeoutExpired:
-        proc.terminate()
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        return False
+
+
+# What stop_game returns, among the pids left, when the supervisor wrote no list of them: what is left is unknown.
+NO_RECORD = "unknown (the launch supervisor left no completion record)"
+
+
+def stop_game(proc, status_path=None, quit_wait=None, term_wait=None, kill_wait=None):
+    """Stops a game start_game started, whatever its quit did, and returns the pids still alive once it gave up
+    (none, unless one is stuck in the kernel), with NO_RECORD among them when the supervisor left no record of
+    them. Every wait is bounded, the whole stop by quit_wait + term_wait +
+    3 * kill_wait.
+
+    Supervised (status_path given): waits up to quit_wait for the launch to end by itself, then asks the supervisor
+    to stop it (SIGTERM: it SIGTERMs every process of the launch, waits up to term_wait, SIGKILLs those left and waits
+    up to kill_wait) and waits that long and one kill_wait more for it to exit; a supervisor that still hasn't is
+    SIGKILLed with its process group. Without a supervisor (no /proc: not Linux): waits up to quit_wait, then
+    SIGTERM, up to term_wait, then SIGKILL, up to kill_wait, the started process alone."""
+    quit_wait = QUIT_WAIT if quit_wait is None else quit_wait
+    term_wait = TERM_WAIT if term_wait is None else term_wait
+    kill_wait = KILL_WAIT if kill_wait is None else kill_wait
+    if status_path is None:
+        if _wait(proc, quit_wait):
+            return []
+        def kill_group():
+            # 🤖 Agent: the game was started in its own session, so its group id is its pid: a child it left behind dies too.
+            if hasattr(os, "killpg"):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+
+        for stop, wait in ((proc.terminate, term_wait), (kill_group, kill_wait)):
+            stop()
+            if _wait(proc, wait):
+                return []
+        return [proc.pid]
+    if not _wait(proc, quit_wait):
+        proc.send_signal(signal.SIGTERM)
+        if not _wait(proc, term_wait + 2 * kill_wait):
+            # 🤖 Agent: the supervisor is our unreaped child, so its pid (its group's id) can't name another process.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            if not _wait(proc, kill_wait):
+                return [proc.pid, NO_RECORD]
+    left = launch_status(status_path).get("left")
+    # 🤖 Agent: no completion record (a write that failed, a supervisor killed or refused): not a clean stop.
+    return list(left) if isinstance(left, list) else [NO_RECORD]
 
 
 def wait_for_socket(game, proc, timeout):
@@ -1098,36 +1194,23 @@ def binaries(bin_dir):
     return Path(client), Path(ctl)
 
 
-def find_descendant(pid, exe, proc=Path("/proc")):
-    """The pid of the first process under `pid` (itself included) running `exe`, from /proc's children lists; None
-    when there is none."""
+def find_descendant(pid, exe, proc=None):
+    """The pid of the first process under `pid` (itself included) running `exe`, from /proc; None when there is
+    none (or no /proc)."""
     want = os.path.realpath(exe)
-    queue, seen = [pid], set()
-    while queue:
-        current = queue.pop(0)
-        if current in seen:
-            continue
-        seen.add(current)
+    proc = sv.PROC if proc is None else proc
+    for current in [pid, *sv.descendants(pid, proc)]:
         try:
             if os.path.realpath(proc / str(current) / "exe") == want:
                 return current
         except OSError:
             pass
-        for children in sorted((proc / str(current) / "task").glob("*/children")):
-            try:
-                queue += [int(c) for c in children.read_text().split()]
-            except (OSError, ValueError):
-                pass
     return None
 
 
-def pid_state(pid, proc=Path("/proc")):
+def pid_state(pid, proc=None):
     """"running", or "gone" when /proc has no live process `pid` (exited, or a zombie its parent has not reaped)."""
-    try:
-        stat = (proc / str(pid) / "stat").read_text()
-    except OSError:
-        return "gone"
-    return "gone" if stat[stat.rfind(")") + 2:].startswith(("Z", "X")) else "running"
+    return "running" if sv.stat_fields(pid, proc) else "gone"
 
 
 def describe_processes(state):
@@ -1135,7 +1218,9 @@ def describe_processes(state):
     "status" (the exit status we read, None while it runs) or "state" ("running", "gone")}."""
     parts = []
     for name, info in state.items():
-        if info.get("pid") is None:
+        if "error" in info:
+            parts.append(f"{name}: {info['error']}")
+        elif info.get("pid") is None:
             parts.append(f"{name}: pid unknown")
         elif "status" in info:
             status = info["status"]
@@ -1156,19 +1241,45 @@ class Game:
         self.ctl = Sunrise(ctl, self.sock_dir / "ctl.sock", env)
         self.env, self.game_args, self.proc = env, game_args, None
         self.log = self.folder / "home" / "logs" / "latest.log"
+        # The supervisor's status lines (start_game), when the launch is supervised.
+        self.status_path = self.folder / "launch-status.jsonl" if supervised() else None
         self.client_pid, self.before_cleanup, self.after_cleanup = None, None, None
 
+    def exit_status(self):
+        """The game's exit status: the wrapper's (its display's, or the client's with --display current) as the
+        supervisor reaped it, or the started process's own without one; None while it runs or when unknown."""
+        if self.proc is None:
+            return None
+        if self.status_path is None:
+            return self.proc.poll()
+        return launch_status(self.status_path).get("wrapper_status")
+
     def processes(self):
-        """What the game's processes were doing, by process: the gamescope wrapper we started (its exit status once
-        it exited) and the sunrise-client in it (running or gone: gamescope reaps it, so its status is not ours to
-        read); with --display current, sunrise-client is the process we started."""
+        """What the game's processes were doing, by process: the wrapper started for it (gamescope, or with
+        --display current sunrise-client itself: its exit status once it exited) and, in gamescope, the
+        sunrise-client (running or gone: gamescope reaps it, so its status is not ours to read). Supervised, also the
+        launch: running while any process it started is alive, the client included when its pid was never found."""
         if self.proc is None:
             return {}
-        if self.args.display == "current":
-            return {"sunrise-client": {"pid": self.proc.pid, "status": self.proc.poll()}}
-        return {"gamescope": {"pid": self.proc.pid, "status": self.proc.poll()},
-                "sunrise-client": {"pid": self.client_pid,
-                                   **({"state": pid_state(self.client_pid)} if self.client_pid else {})}}
+        if self.status_path is None:
+            wrapper = {"pid": self.proc.pid, "status": self.proc.poll()}
+        else:
+            wrapper = {"pid": launch_status(self.status_path).get("wrapper_pid"), "status": self.exit_status()}
+        state = {"sunrise-client": wrapper} if self.args.display == "current" else {
+            "gamescope": wrapper, "sunrise-client": {"pid": self.client_pid,
+                                                     **({"state": pid_state(self.client_pid)} if self.client_pid
+                                                        else {})}}
+        if self.status_path is not None:
+            running = self.proc.poll() is None and bool(sv.descendants(self.proc.pid))
+            state["launch"] = {"pid": self.proc.pid, "state": "running" if running else "gone"}
+        return state
+
+    def _processes(self):
+        """processes(), or a note of why it couldn't be read: reading them never stands in the way of the stop."""
+        try:
+            return self.processes()
+        except Exception as error:  # 🤖 Agent: a diagnostic only; the stop must run whatever it raises.
+            return {"processes": {"error": f"could not be read ({type(error).__name__}: {error})"}}
 
     def __enter__(self):
         width, height = self.scenes["size"]
@@ -1179,7 +1290,7 @@ class Game:
         limit = self.scenes["load_timeout_seconds"]
         try:
             self.proc = start_game(self.args, self.scenes, command, self.env, self.folder / "game-stdout.log",
-                                   self.folder / "game")
+                                   self.folder / "game", self.status_path)
             if not wait_for_socket(self.ctl, self.proc, limit):
                 raise RuntimeError(f"Sunrise did not open its control socket; see {self.folder / 'game-stdout.log'}")
             self.client_pid = find_descendant(self.proc.pid, self.client)
@@ -1192,16 +1303,18 @@ class Game:
 
     def __exit__(self, *_):
         # Read before the quit and the stop below change it: whether a process had already exited on its own.
-        self.before_cleanup = self.processes()
+        self.before_cleanup = self._processes()
         try:
             if self.proc is not None:
                 try:
-                    self.ctl("quit", check=False, timeout=120)
+                    self.ctl("quit", check=False, timeout=QUIT_REPLY_WAIT)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 finally:
-                    stop_game(self.proc)
-                    self.after_cleanup = self.processes()
+                    left = stop_game(self.proc, self.status_path)
+                    self.after_cleanup = self._processes()
+                    if left:
+                        print(f"{self.folder}: processes still alive after SIGKILL: {left}", file=sys.stderr)
             if self.log.exists():
                 shutil.copy(self.log, self.folder / "game.log")
         finally:
@@ -1231,7 +1344,7 @@ def prepare_game_dir(scenes, game_dir, resources):
 
 def run_capture(args, scenes, side, bin_dir, extra_env, pack):
     """One side's run of one pack: every view captured in one game. Returns the run's record (also run.json)."""
-    folder = fresh_folder(Path(args.out) / side / pack_key(pack), args.replace)
+    folder = fresh_folder(args.out, Path(args.out) / side / pack_key(pack), args.replace)
     game_dir = folder / "game"
     prepare_game_dir(scenes, game_dir, args.resources)
     generation = copy_world(args.out, game_dir, scenes)
@@ -1296,7 +1409,7 @@ def run_world(args, scenes, bin_dir):
     # --replace first: it is also the way out of a published world that can't be read.
     if not args.replace and world_generation(out) is not None:
         raise SystemExit(f"{world} has a published world: pass --replace to make it again")
-    scratch = fresh_folder(out / "build" / f"world-run-{uuid.uuid4().hex[:8]}", False)
+    scratch = fresh_folder(out, out / "build" / f"world-run-{uuid.uuid4().hex[:8]}", False)
     prepare_game_dir(scenes, scratch / "game", args.resources)
     env = game_environment(scratch, {})
     env.pop("SUNRISE_STILL")
@@ -1313,7 +1426,7 @@ def run_world(args, scenes, bin_dir):
             camera = sunrise_camera(ctl("state"))
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         raise SystemExit(f"world not published: {error} (see {scratch})") from None
-    status = game.proc.returncode
+    status = game.exit_status()
     first = scenes["views"][0]
     if camera.get("dimension") != dimension_id(first["dimension"]) or camera.get("pos") != first["pos"]:
         problems.append(f"the camera ended at {camera.get('dimension')} {camera.get('pos')}, not the first view")
@@ -1333,19 +1446,23 @@ def publish_world(out, save, scenes, bin_dir):
     OUT/world/current.json is pointed at it, by one atomic rename. Until that rename the previous generation stays
     the published one, and it is kept afterwards (a capture copying it at that moment still finds it whole)."""
     world = Path(out) / "world"
+    world_id = uuid.uuid4().hex
+    folder = world / "generations" / world_id
+    pending = world / f"current.json.{world_id}"
+    # 🤖 Agent: every path written below, checked before the first write (a linked world, mark, generations folder or
+    # pointer would carry the write outside OUT).
+    for path in (world / RUN_MARK, folder, pending, world / "current.json"):
+        inside_out(out, path)
     if world.exists() and not (world / RUN_MARK).exists():
         raise SystemExit(f"{world} was not made by this tool; not publishing into it")
     world.mkdir(parents=True, exist_ok=True)
     (world / RUN_MARK).write_text("")
-    world_id = uuid.uuid4().hex
-    folder = world / "generations" / world_id
     folder.mkdir(parents=True)
     shutil.copytree(save, folder / WORLD, ignore=shutil.ignore_patterns("session.lock"))
     client, _ = binaries(bin_dir)
     (folder / "generation.json").write_text(json.dumps(
         {"world_id": world_id, "scene_hash": scene_hash(scenes), "seed": scenes["seed"],
          "binary_sha256": sha256_file(client), "save_sha256": staged_digest(folder / WORLD)}, indent=2) + "\n")
-    pending = world / f"current.json.{world_id}"
     pending.write_text(json.dumps({"world_id": world_id}) + "\n")
     os.replace(pending, world / "current.json")
     print(f"world published: {folder / WORLD}")
@@ -1435,12 +1552,13 @@ def absolute_paths(args, cwd=None):
     base = Path(cwd or os.getcwd())
 
     def absolute(value):
-        return value if value is None or value == "none" else str((base / value).resolve())
+        return str((base / value).resolve())
     for key in ("scenes", "out", "resources", "bin_dir", "base_bin_dir", "head_bin_dir"):
         if getattr(args, key, None) is not None:
             setattr(args, key, absolute(getattr(args, key)))
     if hasattr(args, "pack"):
-        args.pack = [absolute(p) for p in args.pack]
+        # `none` (no pack) is --pack's word alone: any other path named none is a path.
+        args.pack = [p if p == "none" else absolute(p) for p in args.pack]
     return args
 
 

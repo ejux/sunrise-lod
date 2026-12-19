@@ -16,9 +16,9 @@ impl super::Mob {
         let subject = self.collision_subject(tags);
         let context = CollisionContext::for_entity(
             CollisionEntity {
-                identity: EntityIdentity(u64::from(self.id)),
+                identity: EntityIdentity(u64::from(self.core.id)),
                 kind: EntityContextKind::Living,
-                y: self.position.y,
+                y: self.core.position.y,
                 descending: false,
                 main_hand: subject.main_hand,
             },

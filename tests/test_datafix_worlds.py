@@ -522,6 +522,49 @@ class BuildCleanupTests(unittest.TestCase):
         self.assertEqual((events, str(error)), (['joined', 'left', 'stopped'], 'stop failed'))
 
 
+class BuildSceneSaveTimeoutTests(unittest.TestCase):
+    """build_scene() and build() give the cold save-all flush a 600 s wait while keeping 60 s for other commands."""
+
+    def test_the_scene_save_all_flush_waits_600_seconds(self):
+        calls = []
+
+        def run(command, timeout=60):
+            calls.append((command, timeout))
+            return []
+
+        with mock.patch.object(worlds, 'time', SimpleNamespace(sleep=lambda seconds: None)), \
+                mock.patch.object(worlds.scene, 'player_commands', return_value=[]):
+            worlds.build_scene(None, run, lambda *args: None, 1, 2, {'level-type': 'flat'}, None, 3700)
+        self.assertEqual(calls, [('save-all flush', 600)])
+
+    def test_build_passes_the_scene_timeout_to_the_server(self):
+        calls = []
+
+        class FakeServer:
+            def __init__(self, directory, *args):
+                (directory / 'world').mkdir(parents=True, exist_ok=True)
+
+            def run(self, command, timeout=60):
+                calls.append((command, timeout))
+                return []
+
+            def stop(self, *, save):
+                pass
+
+        def scene(server, run, Bot, *args):
+            run('save-all flush', timeout=600)
+            run('say hi')
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(worlds, 'LOCAL', Path(temp)), \
+                mock.patch.object(worlds, 'server_jar', return_value=(Path('server.jar'), 3700, 770)), \
+                mock.patch.object(worlds, 'java', return_value='java'), mock.patch.object(worlds, 'Server', FakeServer), \
+                mock.patch.object(worlds, 'free_port', return_value=12345), \
+                mock.patch.object(worlds, 'Bot', mock.Mock()), mock.patch.object(worlds, 'build_scene', scene), \
+                mock.patch.object(worlds, 'time', SimpleNamespace(sleep=lambda seconds: None)):
+            worlds.build('1.21.5')
+        self.assertEqual(calls, [('save-all flush', 600), ('say hi', 60)])
+
+
 class BuildDebugWorldTests(unittest.TestCase):
     """build() of the debug world with the servers replaced: the first server is stopped whatever its spawn command does."""
 

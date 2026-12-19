@@ -111,9 +111,9 @@ fn shove(game: &mut sunrise_gameplay::game::ServerGame<'_>, holder: u32, x: f64)
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == holder)
+        .position(|m| m.core.id == holder)
         .unwrap();
-    game.entities.mobs.update(i, |m| m.position.x = x);
+    game.entities.mobs.update(i, |m| m.core.position.x = x);
     game.carry_pass(&start);
 }
 
@@ -145,15 +145,15 @@ fn a_collider_shoves_a_body_crossed_only_mid_sweep() {
                 shove(game, holder, 6.5);
                 // The box ends at x=6.75; the item's half width is 0.125.
                 assert_eq!(
-                    game.entities.dropped[0].position,
+                    game.entities.dropped[0].core.position,
                     Vec3::new(6.75 + 0.125 + 0.01, 70.25, 4.5)
                 );
                 assert_eq!(
-                    game.entities.dropped[0].velocity,
+                    game.entities.dropped[0].core.velocity,
                     Vec3::new(0.0, 0.0, 0.0625)
                 );
                 assert_eq!(
-                    game.entities.dropped[1].position,
+                    game.entities.dropped[1].core.position,
                     Vec3::new(4.5, 70.25, 5.375)
                 );
             });
@@ -183,7 +183,7 @@ fn a_collider_shove_stops_at_a_wall_without_impact_damage() {
                 game.entities.dropped.push(item);
                 shove(game, holder, 6.5);
                 assert_eq!(
-                    game.entities.dropped[0].position,
+                    game.entities.dropped[0].core.position,
                     Vec3::new(6.0 - 0.125, 70.25, 4.5)
                 );
                 assert_eq!(game.entities.dropped[0].health, health);
@@ -223,10 +223,13 @@ fn a_later_shove_collides_with_a_holder_already_displaced() {
                     .unwrap();
                 shove(game, source, 6.5);
                 let first_x = 6.75 + 0.125 + 0.01;
-                assert_eq!(game.entities.dropped[0].position.x, first_x);
+                assert_eq!(game.entities.dropped[0].core.position.x, first_x);
                 // The first item's box began behind the second item. After the first shove,
                 // its west face stops the second item before the source's end position.
-                assert_eq!(game.entities.dropped[1].position.x, first_x - 1.0 - 0.125);
+                assert_eq!(
+                    game.entities.dropped[1].core.position.x,
+                    first_x - 1.0 - 0.125
+                );
             });
         },
     );
@@ -256,8 +259,8 @@ fn a_cancelled_turning_shove_leaves_velocity_alone() {
                     let velocity = Vec3::new(-0.3, 0.0, 0.2);
                     game.entities.dropped.push(item(80, 5.2, 4.5, velocity));
                     turn(game, holder, 90.0);
-                    assert_eq!(game.entities.dropped[0].position, from);
-                    assert_eq!(game.entities.dropped[0].velocity, velocity);
+                    assert_eq!(game.entities.dropped[0].core.position, from);
+                    assert_eq!(game.entities.dropped[0].core.velocity, velocity);
                 });
             });
         },
@@ -296,22 +299,30 @@ fn an_upward_shove_leaves_the_colliders_vertical_speed() {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == holder)
+                    .position(|m| m.core.id == holder)
                     .unwrap();
-                game.entities.mobs.update(i, |m| m.position.y = PIG_Y + 0.3);
+                game.entities
+                    .mobs
+                    .update(i, |m| m.core.position.y = PIG_Y + 0.3);
                 game.carry_pass(&start);
                 assert!(
-                    (game.entities.dropped[0].position.y - 70.41).abs() < 1.0e-6,
+                    (game.entities.dropped[0].core.position.y - 70.41).abs() < 1.0e-6,
                     "falling body: {}",
-                    game.entities.dropped[0].position.y
+                    game.entities.dropped[0].core.position.y
                 );
-                assert_eq!(game.entities.dropped[0].velocity, Vec3::new(0.0, rise, 0.0));
+                assert_eq!(
+                    game.entities.dropped[0].core.velocity,
+                    Vec3::new(0.0, rise, 0.0)
+                );
                 assert!(
-                    (game.entities.dropped[1].position.y - 70.41).abs() < 1.0e-6,
+                    (game.entities.dropped[1].core.position.y - 70.41).abs() < 1.0e-6,
                     "rising body: {}",
-                    game.entities.dropped[1].position.y
+                    game.entities.dropped[1].core.position.y
                 );
-                assert_eq!(game.entities.dropped[1].velocity, Vec3::new(0.0, 0.5, 0.0));
+                assert_eq!(
+                    game.entities.dropped[1].core.velocity,
+                    Vec3::new(0.0, 0.5, 0.0)
+                );
             });
         },
     );
@@ -406,10 +417,13 @@ fn a_rider_on_a_turning_collider_is_carried_and_not_shoved_again() {
                 game.entities.dropped.push(rider);
                 turn(game, holder, 90.0);
                 assert_eq!(
-                    game.entities.dropped[0].position,
+                    game.entities.dropped[0].core.position,
                     Vec3::new(4.5, 70.25, 3.5)
                 );
-                assert_eq!(game.entities.dropped[0].velocity, Vec3::new(-0.3, 0.0, 0.2));
+                assert_eq!(
+                    game.entities.dropped[0].core.velocity,
+                    Vec3::new(-0.3, 0.0, 0.2)
+                );
             });
         },
     );

@@ -51,7 +51,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             (&mut a.client_effects.list, &mut a.darkness_blend)
         } else {

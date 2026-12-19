@@ -65,17 +65,18 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
     }
     fn entity_block(&self, uuid: Uuid) -> Option<[i32; 3]> {
         let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.entities.mobs.iter().find(|m| m.id == *id)?;
-        (!m.removed && m.alive())
-            .then(|| [m.position.x, m.position.y, m.position.z].map(|v| v.floor() as i32))
+        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
+        (!m.removed && m.alive()).then(|| {
+            [m.core.position.x, m.core.position.y, m.core.position.z].map(|v| v.floor() as i32)
+        })
     }
     fn entity_box(&self, uuid: Uuid) -> Option<([f64; 3], f32)> {
         let (id, _) = self.game.persist.uuids.iter().find(|(_, u)| **u == uuid)?;
-        let m = self.game.entities.mobs.iter().find(|m| m.id == *id)?;
+        let m = self.game.entities.mobs.iter().find(|m| m.core.id == *id)?;
         let b = m.bounds();
         (!m.removed && m.alive()).then(|| {
             (
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 (b.max_position().y - b.min_position().y) as f32,
             )
         })
@@ -294,9 +295,9 @@ impl crate::game::ServerGame<'_> {
                             .entities
                             .mobs
                             .iter_mut()
-                            .find(|m| m.id == id && !m.removed)
+                            .find(|m| m.core.id == id && !m.removed)
                     {
-                        let at = m.position;
+                        let at = m.core.position;
                         let drops = sunrise_sim::mobs::drops::drop_preserved_equipment(m);
                         for stack in drops {
                             self.spawn_at_location(at, 0.0, stack);

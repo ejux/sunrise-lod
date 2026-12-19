@@ -86,6 +86,30 @@ impl crate::game::ClientGame<'_> {
     /// guest-acting contexts). A gamepad can close it (B, Start) but not click on
     /// it: its clicks don't reach the mouse hooks.
     pub fn mod_screen_open(&mut self, mod_id: &str) -> bool {
+        self.open_mod_screen_inner(mod_id, false)
+    }
+    fn current_parent_screen(&self) -> Option<crate::game::client_side::ParentScreen> {
+        use crate::game::client_side::ParentScreen;
+        match self.client.screen {
+            Screen::Options => Some(ParentScreen::Options),
+            Screen::Mod => self.mod_screen().map(|id| ParentScreen::Mod(id.to_owned())),
+            _ => None,
+        }
+    }
+    fn current_screen_view_for_mod_open(&self) -> mod_api::ScreenView<'_> {
+        if self.screen_over_playing() {
+            self.observed_screen_view()
+                .unwrap_or_else(|| self.screen_change_view(self.client.screen))
+        } else if self.client.screen == Screen::Playing
+            && let Some(title) = self.client.title.0.as_ref()
+        {
+            let none = self.screen_change_view(Screen::Playing);
+            screen_view_with_id(&none, title.mode.id())
+        } else {
+            self.screen_change_view(self.client.screen)
+        }
+    }
+    fn open_mod_screen_inner(&mut self, mod_id: &str, as_child: bool) -> bool {
         let unavailable = self.client.renderer.0.is_none()
             || (self.common.player.is_none() && self.client.title.0.is_none())
             || self.remote_loading();
@@ -97,39 +121,46 @@ impl crate::game::ClientGame<'_> {
         if let Some(open) = mod_screen_opens(self.client.screen, unavailable, owner, mod_id) {
             return open;
         }
+        let parent = if as_child {
+            self.current_parent_screen()
+        } else {
+            None
+        };
         if self.screen_hooks_heard() {
             let decision = {
-                let current = if self.screen_over_playing() {
-                    self.observed_screen_view()
-                        .unwrap_or_else(|| self.screen_change_view(self.client.screen))
-                } else if self.client.screen == Screen::Playing
-                    && let Some(title) = self.client.title.0.as_ref()
-                {
-                    let none = self.screen_change_view(Screen::Playing);
-                    screen_view_with_id(&none, title.mode.id())
-                } else {
-                    self.screen_change_view(self.client.screen)
-                };
+                let current = self.current_screen_view_for_mod_open();
                 let new = screen_view_for_mod(&self.screen_change_view(Screen::Mod), mod_id);
                 self.decide_screen_for_mod_open(&current, &new, current.id != "playing")
             };
             match decision {
                 ScreenDecision::Keep => return false,
                 ScreenDecision::Vanilla(target) => {
-                    self.close_replaced_screen_for_mod();
+                    if parent.is_none() {
+                        self.close_replaced_screen_for_mod();
+                    }
                     self.open_screen_target(target);
                     return false;
                 }
                 ScreenDecision::ModScreen(other_mod) => {
-                    self.close_replaced_screen_for_mod();
-                    self.apply_screen(Screen::Mod, Some(other_mod));
+                    if let Some(parent) = parent {
+                        self.apply_screen_keeping_parents(Screen::Mod, Some(other_mod));
+                        self.client.screen_parent_stack.push(parent);
+                    } else {
+                        self.close_replaced_screen_for_mod();
+                        self.apply_screen(Screen::Mod, Some(other_mod));
+                    }
                     return self.mod_screen() == Some(mod_id);
                 }
                 ScreenDecision::Open => {}
             }
         }
-        self.close_replaced_screen_for_mod();
-        self.apply_screen(Screen::Mod, Some(mod_id));
+        if let Some(parent) = parent {
+            self.apply_screen_keeping_parents(Screen::Mod, Some(mod_id));
+            self.client.screen_parent_stack.push(parent);
+        } else {
+            self.close_replaced_screen_for_mod();
+            self.apply_screen(Screen::Mod, Some(mod_id));
+        }
         self.mod_screen() == Some(mod_id)
     }
     /// Opens mod `mod_id`'s own screen over the open menu's container screen, keeping the menu:
@@ -220,6 +251,113 @@ impl crate::game::ClientGame<'_> {
     pub fn open_menu_key(&self) -> Option<(i32, u64)> {
         let menu = &self.client.remote.as_ref()?.menu;
         Some((menu.as_ref()?.0, menu.generation))
+    }
+    /// Opens mod `mod_id`'s screen as a child of the currently open screen, preserving the actual
+    /// parent so Done/Escape returns to it. Refusal or cancellation leaves the caller intact.
+    pub fn mod_screen_open_child(&mut self, mod_id: &str) -> bool {
+        self.open_mod_screen_inner(mod_id, true)
+    }
+    /// Current parent-screen stack depth (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_parent_stack_len(&self) -> usize {
+        self.client.screen_parent_stack.len()
+    }
+    /// Whether deferred mod settings save is pending (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_mod_settings_dirty(&self) -> bool {
+        self.client.mod_settings_dirty
+    }
+    /// Opens vanilla screen `target` as a child of the currently open screen. Only targets with
+    /// child-screen return semantics (`VideoSettings`, `HdrCalibration`) are accepted; others
+    /// return `false` and leave the caller intact. Refusal or `screen_opening` cancellation
+    /// leaves the caller intact.
+    pub fn open_vanilla_screen_child(&mut self, target: mod_api::ScreenTarget) -> bool {
+        use crate::game::client_side::ParentScreen;
+        use mod_api::ScreenTarget;
+
+        if self.client.renderer.0.is_none() || self.remote_loading() {
+            return false;
+        }
+        let target_id = match target {
+            ScreenTarget::HdrCalibration => {
+                if !self.client.chat_ui.options.hdr_output_active() {
+                    return false;
+                }
+                "hdr_calibration"
+            }
+            ScreenTarget::VideoSettings => "video_settings",
+            _ => return false,
+        };
+        let parent = self.current_parent_screen();
+        if self.screen_hooks_heard() {
+            let decision = {
+                let current = self.current_screen_view_for_mod_open();
+                let to = screen_view_with_id(&current, target_id);
+                self.decide_screen(&current, &to, current.id != "playing", false)
+            };
+            match decision {
+                ScreenDecision::Keep => return false,
+                ScreenDecision::ModScreen(mod_id) => {
+                    if let Some(parent) = parent {
+                        self.apply_screen_keeping_parents(Screen::Mod, Some(mod_id));
+                        self.client.screen_parent_stack.push(parent);
+                    } else {
+                        self.close_replaced_screen_for_mod();
+                        self.apply_screen(Screen::Mod, Some(mod_id));
+                    }
+                    return false;
+                }
+                ScreenDecision::Vanilla(replacement) => {
+                    self.open_screen_target(replacement);
+                    return replacement == target
+                        && (target != ScreenTarget::HdrCalibration
+                            || self.client.chat_ui.options.page()
+                                == sunrise_client::options_ui::Page::HdrCalibration);
+                }
+                ScreenDecision::Open => {}
+            }
+        }
+        match target {
+            ScreenTarget::HdrCalibration => {
+                if !self
+                    .client
+                    .chat_ui
+                    .options
+                    .open_hdr_calibration(&self.client.settings)
+                {
+                    return false;
+                }
+                if matches!(parent, Some(ParentScreen::Mod(_))) {
+                    self.client.chat_ui.options.gated = true;
+                }
+                if let Some(parent) = parent {
+                    self.apply_screen_keeping_parents(Screen::Options, None);
+                    self.client.screen_parent_stack.push(parent);
+                } else {
+                    self.apply_screen(Screen::Options, None);
+                }
+                true
+            }
+            ScreenTarget::VideoSettings => {
+                let in_world = self.common.player.is_some();
+                self.client
+                    .chat_ui
+                    .options
+                    .open_at(in_world, sunrise_client::options_ui::Page::Video);
+                self.client
+                    .chat_ui
+                    .options
+                    .capture_video_atlas(&self.client.settings);
+                if let Some(parent) = parent {
+                    self.apply_screen_keeping_parents(Screen::Options, None);
+                    self.client.screen_parent_stack.push(parent);
+                } else {
+                    self.apply_screen(Screen::Options, None);
+                }
+                true
+            }
+            _ => false,
+        }
     }
     /// Change the colours of `biome` (`minecraft:plains`) on this client: the
     /// grass, foliage (leaves, vines), dry foliage (leaf litter) and water
@@ -347,8 +485,9 @@ impl crate::game::ClientGame<'_> {
     /// The frame rate this window is about to be held to: Max Framerate after the
     /// inactivity throttle and Battery Mode (260 is unlimited). `focused` is whether the
     /// window has focus, `minimized` whether it is minimised and `in_world` whether a world
-    /// is open. A mod may lower `limit`, as Dynamic FPS does for a window in the background:
-    /// Sunrise keeps the lower of its own limit and the mod's, and ignores values below 1.
+    /// is open. A mod's answer takes the game's place (`framerate_limit` version 2): it may
+    /// lower `limit` or raise it up to unlimited (260), `0` skips the frame's render, and
+    /// below 0 keeps the game's limit.
     pub(crate) fn native_framerate_limit(
         &self,
         focused: bool,
@@ -379,18 +518,81 @@ impl crate::game::ClientGame<'_> {
     }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,
     /// `size` GUI pixels square (16 in a slot); false for an unknown item.
-    pub(in crate::game) fn native_item(
+    /// Look up `key`'s canonical item id and whether it exists in `self.common.res.items()`,
+    /// reusing the registry's `Arc<str>` allocation when registered.
+    pub(in crate::game) fn lookup_gui_item_id(
+        &self,
+        key: mod_api::ItemKey,
+    ) -> Option<(Arc<str>, bool)> {
+        let id = mod_api::__private::item_key_id(key)?;
+        if let Some((canonical, _)) = self.common.res.items().items.get_key_value(id) {
+            Some((Arc::clone(canonical), true))
+        } else {
+            Some((Arc::from(id), false))
+        }
+    }
+
+    /// Encode a `mod_api::ItemStack` for GUI drawing, memoizing decoded & validated
+    /// component patches inside `GuiItemAtlasSlots` keyed on the stack's copy-on-write
+    /// `Arc<Components>` pointer (and explicit zero-damage flag).
+    pub(in crate::game) fn gui_encode_stack(
+        &self,
+        value: &mod_api::ItemStack,
+        item: Arc<str>,
+        gui_scale: f32,
+    ) -> Result<ItemStack, mod_api::StackWriteError> {
+        let explicit_zero_damage = value.damage_component() == Some(0);
+        let Some(arc) = mod_api::__private::item_stack_components_arc(value) else {
+            return sunrise_gameplay_common::game::api_values::encode_stack(value, item);
+        };
+        let hdr_on = self.client.renderer.0.as_ref().is_some_and(|r| r.hdr_on());
+        let renderer = &self.client.client_pack.item_renderer;
+        if let Some(extra) =
+            renderer.cached_gui_decoded_patch(arc, explicit_zero_damage, hdr_on, gui_scale)
+        {
+            return Ok(ItemStack {
+                item,
+                count: value.count(),
+                damage: value.damage(),
+                extra,
+            });
+        }
+        let stack = sunrise_gameplay_common::game::api_values::encode_stack(value, item)?;
+        renderer.record_gui_decoded_patch(
+            arc,
+            explicit_zero_damage,
+            stack.extra.clone(),
+            hdr_on,
+            gui_scale,
+        );
+        Ok(stack)
+    }
+
+    /// Item `item`'s icon drawn at `at`, `size` GUI pixels square, when the caller has
+    /// already verified `item` exists in `self.common.res.items()`.
+    pub(in crate::game) fn native_item_registered(
         &self,
         batch: &mut HudBatch,
-        item: &str,
+        item: Arc<str>,
         at: [f32; 2],
         size: f32,
     ) -> bool {
-        if self.common.res.items().get(item).is_none() {
-            return false;
-        }
         let start = batch.vertices.len();
-        self.draw_item_model(batch, &ItemStack::new(item, 1), at[0], at[1], 0);
+        self.draw_item_model(
+            batch,
+            &ItemStack {
+                item,
+                count: 1,
+                damage: 0,
+                extra: None,
+            },
+            at[0],
+            at[1],
+            0,
+        );
+        // Intentional: skipping `scale_since` at the native 16px size is the exact path;
+        // `scale_since` at factor 1.0 subtracts and re-adds the pivot in `f32` (1-ULP drift)
+        // and splits tail scissor runs.
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }
@@ -419,37 +621,40 @@ impl crate::game::ClientGame<'_> {
         self.fire_item_decorations(stack, x, y, draw);
     }
     /// Item `item`'s icon drawn with model `model` (`minecraft:paper` as
-    /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item`
-    /// draws one; false for an unknown item.
+    /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item_registered`
+    /// draws one, when the caller has already verified `item` exists in `self.common.res.items()`.
     pub(in crate::game) fn native_item_model(
         &self,
         batch: &mut HudBatch,
-        item: &str,
+        item: Arc<str>,
         model: &str,
         at: [f32; 2],
         size: f32,
     ) -> bool {
-        if self.common.res.items().get(item).is_none() {
-            return false;
-        }
-        let mut stack = ItemStack::new(item, 1);
         let mut data = sunrise_items::item_data::StackData::default();
         data.set_other(
             "minecraft:item_model",
             Some(sunrise_core::nbt::Tag::String(model.into())),
         );
-        stack.extra = Some(Box::new(data));
+        let stack = ItemStack {
+            item,
+            count: 1,
+            damage: 0,
+            extra: Some(Box::new(data)),
+        };
         let start = batch.vertices.len();
         self.draw_item_model(batch, &stack, at[0], at[1], 0);
+        // Intentional: skipping `scale_since` at 16px is the exact path (avoids 1-ULP pivot
+        // drift and tail-scissor splits from `scale_since` at factor 1.0).
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }
         true
     }
     /// Draw a stack and its slot decorations, except the count, at `at`,
-    /// `size` GUI pixels square. False when nothing was drawn: an unknown item
-    /// or an empty stack (air, or a count of 0, as `ItemStack.isEmpty`).
-    pub(in crate::game) fn native_item_stack(
+    /// `size` GUI pixels square, when the caller has already verified `stack.item`
+    /// exists in `self.common.res.items()`. False for an empty stack (air or count 0).
+    pub(in crate::game) fn native_item_stack_registered(
         &self,
         batch: &mut HudBatch,
         stack: &ItemStack,
@@ -461,12 +666,11 @@ impl crate::game::ClientGame<'_> {
         if &*stack.item == "minecraft:air" || stack.count == 0 {
             return false;
         }
-        if self.common.res.items().get(&stack.item).is_none() {
-            return false;
-        }
         let start = batch.vertices.len();
         self.draw_item_model(batch, stack, at[0], at[1], 0);
         self.draw_item_decorations(batch, stack, at[0], at[1], Some(""));
+        // Intentional: skipping `scale_since` at 16px is the exact path (avoids 1-ULP pivot
+        // drift and tail-scissor splits from `scale_since` at factor 1.0).
         if size != 16.0 {
             batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         }

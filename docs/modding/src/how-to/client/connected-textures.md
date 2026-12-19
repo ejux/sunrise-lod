@@ -31,8 +31,8 @@ overrides your models, and they are read again when resources reload.
 | `tag` | A block tag (`mymod:casings`, with or without `#`) as another way to name blocks. An unknown or empty tag refuses the file. |
 | `sprites` | The sprites the rule replaces. Leave it out to replace whatever sprite the block's faces use; name it to leave other sprites of the same block alone. A rule names `blocks`, `tag`, `sprites`, or several. |
 | `faces` | `down`, `up`, `north`, `south`, `west`, `east`, `sides` or `all` (the default). |
-| `connect` | What a neighbour must be to join: `"block"` (the default: the same block), `"state"` (the same block state), `"sprite"` (the same sprite on that face), `{"tag": "mymod:casings"}` (any block of a tag), `{"same": ["axis"]}` (the same block with equal values of the listed state properties: a pillar that joins only pillars along its own axis), or `{"height": {...}}` (by collision height, below). |
-| `connect_group` | Optional boolean, `false` by default. When `true`, the block and each joining neighbour (including a covering block under `cover`) must also share the same non-empty mod-published connection group (`LevelRef::set_connection_group`). Blocks with no group join nothing. |
+| `connect` | What a neighbour must be to join: `"block"` (the default: the same block), `"state"` (the same block state), `"sprite"` (the same sprite on that face), `{"tag": "mymod:casings"}` (any block of a tag), `{"same": ["axis"]}` (the same block with equal values of the listed state properties: a pillar that joins only pillars along its own axis), `{"height": {...}}` (by collision height, below), or a list of neighbour entries (below). |
+| `connect_group` | Optional: `false` (the default), `true` or `"required"`. When `true`, the block and each joining neighbour (including a covering block under `cover`) must also share the same non-empty mod-published connection group (`LevelRef::set_connection_group`). Blocks with no group join nothing. `"required"` does the same and also applies the rule only at positions that have a group (below). |
 | `orient` | Where a face's left, right, up and down are: `"default"` (a vanilla cube's), `"axis"` (turned by the block's `axis` property, as a pillar's model is), or `"texture"` (the quad's own texture directions, so a turned or mirrored model turns its neighbours too: use it for a pane, whose vanilla model mirrors some faces, and for turned blocks whose model rotates the texture). A pane here is any block of vanilla's `IronBarsBlock` class (glass panes, iron bars, and a mod block declared on that template), whatever its name: it takes the cube's directions for its tiles and hides the strips shared with a stacked pane. |
 | `sheet` | The sprite the tiles are cut from. |
 | `table` | A table: the name of a shared one, or the table itself. |
@@ -98,6 +98,34 @@ One rule per case, in order. Create's copper roofs, for example, are a rule for 
 (a `blocks` entry with `"state": {"type": ["bottom"]}`) that joins with `higher`, and a rule for the other roof blocks that joins with
 `same`, `above` and `side`, both on the `up` face.
 
+## Joining by neighbour entries
+
+`"connect"` can also be a list of entries, each naming the neighbours that join and the faces of the drawn block
+they join on. It is the vocabulary of the block face rules (`skip_rendering`, `hides_neighbor_face` in
+[content mods](../content-mods.md)), read by the same parser:
+
+```json
+"connect": [
+  {"block": "mymod:encased_shaft", "state": {"axis": "x"}, "faces": ["up", "down", "north", "south"]},
+  {"block": "mymod:encased_shaft", "state": {"axis": "y"}, "faces": ["north", "south", "west", "east"]},
+  {"block": "mymod:encased_shaft", "state": {"axis": "z"}, "faces": ["up", "down", "west", "east"]},
+  {"tag": "mymod:casings"}
+]
+```
+
+- **An entry** is `block` (a full block id) or `tag` (a block tag, with or without `#`), an optional `state` (property
+  values the neighbour must have, all of them) and optional `faces` (`"all"`, the default, `"horizontal"`,
+  `"vertical"` or a list of directions). It does not take `"self"` or `facts`. A neighbour joins when it matches an
+  entry whose `faces` contain the face being drawn. The example joins two encased shafts on one axis on the faces
+  their axis doesn't point along.
+- **Compiled at load.** The entries become a face mask per block state when resources load; meshing workers read
+  the masks and run no matching of their own.
+- **Tags follow the server.** A tag entry resolves to the blocks the resource pack's data names when the rules
+  load, and again when the client receives the server's block tags (on joining and on `/reload`); the loaded
+  sections are meshed again when that changes what a rule joins. A tag nothing names joins nothing, and is not an
+  error: the server may define it.
+- The other fields (`cover`, `orient`, `table`, `connect_group`) work as with any `connect`.
+
 ## Joining by a connection group
 
 Some multiblock structures (fluid tanks, boilers, vaults) decide at runtime which touching blocks belong to the same
@@ -112,6 +140,10 @@ with `LevelRef::connection_group(host, pos)`):
 {{#include ../../../examples/src/client_misc.rs:connection_group}}
 ```
 
+- **`"required"`.** With `"connect_group": "required"` the rule applies only at positions that have a published
+  group. A position without one skips the rule: the next rule is tried, and the block's own sprite is drawn when
+  none applies. With `true` such a position still gets the rule's outcome for "no neighbour joins" (a table's
+  "alone" tile). A position with a group behaves the same under both.
 - **Combined with `connect`.** `connect_group` narrows `connect`: a neighbour joins only when both the rule's
   `connect` predicate matches and `connection_group(pos) == connection_group(neighbour)` with a `Some` value. A
   position with `None` joins nothing (not even another `None` neighbour). Every `u64`, including `0`, is a valid
@@ -138,6 +170,27 @@ with `LevelRef::connection_group(host, pos)`):
   aborting restores the previous group quietly, and committing publishes the final block and group per position
   (including a clear caused by an intermediate replacement).
 
+## Presenting another block's look to neighbours
+
+A copycat or facade block draws its material, and its neighbours' connected textures should treat it as that
+material. Publish an appearance from the server with
+`LevelRef::set_appearance(host, pos, Some(Appearance { state, faces }))` (`None` clears it; read on either side with
+`LevelRef::appearance(host, pos)`). `faces` has one bit per `Direction` ordinal (down 0, up 1, north 2, south 3,
+west 4, east 5): the sides the block is presented toward.
+
+- **What reads it.** A connected-texture rule that looks at the block as a neighbour reads `state` in place of the
+  block's own state when a side of the block that faces the drawn block is in `faces` (a diagonal neighbour has two
+  such sides). That is NeoForge's `BlockState.getAppearance`, with its directional part as data; no mod code runs
+  while meshing.
+- **Connected textures only.** Culling, light, collision, selection and the block's own model never read it.
+- **Same cell as the group.** An appearance follows the connection group's rules exactly: derived visual state,
+  never saved, synced with the cell, cleared when the block is replaced by another, part of Host transactions, and
+  counted in the same per-client cell limit. A change remeshes the cell's section and its borders. A block with neither a
+  connection group nor an appearance does not occupy a cell.
+- **Known residual.** Create's copycat steps present only to another step, and between two panels or steps it also
+  compares the neighbour's offset along the facing axis. One face mask cannot say either, so those cases stay a
+  residual of this form.
+
 ## What it joins, and what it does not
 
 - Only faces that are drawn are looked at: a face vanilla culls has no connection to work out.
@@ -148,8 +201,8 @@ with `LevelRef::connection_group(host, pos)`):
   marks the section below for remeshing if that section exists.
 - A rule that also names a block the pack formats (OptiFine's connected textures) name is ordered with them:
   by weight, then by path. Tile rules (a rule with `sprites`) come before block rules.
-- There is no hook that decides a connection with code, and a block cannot present another block's look to its
-  neighbours (a facade). Blocks that must look like what they cover are outside this form.
+- There is no hook that decides a connection with code. A block presents another block's look to its
+  neighbours' connected textures only through a published appearance (above), never to culling or light.
 
 The rules, the table and the neighbour geometry live in `sunrise-connected`; OptiFine's `.properties` files are
 turned into the same rules by `sunrise-optifine`, so the two formats render through one path.

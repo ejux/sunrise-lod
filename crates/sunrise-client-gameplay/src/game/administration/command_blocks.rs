@@ -59,7 +59,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map(|c| &c.command),
             None => self.common.command_block(s.pos),
         }

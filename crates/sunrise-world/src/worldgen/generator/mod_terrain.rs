@@ -268,14 +268,15 @@ impl OverworldGenerator {
             generator,
             stages,
         };
-        Self::from_stem(
+        Ok(Self::from_stem(
             data,
             seed,
             stem,
             stages.structures,
             None,
             Some((terrain, source)),
-        )
+        )?
+        .with_level_key(level))
     }
 }
 
@@ -865,6 +866,8 @@ mod tests {
             ("test:other", "minecraft:air"),
         ] {
             let level = for_mod(data(), 12345, id, &stem, Arc::new(Pocket), false).unwrap();
+            // Its mod features read the level's own id as their dimension (#7442).
+            assert_eq!(level.level_key().map(|key| key.id()), Some(id));
             let chunk = level.worker().generate_proto(ChunkPos::new(0, 0)).unwrap();
             assert_eq!(chunk.block_name(0, 64, 0), expected, "level {id}");
         }

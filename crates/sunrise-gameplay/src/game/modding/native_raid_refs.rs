@@ -106,7 +106,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         let id = sunrise_sim::mobs::raider::state(raider)?.raid_id?;
         let level = self.entity_level(mob.entity())?;
         self.level_raid(level, id)
@@ -197,7 +197,7 @@ impl crate::game::ServerGame<'_> {
         let epoch = raid.level().epoch();
         Ok(self
             .native_raid_members(raid)?
-            .map(|m| EntityRef::new(epoch, m.id))
+            .map(|m| EntityRef::new(epoch, m.core.id))
             .try_for_each(visit))
     }
 
@@ -212,7 +212,7 @@ impl crate::game::ServerGame<'_> {
         Ok(self
             .native_raid_members(raid)?
             .filter(|m| sunrise_sim::mobs::raider::state(m).is_some_and(|s| s.wave == wave))
-            .map(|m| EntityRef::new(epoch, m.id))
+            .map(|m| EntityRef::new(epoch, m.core.id))
             .try_for_each(visit))
     }
 

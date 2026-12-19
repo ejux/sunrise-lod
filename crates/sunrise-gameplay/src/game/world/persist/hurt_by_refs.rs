@@ -56,7 +56,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|a| a.id == id && a.alive())
+                .any(|a| a.core.id == id && a.alive())
             {
                 return self.common.persist.uuid_of(id);
             }

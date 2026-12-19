@@ -92,17 +92,25 @@ impl crate::game::ClientGame<'_> {
         let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // LevelRenderer: the entity the view looks out of is not drawn
         // in first person.
-        if self.hides_as_camera(mob.id) {
+        if self.hides_as_camera(mob.core.id) {
             return;
         }
         if !self.entity_section_visible(
-            glam::DVec3::new(mob.position.x, mob.position.y, mob.position.z),
+            glam::DVec3::new(
+                mob.core.position.x,
+                mob.core.position.y,
+                mob.core.position.z,
+            ),
             now,
         ) {
             return;
         }
         let is_player = &*mob.kind.id == "minecraft:player";
-        let d = glam::DVec3::new(mob.position.x, mob.position.y, mob.position.z) - camera;
+        let d = glam::DVec3::new(
+            mob.core.position.x,
+            mob.core.position.y,
+            mob.core.position.z,
+        ) - camera;
         // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's
         // mean edge, scaled by the view scale. RemotePlayer's box counts
         // ten times.
@@ -170,7 +178,7 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         let entity_start = out.len();
-        self.mark_motion(entity_start, (1 << 32) | u64::from(mob.id));
+        self.mark_motion(entity_start, (1 << 32) | u64::from(mob.core.id));
         self.mark_entity(entity_start, &mob.kind.id);
         self.client
             .rendered_mobs
@@ -181,7 +189,7 @@ impl crate::game::ClientGame<'_> {
         // drawn. A cancel skips the rest of the entity's drawing and its post hooks; the
         // frame's later name tag and leash passes leave it out too, its flames and shadow stay.
         let who = is_player
-            .then(|| self.remote_player_name(mob.id))
+            .then(|| self.remote_player_name(mob.core.id))
             .flatten()
             .map(|name| PlayerRender { name, local: false });
         let mut frame_draw = FrameDraw::default();
@@ -208,7 +216,7 @@ impl crate::game::ClientGame<'_> {
         let extracted = (super::super::native_entity_renderers::living_renderer(mob).is_some()
             || added.is_some()
             || super::super::native_render_state_modifiers::has_living_render_state_modifiers(mob))
-        .then(|| self.extract_living_render_state(mob, mob.id, alpha as f32, camera, true));
+        .then(|| self.extract_living_render_state(mob, mob.core.id, alpha as f32, camera, true));
         // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
         // model and vanilla layers; the mods' layers and post hooks still follow.
         let modded = self.mod_living_renderer_geometry_with_state(
@@ -350,7 +358,7 @@ impl crate::game::ClientGame<'_> {
                 alpha,
                 light: packed,
             };
-            self.stuck_in_body_geometry(mob, mob.id as i32, view, hidden, out);
+            self.stuck_in_body_geometry(mob, mob.core.id as i32, view, hidden, out);
         }
         // CustomHeadLayer (a pumpkin, skull or head item) included.
         if layers {
@@ -423,9 +431,9 @@ impl crate::game::ClientGame<'_> {
         {
             let a = alpha;
             let eye = glam::DVec3::new(
-                mob.previous.x + (mob.position.x - mob.previous.x) * a,
-                mob.previous.y + (mob.position.y - mob.previous.y) * a + mob.eye_height(),
-                mob.previous.z + (mob.position.z - mob.previous.z) * a,
+                mob.previous.x + (mob.core.position.x - mob.previous.x) * a,
+                mob.previous.y + (mob.core.position.y - mob.previous.y) * a + mob.eye_height(),
+                mob.previous.z + (mob.core.position.z - mob.previous.z) * a,
             ) - camera;
             sunrise_client::mobs_render::guardian_beam_geometry(
                 eye.as_vec3(),
@@ -651,12 +659,12 @@ mod tests {
             let base_vertical = height * 3.0 + 0.5;
             assert_eq!(
                 lo.y,
-                mob.position.y - (base_vertical + illusioner::VERTICAL_WOBBLE),
+                mob.core.position.y - (base_vertical + illusioner::VERTICAL_WOBBLE),
                 "scale={scale}: downward bound must only add vertical wobble, not upward scatter"
             );
             assert_eq!(
                 hi.y,
-                mob.position.y
+                mob.core.position.y
                     + (base_vertical
                         + illusioner::MAX_VERTICAL_SCATTER
                         + illusioner::VERTICAL_WOBBLE),
@@ -670,8 +678,8 @@ mod tests {
                     f64::from(vertex.pos[1]) + camera.y,
                     f64::from(vertex.pos[2]) + camera.z,
                 ];
-                max_dx = max_dx.max((world[0] - mob.position.x).abs());
-                max_dy = max_dy.max(world[1] - mob.position.y);
+                max_dx = max_dx.max((world[0] - mob.core.position.x).abs());
+                max_dy = max_dy.max(world[1] - mob.core.position.y);
                 assert!(
                     world[0] >= lo.x
                         && world[0] <= hi.x

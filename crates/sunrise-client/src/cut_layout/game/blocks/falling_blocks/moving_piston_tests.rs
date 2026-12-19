@@ -77,7 +77,7 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
             let cmd = row["cmd"].as_str().expect("witness cmd");
             if cmd.starts_with("/summon minecraft:falling_block ") {
                 if let Some(prev) = current_id.take() {
-                    game.entities.falling.retain(|f| f.id != prev);
+                    game.entities.falling.retain(|f| f.core.id != prev);
                 }
                 let (pos, nbt) = parse_summon(cmd);
                 let target = game
@@ -96,7 +96,7 @@ pub(crate) fn run_a_falling_block_resting_in_a_moving_piston_cell_stays() {
                         .entities
                         .falling
                         .iter()
-                        .position(|f| f.id == id)
+                        .position(|f| f.core.id == id)
                         .expect("the block stays");
                     game.tick_one_falling(i, &[]).unwrap();
                 }

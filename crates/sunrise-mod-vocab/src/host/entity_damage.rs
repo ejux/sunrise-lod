@@ -115,8 +115,9 @@ pub trait EntityDamageBackendMut {
     /// without any (a heart-bound creaking's reaction, a ghast's reflected
     /// large fireball on hurt cooldown).
     /// Stale direct or causing handles are treated as absent.
-    /// A general entity refuses (`Some(false)`) until it has a hurt Part (#5084), and so
-    /// does every kind that has no hurt path yet.
+    /// A general entity answers as its type's `general_entity_hurt` part does, after the
+    /// engine's guards, and `Some(false)` when its type has no such part. Every kind that has
+    /// no hurt path yet refuses.
     fn entity_hurt(
         &mut self,
         entity: EntityRef,

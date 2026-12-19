@@ -174,7 +174,7 @@ mod inside_walk_tests {
                 let mut mob = mob_at_move(types);
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
-                let before = mob.velocity.x;
+                let before = mob.core.velocity.x;
                 crate::block_contact::in_level(
                     crate::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -188,7 +188,7 @@ mod inside_walk_tests {
                     "one contact a block, in the walk's order"
                 );
                 assert!(
-                    (mob.velocity.x - before - 1.0).abs() < 1e-9,
+                    (mob.core.velocity.x - before - 1.0).abs() < 1e-9,
                     "both pushes reached the mob"
                 );
                 assert!(
@@ -230,7 +230,7 @@ mod inside_walk_tests {
                 let mut mob = mob_at_move(types);
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
-                let before = mob.velocity.x;
+                let before = mob.core.velocity.x;
                 crate::block_contact::in_level(
                     crate::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -241,7 +241,7 @@ mod inside_walk_tests {
                 assert_eq!(CONTACTS.lock().unwrap().len(), 2);
                 assert!(!mob.alive(), "the killing write applied");
                 assert_eq!(
-                    mob.velocity.x.to_bits(),
+                    mob.core.velocity.x.to_bits(),
                     before.to_bits(),
                     "the writes after the death never apply"
                 );
@@ -279,7 +279,7 @@ mod inside_walk_tests {
                 let mut mob = mob_at_move(types);
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
-                let before = mob.velocity.x;
+                let before = mob.core.velocity.x;
                 crate::block_contact::in_level(
                     crate::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -294,7 +294,7 @@ mod inside_walk_tests {
                 );
                 assert!(mob.alive(), "the mob's tick answered");
                 assert!(
-                    (mob.velocity.x - before).abs() < 1e-9,
+                    (mob.core.velocity.x - before).abs() < 1e-9,
                     "the panicking callback's staged writes never applied"
                 );
                 assert!(
@@ -333,7 +333,7 @@ mod inside_walk_tests {
                 let mut mob = mob_at_move(types);
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
-                let before = (mob.velocity.x, mob.health, mob.extra.effects.len());
+                let before = (mob.core.velocity.x, mob.health, mob.extra.effects.len());
                 crate::block_contact::in_level(
                     crate::parallel::TickThread::mint(),
                     Some("minecraft:overworld"),
@@ -342,7 +342,7 @@ mod inside_walk_tests {
                     },
                 );
                 assert_eq!(
-                    (mob.velocity.x, mob.health, mob.extra.effects.len()),
+                    (mob.core.velocity.x, mob.health, mob.extra.effects.len()),
                     before,
                     "no writes without a part"
                 );
@@ -1310,7 +1310,7 @@ fn pause_movement(
     let pause = match travel.action() {
         MovementAction::Trample(trample) => Pause::Trample(trample),
         MovementAction::SettleHit => Pause::AfterDamage(DamageResume {
-            join: m.join,
+            join: m.core.join,
             tail: DamageTail::Movement,
         }),
         MovementAction::Passengers(fall) => Pause::FallToPassengers(fall),
@@ -1344,8 +1344,8 @@ impl AirPause {
     /// Whether the mob is still the live one the air was decided for, with the
     /// air and maximum the decision read. Otherwise the update is refused.
     pub fn still_valid(&self, m: &Mob) -> bool {
-        m.id == self.mob
-            && m.join == self.join
+        m.core.id == self.mob
+            && m.core.join == self.join
             && !m.removed
             && m.alive()
             && m.air == self.step.air
@@ -1490,8 +1490,8 @@ fn tick_until_pause(
         m.invulnerable_time -= 1;
     }
     // `Entity.computeSpeed`: what it moved in the last tick.
-    let known_speed = m.position.subtract(m.previous);
-    m.previous = m.position;
+    let known_speed = m.core.position.subtract(m.previous);
+    m.previous = m.core.position;
     m.previous_yaw = m.yaw;
     m.previous_body_yaw = m.body_yaw;
     m.previous_head_yaw = m.head_yaw;
@@ -1533,7 +1533,7 @@ fn finish_base_progress(
         BaseTick::Done => after_base_tick(m, w, level, events, known_speed, movement),
         BaseTick::Air(air) => TickProgress::Paused(Pause::Breathing { air, known_speed }),
         BaseTick::AfterDamage { next } => TickProgress::Paused(Pause::AfterDamage(DamageResume {
-            join: m.join,
+            join: m.core.join,
             tail: DamageTail::Base { next, known_speed },
         })),
     }
@@ -1580,7 +1580,7 @@ pub(super) fn resume_after_damage(
     if m.removed {
         return TickProgress::Complete(false);
     }
-    if m.join != resume.join {
+    if m.core.join != resume.join {
         return TickProgress::Complete(true);
     }
     hurt_teleports(m, w, events);
@@ -1868,7 +1868,7 @@ fn ai_and_finish_tick(
     if m.species() == Species::Witch {
         let far = m
             .target_info(w)
-            .is_some_and(|t| t.position.distance_squared(m.position) > 121.0);
+            .is_some_and(|t| t.position.distance_squared(m.core.position) > 121.0);
         if let Some(stack) = super::witch::ai_step_until_drink(m, events, far) {
             return TickProgress::Paused(Pause::Drink {
                 stack,
@@ -1946,7 +1946,7 @@ fn finish_ai_progress(
         }),
         ControlFlow::Break(AiPause::BeeDamage(next)) => {
             TickProgress::Paused(Pause::AfterDamage(DamageResume {
-                join: m.join,
+                join: m.core.join,
                 tail: DamageTail::BeeServerAi { next },
             }))
         }
@@ -1967,7 +1967,7 @@ fn start_ai_tail(
     let next = AiStage::BlockWalk;
     if pause_damage && m.hurt_needs_owner() {
         return TickProgress::Paused(Pause::AfterDamage(DamageResume {
-            join: m.join,
+            join: m.core.join,
             tail: DamageTail::Ai { next, no_ai },
         }));
     }
@@ -2002,8 +2002,8 @@ fn continue_ai_tail(
                     let effects = std::mem::take(&mut walk.effects);
                     if pause_damage && effects.needs_live_owner() {
                         return TickProgress::Paused(Pause::InsideEffects(InsidePause {
-                            mob: m.id,
-                            join: m.join,
+                            mob: m.core.id,
+                            join: m.core.join,
                             effects,
                             temperature: walk.temperature,
                             resume: if no_ai {
@@ -2023,8 +2023,8 @@ fn continue_ai_tail(
                     let effects = std::mem::take(&mut walk.effects);
                     if pause_damage && effects.needs_live_owner() {
                         return TickProgress::Paused(Pause::InsideEffects(InsidePause {
-                            mob: m.id,
-                            join: m.join,
+                            mob: m.core.id,
+                            join: m.core.join,
                             effects,
                             temperature: walk.temperature,
                             resume: if no_ai {
@@ -2134,7 +2134,7 @@ fn continue_ai_tail(
         };
         if pause_damage && m.hurt_needs_owner() {
             return TickProgress::Paused(Pause::AfterDamage(DamageResume {
-                join: m.join,
+                join: m.core.join,
                 tail: DamageTail::Ai { next, no_ai },
             }));
         }
@@ -2156,7 +2156,7 @@ pub(super) fn resume_after_inside_effects(
     events: &mut Vec<MobEvent>,
     paused: InsidePause,
 ) -> TickProgress {
-    if m.removed || m.id != paused.mob || m.join != paused.join {
+    if m.removed || m.core.id != paused.mob || m.core.join != paused.join {
         return TickProgress::Complete(!m.removed);
     }
     let no_ai = matches!(paused.resume, InsideResume::NoAi);
@@ -2358,7 +2358,7 @@ fn start_block_walk(
     // the path it had. A stepOn teleport (snapTo) has rewritten the mob's
     // live fields by the time the walk below reads them, so the walk reads
     // these.
-    let (tick_from, tick_to) = (m.previous, m.position);
+    let (tick_from, tick_to) = (m.previous, m.core.position);
     // Block.stepOn for the block under a mob on the ground (`getOnPosLegacy`):
     // MagmaBlock.stepOn's hot floor, 1 damage (a mob never sneaks).
     if m.ground.on_ground && m.alive() {
@@ -2370,10 +2370,10 @@ fn start_block_walk(
         let state = w.world.block(x, y, z);
         if !carefully
             && w.block_name(x, y, z) == "minecraft:slime_block"
-            && let Some(scale) = crate::entities::slime_step_on_scale(m.velocity.y)
+            && let Some(scale) = crate::entities::slime_step_on_scale(m.core.velocity.y)
         {
-            m.velocity.x *= scale;
-            m.velocity.z *= scale;
+            m.core.velocity.x *= scale;
+            m.core.velocity.z *= scale;
         }
         if !carefully && w.block_name(x, y, z) == "minecraft:magma_block" {
             m.damage(level, 1.0, Damage::of(DamageKind::HotFloor));
@@ -2388,7 +2388,7 @@ fn start_block_walk(
         if !carefully
             && w.block_name(x, y, z) == "minecraft:turtle_egg"
             && !matches!(m.species(), Species::Turtle | Species::Bat)
-            && w.can_grief(m.id)
+            && w.can_grief(m.core.id)
             && level.random().next_int_bound(100).unwrap_or(1) == 0
         {
             events.push(MobEvent::CrackTurtleEgg { pos: [x, y, z] });
@@ -2397,13 +2397,13 @@ fn start_block_walk(
             use crate::block_contact::{Contact, StepContact, StepLevel};
             let step = StepContact {
                 contact: Contact {
-                    entity: m.id as i32,
+                    entity: m.core.id as i32,
                     kind: &m.kind.id,
                     state,
                     position: sunrise_core::position::BlockPos::new(x, y, z),
                 },
                 carefully,
-                bounds: m.bounds_at(m.position),
+                bounds: m.bounds_at(m.core.position),
             };
             let view =
                 if w.loop_context.side() == sunrise_world::native_load_context::LoopSide::Server {
@@ -2417,7 +2417,7 @@ fn start_block_walk(
                         coefficient: &|id| Some(w.movement.get(id).ok()?.coefficients.friction),
                     })
                 };
-            for write in crate::block_contact::step_on(view, step, &mut m.velocity) {
+            for write in crate::block_contact::step_on(view, step, &mut m.core.velocity) {
                 if !m.alive() {
                     break;
                 }
@@ -2435,9 +2435,9 @@ fn start_block_walk(
         let triple = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
         match write {
             mod_api::EntityWrite::Push(v) => {
-                m.velocity = m.velocity.add_vector(triple(v));
+                m.core.velocity = m.core.velocity.add_vector(triple(v));
             }
-            mod_api::EntityWrite::SetMovement(v) => m.velocity = triple(v),
+            mod_api::EntityWrite::SetMovement(v) => m.core.velocity = triple(v),
             mod_api::EntityWrite::StuckIn(v) => {
                 m.fall_distance = 0.0;
                 m.stuck_multiplier = triple(v);
@@ -2536,6 +2536,14 @@ impl MobBlockWalk {
             }
             self.stationary_done = true;
         }
+        // Stationary mobs whose deflated box held no contacting block or fluid
+        // already checked every cell the zero-length move would re-sweep.
+        if self.movement.from == self.movement.to
+            && self.movement.original.is_none()
+            && self.visited.is_empty()
+        {
+            return true;
+        }
         !matches!(
             self.travel.run(
                 &mut inside,
@@ -2581,7 +2589,7 @@ impl MobInsideAccess<'_, '_, '_> {
 
 impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
     fn id(&self) -> u32 {
-        self.m.id
+        self.m.core.id
     }
 
     fn kind(&self) -> &str {
@@ -2593,11 +2601,19 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
     }
 
     fn position(&self) -> [f64; 3] {
-        [self.m.position.x, self.m.position.y, self.m.position.z]
+        [
+            self.m.core.position.x,
+            self.m.core.position.y,
+            self.m.core.position.z,
+        ]
     }
 
-    fn velocity(&self) -> [f64; 3] {
-        [self.m.velocity.x, self.m.velocity.y, self.m.velocity.z]
+    fn delta_movement(&self) -> [f64; 3] {
+        [
+            self.m.core.velocity.x,
+            self.m.core.velocity.y,
+            self.m.core.velocity.z,
+        ]
     }
 
     fn fire_ticks(&self) -> i32 {
@@ -2621,18 +2637,19 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
         if !delta.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.m.velocity = self
+        self.m.core.velocity = self
             .m
+            .core
             .velocity
             .add_vector(Vec3::new(delta[0], delta[1], delta[2]));
         true
     }
 
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
-        self.m.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        self.m.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
 
@@ -2723,7 +2740,7 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
     fn apply_builtin(&mut self, action: mod_api::__private::BuiltinInsideAction) {
         match action {
             mod_api::__private::BuiltinInsideAction::PowderSnowMelt(pos) => {
-                if self.m.is_on_fire() && self.w.can_grief(self.m.id) {
+                if self.m.is_on_fire() && self.w.can_grief(self.m.core.id) {
                     self.events.push(MobEvent::BreakBlock {
                         pos,
                         drop: false,
@@ -2743,7 +2760,7 @@ impl mod_api::InsideEntityAccess for MobInsideAccess<'_, '_, '_> {
                 {
                     self.events.push(MobEvent::Sound(
                         "entity.generic.burn",
-                        self.m.position.components(),
+                        self.m.core.position.components(),
                         0.4,
                         2.0 + self.m.random.next_float() * 0.4,
                     ));
@@ -2777,12 +2794,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
         self.w.world.block(at.x, at.y, at.z)
     }
     fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
-        self.w.registry.state(state).is_none_or(|d| {
-            matches!(
-                d.name.as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            )
-        })
+        self.w.facts.is_air(state)
     }
     fn inside_shape(
         &mut self,
@@ -2838,7 +2850,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
             && let Some(dimension) = crate::block_contact::current_level()
             && (hooks.inside_listens)(state)
         {
-            let id = self.m.id as i32;
+            let id = self.m.core.id as i32;
             (hooks.inside_fire)(
                 self.level,
                 dimension,
@@ -2850,7 +2862,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 effects,
             );
         }
-        let name = self.w.block_name(x, y, z);
+        let name = &*self.w.facts.get(state).name;
         crate::block_contact::queue_block_effects(effects, name, state, at);
         match name {
             "minecraft:cactus" => {
@@ -2897,7 +2909,7 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                     self.m.stuck_multiplier =
                         Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32));
                 }
-                let moved = self.m.previous.subtract(self.m.position);
+                let moved = self.m.previous.subtract(self.m.core.position);
                 if self.w.prop(x, y, z, "age") != Some("0")
                     && moved.horizontal_distance_squared() > 0.0
                     && (moved.x.abs() >= f64::from(0.003_f32)
@@ -2914,9 +2926,9 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
             // own feet is powder snow.
             "minecraft:powder_snow"
                 if self.w.block_name(
-                    self.m.position.x.floor() as i32,
-                    self.m.position.y.floor() as i32,
-                    self.m.position.z.floor() as i32,
+                    self.m.core.position.x.floor() as i32,
+                    self.m.core.position.y.floor() as i32,
+                    self.m.core.position.z.floor() as i32,
                 ) == "minecraft:powder_snow" =>
             {
                 if self.m.species() != Species::Wither {
@@ -2927,12 +2939,16 @@ impl crate::block_contact::InsideWalk for MobInside<'_, '_, '_> {
                 let known_movement = self
                     .w
                     .controlling_player_movement
-                    .unwrap_or(self.m.velocity);
+                    .unwrap_or(self.m.core.velocity);
                 if let Some(velocity) =
                     powder_snow_particle_velocity(known_movement, self.level.random())
                 {
                     self.events.push(MobEvent::PowderSnowParticle {
-                        at: [self.m.position.x, f64::from(y + 1), self.m.position.z],
+                        at: [
+                            self.m.core.position.x,
+                            f64::from(y + 1),
+                            self.m.core.position.z,
+                        ],
                         velocity,
                     });
                 }
@@ -3012,8 +3028,9 @@ fn honey_slide(m: &mut Mob, p: [i32; 3], level: &mut DamageLevel<'_>, events: &m
     let old_delta_y = |dy: f64| dy / f64::from(0.98_f32) + 0.08;
     let new_delta_y = |dy: f64| (dy - 0.08) * f64::from(0.98_f32);
     let [x, y, z] = p.map(f64::from);
-    let pos = m.position;
-    if m.ground.on_ground || pos.y > y + 0.9375 - 1.0e-7 || old_delta_y(m.velocity.y) >= -0.08 {
+    let pos = m.core.position;
+    if m.ground.on_ground || pos.y > y + 0.9375 - 1.0e-7 || old_delta_y(m.core.velocity.y) >= -0.08
+    {
         return;
     }
     let dx = (x + 0.5 - pos.x).abs();
@@ -3023,9 +3040,9 @@ fn honey_slide(m: &mut Mob, p: [i32; 3], level: &mut DamageLevel<'_>, events: &m
         return;
     }
     // doSlideMovement
-    let v = m.velocity;
+    let v = m.core.velocity;
     let old = old_delta_y(v.y);
-    m.velocity = if old < -0.13 {
+    m.core.velocity = if old < -0.13 {
         let factor = -0.05 / old;
         Vec3::new(v.x * factor, new_delta_y(-0.05), v.z * factor)
     } else {
@@ -3045,7 +3062,7 @@ fn honey_slide(m: &mut Mob, p: [i32; 3], level: &mut DamageLevel<'_>, events: &m
     }
     if level.random().next_int_bound(5).unwrap_or(1) == 0 {
         events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event: 53,
             at: [pos.x, pos.y, pos.z],
         });
@@ -3087,11 +3104,11 @@ pub(crate) fn in_powder_snow(m: &Mob, w: &MobWorld) -> bool {
 /// `Entity.isInRain`: rain at the block position, or at the top of the box.
 pub(super) fn in_rain(m: &Mob, w: &MobWorld) -> bool {
     let (x, y, z) = (
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
-    let top = (m.position.y + f64::from(m.height())).floor() as i32;
+    let top = (m.core.position.y + f64::from(m.height())).floor() as i32;
     w.raining_at(x, y, z) || w.raining_at(x, top, z)
 }
 /// `LivingEntity.baseTick` refills a breather's air by 4, then
@@ -3122,14 +3139,15 @@ fn finish_air(
     damage: AirDamage,
     breath: Breath,
 ) {
-    let Some(drowning) = step.finish(w.loop_context, m.id, &m.kind.id, &mut m.air, breath) else {
+    let Some(drowning) = step.finish(w.loop_context, m.core.id, &m.kind.id, &mut m.air, breath)
+    else {
         return;
     };
     match damage {
         AirDamage::Generic => {
             events.push(MobEvent::Drown {
-                mob: m.id,
-                at: [m.position.x, m.position.y, m.position.z],
+                mob: m.core.id,
+                at: [m.core.position.x, m.core.position.y, m.core.position.z],
                 bubbles: drowning.bubbles,
             });
             if let Some(amount) = drowning.damage {
@@ -3210,7 +3228,7 @@ impl InsideTemperature {
             if self.burning && !m.is_on_fire() || self.freezing && m.ticks_frozen == 0 {
                 events.push(MobEvent::Sound(
                     "entity.generic.extinguish_fire",
-                    m.position.components(),
+                    m.core.position.components(),
                     0.7,
                     1.6 + (m.random.next_float() - m.random.next_float()) * 0.4,
                 ));
@@ -3288,7 +3306,8 @@ fn base_tick(
     // from the mob's random first.
     // `IronGolem.canSpawnSprintParticle`: moving, and a one in five draw, sprinting or not.
     let spawn = if m.species() == Species::IronGolem {
-        let horizontal = m.velocity.x * m.velocity.x + m.velocity.z * m.velocity.z;
+        let horizontal =
+            m.core.velocity.x * m.core.velocity.x + m.core.velocity.z * m.core.velocity.z;
         horizontal > f64::from(2.500_000_3e-7_f32) && m.random.next_int_bound(5).unwrap_or(1) == 0
     } else {
         m.extra.sprinting && !m.fluids.in_water && !m.fluids.in_lava && m.alive()
@@ -3341,7 +3360,7 @@ fn continue_base_tick(
                     m.fire_ticks -= 1;
                 }
                 // Entity.checkBelowWorld: LivingEntity.onBelowWorld hurts 4 a tick.
-                if m.position.y < f64::from(w.world.bottom_y() - 64) {
+                if m.core.position.y < f64::from(w.world.bottom_y() - 64) {
                     m.damage(level, 4.0, Damage::of(DamageKind::OutOfWorld));
                     hurt_teleports(m, w, events);
                     if m.hurt_needs_owner() {
@@ -3368,14 +3387,14 @@ fn continue_base_tick(
                 // A collider box at the eyes is a wall as well: the crush a moving collider gives.
                 let in_collider = m.species() != Species::Vex
                     && sunrise_world::moving_colliders::overlaps(
-                        sunrise_world::entity_obstruction::EntityIdentity(u64::from(m.id)),
-                        eye_bounds(m.width(), [m.position.x, m.eye_y(), m.position.z]),
+                        sunrise_world::entity_obstruction::EntityIdentity(u64::from(m.core.id)),
+                        eye_bounds(m.width(), [m.core.position.x, m.eye_y(), m.core.position.z]),
                     );
                 if in_collider
                     || m.species() != Species::Vex
                         && in_wall(
                             m.width(),
-                            [m.position.x, m.eye_y(), m.position.z],
+                            [m.core.position.x, m.eye_y(), m.core.position.z],
                             |x, y, z, eye_bounds| {
                                 let p = [x, y, z];
                                 let state = w.world.block(x, y, z);
@@ -3436,9 +3455,9 @@ fn continue_base_tick(
                     // than refilling it; Water Breathing or Conduit Power still refill.
                     let submerged = m.fluids.eye_in_water
                         && w.block_name(
-                            m.position.x.floor() as i32,
+                            m.core.position.x.floor() as i32,
                             m.eye_y().floor() as i32,
-                            m.position.z.floor() as i32,
+                            m.core.position.z.floor() as i32,
                         ) != "minecraft:bubble_column";
                     let water_breathing = m.has_effect("minecraft:water_breathing")
                         || m.has_effect("minecraft:conduit_power");
@@ -3471,9 +3490,9 @@ fn continue_base_tick(
                     // The owner asks `living_breathe` with its host between deciding and applying.
                     if crate::breathing::heard() {
                         return BaseTick::Air(AirPause {
-                            mob: m.id,
+                            mob: m.core.id,
                             step,
-                            join: m.join,
+                            join: m.core.join,
                             damage,
                         });
                     }
@@ -3498,7 +3517,7 @@ fn continue_base_tick(
                         }
                         level.tick_player_memory(m);
                         if let Some((id, _)) = m.last_hurt_mob {
-                            let alive = if id == m.id {
+                            let alive = if id == m.core.id {
                                 m.alive()
                             } else if let Some(other) = w.live_mobs.and_then(|live| live.find(id)) {
                                 other.alive()
@@ -3615,7 +3634,7 @@ pub(super) fn play_ambient(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>
         Species::Fox => {
             if super::fox::awake_ambient(m, w) == super::fox::SCREECH {
                 let pitch = m.voice_pitch();
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 events.push(MobEvent::Sound(super::fox::SCREECH, at, 2.0, pitch));
                 return;
             }
@@ -3651,7 +3670,7 @@ pub(super) fn play_ambient(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>
         // Breeze.playAmbientSound: a local sound, nothing drawn.
         Species::Breeze => {
             if let Some(s) = super::breeze::ambient(m) {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 events.push(MobEvent::LocalSound(s, at, 1.0, 1.0));
             }
             return;
@@ -3695,9 +3714,9 @@ fn animal_step(m: &mut Mob, events: &mut Vec<MobEvent>) {
                     r.next_gaussian() * 0.02,
                     r.next_gaussian() * 0.02,
                 ];
-                let x = m.position.x + w * (2.0 * r.next_double() - 1.0);
-                let y = m.position.y + h * r.next_double() + 0.5;
-                let z = m.position.z + w * (2.0 * r.next_double() - 1.0);
+                let x = m.core.position.x + w * (2.0 * r.next_double() - 1.0);
+                let y = m.core.position.y + h * r.next_double() + 0.5;
+                let z = m.core.position.z + w * (2.0 * r.next_double() - 1.0);
                 events.push(MobEvent::ParticleAt {
                     kind: "heart",
                     at: [x, y, z],
@@ -3720,9 +3739,9 @@ fn ageable_step(
         if m.extra.forced_age_timer % 4 == 0 {
             let (w, h) = (f64::from(m.width()), f64::from(m.height()));
             let r = &mut m.random;
-            let x = m.position.x + w * (2.0 * r.next_double() - 1.0);
-            let y = m.position.y + h * r.next_double() + 0.5;
-            let z = m.position.z + w * (2.0 * r.next_double() - 1.0);
+            let x = m.core.position.x + w * (2.0 * r.next_double() - 1.0);
+            let y = m.core.position.y + h * r.next_double() + 0.5;
+            let z = m.core.position.z + w * (2.0 * r.next_double() - 1.0);
             // sendParticles(HAPPY_VILLAGER, x, y, z, 1, 0, 0, 0, 0): exactly there, at rest.
             events.push(MobEvent::LevelParticles {
                 kind: "happy_villager",
@@ -3754,9 +3773,9 @@ fn ageable_step(
                 // Turtle.ageBoundaryReached: a grown turtle drops a scute.
                 if m.species() == Species::Turtle {
                     events.push(MobEvent::GiftLoot {
-                        mob: m.id,
+                        mob: m.core.id,
                         table: "minecraft:gameplay/turtle_grow",
-                        at: [m.position.x, m.position.y, m.position.z],
+                        at: [m.core.position.x, m.core.position.y, m.core.position.z],
                     });
                 }
             }
@@ -3857,7 +3876,7 @@ fn ai_step_after_server_ai(
     if super::equine::moved_by_client(m) {
         // LivingEntity.travelRidden: the rider's client moves it
         // (handleMoveVehicle), so the server only stops it.
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
     } else if !(m.species() == Species::Mannequin && m.extra.immovable) {
         // Mannequin.isEffectiveAi: an immovable one never travels.
         m.travel_until_pause(w, level, input, events, pause_movement)
@@ -3936,8 +3955,8 @@ fn on_climbable(m: &Mob, w: &MobWorld) -> bool {
 /// `LivingEntity.aiStep`, with or without AI: a mob's motion below 0.003 on an
 /// axis stops.
 fn drop_tiny_motion(m: &mut Mob) {
-    let v = m.velocity;
-    m.velocity = Vec3::new(
+    let v = m.core.velocity;
+    m.core.velocity = Vec3::new(
         if v.x.abs() < 0.003 { 0.0 } else { v.x },
         if v.y.abs() < 0.003 { 0.0 } else { v.y },
         if v.z.abs() < 0.003 { 0.0 } else { v.z },
@@ -3980,12 +3999,12 @@ fn push_entities_until_hurt(
         targets.push((Who::Player, p.passenger, None));
     }
     for o in w.others_near(bounds) {
-        if o.id != m.id && o.alive && o.pushable && o.bounds.intersects(bounds) {
+        if o.id != m.core.id && o.alive && o.pushable && o.bounds.intersects(bounds) {
             targets.push((Who::Mob(o.id), o.passenger, None));
         }
     }
     // EntitySelector.pushableBy(this): the teams' collision rules.
-    let own = w.teams.of(Who::Mob(m.id));
+    let own = w.teams.of(Who::Mob(m.core.id));
     targets.retain(|(who, ..)| crate::scoreboard::pushable_by(own, w.teams.of(*who), true));
     // Cramming: a quarter of the ticks spent with `maxEntityCramming` or more
     // others around that are not riding anything hurts it by 6.
@@ -4004,7 +4023,7 @@ fn push_entities_until_hurt(
                     *join = w
                         .live_mobs
                         .and_then(|mobs| mobs.find(*id))
-                        .map(|mob| mob.join);
+                        .map(|mob| mob.core.join);
                     join.is_some()
                 }
                 Who::Player => w.selected_player_identity().is_some(),
@@ -4035,7 +4054,7 @@ fn apply_entity_pushes(
         }
     }
     let self_pushable = m.pushable() && !super::equine::is_vehicle(m);
-    let root = root_vehicle(w, m.id, m.extra.mount);
+    let root = root_vehicle(w, m.core.id, m.extra.mount);
     for &(who, _, join) in &targets {
         let (at, sleeping, same, pushable) = match who {
             Who::Player => {
@@ -4063,7 +4082,7 @@ fn apply_entity_pushes(
                     let Some(live) = w
                         .live_mobs
                         .and_then(|mobs| mobs.find(id))
-                        .filter(|mob| mob.join == join && !mob.removed && !mob.no_physics)
+                        .filter(|mob| mob.core.join == join && !mob.removed && !mob.no_physics)
                     else {
                         continue;
                     };
@@ -4102,7 +4121,7 @@ fn apply_entity_pushes(
             continue;
         }
         // Entity.push(Entity) with `this` the other entity.
-        let (mut xa, mut za) = (m.position.x - at.x, m.position.z - at.z);
+        let (mut xa, mut za) = (m.core.position.x - at.x, m.core.position.z - at.z);
         let mut dd = xa.abs().max(za.abs());
         if dd < f64::from(0.01_f32) {
             continue;
@@ -4129,7 +4148,11 @@ fn apply_entity_pushes(
             }
         }
         if self_pushable {
-            m.velocity = Vec3::new(m.velocity.x + xa, m.velocity.y, m.velocity.z + za);
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x + xa,
+                m.core.velocity.y,
+                m.core.velocity.z + za,
+            );
         }
     }
     super::world::give_push_targets(targets);
@@ -4142,7 +4165,7 @@ fn burn_undead(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         && sun_burn_tick(m, w)
     {
         if m.item_by_slot(m.sun_protection_slot()).is_some() {
-            events.push(MobEvent::SunProtectionWear { mob: m.id });
+            events.push(MobEvent::SunProtectionWear { mob: m.core.id });
         } else {
             m.ignite_for_ticks(160);
         }
@@ -4159,9 +4182,9 @@ fn sun_burn_tick(m: &mut Mob, w: &MobWorld) -> bool {
         return false;
     }
     let (x, y, z) = (
-        m.position.x.floor() as i32,
+        m.core.position.x.floor() as i32,
         m.eye_y().floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
     let br = w.brightness(x, y, z);
     let wet = m.fluids.in_water || in_rain(m, w) || in_powder_snow(m, w) || m.was_in_powder_snow;
@@ -4453,7 +4476,7 @@ fn ridden_without_ai(
         f64::from(m.ai.zza),
     );
     if super::equine::moved_by_client(m) {
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
     } else {
         m.travel_until_pause(w, level, input, events, pause_movement)
             .map_break(|travel| AiPause::Movement(MovementPhase::Travel(travel)))?;
@@ -4992,14 +5015,14 @@ mod server_ai_brain_tests {
                         0.0,
                     );
                     // Walking, and pressed onto the floor so that the move lands it there.
-                    m.velocity = Vec3::new(0.3, -0.08, 0.0);
+                    m.core.velocity = Vec3::new(0.3, -0.08, 0.0);
                     m.extra.counter2 = conversion;
                     tick(&mut m, &world, &mut level.level(), &mut events);
                     let converted_at = events.iter().find_map(|e| match e {
-                        MobEvent::Convert { from, .. } => Some(from.position),
+                        MobEvent::Convert { from, .. } => Some(from.core.position),
                         _ => None,
                     });
-                    outcome = Some((converted_at, [m.velocity.x, m.velocity.z]));
+                    outcome = Some((converted_at, [m.core.velocity.x, m.core.velocity.z]));
                 },
             );
             assert!(ran, "vanilla data is missing");
@@ -5043,11 +5066,11 @@ mod server_ai_brain_tests {
             );
             m.ai.target = Some(Who::Player);
             m.extra.piglin.activity = Activity::Idle;
-            m.velocity = Vec3::new(0.3, 0.0, 0.0);
-            let before = [m.position.x, m.position.y, m.position.z];
+            m.core.velocity = Vec3::new(0.3, 0.0, 0.0);
+            let before = [m.core.position.x, m.core.position.y, m.core.position.z];
             tick(&mut m, &world, &mut level.level(), &mut events);
             assert_ne!(
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 before,
                 "it moved"
             );
@@ -5114,7 +5137,7 @@ fn server_ai_step(
     }
     super::riders::drive(m, w);
     let tick_count = i64::from(m.age);
-    let id_based = tick_count + i64::from(m.id);
+    let id_based = tick_count + i64::from(m.core.id);
     let pause_birth = pause_movement && w.asks_live_birth(m.species());
     {
         let BorrowedGoalSelectors {
@@ -5194,22 +5217,18 @@ fn finish_server_ai_step_from(
                 ));
             }
         }
-        if m.species() == Species::Warden {
-            // Warden.customServerAiStep: the brain and its bookkeeping.
-            super::warden::server_ai_step(m, w, level, events);
-        }
-        // Sniffer and HappyGhast.customServerAiStep: the brain (a happy ghast's
-        // only while it is a ghastling), then updateActivity.
-        if animal_brain_active {
-            super::animal_brain::tick(m, w, level, events);
-        }
     }
     if m.species() == Species::Villager {
         if let Some(player) = super::villager::ext_mut(m).last_traded_player.take() {
-            events.push(MobEvent::VillagerTrade { mob: m.id, player });
+            events.push(MobEvent::VillagerTrade {
+                mob: m.core.id,
+                player,
+            });
         }
         let _ = m.random.next_int_bound(100);
     }
+    // The Warden's and the animals' brains tick here, once per step (#6469, #6470): a staged
+    // resume after the villager's brain is a villager's, so it never reaches them twice.
     if m.species() == Species::Warden {
         // Warden.customServerAiStep: the brain and its bookkeeping.
         super::warden::server_ai_step(m, w, level, events);
@@ -5282,8 +5301,8 @@ fn armadillo_server_ai_step(m: &mut Mob, mob_drops: bool, events: &mut Vec<MobEv
     if m.extra.egg_time <= 0 && !m.is_baby() && mob_drops {
         let pitch = (m.random.next_float() - m.random.next_float()) * 0.2 + 1.0;
         events.push(MobEvent::ShedScute {
-            mob: m.id,
-            at: [m.position.x, m.position.y, m.position.z],
+            mob: m.core.id,
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
             pitch,
         });
         m.extra.egg_time = next_scute_time(m);
@@ -5815,12 +5834,12 @@ pub fn make_age_locked_particle(m: &mut Mob, events: &mut Vec<MobEvent>) {
         let (w, h) = (f64::from(m.width()), f64::from(m.height()));
         let r = &mut m.random;
         // getRandomX(1.0), getRandomY(0.2) + getBbHeight() + 0.2F or 0, getRandomZ(1.0).
-        let x = m.position.x + w * (2.0 * r.next_double() - 1.0);
-        let y = m.position.y
+        let x = m.core.position.x + w * (2.0 * r.next_double() - 1.0);
+        let y = m.core.position.y
             + h * ((2.0 * r.next_double() - 1.0) * 0.2)
             + h
             + if locked { f64::from(0.2_f32) } else { 0.0 };
-        let z = m.position.z + w * (2.0 * r.next_double() - 1.0);
+        let z = m.core.position.z + w * (2.0 * r.next_double() - 1.0);
         events.push(MobEvent::LevelParticles {
             kind: if locked {
                 "pause_mob_growth"
@@ -6111,8 +6130,8 @@ pub use super::combat::do_hurt_target;
 pub fn ate(m: &mut Mob, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::GameEvent {
         event: "minecraft:eat",
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
     if m.species() == Species::Sheep {
@@ -6287,7 +6306,7 @@ fn tick_effects_until_hurt(
     let finish_expiry = |m: &mut Mob, registered: Option<(usize, i32)>, remove: Option<&str>| {
         let mut cancel = false;
         if let (Some(mods), Some((index, amplifier))) = (mods, registered) {
-            mods.effect_expired(m.id, index, amplifier, &mut cancel);
+            mods.effect_expired(m.core.id, index, amplifier, &mut cancel);
         }
         // NeoForge posts Expired before iterator.remove(), even if removal
         // will fail because a callback already invalidated the iterator.
@@ -6852,7 +6871,7 @@ mod poison_effect_tests {
         pig.add_effect("slow_falling", 100, 0);
         assert!(full > 0.01);
         assert_eq!(pig.effective_gravity(), 0.01);
-        pig.velocity.y = 0.5;
+        pig.core.velocity.y = 0.5;
         assert_eq!(pig.effective_gravity(), full);
     }
 
@@ -7429,8 +7448,8 @@ mod same_vehicle_push_tests {
                     };
                     let mut camel = mob(1, "minecraft:camel", Vec3::new(0.5, 64.0, 0.5));
                     let mut husk = mob(2, "minecraft:husk", Vec3::new(0.5, 65.5, 1.0));
-                    camel.extra.rider = Some(husk.id);
-                    husk.extra.mount = Some(camel.id);
+                    camel.extra.rider = Some(husk.core.id);
+                    husk.extra.mount = Some(camel.core.id);
                     riders.push(husk.seen(None, &crate::items::Items::empty()));
                     if zombie_too {
                         riders.push(
@@ -7460,7 +7479,7 @@ mod same_vehicle_push_tests {
                     _ => None,
                 })
                 .collect();
-            Some((pushed, camel.velocity))
+            Some((pushed, camel.core.velocity))
         };
         let Some((pushed, velocity)) = push(false) else {
             return;
@@ -7510,7 +7529,7 @@ mod same_vehicle_push_tests {
         // cannot be built: the test has nothing to check.
         assert!(ran, "vanilla data is missing");
         assert!(events.is_empty());
-        assert_eq!(cow.velocity, Vec3::ZERO);
+        assert_eq!(cow.core.velocity, Vec3::ZERO);
 
         let ran = with_test_world(&[cow.seen(None, &crate::items::Items::empty())], |w, _| {
             push_entities(
@@ -7530,7 +7549,7 @@ mod same_vehicle_push_tests {
                 ..
             }
         )));
-        assert!(villager.velocity.x < 0.0);
+        assert!(villager.core.velocity.x < 0.0);
     }
 
     #[test]
@@ -7569,7 +7588,7 @@ mod same_vehicle_push_tests {
         // cannot be built: the test has nothing to check.
         assert!(ran, "vanilla data is missing");
         assert!(events.is_empty());
-        assert_eq!(cow.velocity, Vec3::ZERO);
+        assert_eq!(cow.core.velocity, Vec3::ZERO);
 
         fox.extra.ints[0] &= !super::super::fox::SLEEPING;
         let ran = with_test_world(&[fox.seen(None, &crate::items::Items::empty())], |w, _| {
@@ -7639,7 +7658,7 @@ mod same_vehicle_push_tests {
         );
         assert_eq!(pushed(&events), vec![2], "the ridden horse pushes the cow");
         assert_eq!(
-            horse.velocity,
+            horse.core.velocity,
             Vec3::ZERO,
             "the cow pushes the ridden horse"
         );
@@ -7658,7 +7677,11 @@ mod same_vehicle_push_tests {
             Vec::<u32>::new(),
             "the cow pushes the ridden horse"
         );
-        assert_eq!(cow.velocity, Vec3::ZERO, "a ridden horse is not pushable");
+        assert_eq!(
+            cow.core.velocity,
+            Vec3::ZERO,
+            "a ridden horse is not pushable"
+        );
 
         let (horse, mut cow) = pair(false).unwrap();
         let mut events = Vec::new();
@@ -7716,7 +7739,7 @@ mod warden_push_tests {
                     w.others = &others;
                     let mut events = Vec::new();
                     push_entities(&mut warden, &w, level, &mut events);
-                    assert_eq!(warden.velocity.x != 0.0, standing, "mob: {pose:?}");
+                    assert_eq!(warden.core.velocity.x != 0.0, standing, "mob: {pose:?}");
                     // Non-pushable is not an early return: it still pushes others.
                     assert!(events.iter().any(|e| matches!(
                         e,
@@ -7745,10 +7768,10 @@ mod warden_push_tests {
                     // The player branch of the warden's tick has its own target path.
                     w.others = &[];
                     w.player = Some(test_player(Vec3::new(1.0, 64.0, 0.5)));
-                    warden.velocity = Vec3::ZERO;
+                    warden.core.velocity = Vec3::ZERO;
                     events.clear();
                     push_entities(&mut warden, &w, level, &mut events);
-                    assert_eq!(warden.velocity.x != 0.0, standing, "player: {pose:?}");
+                    assert_eq!(warden.core.velocity.x != 0.0, standing, "player: {pose:?}");
                 }
             }),
             "vanilla data is missing"
@@ -7794,11 +7817,11 @@ mod ridden_tests {
             return;
         };
         // The host's own ride: the horse walks west and falls through the air.
-        assert!(moved.position.x < 0.4, "{:?}", moved.position);
-        assert!(moved.position.y < 64.0, "{:?}", moved.position);
+        assert!(moved.core.position.x < 0.4, "{:?}", moved.core.position);
+        assert!(moved.core.position.y < 64.0, "{:?}", moved.core.position);
         let held = ridden(true).unwrap();
-        assert_eq!(held.position, Vec3::new(0.5, 64.0, 0.5));
-        assert_eq!(held.velocity, Vec3::ZERO);
+        assert_eq!(held.core.position, Vec3::new(0.5, 64.0, 0.5));
+        assert_eq!(held.core.velocity, Vec3::ZERO);
         assert_eq!(held.yaw, 90.0, "tickRidden still turns it");
     }
 }
@@ -7849,7 +7872,7 @@ mod bed_wake_tests {
             let mut loaded =
                 crate::entity_nbt::mob_from_nbt(&input, &types, 233, Some(w.registry)).unwrap();
             assert_eq!(
-                loaded.position,
+                loaded.core.position,
                 Vec3::new(0.5, 64.5625, 0.5),
                 "loading alone must not perform the first-tick correction"
             );
@@ -7876,7 +7899,7 @@ mod bed_wake_tests {
                 crate::entity_nbt::mob_from_nbt(&awake_input, &types, 234, Some(w.registry))
                     .unwrap();
             let mut normal = awake.clone();
-            normal.id = 235;
+            normal.core.id = 235;
             let mut normal_events = Vec::new();
             assert!(super::super::villager::start_sleeping(
                 &mut normal,
@@ -7884,7 +7907,7 @@ mod bed_wake_tests {
                 w,
                 &mut normal_events
             ));
-            assert_eq!(normal.position, Vec3::new(0.5, 64.6875, 0.5));
+            assert_eq!(normal.core.position, Vec3::new(0.5, 64.6875, 0.5));
             assert!(normal_events.iter().any(|e| matches!(
                 e,
                 MobEvent::BedOccupied {
@@ -7899,22 +7922,22 @@ mod bed_wake_tests {
                 assert_eq!(loaded.age, n);
                 assert!(!loaded.first_tick);
                 assert_eq!(
-                    loaded.position,
+                    loaded.core.position,
                     Vec3::new(0.5, 64.6875, 0.5),
                     "actual loaded sleeper at tick {n}"
                 );
-                assert_eq!(loaded.velocity, Vec3::ZERO);
+                assert_eq!(loaded.core.velocity, Vec3::ZERO);
                 assert_eq!(loaded.health, 20.0);
                 assert_eq!(
                     super::super::villager::sleeping_pos(&loaded),
                     Some([0, 64, 0])
                 );
                 assert!(awake.tick(w, &mut fixture.level(), &mut Vec::new()));
-                assert_eq!(awake.position, Vec3::new(5.5, 64.0, 5.5));
+                assert_eq!(awake.core.position, Vec3::new(5.5, 64.0, 5.5));
                 assert!(!super::super::villager::sleeping(&awake));
                 assert!(normal.tick(w, &mut fixture.level(), &mut normal_events));
-                assert_eq!(normal.position, Vec3::new(0.5, 64.6875, 0.5));
-                assert_eq!(normal.velocity, Vec3::ZERO);
+                assert_eq!(normal.core.position, Vec3::new(0.5, 64.6875, 0.5));
+                assert_eq!(normal.core.velocity, Vec3::ZERO);
             }
             assert!(
                 !loaded_events
@@ -8482,7 +8505,7 @@ mod age_up_tests {
                             };
                             for (elapsed, expected_age) in expected.into_iter().enumerate() {
                                 let previous_age = m.extra.age;
-                                let previous_position = m.position;
+                                let previous_position = m.core.position;
                                 tick(&mut m, w, level, &mut events);
                                 assert_eq!(
                                     m.extra.age,
@@ -8491,10 +8514,10 @@ mod age_up_tests {
                                     elapsed + 1
                                 );
                                 if no_ai {
-                                    assert_eq!(m.velocity, Vec3::ZERO);
+                                    assert_eq!(m.core.velocity, Vec3::ZERO);
                                     // Growing dimensions can reposition the mob at adulthood.
                                     if previous_age != -1 || expected_age != 0 {
-                                        assert_eq!(m.position, previous_position);
+                                        assert_eq!(m.core.position, previous_position);
                                     }
                                 }
                             }
@@ -8806,7 +8829,7 @@ mod burn_and_rose_tests {
                 let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.96875, 0.5), 0.0);
                 register(&mut m);
                 crate::mobs::finalize::set_baby(&mut m, true);
-                m.previous = m.position;
+                m.previous = m.core.position;
                 let start = m.health;
                 let (mut lr, mut events) = (crate::health::TestLevel::new(0), Vec::new());
                 // A baby fits between the walls: above the fill but within
@@ -8818,7 +8841,7 @@ mod burn_and_rose_tests {
                 // Neither box overlaps the cauldron at the ends of the move,
                 // but the sweep crosses it and ignites, thaws and hurts once.
                 m.previous = Vec3::new(-0.5, 64.5, 0.5);
-                m.position = Vec3::new(1.5, 64.5, 0.5);
+                m.core.position = Vec3::new(1.5, 64.5, 0.5);
                 m.ticks_frozen = 100;
                 effects_from_blocks(&mut m, w, &mut lr.level(), &mut events);
                 assert_eq!(m.fire_ticks, 300);
@@ -8830,7 +8853,7 @@ mod burn_and_rose_tests {
                 let kind = Arc::new(types.types["minecraft:pig"].clone());
                 let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.25, 0.5), 0.0);
                 register(&mut m);
-                m.previous = m.position;
+                m.previous = m.core.position;
                 m.health = 1.0;
                 effects_from_blocks(&mut m, w, &mut lr.level(), &mut events);
                 assert!(!m.alive());
@@ -8841,7 +8864,7 @@ mod burn_and_rose_tests {
                 let kind = Arc::new(types.types["minecraft:blaze"].clone());
                 let mut m = Mob::new(1, kind, Vec3::new(0.5, 64.25, 0.5), 0.0);
                 register(&mut m);
-                m.previous = m.position;
+                m.previous = m.core.position;
                 m.ticks_frozen = 100;
                 let (start, fire) = (m.health, m.fire_ticks);
                 effects_from_blocks(&mut m, w, &mut lr.level(), &mut events);
@@ -8853,7 +8876,7 @@ mod burn_and_rose_tests {
                 let kind = Arc::new(types.types["minecraft:pig"].clone());
                 let mut m = Mob::new(1, kind, Vec3::new(-2.5, 64.25, -2.5), 0.0);
                 register(&mut m);
-                m.previous = m.position;
+                m.previous = m.core.position;
                 let start = m.health;
                 events.clear();
                 effects_from_blocks(&mut m, w, &mut lr.level(), &mut events);
@@ -8903,7 +8926,7 @@ mod burn_and_rose_tests {
                 let burns = |m: &mut Mob| (0..500).any(|_| sun_burn_tick(m, &day));
                 assert!(!burns(&mut m), "in the powder snow at (0, 64, 0)");
                 // The same mob out of it, in plain daylight: the same draws burn it.
-                m.position = Vec3::new(3.5, 64.0, 3.5);
+                m.core.position = Vec3::new(3.5, 64.0, 3.5);
                 assert!(!m.in_powder_snow);
                 assert!(burns(&mut m), "in plain daylight");
                 // Having been in the powder snow last tick (`wasInPowderSnow`).
@@ -9001,7 +9024,7 @@ mod burn_and_rose_tests {
                 // Boxes 65..67 and 62..64: the rose's cell 64 is between them.
                 let mut falling = zombie(types);
                 falling.previous = Vec3::new(0.5, 65.0, 0.5);
-                falling.position = Vec3::new(0.5, 62.0, 0.5);
+                falling.core.position = Vec3::new(0.5, 62.0, 0.5);
                 flower_contact_effects(&mut falling, w);
                 assert!(
                     falling.has_effect("minecraft:wither"),
@@ -9010,7 +9033,7 @@ mod burn_and_rose_tests {
 
                 let mut beside = zombie(types);
                 beside.previous = Vec3::new(3.5, 64.0, 0.5);
-                beside.position = Vec3::new(3.5, 64.0, 0.5);
+                beside.core.position = Vec3::new(3.5, 64.0, 0.5);
                 flower_contact_effects(&mut beside, w);
                 assert!(!beside.has_effect("minecraft:wither"), "beside it");
             },
@@ -9208,7 +9231,7 @@ mod wither_block_slowdown_tests {
                 let mut m = mob(types, "minecraft:wither");
                 let initial_health = m.health;
                 m.previous = Vec3::new(0.5, 64.0, 0.5);
-                m.position = Vec3::new(0.52, 64.0, 0.5);
+                m.core.position = Vec3::new(0.52, 64.0, 0.5);
                 let mut test_level = crate::health::TestLevel::new(42);
                 let mut level = test_level.level();
                 let mut events = Vec::new();
@@ -9591,7 +9614,7 @@ mod noai_ridden_tests {
                                 1,
                             )));
                         }
-                        mob.velocity = Vec3::new(row.init_vx, row.init_vy, row.init_vz);
+                        mob.core.velocity = Vec3::new(row.init_vx, row.init_vy, row.init_vz);
                         active = Some(ActiveCase {
                             case: row.case,
                             mob,
@@ -9623,12 +9646,12 @@ mod noai_ridden_tests {
                         &mut state.events
                     ));
                     let ctx = format!("{} tick {}", row.case, row.tick);
-                    assert_eq!(state.mob.position.x.to_bits(), row.px, "{ctx}: px");
-                    assert_eq!(state.mob.position.y.to_bits(), row.py, "{ctx}: py");
-                    assert_eq!(state.mob.position.z.to_bits(), row.pz, "{ctx}: pz");
-                    assert_eq!(state.mob.velocity.x.to_bits(), row.vx, "{ctx}: vx");
-                    assert_eq!(state.mob.velocity.y.to_bits(), row.vy, "{ctx}: vy");
-                    assert_eq!(state.mob.velocity.z.to_bits(), row.vz, "{ctx}: vz");
+                    assert_eq!(state.mob.core.position.x.to_bits(), row.px, "{ctx}: px");
+                    assert_eq!(state.mob.core.position.y.to_bits(), row.py, "{ctx}: py");
+                    assert_eq!(state.mob.core.position.z.to_bits(), row.pz, "{ctx}: pz");
+                    assert_eq!(state.mob.core.velocity.x.to_bits(), row.vx, "{ctx}: vx");
+                    assert_eq!(state.mob.core.velocity.y.to_bits(), row.vy, "{ctx}: vy");
+                    assert_eq!(state.mob.core.velocity.z.to_bits(), row.vz, "{ctx}: vz");
                     assert_eq!(state.mob.yaw.to_bits(), row.yaw, "{ctx}: yaw");
                     assert_eq!(state.mob.head_pitch.to_bits(), row.pitch, "{ctx}: pitch");
                     assert_eq!(
@@ -9703,7 +9726,7 @@ mod noai_species_step_tests {
 
                 let mut guardian = mob("minecraft:guardian", 14.5);
                 assert!(tick(&mut guardian, w, &mut level.level(), &mut events));
-                assert_eq!(guardian.velocity.y, 0.5);
+                assert_eq!(guardian.core.velocity.y, 0.5);
                 assert!(!guardian.ground.on_ground);
 
                 let mut camel = mob("minecraft:camel", 24.5);
@@ -10080,7 +10103,7 @@ mod flight_effect_fall_tests {
                             mob.no_gravity = true;
                             mob.persistent = true;
                             mob.fall_distance = 12.0;
-                            mob.velocity.y = velocity_y;
+                            mob.core.velocity.y = velocity_y;
                             if let Some(effect) = effect {
                                 mob.add_effect(effect, 100, 0);
                             }
@@ -11011,7 +11034,7 @@ mod hidden_speed_causal_tests {
                 count: i32,
                 amp: i32,
             ) -> crate::mobs::ModEffectTick {
-                let (id, mob) = (m.extra.effects[0].id, m.id);
+                let (id, mob) = (m.extra.effects[0].id, m.core.id);
                 assert_eq!((id, mob, amp), ("h202:cancel", 202, 1));
                 assert!(count == 1 || count == 17);
                 self.0.set(self.0.get() + 1);

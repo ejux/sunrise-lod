@@ -15,7 +15,8 @@ use sunrise_sim::motion::PlayerMotion;
 #[ignore = "daily"]
 fn items_fall_to_each_dimensions_own_void_floor() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 70.0, 8.5)));
     for x in -2..=2 {
         for z in -2..=2 {
@@ -50,9 +51,7 @@ fn items_fall_to_each_dimensions_own_void_floor() {
                 "{dim:?}: an item at y {y}, against the floor {floor}"
             );
             let mut saved = HashMap::new();
-            let mut failed = HashMap::new();
-            game.save_every_entity(&keys, &mut saved, &mut failed, false);
-            assert!(failed.is_empty());
+            game.save_every_entity(&keys, &mut saved, false);
             assert_eq!(
                 saved.values().map(Vec::len).sum::<usize>() > 0,
                 survives,

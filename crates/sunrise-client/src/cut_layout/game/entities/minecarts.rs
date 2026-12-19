@@ -56,7 +56,7 @@ pub(crate) mod tnt_impact_tests {
                 }
             }
             let mut cart = Minecart::new(1, CartKind::Tnt, at);
-            cart.velocity = velocity;
+            cart.core.velocity = velocity;
             for _ in 0..40 {
                 if !game.tick_cart(
                     &mut cart,
@@ -77,7 +77,8 @@ pub(crate) mod tnt_impact_tests {
     #[ignore = "daily"]
     fn a_powered_rail_pushes_a_resting_cart_away_from_soul_sand() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let registry = game.pack.assets.registry;
         let rail = registry.default_state("minecraft:powered_rail").unwrap();
         let mut state = registry.state(rail).unwrap().clone();
@@ -132,7 +133,8 @@ pub(crate) mod tnt_impact_tests {
         // height, moves it horizontally (Entity.move records the step) and settles
         // it on the slope; the tick's applyEffectsFromBlocks still sweeps the step.
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let registry = game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let plate = registry
@@ -153,7 +155,7 @@ pub(crate) mod tnt_impact_tests {
         game.world.set(6, 64, 8, stone).unwrap();
         game.world.set(6, 65, 8, plate).unwrap();
         let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(5.5, 64.5, 8.5));
-        cart.velocity = Vec3::new(0.4, 0.0, 0.0);
+        cart.core.velocity = Vec3::new(0.4, 0.0, 0.0);
         game.entities.carts.push(cart.clone());
         assert!(game.tick_cart(
             &mut cart,
@@ -182,7 +184,8 @@ pub(crate) mod tnt_impact_tests {
     #[ignore = "daily"]
     fn a_cart_resting_against_a_fence_keeps_toggling_the_plate_above_it() {
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let registry = game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let fence = registry.default_state("minecraft:oak_fence").unwrap();
@@ -311,12 +314,18 @@ pub(crate) mod cart_push_tests {
             for _ in 0..5 {
                 game.tick_carts();
             }
-            let cart = |id| game.entities.carts.iter().find(|c| c.id == id).unwrap();
+            let cart = |id| {
+                game.entities
+                    .carts
+                    .iter()
+                    .find(|c| c.core.id == id)
+                    .unwrap()
+            };
             assert!(
-                cart(2).position.x - cart(1).position.x > 0.4,
+                cart(2).core.position.x - cart(1).core.position.x > 0.4,
                 "the carts were pushed apart: {} {}",
-                cart(1).position.x,
-                cart(2).position.x
+                cart(1).core.position.x,
+                cart(2).core.position.x
             );
             assert_eq!(cart(1).loot.as_ref(), Some(&loot));
             assert_eq!(cart(2).loot, None);
@@ -354,18 +363,19 @@ pub(crate) mod cart_push_tests {
         ) -> Vec3 {
             game.entities
                 .carts
-                .update(target, |cart| cart.velocity = Vec3::ZERO);
+                .update(target, |cart| cart.core.velocity = Vec3::ZERO);
             game.entities
                 .carts
-                .update(pusher, |cart| cart.velocity = velocity);
+                .update(pusher, |cart| cart.core.velocity = velocity);
             let mut index =
                 sunrise_gameplay::game::server_side::minecarts_server::CartIndex::default();
             game.push_from_cart(pusher, &mut index);
-            game.entities.carts[target].velocity
+            game.entities.carts[target].core.velocity
         }
 
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         // Cart 2 moves east, into cart 1's box; yaw 0 faces east, along the push.
         game.entities.carts.push(Minecart::new(
             1,
@@ -380,38 +390,38 @@ pub(crate) mod cart_push_tests {
         let east = Vec3::new(0.2, 0.0, 0.0);
         // No teams: the moving cart pushes the still one.
         assert_ne!(
-            push_apart(&mut game, 1, 0, east),
+            push_apart(game, 1, 0, east),
             Vec3::ZERO,
             "the moving cart pushes the still one"
         );
         // The target's `never` rule holds the push back.
-        on_a_team(&mut game, 1, CollisionRule::Never);
+        on_a_team(game, 1, CollisionRule::Never);
         assert_eq!(
-            push_apart(&mut game, 1, 0, east),
+            push_apart(game, 1, 0, east),
             Vec3::ZERO,
             "the target's collisionRule never keeps it off"
         );
         // The moving cart's own rule does too.
         game.score.board.remove_team("cart-1");
-        on_a_team(&mut game, 2, CollisionRule::Never);
+        on_a_team(game, 2, CollisionRule::Never);
         assert_eq!(
-            push_apart(&mut game, 1, 0, east),
+            push_apart(game, 1, 0, east),
             Vec3::ZERO,
             "the moving cart's collisionRule never keeps it off"
         );
         // Allies with `pushOwnTeam` do not push each other.
         game.score.board.remove_team("cart-2");
-        on_a_team(&mut game, 1, CollisionRule::PushOwnTeam);
+        on_a_team(game, 1, CollisionRule::PushOwnTeam);
         let name = game.holder_name(Target::Cart(2)).expect("a cart's UUID");
         game.score.board.add_to_team(&name, "cart-1");
         assert_eq!(
-            push_apart(&mut game, 1, 0, east),
+            push_apart(game, 1, 0, east),
             Vec3::ZERO,
             "pushOwnTeam keeps allies apart"
         );
         // A still cart is vanilla's else branch: no team filter at all.
         assert_ne!(
-            push_apart(&mut game, 1, 0, Vec3::ZERO),
+            push_apart(game, 1, 0, Vec3::ZERO),
             Vec3::ZERO,
             "a still cart pushes the minecart in its box whatever the teams"
         );
@@ -427,10 +437,11 @@ pub(crate) mod cart_push_tests {
         use sunrise_sim::mobs::Mob;
 
         let mut resources = None;
-        let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let kind = game.res.mob_types().get("minecraft:cow").cloned().unwrap();
         let mut cart = Minecart::new(2, CartKind::Rideable, Vec3::new(8.5, 64.0, 8.5));
-        cart.velocity = Vec3::new(0.2, 0.0, 0.0);
+        cart.core.velocity = Vec3::new(0.2, 0.0, 0.0);
         game.entities.carts.push(cart);
         let at = Vec3::new(8.5, 64.0, 8.5);
         game.entities.mobs.push(Mob::new(7, kind, at, 0.0));
@@ -442,14 +453,14 @@ pub(crate) mod cart_push_tests {
             "the cow boards the empty moving cart"
         );
         game.entities.mobs[0].extra.mount = None;
-        game.entities.mobs[0].velocity = Vec3::ZERO;
+        game.entities.mobs[0].core.velocity = Vec3::ZERO;
         // The cart's own `never` rule: no boarding and no push.
         let name = game.holder_name(Target::Cart(2)).expect("a cart's UUID");
         game.score.board.add_team("cart-2").collision_rule = CollisionRule::Never;
         game.score.board.add_to_team(&name, "cart-2");
         game.entities
             .carts
-            .update(0, |cart| cart.velocity = Vec3::new(0.2, 0.0, 0.0));
+            .update(0, |cart| cart.core.velocity = Vec3::new(0.2, 0.0, 0.0));
         let mut index = sunrise_gameplay::game::server_side::minecarts_server::CartIndex::default();
         game.push_from_cart(0, &mut index);
         assert_eq!(
@@ -457,7 +468,7 @@ pub(crate) mod cart_push_tests {
             "the cart's collisionRule never keeps the cow off"
         );
         assert_eq!(
-            game.entities.mobs[0].velocity,
+            game.entities.mobs[0].core.velocity,
             Vec3::ZERO,
             "and the cow is not pushed either"
         );
@@ -599,7 +610,7 @@ pub(crate) mod rejected_passenger_tests {
             let candidate = game.load_mob(pig(3, vec![]), None).unwrap();
             assert!(game.has_seated_passengers(cart));
             let mut copy = game.entities.carts[0].clone();
-            copy.velocity = Vec3::new(1.0, 0.0, 0.0);
+            copy.core.velocity = Vec3::new(1.0, 0.0, 0.0);
             assert_eq!(
                 game.natural_slowdown(&mut copy, game.has_seated_passengers(cart), 0.96)
                     .x,
@@ -608,7 +619,7 @@ pub(crate) mod rejected_passenger_tests {
             assert!(!game.start_riding_target(Target::Mob(candidate), Target::Cart(cart), false));
             game.entities
                 .carts
-                .update(0, |c| c.velocity = Vec3::new(0.2, 0.0, 0.0));
+                .update(0, |c| c.core.velocity = Vec3::new(0.2, 0.0, 0.0));
             game.pickup_from_cart(
                 0,
                 &mut sunrise_gameplay::game::server_side::minecarts_server::CartIndex::default(),
@@ -630,18 +641,21 @@ pub(crate) mod rejected_passenger_tests {
             assert_eq!(game.seated_passengers(camel).len(), 3);
             assert!(!game.start_riding_target(Target::Mob(candidate), Target::Mob(camel), false));
             let mut active = game.entities.carts[0].clone();
-            active.position = Vec3::new(40.0, 70.0, 40.0);
+            active.core.position = Vec3::new(40.0, 70.0, 40.0);
             active.yaw = 90.0;
             active.flipped = true;
             game.activate_cart(&mut active, true);
             let rider = game.mob_object(ghost).unwrap();
             assert_eq!(rider.extra.mount, None);
-            assert_eq!(rider.position, Vec3::new(40.0, 70.0 + HEIGHT, 40.0));
-            assert_eq!(rider.previous, rider.position);
+            assert_eq!(rider.core.position, Vec3::new(40.0, 70.0 + HEIGHT, 40.0));
+            assert_eq!(rider.previous, rider.core.position);
             let leaf = game.mob_passenger_ids(ghost)[0];
-            assert_eq!(game.mob_object(leaf).unwrap().position.x, 40.0);
-            assert!(game.mob_object(leaf).unwrap().position.y >= 70.0);
-            assert_eq!(game.entities.carts[0].position, Vec3::new(8.0, 64.0, 8.0));
+            assert_eq!(game.mob_object(leaf).unwrap().core.position.x, 40.0);
+            assert!(game.mob_object(leaf).unwrap().core.position.y >= 70.0);
+            assert_eq!(
+                game.entities.carts[0].core.position,
+                Vec3::new(8.0, 64.0, 8.0)
+            );
         });
     }
 
@@ -668,10 +682,10 @@ pub(crate) mod rejected_passenger_tests {
             let rider = game.mob_object(ghost).unwrap();
             assert_eq!(rider.extra.mount, None);
             assert!(!rider.extra.passenger);
-            assert_eq!(rider.position.y, 70.0);
-            assert_eq!(rider.position, rider.previous);
+            assert_eq!(rider.core.position.y, 70.0);
+            assert_eq!(rider.core.position, rider.previous);
             assert_eq!(game.mob_object(leaf).unwrap().extra.mount, Some(ghost));
-            assert!(game.mob_object(leaf).unwrap().position.y >= 70.0);
+            assert!(game.mob_object(leaf).unwrap().core.position.y >= 70.0);
         });
     }
 }
@@ -779,11 +793,11 @@ pub(crate) mod hook_mutation_regressions {
                 child.extra.mount = Some(72);
                 game.entities.mobs.push(child);
                 let mut active = game.entities.carts[0].clone();
-                active.position = Vec3::new(40.0, 70.0, 40.0);
+                active.core.position = Vec3::new(40.0, 70.0, 40.0);
                 game.activate_cart(&mut active, true);
                 assert!(game.mob_object(72).unwrap().removed);
-                assert_eq!(game.mob_object(72).unwrap().position, original);
-                assert_eq!(game.mob_object(73).unwrap().position, original);
+                assert_eq!(game.mob_object(72).unwrap().core.position, original);
+                assert_eq!(game.mob_object(73).unwrap().core.position, original);
             });
         });
     }
@@ -885,7 +899,8 @@ pub(crate) mod cart_cost_bench {
         };
         let (parked, moving) = (n("CARTS_PARKED", 600), n("CARTS_MOVING", 100));
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.server.settings.simulation_distance = 6;
         game.server.settings.render_distance = 12;
         game.player = Some(sunrise_sim::motion::PlayerMotion::new(
@@ -954,7 +969,7 @@ pub(crate) mod cart_cost_bench {
                 }
                 let at = Vec3::new(-29.5 + f64::from(k as i32) * 3.0, 70.0, f64::from(z) + 0.5);
                 let mut c = Minecart::new(id, CartKind::Rideable, at);
-                c.velocity = Vec3::new(0.3, 0.0, 0.0);
+                c.core.velocity = Vec3::new(0.3, 0.0, 0.0);
                 game.entities.carts.push(c);
                 id += 1;
             }

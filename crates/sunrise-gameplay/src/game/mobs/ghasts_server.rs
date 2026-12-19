@@ -6,7 +6,7 @@ impl ServerGame<'_> {
     /// `HappyGhast.mobInteract`. Returns whether the click was used.
     pub fn interact_happy_ghast(&mut self, index: usize, item: &str) -> bool {
         let m = &self.common.entities.mobs[index];
-        if !m.alive() || Some(m.id) == self.common.riding {
+        if !m.alive() || Some(m.core.id) == self.common.riding {
             return false;
         }
         if m.is_baby() {
@@ -27,8 +27,8 @@ impl ServerGame<'_> {
             self.common.entities.mobs[index].extra.set_body_stack(held);
             self.server_play_sound("minecraft:entity.happy_ghast.equip", at, 1.0, 1.0);
             self.consume_held();
-            let id = self.common.entities.mobs[index].id;
-            let pos = self.common.entities.mobs[index].position;
+            let id = self.common.entities.mobs[index].core.id;
+            let pos = self.common.entities.mobs[index].core.position;
             self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
             return true;
         }
@@ -41,17 +41,17 @@ impl ServerGame<'_> {
             self.server_play_sound("minecraft:entity.happy_ghast.unequip", at, 1.0, 1.0);
             self.spawn_item(harness, at, [0.0, 0.2, 0.0], 10);
             self.damage_held_tool();
-            let id = self.common.entities.mobs[index].id;
-            let pos = self.common.entities.mobs[index].position;
+            let id = self.common.entities.mobs[index].core.id;
+            let pos = self.common.entities.mobs[index].core.position;
             self.mob_equip_event(id, [pos.x, pos.y, pos.z], false);
             return true;
         }
         if harnessed && !sneaking {
             // doPlayerRide: `player.startRiding(this)`, which keeps the
             // rider's view (`ServerPlayer.startRiding`'s `Relative.ROTATION`).
-            let id = self.common.entities.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             // `startRiding` without `force` asks `canAddPassenger`: a fifth rider is refused.
-            let aboard = self.seated_passengers(id).len();
+            let aboard = self.seated_passenger_count(id);
             if !sunrise_sim::mobs::riders::can_add_passenger(
                 &self.common.entities.mobs[index],
                 aboard,

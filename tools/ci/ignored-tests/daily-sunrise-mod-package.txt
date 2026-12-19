@@ -1,5 +1,6 @@
 # The daily tests of sunrise-mod-package: each is #[ignore = "daily"] in its source and runs once a day in the daily run,
 # where it must pass (README.md). Rows: PACKAGE TEST TARGET daily REASON, sorted; tools/ci/move_to_daily.py writes them.
+sunrise-mod-package durable::tests::reclaims_only_temporaries_of_gone_writers lib daily child-process
 sunrise-mod-package holder::entry_tests::every_fresh_lease_and_retained_metadata_fd_survives_closed_stdio lib daily child-process
 sunrise-mod-package holder::game_entry::tests::acquired_snapshot_rechecks_completion_and_directory_identity lib daily child-process
 sunrise-mod-package holder::game_entry::tests::direct_entry_blocks_cleanup_and_refuses_busy_or_deleted_install lib daily child-process

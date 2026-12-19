@@ -5,7 +5,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 const RATE: u32 = 48_000;
@@ -18,41 +19,44 @@ const RAMP: f32 = 0.004;
 /// The pad's audio output, playing the queued samples (left, right actuator).
 pub struct Haptics {
     queue: Arc<Mutex<VecDeque<[f32; 2]>>>,
-    _stream: cpal::Stream,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Haptics {
     /// The DualSense's audio device, if one is there with its four channels (USB).
     pub fn open() -> Option<Haptics> {
-        let host = cpal::default_host();
-        let device = host.output_devices().ok()?.find(is_dualsense)?;
-        let config = cpal::StreamConfig {
-            channels: 4,
-            sample_rate: cpal::SampleRate(RATE),
-            buffer_size: cpal::BufferSize::Default,
-        };
         let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
         let source = queue.clone();
-        let stream = device
-            .build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    let mut queue = source.lock().unwrap_or_else(|e| e.into_inner());
-                    for frame in data.chunks_mut(4) {
-                        let [left, right] = queue.pop_front().unwrap_or_default();
-                        frame.copy_from_slice(&[0.0, 0.0, left, right]);
-                    }
-                },
-                |e| log::debug!("DualSense haptics: {e}"),
-                None,
-            )
-            .map_err(|e| log::info!("Sunrise: DualSense haptics unavailable: {e}"))
+        let stop_bg = stop.clone();
+        // Keep cpal::Stream on its creating thread so Haptics stays Send on macOS CoreAudio.
+        let thread = std::thread::Builder::new()
+            .name("dualsense-haptics".into())
+            .spawn(move || {
+                let Some(stream) = open_stream(source) else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                let _ = ready_tx.send(true);
+                let (lock, cvar) = &*stop_bg;
+                let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*stopped {
+                    stopped = cvar.wait(stopped).unwrap_or_else(|e| e.into_inner());
+                }
+                drop(stream);
+            })
             .ok()?;
-        stream.play().ok()?;
+        if ready_rx.recv().ok() != Some(true) {
+            let _ = thread.join();
+            return None;
+        }
         log::info!("DualSense HD haptics through its audio device");
         Some(Haptics {
             queue,
-            _stream: stream,
+            stop,
+            thread: Some(thread),
         })
     }
 
@@ -69,6 +73,44 @@ impl Haptics {
     pub fn stop(&self) {
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+}
+
+impl Drop for Haptics {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn open_stream(source: Arc<Mutex<VecDeque<[f32; 2]>>>) -> Option<cpal::Stream> {
+    let host = cpal::default_host();
+    let device = host.output_devices().ok()?.find(is_dualsense)?;
+    let config = cpal::StreamConfig {
+        channels: 4,
+        sample_rate: cpal::SampleRate(RATE),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                let mut queue = source.lock().unwrap_or_else(|e| e.into_inner());
+                for frame in data.chunks_mut(4) {
+                    let [left, right] = queue.pop_front().unwrap_or_default();
+                    frame.copy_from_slice(&[0.0, 0.0, left, right]);
+                }
+            },
+            |e| log::debug!("DualSense haptics: {e}"),
+            None,
+        )
+        .map_err(|e| log::info!("Sunrise: DualSense haptics unavailable: {e}"))
+        .ok()?;
+    stream.play().ok()?;
+    Some(stream)
 }
 
 fn is_dualsense(device: &cpal::Device) -> bool {
@@ -120,6 +162,12 @@ pub fn waveform(steps: &[(f32, f32, Duration)]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn haptics_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Haptics>();
+    }
 
     #[test]
     fn device_names() {

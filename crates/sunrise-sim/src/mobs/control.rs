@@ -133,7 +133,7 @@ impl Mob {
     }
     /// Mob.lookAt(entity, yMax, xMax): rotate the body yaw/pitch directly.
     pub fn turn_to(&mut self, at: [f64; 3], y_max: f32, x_max: f32) {
-        let (dx, dz) = (at[0] - self.position.x, at[2] - self.position.z);
+        let (dx, dz) = (at[0] - self.core.position.x, at[2] - self.core.position.z);
         let dy = at[1] - self.eye_y();
         let sd = (dx * dx + dz * dz).sqrt();
         let y_rot = trig::atan2_degrees(dz, dx) - 90.0;
@@ -174,9 +174,9 @@ impl Mob {
                     self.no_gravity = true;
                     let [wx, wy, wz] = self.ai.mov.wanted;
                     let (xd, yd, zd) = (
-                        wx - self.position.x,
-                        wy - self.position.y,
-                        wz - self.position.z,
+                        wx - self.core.position.x,
+                        wy - self.core.position.y,
+                        wz - self.core.position.z,
                     );
                     if xd * xd + yd * yd + zd * zd < ARRIVED {
                         self.ai.yya = 0.0;
@@ -217,14 +217,14 @@ impl Mob {
                 gravity,
             } => {
                 if gravity && self.fluids.in_water {
-                    self.velocity.y += 0.005;
+                    self.core.velocity.y += 0.005;
                 }
                 if self.ai.mov.operation == Operation::MoveTo && !self.ai.nav.is_done() {
                     let [wx, wy, wz] = self.ai.mov.wanted;
                     let (xd, yd, zd) = (
-                        wx - self.position.x,
-                        wy - self.position.y,
-                        wz - self.position.z,
+                        wx - self.core.position.x,
+                        wy - self.core.position.y,
+                        wz - self.core.position.z,
                     );
                     if xd * xd + yd * yd + zd * zd < ARRIVED {
                         self.ai.zza = 0.0;
@@ -295,9 +295,9 @@ impl Mob {
                 self.ai.mov.operation = Operation::Wait;
                 let [wx, wy, wz] = self.ai.mov.wanted;
                 let (xd, yd, zd) = (
-                    wx - self.position.x,
-                    wy - self.position.y,
-                    wz - self.position.z,
+                    wx - self.core.position.x,
+                    wy - self.core.position.y,
+                    wz - self.core.position.z,
                 );
                 if xd * xd + yd * yd + zd * zd < ARRIVED {
                     self.ai.zza = 0.0;
@@ -307,9 +307,9 @@ impl Mob {
                 self.yaw = rotlerp(self.yaw, y_rot, 90.0);
                 self.set_speed((self.ai.mov.speed_modifier * attr_speed) as f32);
                 let (bx, by, bz) = (
-                    self.position.x.floor() as i32,
-                    self.position.y.floor() as i32,
-                    self.position.z.floor() as i32,
+                    self.core.position.x.floor() as i32,
+                    self.core.position.y.floor() as i32,
+                    self.core.position.z.floor() as i32,
                 );
                 let state = w.world.block(bx, by, bz);
                 // `getCollisionShape(level, pos).max(Y)`: a published shape's (#1666).
@@ -318,7 +318,7 @@ impl Mob {
                 let door_or_fence = name.ends_with("_door") || name.ends_with("fence");
                 if yd > self.kind.step_height
                     && xd * xd + zd * zd < f64::from(self.width().max(1.0))
-                    || top > 0.0 && self.position.y < top + f64::from(by) && !door_or_fence
+                    || top > 0.0 && self.core.position.y < top + f64::from(by) && !door_or_fence
                 {
                     self.ai.jump = true;
                     self.ai.mov.operation = Operation::Jumping;
@@ -334,9 +334,9 @@ impl Mob {
         }
     }
     fn walkable(&self, w: &MobWorld, dx: f32, dz: f32) -> bool {
-        let x = (self.position.x + f64::from(dx)).floor() as i32;
-        let z = (self.position.z + f64::from(dz)).floor() as i32;
-        let y = self.position.y.floor() as i32;
+        let x = (self.core.position.x + f64::from(dx)).floor() as i32;
+        let z = (self.core.position.z + f64::from(dz)).floor() as i32;
+        let y = self.core.position.y.floor() as i32;
         w.path_type_static(x, y, z) == super::path::PathType::Walkable
     }
     /// LookControl.tick (and SmoothSwimmingLookControl).
@@ -429,9 +429,9 @@ impl Mob {
     }
     fn look_angles(&self, at: [f64; 3]) -> (Option<f32>, Option<f32>) {
         let (xd, yd, zd) = (
-            at[0] - self.position.x,
+            at[0] - self.core.position.x,
             at[1] - self.eye_y(),
-            at[2] - self.position.z,
+            at[2] - self.core.position.z,
         );
         let sd = (xd * xd + zd * zd).sqrt();
         let x = (yd.abs() > EPSILON || sd.abs() > EPSILON).then(|| -trig::atan2_degrees(yd, sd));
@@ -456,8 +456,8 @@ impl Mob {
             self.previous_body_yaw = 0.0;
             return;
         }
-        let dx = self.position.x - self.previous.x;
-        let dz = self.position.z - self.previous.z;
+        let dx = self.core.position.x - self.previous.x;
+        let dz = self.core.position.z - self.previous.z;
         self.ai.body.tick(
             dx * dx + dz * dz,
             self.yaw,

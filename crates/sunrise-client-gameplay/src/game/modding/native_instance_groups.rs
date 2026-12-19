@@ -462,29 +462,16 @@ impl ClientGame<'_> {
         }
         let owner = mod_api::content::crash::current_native_mod();
         let resource_generation = self.client.standalone_geometry.generation();
-        let mut storage = self.client.prepared_items.borrow_mut();
-        storage.next = storage
-            .next
-            .checked_add(1)
-            .expect("prepared item epoch exhausted");
-        let entry = PreparedItemEntry {
-            generation: storage.next,
-            resource_generation,
+        let (generation, slot) = self.client.prepared_items.borrow_mut().insert(
             owner,
-            state,
-        };
-        let index = storage
-            .items
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(storage.items.len());
-        let handle = mod_api::__private::built::prepared_item_ref(entry.generation, index as u32);
-        if index == storage.items.len() {
-            storage.items.push(Some(entry));
-        } else {
-            storage.items[index] = Some(entry);
-        }
-        Ok(handle)
+            PreparedItem {
+                resource_generation,
+                state,
+            },
+        );
+        Ok(mod_api::__private::built::prepared_item_ref(
+            generation, slot,
+        ))
     }
 
     /// Retire a prepared item render state (`PreparedItemRef::destroy`).
@@ -494,8 +481,9 @@ impl ClientGame<'_> {
     ) -> Result<(), ModelError> {
         let resource_generation = self.client.standalone_geometry.generation();
         let mut storage = self.client.prepared_items.borrow_mut();
-        storage.get(handle, resource_generation)?;
-        storage.items[handle.fields().slot as usize] = None;
+        prepared_item(&storage, handle, resource_generation)?;
+        let fields = handle.fields();
+        storage.take(fields.generation, fields.slot);
         Ok(())
     }
 
@@ -508,41 +496,46 @@ impl ClientGame<'_> {
     ) -> Result<(), ModelError> {
         let resource_generation = self.client.standalone_geometry.generation();
         let storage = self.client.prepared_items.borrow();
-        let entry = storage.get(handle, resource_generation)?;
-        let pose = draw.pose();
-        if draw.unlit {
-            let full = sunrise_client::mobs::render::FULL_BRIGHT;
-            self.submit_item_unlit(&entry.state, pose, full, &mut draw.vertices);
-        } else {
-            self.submit_item_world(&entry.state, pose, draw.light(), &mut draw.vertices);
-        }
+        let entry = prepared_item(&storage, handle, resource_generation)?;
+        self.submit_draw_item(draw, &entry.state, true);
         Ok(())
     }
 }
 
-struct PreparedItemEntry {
-    generation: u64,
-    resource_generation: u64,
-    owner: Option<&'static str>,
-    state: ItemRenderState,
-}
-
-#[derive(Default)]
-pub(in crate::game) struct PreparedItemStorage {
+/// Engine-made client handles in reusable slots: each entry has a generation no earlier entry
+/// had and the mod that made it. A handle names its slot and generation, so a retired entry's
+/// handle never names the entry that reuses its slot. Prepared items and text meshes keep
+/// theirs here; a resource reload clears them and disabling a mod retires its own.
+pub(in crate::game) struct OwnedSlots<T> {
     next: u64,
-    items: Vec<Option<PreparedItemEntry>>,
+    slots: Vec<Option<Owned<T>>>,
 }
 
-impl PreparedItemStorage {
+struct Owned<T> {
+    generation: u64,
+    owner: Option<&'static str>,
+    value: T,
+}
+
+impl<T> Default for OwnedSlots<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl<T> OwnedSlots<T> {
     pub(in crate::game) fn clear(&mut self) {
-        self.items.clear();
+        self.slots.clear();
     }
 
     pub(in crate::game) fn retire_disabled(
         &mut self,
         disabled: &std::collections::BTreeSet<String>,
     ) {
-        for slot in &mut self.items {
+        for slot in &mut self.slots {
             if slot
                 .as_ref()
                 .is_some_and(|e| e.owner.is_some_and(|id| disabled.contains(id)))
@@ -552,20 +545,76 @@ impl PreparedItemStorage {
         }
     }
 
-    fn get(
-        &self,
-        handle: PreparedItemRef,
-        resource_generation: u64,
-    ) -> Result<&PreparedItemEntry, ModelError> {
-        let fields = handle.fields();
-        self.items
-            .get(fields.slot as usize)
-            .and_then(Option::as_ref)
-            .filter(|e| {
-                e.generation == fields.generation && e.resource_generation == resource_generation
-            })
-            .ok_or(ModelError::StaleModel)
+    /// Keep `value` for `owner` in the first free slot: its generation and slot.
+    pub(in crate::game) fn insert(&mut self, owner: Option<&'static str>, value: T) -> (u64, u32) {
+        self.next = self
+            .next
+            .checked_add(1)
+            .expect("slot generations exhausted");
+        let entry = Owned {
+            generation: self.next,
+            owner,
+            value,
+        };
+        let index = self
+            .slots
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.slots.len());
+        if index == self.slots.len() {
+            self.slots.push(Some(entry));
+        } else {
+            self.slots[index] = Some(entry);
+        }
+        (self.next, index as u32)
     }
+
+    /// The live entry of `generation` in `slot`.
+    pub(in crate::game) fn get(&self, generation: u64, slot: u32) -> Option<&T> {
+        self.slots
+            .get(slot as usize)
+            .and_then(Option::as_ref)
+            .filter(|e| e.generation == generation)
+            .map(|e| &e.value)
+    }
+
+    /// Release the entry of `generation` in `slot`, if it is live.
+    pub(in crate::game) fn take(&mut self, generation: u64, slot: u32) -> Option<T> {
+        let slot = self.slots.get_mut(slot as usize)?;
+        if !matches!(slot, Some(e) if e.generation == generation) {
+            return None;
+        }
+        slot.take().map(|e| e.value)
+    }
+
+    /// Release every entry `keep` refuses.
+    pub(in crate::game) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(|e| !keep(&e.value)) {
+                slot.take();
+            }
+        }
+    }
+}
+
+pub(in crate::game) struct PreparedItem {
+    resource_generation: u64,
+    state: ItemRenderState,
+}
+
+pub(in crate::game) type PreparedItemStorage = OwnedSlots<PreparedItem>;
+
+/// The live prepared item `handle` names, resolved under the current resources.
+fn prepared_item(
+    storage: &PreparedItemStorage,
+    handle: PreparedItemRef,
+    resource_generation: u64,
+) -> Result<&PreparedItem, ModelError> {
+    let fields = handle.fields();
+    storage
+        .get(fields.generation, fields.slot)
+        .filter(|e| e.resource_generation == resource_generation)
+        .ok_or(ModelError::StaleModel)
 }
 
 #[cfg(test)]

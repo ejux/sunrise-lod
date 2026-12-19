@@ -612,7 +612,7 @@ mod tests {
                         Vec3::ZERO,
                         Some(sunrise_sim::mobs::Who::Player),
                     );
-                    arrow.velocity = Vec3::new(3.0, 0.0, 0.0);
+                    arrow.core.velocity = Vec3::new(3.0, 0.0, 0.0);
                     let mut bow = ItemStack::new("minecraft:bow", 1);
                     bow.damage = 11;
                     bow.data_mut().enchantments = vec![("damage_test:force".into(), 2)];

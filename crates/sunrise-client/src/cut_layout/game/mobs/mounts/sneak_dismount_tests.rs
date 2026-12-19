@@ -57,6 +57,7 @@ pub(crate) fn with_horse(
             .iter()
             .find(|m| &*m.kind.id == "minecraft:horse")
             .unwrap()
+            .core
             .id;
         test(&mut game, horse, &keep, &leaves);
     });

@@ -16,6 +16,9 @@ impl<C: PlacementContext> PlacementContext for Queries<'_, C> {
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.world.world_seed()
     }
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        self.world.level_key()
+    }
     fn sea_level(&mut self) -> Result<i32, PlacementQueryError> {
         self.world.sea_level()
     }

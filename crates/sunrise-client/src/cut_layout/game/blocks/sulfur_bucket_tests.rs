@@ -47,6 +47,9 @@ fn game(
         crate::game::profile_resolver,
     )
     .unwrap();
+    // What a world open publishes of its data-driven registries (the sulfur cube archetypes
+    // among them), through the same step: this game opens no world.
+    game.install_root_registry_snapshots();
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -88,7 +91,11 @@ fn click(
             location: [0.0, 1.0, 0.0],
         }))
         .unwrap();
-    let there = game.entities.mobs.iter().any(|m| m.id == id && !m.removed);
+    let there = game
+        .entities
+        .mobs
+        .iter()
+        .any(|m| m.core.id == id && !m.removed);
     let held = game
         .inventory
         .iter()

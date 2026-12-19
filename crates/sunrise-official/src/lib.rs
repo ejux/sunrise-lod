@@ -179,6 +179,12 @@ pub fn register() {
 }
 
 #[cfg(test)]
+mod_api::__install_engine_test_platform!();
+
+#[cfg(test)]
+mod inventory_tweaks_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

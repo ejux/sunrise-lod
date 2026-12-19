@@ -175,9 +175,9 @@ pub(super) fn travel(
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
             m.set_velocity(Vec3::new(
-                m.velocity.x * 0.9,
-                m.velocity.y * 0.9,
-                m.velocity.z * 0.9,
+                m.core.velocity.x * 0.9,
+                m.core.velocity.y * 0.9,
+                m.core.velocity.z * 0.9,
             ));
         },
     )
@@ -245,10 +245,10 @@ fn dash(m: &mut Mob, amount: f32) {
     );
     let power = if m.fluids.in_water { 1.2 } else { 0.5 };
     let k = f64::from(power * amount) * m.movement_speed();
-    m.velocity = Vec3::new(
-        m.velocity.x + look.x * k,
-        m.velocity.y + look.y * k,
-        m.velocity.z + look.z * k,
+    m.core.velocity = Vec3::new(
+        m.core.velocity.x + look.x * k,
+        m.core.velocity.y + look.y * k,
+        m.core.velocity.z + look.z * k,
     );
     m.extra.anim_ticks = DASH_COOLDOWN;
     m.extra.flag2 = true;
@@ -272,9 +272,9 @@ fn check_restriction(m: &mut Mob) {
     }
     let radius = restriction_radius(m);
     let at = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     let kept = m.ai.home.is_some_and(|(c, r)| {
         let d = [c[0] - at[0], c[1] - at[1], c[2] - at[2]];
@@ -305,7 +305,7 @@ pub fn ai_step(
         if m.extra.ints[1] == 0 || w.game_time % 40 == 0 {
             m.extra.ints[1] = 1;
             events.push(w.route_rider_event(
-                m.id,
+                m.core.id,
                 MobEvent::EffectPlayer {
                     effect: "minecraft:breath_of_the_nautilus",
                     ticks: 60,
@@ -370,7 +370,7 @@ fn tick_attack_memory(m: &mut Mob) {
 }
 /// `spawnBubbles`: more as it swims faster, from behind its mouth.
 fn bubbles(m: &mut Mob, events: &mut Vec<MobEvent>) {
-    let v = m.velocity;
+    let v = m.core.velocity;
     let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
     let chance = (speed * 2.0).clamp(f64::from(0.15f32), 1.0);
     if f64::from(m.random.next_float()) >= chance {
@@ -394,9 +394,9 @@ fn bubbles(m: &mut Mob, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::ParticleAt {
         kind: "bubble",
         at: [
-            m.position.x - dir[0] * 1.1,
-            m.position.y - dir[1] + 0.25,
-            m.position.z - dir[2] * 1.1,
+            m.core.position.x - dir[0] * 1.1,
+            m.core.position.y - dir[1] + 0.25,
+            m.core.position.z - dir[2] * 1.1,
         ],
         velocity,
     });
@@ -449,10 +449,10 @@ fn find_target(
     // nearest #nautilus_hostiles in water that the nautilus can see
     // (`Sensor.isEntityTargetable`: line of sight).
     let mut near: Vec<(f64, u32)> = w
-        .nearby(m.position, 16.0, |s| {
+        .nearby(m.core.position, 16.0, |s| {
             s.species == Species::Pufferfish && in_water_at(w, s.position)
         })
-        .map(|s| (s.position.distance_squared(m.position), s.id))
+        .map(|s| (s.position.distance_squared(m.core.position), s.id))
         // TargetingConditions.range(16): feet to feet.
         .filter(|&(d, _)| d <= 16.0 * 16.0)
         .collect();
@@ -490,13 +490,13 @@ impl Charge {
         if !t.alive || t.is_player && t.creative || m.extra.tame || m.extra.counter2 > 0 {
             return false;
         }
-        if m.position.distance_squared(self.start) >= 12.0 * 12.0
-            || t.position.distance_squared(m.position) >= 11.0 * 11.0
+        if m.core.position.distance_squared(self.start) >= 12.0 * 12.0
+            || t.position.distance_squared(m.core.position) >= 11.0 * 11.0
         {
             return false;
         }
         cx.w.line_of_sight(
-            Vec3::new(m.position.x, m.eye_y(), m.position.z),
+            Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z),
             Vec3::new(t.position.x, t.eye_y, t.position.z),
         )
     }
@@ -521,14 +521,14 @@ impl Goal for Charge {
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
-        self.start = m.position;
+        self.start = m.core.position;
         let Some(t) = m.ai.target.and_then(|who| cx.w.target_info(who)) else {
             return;
         };
         let d = Vec3::new(
-            t.position.x - m.position.x,
-            t.position.y - m.position.y,
-            t.position.z - m.position.z,
+            t.position.x - m.core.position.x,
+            t.position.y - m.core.position.y,
+            t.position.z - m.core.position.z,
         );
         let len = d.length();
         self.velocity = if len < 1.0e-4 {
@@ -563,12 +563,12 @@ impl Goal for Charge {
             return;
         };
         m.turn_to([t.position.x, t.eye_y, t.position.z], 360.0, 360.0);
-        m.velocity = self.velocity;
+        m.core.velocity = self.velocity;
         if !m.bounds().intersects(t.bounds) {
             return;
         }
         // dealDamageToTarget and dealKnockBack (causeExtraKnockback along its facing).
-        let from = [m.position.x, m.position.y, m.position.z];
+        let from = [m.core.position.x, m.core.position.y, m.core.position.z];
         let amount = m.attrs.attack_damage;
         cx.events.push(match who {
             Who::Player => {
@@ -577,7 +577,7 @@ impl Goal for Charge {
             Who::Mob(id) => MobEvent::AttackMob {
                 target: id,
                 amount,
-                source: super::Damage::mob(m.id, from),
+                source: super::Damage::mob(m.core.id, from),
                 remember_target: false,
             },
         });
@@ -601,7 +601,7 @@ impl Goal for Charge {
                 power,
                 x: f64::from(sunrise_core::geometry::trig::sin(yaw)),
                 z: -f64::from(sunrise_core::geometry::trig::cos(yaw)),
-                source: super::Damage::mob(m.id, from),
+                source: super::Damage::mob(m.core.id, from),
                 apply_blocking: None,
             };
             cx.events.push(if who == Who::Player {
@@ -609,7 +609,11 @@ impl Goal for Charge {
             } else {
                 event
             });
-            m.velocity = Vec3::new(m.velocity.x * 0.6, m.velocity.y, m.velocity.z * 0.6);
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x * 0.6,
+                m.core.velocity.y,
+                m.core.velocity.z * 0.6,
+            );
         }
         if let super::TargetChange::Set(target) = cx.w.change_target(m, true, None) {
             m.ai.target = target;
@@ -897,9 +901,9 @@ mod tests {
         assert_eq!(m.extra.scratch[1], 1, "the dash sound plays next tick");
         let k = 0.5 * m.movement_speed();
         assert!(
-            (m.velocity.z - k).abs() < 1.0e-9 && m.velocity.x.abs() < 1.0e-9,
+            (m.core.velocity.z - k).abs() < 1.0e-9 && m.core.velocity.x.abs() < 1.0e-9,
             "a dash along +z: {:?} against {k}",
-            m.velocity
+            m.core.velocity
         );
         // A dash still in its cooldown takes nothing (`dashCooldown > 0`), and
         // neither does an unsaddled nautilus.

@@ -22,7 +22,7 @@ fn arrow(id: u32, at: [f64; 3]) -> Projectile {
         Vec3::new(at[0], at[1], at[2]),
         None,
     );
-    p.id = id;
+    p.core.id = id;
     p
 }
 
@@ -50,7 +50,7 @@ fn exercise_restore<'g, G: SideGame<'g>>(
     game.entities.projectiles.push(arrow(71, at));
     game.entities
         .projectiles
-        .update(0, |p| p.velocity = Vec3::new(0.3, 0.0, 0.0));
+        .update(0, |p| p.core.velocity = Vec3::new(0.3, 0.0, 0.0));
     let index = Arc::new(Mutex::new(AttachmentIndex::default()));
     let mut values = Attachments::default();
     VALUE.set(&mut values, Holder::Entity(71), 10).unwrap();
@@ -84,7 +84,7 @@ fn projectile_restore_entries_keep_the_bound_arrow() {
     crate::game::native_entity_refs::tests::with_client_game(|game| {
         exercise_restore(game, 0, |game, at| {
             game.tick_remote_projectiles(|_, at| at);
-            assert!(game.entities.projectiles[0].position.x > at[0]);
+            assert!(game.entities.projectiles[0].core.position.x > at[0]);
         });
     });
     for path in 1..3 {
@@ -123,7 +123,7 @@ fn projectile_restore_entries_keep_the_bound_arrow() {
                     game.entities
                         .projectiles
                         .iter()
-                        .map(|p| p.id)
+                        .map(|p| p.core.id)
                         .collect::<Vec<_>>(),
                     [71, 73, 74]
                 );

@@ -3,38 +3,55 @@
 
 # Moving a player
 
-`player.entity().move_by(host, delta, cause)` (`EntityRef::move_by`, the call that moves any other entity, on a
-`&mut dyn ServerHost`) moves a player by `delta` through the level as `Entity.move` would: for non-spectators, the
-move resolves against block shapes after applying the player's collision exclusions and against other entities'
-colliders, taking a step up where allowed; spectators bypass collision. It returns the displacement made. As for every entity, a
-`delta` beyond 64 blocks on an axis is refused. The `entity_move` hook hears it once, for
-the player and with `cause`, and a listener may replace or cancel it as for any other entity (a cancelled move is
-`Some([0.0; 3])` and the client is told nothing); `cause` changes only what the hook hears, not the physics.
+Entity movement writes live on `EntityRef` and accept either logical side (`&mut dyn ServerHost`,
+`&mut dyn ClientHost`, or `&mut HostSide<'_>` via `HostSideMut`), returning `Result<_, MoveWriteError>`:
 
-The server's copy moves at once, and the player's client is sent a relative teleport: it adds the displacement to where
-it is when the packet arrives and keeps its motion and look, so what it walked in the meantime is kept. Until it
-confirms, which a client does at the start of its next frame, the server drops the position of the player's own reports
-(their rotation is kept, and nothing is counted against the player).
+- `entity.set_pos(host, pos)` (`Entity.setPos`): places the entity at `pos` in place, without collision,
+  teleport packets, dismounting, rotation changes or velocity changes.
+- `entity.move_by(host, delta, cause)` (`Entity.move(cause, delta)`): runs collision against blocks,
+  entities, moving colliders, collision exclusions and the world border, steps up where allowed, updates
+  ground and fall state (for a server player only the position changes; ground, fall and velocity are
+  untouched), and returns the displacement actually made. On the server, `entity_move` fires
+  once with `cause` (a cancelled move returns `Ok([0.0; 3])`).
+- `entity.set_delta_movement(host, velocity)` (`Entity.setDeltaMovement`): replaces the entity's velocity
+  in blocks per tick, sending nothing.
+- `entity.push(host, delta)` (`Entity.push`): adds `delta` to the entity's velocity.
+- `entity.set_on_ground(host, on_ground)` (`Entity.setOnGround`): sets the ground flag and updates the
+  retained supporting block under the current footprint without moving the entity or changing velocity or
+  fall distance.
+- `entity.reset_fall_distance(host)` (`Entity.resetFallDistance`): clears accumulated fall distance.
 
-So `move_by` is for a one-off move, a launch or a pull, and not for every tick: a development build logs a warning when
-one player is moved on 20 ticks in a row. For motion on every tick, use `player.entity().push(host, delta)` from the
-server half of the mod, or move the player from the client half of the mod.
+The only numeric bound is finiteness (`MoveWriteError::NotFinite`; nothing is written and no RNG value is
+drawn). When `cause` is `MoveCause::SelfMovement`, `move_by` refuses with
+`MoveWriteError::NotSimulatedHere` on a logical side that cannot simulate movement for that entity
+(`!Entity.canSimulateMovement()`): on a client, remote bodies it does not simulate (remote players, mobs
+and boats other than the local player and a vehicle it drives); on a server, a vehicle controlled by a
+player. Other vanilla causes
+(`Player`, `Piston`, `ShulkerBox`, `Shulker`) simulate on both sides. `set_pos`, `set_delta_movement`,
+`push`, `set_on_ground` and `reset_fall_distance` are accepted on both sides without simulation-authority
+refusal; on a client, the next server update overwrites remote bodies.
 
-A player on a moving collider stays on it when the target is still over it, and lets go otherwise. The call is refused
-(`None`, nothing moves) for a value that is not finite, a target outside the world, a player that is riding something,
-a sleeper, a player without a connection, or a move the collision query cannot answer.
+## Server players: in-place writes, `teleport_to`, and `sync_velocity`
 
-## Velocity and fall distance on the server
+Server movement writes follow vanilla 26.3:
 
-Use `player.entity().set_velocity(host, [x, y, z])` to replace a player's velocity, in blocks
-per tick, or `player.entity().push(host, delta)` to add to it. The server updates the player's
-body and sends the result to the player's own client, which uses it on its next movement tick.
-Both return `false` without changing motion for a stale or unavailable body (including a player
-whose turn is suspended) or non-finite input. These calls also work on simulated non-players.
+- `set_pos` and `move_by` move only the server's copy in place and send **no packet**. On the player's
+  next movement packet (`ServerGamePacketListenerImpl.handlePlayerPositionChange`), a survival player
+  fails the "moved wrongly" check and is teleported back to the server position (with a warning in the
+  log); in creative or spectator mode that check is skipped, so the client's position wins and the write
+  is lost. Use `entity.teleport_to(host, pos, rotation)` when the player's client must follow reliably.
+- `set_delta_movement` updates only the server's velocity and sends nothing.
+- `push` adds to the server's velocity and sets `needsSync`, so tracking players receive
+  `ClientboundSetEntityMotionPacket` (`ServerEntity.sendChanges`); **the pushed player's own client is
+  not told**.
+- `entity.sync_velocity(server_host)` (server-only, vanilla `Entity.syncVelocity` / `hurtMarked`) marks
+  the entity so the next tracking tick sends `ClientboundSetEntityMotionPacket` to every tracking player
+  **and** to the player's own client. Call it after `set_delta_movement` or `push` when a player's client
+  must feel the velocity change.
+- `set_on_ground` and `reset_fall_distance` update the server's fields and send nothing.
 
-`entity.fall_distance(host)` reads the server's accumulated fall distance in blocks, or `None`
-for a stale or unavailable body. For a player the server tracks it from accepted moves and resets
-it on landing. `entity.reset_fall_distance(host)` clears the server's value without moving the player.
+`entity.fall_distance(host)` reads the server's accumulated fall distance in blocks, or `None` for a stale
+or unavailable body.
 
 ## Checking what blocks a move
 
@@ -47,34 +64,11 @@ A general type can supply a reaction to `declare_general_entity`; pass `None` to
 
 ## The client half
 
-The client moves its own player. Write a prediction (a conveyor moving a player, boots that hover) from
-`player_tick_pre` on `HostSide::Client`, when `host.local_player() == Some(event.player)`, before the player's own
-movement:
-
-- `host.move_local_player_by([x, y, z])` applies a displacement in blocks as `Entity.move(MoverType.SELF, delta)`.
-  It steps up and collides as the player's own move does, including moving colliders and collision exclusions.
-  It updates the ground flag and fall state, and has the usual effects on velocity. It returns `Ok(Some(delta))`
-  with the displacement actually made. It returns `Ok(None)` without moving if there is no local player, the
-  player is dead, sleeping or riding, or a component is non-finite or outside ±64 blocks. An unavailable world
-  phase or a move the engine cannot finish returns `Err(LevelWriteError::Unavailable)`. Other hooks with a
-  writable client world host, such as `client_tick_pre` and `input_key`, can also call it. The client does not
-  fire the server's `entity_move` hook. A crossing notifies `entity_entering_section` at the position write,
-  before the move updates the ground flag, even when another move returns the player to its starting section in
-  the same tick.
-- `host.set_local_player_velocity([x, y, z])` replaces the local player's velocity, in blocks per tick (`false`, and
-  nothing changes, for a value that is not finite or with no player of its own).
-- `host.set_local_player_on_ground(flag)` sets its on-ground flag, which this tick's jump decision reads and the move
-  then sets again from the collision (`false` with no player of its own).
-- `player.reset_fall_distance(host)` clears the local player's accumulated fall distance without moving it.
-  It returns `Ok(false)` for a stale or non-local handle or when there is no local player, and
-  `Err(LevelWriteError::Unavailable)` if the hook has no writable client world, including while
-  `entity_entering_section` borrows it.
-  It does not reset the server's copy.
-
-None of these calls sends a packet. The normal position report carries the movement and ground flag, not the
-fall-distance reset. The server checks the report as usual, correcting a move its speed or collision check refuses.
-A server velocity write reaches that player's client by a motion packet, which replaces the
-client's velocity outright.
+The client moves its own player and driven vehicles. Write a prediction (a conveyor moving a player, boots
+that hover) from `player_tick_pre` on `HostSide::Client`, when `host.local_player() == Some(event.player)`,
+calling `event.player.entity().move_by(host, delta, MoveCause::SelfMovement)`, `set_pos`,
+`set_delta_movement`, `push`, `set_on_ground`, or `reset_fall_distance`. None of these sends a packet; the
+normal position report carries the movement and ground flag, and the server checks the report as usual.
 
 On either side, `player.supporting_block(host)` returns the player's recorded support block,
 which may be beside the column under their feet. `player.on_block(host)` reads vanilla's

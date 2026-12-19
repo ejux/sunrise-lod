@@ -321,9 +321,9 @@ pub fn cull_box(mob: &sunrise_client::mobs::Mob, alpha: f64) -> (glam::DVec3, gl
         mob.extra.head_id() == Some("minecraft:dragon_head"),
     );
     let pos = glam::DVec3::new(
-        mob.previous.x + (mob.position.x - mob.previous.x) * alpha,
-        mob.previous.y + (mob.position.y - mob.previous.y) * alpha,
-        mob.previous.z + (mob.position.z - mob.previous.z) * alpha,
+        mob.previous.x + (mob.core.position.x - mob.previous.x) * alpha,
+        mob.previous.y + (mob.core.position.y - mob.previous.y) * alpha,
+        mob.previous.z + (mob.core.position.z - mob.previous.z) * alpha,
     );
     grown_box(pos, width, height, grow)
 }

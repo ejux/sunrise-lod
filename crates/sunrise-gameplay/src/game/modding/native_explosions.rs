@@ -119,14 +119,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .any(|c| c.id == id && c.kind == CartKind::Tnt)
+                .any(|c| c.core.id == id && c.kind == CartKind::Tnt)
                 .then_some("minecraft:tnt_minecart"),
             Target::Projectile(_) => self
                 .common
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .map(|p| p.entity_type()),
             Target::Crystal(_) => Some("minecraft:end_crystal"),
             _ => None,
@@ -280,14 +280,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .and_then(|p| Some((p.owner?, p.guest))),
             Target::Rocket(_) => self
                 .common
                 .entities
                 .rockets
                 .iter()
-                .find(|r| r.id == id)
+                .find(|r| r.core.id == id)
                 .and_then(|r| Some((r.owner?, r.guest))),
             // A thrown trident's owner is a player: a guest, or the player in place.
             Target::Trident(_) => self
@@ -295,7 +295,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .and_then(|t| {
                     let in_place = self.common.player.as_ref().map(|p| p.entity_id as u32);
                     (t.guest.is_some() || in_place == Some(t.owner))
@@ -331,7 +331,8 @@ impl crate::game::ServerGame<'_> {
         match target {
             Target::Projectile(_)
                 if self.common.entities.projectiles.iter().any(|p| {
-                    p.id == id && matches!(p.kind, ProjectileKind::WitherSkull { dangerous: true })
+                    p.core.id == id
+                        && matches!(p.kind, ProjectileKind::WitherSkull { dangerous: true })
                 }) =>
             {
                 self.server.combat.0.blast_resistance_cap = Some(0.8);
@@ -344,7 +345,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .any(|c| c.id == id && c.kind == CartKind::Tnt && c.fuse >= 0) =>
+                    .any(|c| c.core.id == id && c.kind == CartKind::Tnt && c.fuse >= 0) =>
             {
                 self.server.combat.0.rail_proof_blast = true;
                 self.server.combat.0.explosion_direct = Some((id, "minecraft:tnt_minecart"));
@@ -358,12 +359,17 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tnts
                     .iter()
-                    .any(|t| t.id == id && t.used_portal) =>
+                    .any(|t| t.core.id == id && t.used_portal) =>
             {
                 SourceCalculator::PortalProof
             }
             Target::Projectile(_) => {
-                let charge = self.common.entities.projectiles.iter().find(|p| p.id == id);
+                let charge = self
+                    .common
+                    .entities
+                    .projectiles
+                    .iter()
+                    .find(|p| p.core.id == id);
                 let knockback = match charge.map(|p| &p.kind) {
                     Some(ProjectileKind::WindCharge) => super::wind::PLAYER_KNOCKBACK,
                     Some(ProjectileKind::BreezeWindCharge) => 1.0,

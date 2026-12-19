@@ -2114,7 +2114,10 @@ mod custom_bundle_tests {
 
         // A catalog whose stone stacks to 16 weighs the 16 stones at 1: 1 + 40/16 = 7/2.
         let mut items_v2 = items.clone();
-        items_v2.items.get_mut("minecraft:stone").unwrap().max_stack = 16;
+        std::sync::Arc::make_mut(&mut items_v2.items)
+            .get_mut("minecraft:stone")
+            .unwrap()
+            .max_stack = 16;
         let heavier = CustomBundleContents::try_of(&items_v2, &current, spec4)
             .unwrap()
             .unwrap();
@@ -2122,7 +2125,7 @@ mod custom_bundle_tests {
 
         // A catalog without the stored item refuses the payload, as registry-backed `Item.CODEC`.
         let mut items_v3 = items.clone();
-        items_v3.items.remove("minecraft:stone");
+        std::sync::Arc::make_mut(&mut items_v3.items).remove("minecraft:stone");
         assert_eq!(
             CustomBundleContents::try_of(&items_v3, &current, spec4).err(),
             Some(CustomBundleError::UnsupportedFormat)

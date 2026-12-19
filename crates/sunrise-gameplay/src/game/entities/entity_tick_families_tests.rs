@@ -236,7 +236,7 @@ fn discarding_the_first_in_its_post_spares_the_other_frames_paintings_and_triden
             .entities
             .tridents
             .iter()
-            .map(|t| t.id)
+            .map(|t| t.core.id)
             .collect::<Vec<_>>();
         for family in [&frames, &paintings, &tridents] {
             assert_eq!(family.len(), 3);

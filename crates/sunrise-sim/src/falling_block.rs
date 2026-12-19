@@ -317,6 +317,7 @@ pub fn hurt_mobs_with_kind<'a>(
         attacker: None,
         from: Some([position.x, position.y, position.z]),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     for mob in mobs

@@ -139,13 +139,19 @@ See [Repinning native targets for gameplay crates](../../how-to/native-mods/16-r
 Any function in the `game` module of those three gameplay crates can take a mixin. A function in a crate below them, such as `sunrise_world`, needs
 the marker `#[sunrise_mod_api_macros::replaceable]` in its source. Otherwise, target a replaceable caller or callee.
 
-A method in a crate below the game crate is named by the module that **declares its type**, the path
+An inherent method in a crate below the game crate is named by the module that **declares its type**, the path
 `internals.txt` lists the type under, not by the module of the file that holds its `impl` block. A type is
 declared in a module by its `struct`, `enum` or `union` item; a re-export (`pub use`) declares nothing.
 `Behaviours::tick_precipitation`, whose `impl` is in `crates/sunrise-world/src/level/weather.rs` but whose type is
 declared in `level`, is `sunrise_world::level::Behaviours::tick_precipitation`. So moving an `impl` between
 the files of a crate keeps its targets. A target naming the `impl`'s file module instead is refused with
 `E_MIXIN_TARGET_MISSING`, and the refusal names the right target.
+
+For a marked trait method below the game crate, name the module that holds the `impl`,
+as in `engine::movement::<Walker as Walk>::step`. The implementing crate must own the
+type, and the trait must be declared in the workspace. Use the trait's declared name, even when
+it comes from another module. Two implementations sharing one target name are ambiguous
+and prevent staging when either is marked.
 
 A literal item-level `include!("path.rs")` adds declarations to the containing module, not to a new
 module. A lower-crate copy and its mirror reach those declarations under the same visibility and

@@ -285,6 +285,18 @@ pub trait WorldTablesExt<'__sg>: crate::game::SideGame<'__sg> {
         keys.id(view)
     }
 
+    fn profession_key_id(
+        &self,
+        key: &mod_api::ProfessionKey,
+    ) -> std::result::Result<&str, mod_api::DataMapError> {
+        let professions = self
+            .side_professions()
+            .ok_or(mod_api::DataMapError::Unavailable)?;
+        professions
+            .canonical_id_parts(key.0.namespace(), key.0.path())
+            .ok_or(mod_api::DataMapError::InvalidKey)
+    }
+
     fn mod_recipe_property_contains(&self, set: &str, item: mod_api::ItemKey) -> bool {
         mod_api::__private::item_key_id(item)
             .is_some_and(|name| self.loop_context.mod_recipe_property_contains(set, name))

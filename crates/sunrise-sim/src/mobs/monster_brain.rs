@@ -193,7 +193,7 @@ pub fn init(m: &mut Mob, shuffle_seed: i64) {
 /// `register_behaviors` dispatch can run on the owning `Game` first.
 pub fn ensure_brain(m: &mut Mob) {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, seed);
     }
 }
@@ -210,7 +210,7 @@ struct Bx<'a, 'w, 'l> {
 /// (`Breeze.customServerAiStep`, `Creaking.customServerAiStep`).
 pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut Vec<MobEvent>) {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, seed);
     }
     mem(m).tick();
@@ -263,7 +263,7 @@ fn sync_target(m: &mut Mob) {
 /// Sets or erases the attack target (and the mob's view of it).
 pub fn set_attack_target(m: &mut Mob, who: Option<Who>) {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, seed);
     }
     mem(m).attack_target.set_opt(who);
@@ -744,7 +744,7 @@ impl B {
                 let w = cx.w;
                 let found = find_closest(m, w, |m, who| {
                     w.target_info(who)
-                        .is_some_and(|t| t.position.distance_squared(m.position) <= 64.0)
+                        .is_some_and(|t| t.position.distance_squared(m.core.position) <= 64.0)
                 });
                 let Some(t) = found else { return false };
                 // Ticker.tickDownAndCheck with UniformInt.of(30, 60).
@@ -844,7 +844,7 @@ impl B {
                 };
                 let within =
                     cx.w.target_info(target)
-                        .is_some_and(|t| m.position.distance_squared(t.position) < 256.0);
+                        .is_some_and(|t| m.core.position.distance_squared(t.position) < 256.0);
                 if !within {
                     mem(m).breeze_shoot.clear();
                     return false;
@@ -1141,15 +1141,15 @@ fn within_attack_range(m: &Mob, w: &MobWorld, target: Who) -> bool {
 
 /// `Mob.playSound(sound, volume, 1)`: at the mob, no pitch drawn.
 fn breeze_sound(m: &Mob, cx: &mut Bx, sound: &'static str, volume: f32) {
-    let at = [m.position.x, m.position.y, m.position.z];
+    let at = [m.core.position.x, m.core.position.y, m.core.position.z];
     cx.events.push(MobEvent::Sound(sound, at, volume, 1.0));
 }
 /// `Entity.lookAt(EntityAnchorArgument.Anchor.EYES, pos)`.
 pub fn look_at_eyes(m: &mut Mob, at: [f64; 3]) {
     let (xd, yd, zd) = (
-        at[0] - m.position.x,
+        at[0] - m.core.position.x,
         at[1] - m.eye_y(),
-        at[2] - m.position.z,
+        at[2] - m.core.position.z,
     );
     let sd = (xd * xd + zd * zd).sqrt();
     // The compiled code multiplies by the folded `Mth.RAD_TO_DEG`.
@@ -1205,7 +1205,7 @@ fn point_behind(m: &mut Mob, q: &Quarry) -> Vec3 {
 }
 /// `BreezeUtil.hasLineOfSight`.
 fn line_of_sight(m: &Mob, w: &MobWorld, target: Vec3) -> bool {
-    let from = m.position;
+    let from = m.core.position;
     let range = 50.0_f64.max(m.attrs.follow_range);
     target.distance(from) <= range && w.clear_between(from, target, false)
 }
@@ -1219,9 +1219,9 @@ fn slide_start(m: &mut Mob, cx: &mut Bx) {
     };
     // Breeze.withinInnerCircleRange
     let centre = Vec3::new(
-        m.position.x.floor() + 0.5,
-        m.position.y.floor() + 0.5,
-        m.position.z.floor() + 0.5,
+        m.core.position.x.floor() + 0.5,
+        m.core.position.y.floor() + 0.5,
+        m.core.position.z.floor() + 0.5,
     );
     let (dx, dy, dz) = (
         q.position.x - centre.x,
@@ -1236,7 +1236,7 @@ fn slide_start(m: &mut Mob, cx: &mut Bx) {
     {
         let away = Vec3::new(away[0], away[1], away[2]);
         if line_of_sight(m, cx.w, away)
-            && q.position.distance_squared(away) > q.position.distance_squared(m.position)
+            && q.position.distance_squared(away) > q.position.distance_squared(m.core.position)
         {
             position = Some(away);
         }
@@ -1248,12 +1248,15 @@ fn slide_start(m: &mut Mob, cx: &mut Bx) {
                 point_behind(m, &q)
             } else {
                 // randomPointInMiddleCircle
-                let d = q.position.subtract(m.position);
+                let d = q.position.subtract(m.core.position);
                 let a = m.random.next_double();
                 let distance = d.length() - (8.0 + a * (4.0 - 8.0));
                 let n = d.normalize();
-                m.position
-                    .add_vector(Vec3::new(n.x * distance, n.y * distance, n.z * distance))
+                m.core.position.add_vector(Vec3::new(
+                    n.x * distance,
+                    n.y * distance,
+                    n.z * distance,
+                ))
             }
         }
     };
@@ -1277,16 +1280,16 @@ fn shoot_tick(m: &mut Mob, cx: &mut Bx) {
     mm.breeze_shoot_recovering.set_ttl((), 4);
     let firing = super::breeze::firing_y(m);
     let (xd, yd, zd) = (
-        q.position.x - m.position.x,
+        q.position.x - m.core.position.x,
         // target.getY(target.isPassenger() ? 0.8 : 0.3).
         q.position.y + q.height * if q.passenger { 0.8 } else { 0.3 } - firing,
-        q.position.z - m.position.z,
+        q.position.z - m.core.position.z,
     );
-    let start = Vec3::new(m.position.x, firing, m.position.z);
+    let start = Vec3::new(m.core.position.x, firing, m.core.position.z);
     let mut p = Projectile::new(
         ProjectileKind::BreezeWindCharge,
         start,
-        Some(Who::Mob(m.id)),
+        Some(Who::Mob(m.core.id)),
     );
     // The new entity's own random spreads the shot (5 - difficulty id * 4):
     // not the breeze's.
@@ -1313,14 +1316,14 @@ fn long_jump_can_run(m: &mut Mob, cx: &mut Bx) -> bool {
     };
     // outOfAggroRange: !target.closerThan(breeze, follow range)
     let follow = m.attrs.follow_range;
-    if q.position.distance_squared(m.position) >= follow * follow {
+    if q.position.distance_squared(m.core.position) >= follow * follow {
         if let super::TargetChange::Set(target) = cx.w.change_target(m, true, None) {
             set_attack_target(m, target);
         }
         return false;
     }
     // tooCloseForJump: (float) distance - 4 <= 0
-    if q.position.distance(m.position) as f32 - 4.0 <= 0.0 {
+    if q.position.distance(m.core.position) as f32 - 4.0 <= 0.0 {
         return false;
     }
     if !super::breeze::can_jump_from_here(m, cx.w) {
@@ -1379,7 +1382,7 @@ fn long_jump_tick(m: &mut Mob, cx: &mut Bx) {
         breeze_sound(m, cx, "entity.breeze.jump", 1.0);
         super::breeze::set_pose(m, super::breeze::LONG_JUMPING);
         m.yaw = m.body_yaw;
-        m.velocity = v;
+        m.core.velocity = v;
         return;
     }
     let landed_in_water = m.fluids.in_water && !mem(m).breeze_leaving_water.present();

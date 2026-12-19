@@ -4,6 +4,9 @@ pub mod server_side;
 #[cfg(test)]
 #[path = "game/entities/entity_tick_families_tests.rs"]
 mod entity_tick_families_tests;
+#[cfg(test)]
+#[path = "game/entities/entity_tick_schedule_tests.rs"]
+mod entity_tick_schedule_tests;
 #[path = "game/state_seam.rs"]
 mod state_seam;
 #[allow(unused_imports)]
@@ -1007,6 +1010,12 @@ impl mod_api::AttachmentHost for ServerGame<'_> {
     ) -> std::result::Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachments(
             self, holder, access,
+        )
+    }
+
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
+            self,
         )
     }
 }

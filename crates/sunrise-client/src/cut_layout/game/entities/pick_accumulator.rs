@@ -36,7 +36,7 @@ mod tests {
                 .iter()
                 .find(|m| m.species() == sunrise_sim::mobs::Species::SulfurCube)
                 .expect("the cube");
-            let (id, bounds) = (cube.id, cube.bounds());
+            let (id, bounds) = (cube.core.id, cube.bounds());
             let (min, max) = (bounds.min_position(), bounds.max_position());
             let centre = Vec3::new(
                 (min.x + max.x) / 2.0,
@@ -54,7 +54,8 @@ mod tests {
                 ));
             };
             let picked = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-                game.mob_hit().map(|(i, _, _)| game.entities.mobs[i].id)
+                game.mob_hit()
+                    .map(|(i, _, _)| game.entities.mobs[i].core.id)
             };
             eyes_at(game, centre);
             assert_eq!(
@@ -62,7 +63,12 @@ mod tests {
                 Some(id),
                 "an empty cube is picked from inside"
             );
-            let cube = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let cube = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             cube.extra.set_body(Some("minecraft:oak_planks".into()));
             assert_eq!(picked(game), None, "a cube holding a block is not");
             eyes_at(game, Vec3::new(centre.x, centre.y, min.z - 1.0));

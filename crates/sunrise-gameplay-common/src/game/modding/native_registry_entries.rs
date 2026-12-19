@@ -1,9 +1,15 @@
 //! `RegistryAccess.lookup` and `HolderLookup.listElements` on the current side's actual tables.
 use crate::game::side_ops::modapi_modding::{FunctionRegistry, SideOps as ModdingSideOps};
-use mod_api::{RegistryEntry, RegistryReadError};
-use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
+use mod_api::{DatapackEntry, DatapackReadError, RegistryEntry, RegistryReadError};
+use std::{
+    collections::BTreeMap,
+    ops::ControlFlow,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 use sunrise_command::args::normalized;
 use sunrise_core::identifier::Identifier;
+use sunrise_mod_runtime::attachments::SharedCodecContext;
 use sunrise_protocol::registry::{Builtin, Dynamic};
 use sunrise_sim::lan::data::SyncData;
 
@@ -119,10 +125,14 @@ pub trait NativeRegistryReads<'g>: crate::game::SideGame<'g> {
 
     fn custom_registry(
         registry: &str,
-    ) -> Option<&'static std::sync::Arc<dyn mod_api::__private::RegistryDirectory>> {
+    ) -> Option<std::sync::Arc<dyn mod_api::__private::RegistryDirectory>> {
+        if registry == mod_api::HOLDER_SET_TYPES_REGISTRY {
+            return Some(mod_api::__private::holder_set_type_directory());
+        }
         mod_api::__private::custom_registry_directories()
             .iter()
             .find(|dir| dir.id() == registry)
+            .cloned()
     }
 
     fn registry_has_entry(&self, registry: &str, id: &str) -> bool {
@@ -454,6 +464,250 @@ pub fn load_registry_tags(
     Ok(definitions
         .bind(|id, _| known(id).then(|| id.to_owned()))
         .tags)
+}
+
+/// Deferred server sync-data lookup for attachment codecs used outside an active LAN hub.
+pub struct LazyServerSync {
+    resources: PathBuf,
+    item_data: Arc<sunrise_world::item_defaults::ItemData>,
+    items: Arc<sunrise_items::items::Items>,
+    loaded: OnceLock<Option<Arc<SyncData>>>,
+}
+
+impl LazyServerSync {
+    pub fn new(
+        resources: PathBuf,
+        item_data: Arc<sunrise_world::item_defaults::ItemData>,
+        items: Arc<sunrise_items::items::Items>,
+    ) -> Self {
+        Self {
+            resources,
+            item_data,
+            items,
+            loaded: OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> Option<Arc<SyncData>> {
+        self.loaded
+            .get_or_init(|| {
+                crate::game::lan_common::sync::sync_data(
+                    &self.resources,
+                    &self.item_data,
+                    &self.items,
+                    &sunrise_world::loot::PackOverlay::NONE,
+                )
+                .ok()
+            })
+            .clone()
+    }
+}
+
+/// Network/dynamic registry source carried inside a [`CodecRegistrySnapshot`].
+pub enum CodecNetworkRegistries {
+    Remote {
+        builtin: Arc<Builtin>,
+        dynamic: Arc<Dynamic>,
+    },
+    Server {
+        sync: Option<Arc<SyncData>>,
+        lazy: Option<LazyServerSync>,
+        items: Arc<sunrise_items::items::Items>,
+    },
+}
+
+/// Read-only registry snapshot backing [`mod_api::CodecContext`].
+pub struct CodecRegistrySnapshot {
+    pub is_client: bool,
+    pub block_registry: &'static sunrise_world::registry::BlockRegistry,
+    pub block_registries: Arc<sunrise_command::args::Registries>,
+    pub datapacks: Option<Arc<mod_api::DatapackRegistrySet>>,
+    pub rules: Arc<sunrise_game_data::gamerules::RuleRegistry>,
+    pub live_features: Option<Arc<sunrise_world::worldgen::live::LiveFeatures>>,
+    pub generator: Option<Arc<sunrise_world::worldgen::generator::GeneratorData>>,
+    pub network: CodecNetworkRegistries,
+}
+
+impl CodecRegistrySnapshot {
+    fn datapacks_for(&self, registry: &str) -> Option<&Arc<mod_api::DatapackRegistrySet>> {
+        let set = self.datapacks.as_ref()?;
+        (!self.is_client || set.registry_available(registry)).then_some(set)
+    }
+
+    fn registry_has_entry(&self, registry: &str, id: &str) -> bool {
+        match &self.network {
+            CodecNetworkRegistries::Remote { builtin, dynamic } => {
+                if registry == "minecraft:game_rule" {
+                    return self.rules.position(id).is_some();
+                }
+                network_id(builtin, dynamic, registry, id).is_some()
+                    || self
+                        .datapacks_for(registry)
+                        .is_some_and(|set| set.contains_entry(registry, id))
+            }
+            CodecNetworkRegistries::Server { sync, lazy, items } => {
+                if self
+                    .datapacks_for(registry)
+                    .is_some_and(|set| set.contains_entry(registry, id))
+                {
+                    return true;
+                }
+                if registry == "minecraft:game_rule" {
+                    return self.rules.position(id).is_some();
+                }
+                if registry == "minecraft:loot_table" {
+                    return items.has_loot_table(id);
+                }
+                if registry == "minecraft:dimension" {
+                    return crate::game::Dim::exists(id);
+                }
+                if registry == "minecraft:trial_spawner" {
+                    return sunrise_sim::mobs::trial_spawner::registry_contains(id)
+                        .unwrap_or(false);
+                }
+                if let Some(found) = self
+                    .live_features
+                    .as_ref()
+                    .and_then(|features| features.registry_contains(registry, id))
+                {
+                    return found;
+                }
+                if let Some(found) = self
+                    .generator
+                    .as_ref()
+                    .and_then(|data| data.registry_contains(registry, id))
+                {
+                    return found;
+                }
+                sync.clone()
+                    .or_else(|| lazy.as_ref().and_then(LazyServerSync::get))
+                    .is_some_and(|sync| {
+                        network_id(&sync.builtin, &sync.dynamic, registry, id).is_some()
+                    })
+            }
+        }
+    }
+}
+
+impl mod_api::__private::CodecRegistryBackend for CodecRegistrySnapshot {
+    fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
+        use crate::game::api_values::TryIntoApi as _;
+        crate::game::native_block_states::parse(&self.block_registries, self.block_registry, name)?
+            .try_into_api()
+            .ok()
+    }
+
+    fn block_state_string(&self, state: mod_api::BlockState) -> Option<String> {
+        use crate::game::api_values::TryIntoEngine as _;
+        self.block_registry
+            .state(state.try_into_engine(&()).ok()?)
+            .map(crate::game::native_block_states::serialize)
+    }
+
+    fn registry_entry(&self, registry: &str, id: &str) -> Option<RegistryEntry> {
+        let registry = normalized(registry);
+        let id = normalized(id);
+        self.registry_has_entry(&registry, &id).then_some(())?;
+        Some(RegistryEntry::new(
+            Identifier::parse(&registry).ok()?,
+            Identifier::parse(&id).ok()?,
+        ))
+    }
+
+    fn visit_registry_entries(
+        &self,
+        registry: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, RegistryReadError> {
+        let registry = normalized(registry);
+        if let Some(set) = self.datapacks_for(&registry)
+            && let Ok(mut entries) = set.entries(&registry)
+        {
+            return Ok(entries.try_for_each(visit));
+        }
+        match &self.network {
+            CodecNetworkRegistries::Remote { builtin, dynamic } => {
+                if registry == "minecraft:game_rule" {
+                    return Ok(self.rules.registry_ids().try_for_each(visit));
+                }
+                visit_network_entries(builtin, dynamic, &registry, visit)
+            }
+            CodecNetworkRegistries::Server { sync, lazy, items } => {
+                if registry == "minecraft:game_rule" {
+                    return Ok(self.rules.registry_ids().try_for_each(visit));
+                }
+                if registry == "minecraft:loot_table" {
+                    return Ok(items.loot_table_ids().try_for_each(visit));
+                }
+                if registry == "minecraft:dimension" {
+                    return Ok(crate::game::Dim::all()
+                        .into_iter()
+                        .map(crate::game::Dim::id)
+                        .try_for_each(visit));
+                }
+                if registry == "minecraft:trial_spawner" {
+                    return Ok(sunrise_sim::mobs::trial_spawner::registry_ids()
+                        .ok_or(RegistryReadError::UnknownRegistry)?
+                        .iter()
+                        .map(String::as_str)
+                        .try_for_each(visit));
+                }
+                if let Some(features) = &self.live_features
+                    && let Some(entries) = features.registry_ids(&registry)
+                {
+                    return Ok(entries.iter().map(String::as_str).try_for_each(visit));
+                }
+                if let Some(data) = &self.generator
+                    && let Some(outcome) = data.visit_registry_ids(&registry, visit)
+                {
+                    return Ok(outcome);
+                }
+                let sync = sync
+                    .clone()
+                    .or_else(|| lazy.as_ref().and_then(LazyServerSync::get))
+                    .ok_or(RegistryReadError::Unavailable)?;
+                visit_network_entries(&sync.builtin, &sync.dynamic, &registry, visit)
+            }
+        }
+    }
+
+    fn visit_datapack_entries(
+        &self,
+        registry: &str,
+        visit: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, DatapackReadError> {
+        let set = self
+            .datapacks
+            .as_ref()
+            .ok_or(DatapackReadError::UnknownRegistry)?;
+        if !set.registry_available(registry) {
+            return Err(DatapackReadError::UnknownRegistry);
+        }
+        Ok(set.entries(registry)?.try_for_each(visit))
+    }
+
+    fn datapack_read(
+        &self,
+        registry: &str,
+        entry: &str,
+        visit: &mut dyn FnMut(&DatapackEntry),
+    ) -> Result<(), DatapackReadError> {
+        let set = self
+            .datapacks
+            .as_ref()
+            .ok_or(DatapackReadError::UnknownRegistry)?;
+        if !set.registry_available(registry) {
+            return Err(DatapackReadError::UnknownRegistry);
+        }
+        visit(set.get(registry, entry)?);
+        Ok(())
+    }
+}
+
+/// Build a codec context backed by `snapshot`.
+pub fn codec_context_from_snapshot(snapshot: Arc<CodecRegistrySnapshot>) -> SharedCodecContext {
+    let backend: Arc<dyn mod_api::__private::CodecRegistryBackend> = snapshot;
+    mod_api::__private::shared_codec_context(Some(backend))
 }
 
 impl<'g, G: crate::game::SideGame<'g>> NativeRegistryReads<'g> for G {}

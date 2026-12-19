@@ -1,25 +1,16 @@
 //! The world's NeoForge block maps on fire, weathering, lightning, waxing and the axe, each
 //! against vanilla's answer with no map, and vanilla's answers again once a reload installs none.
 use super::*;
-use crate::level::tests::{World, fixture};
+use crate::level::tests::{World, isolated_fixture};
 use crate::level::{BlockMapValue, BlockMaps};
 use std::sync::Arc;
 
-/// Takes the maps off the shared fixture's behaviours however the test ends.
-struct Uninstall<'b>(&'b Behaviours);
-impl Drop for Uninstall<'_> {
-    fn drop(&mut self) {
-        self.0.set_block_maps(None);
-    }
-}
-
 #[test]
+#[ignore = "daily"]
 fn the_block_maps_drive_fire_weathering_waxing_and_scraping_until_a_reload_removes_them() {
-    let Some(f) = fixture() else { return };
-    let mut w = World::new(f);
+    let f = isolated_fixture();
+    let mut w = World::new(&f);
     let b = w.b();
-    let _uninstall = Uninstall(b);
-    // Blocks no other level test burns, weathers or waxes: the fixture's behaviours are shared.
     let end_stone = w.id("end_stone", &[]);
     let stair_props = [
         ("facing", "east"),
@@ -108,11 +99,17 @@ fn the_block_maps_drive_fire_weathering_waxing_and_scraping_until_a_reload_remov
             ),
             (
                 "minecraft:exposed_cut_copper_slab",
-                BlockMapValue::Oxidizable("minecraft:oxidized_cut_copper_slab".into()),
+                BlockMapValue::Oxidizable {
+                    next_oxidation_stage: "minecraft:oxidized_cut_copper_slab".into(),
+                    generate_block_transform: true,
+                },
             ),
             (
                 "minecraft:stone_brick_stairs",
-                BlockMapValue::Waxable("minecraft:mossy_stone_brick_stairs".into()),
+                BlockMapValue::Waxable {
+                    waxed: "minecraft:mossy_stone_brick_stairs".into(),
+                    generate_block_transform: true,
+                },
             ),
         ],
         rank,

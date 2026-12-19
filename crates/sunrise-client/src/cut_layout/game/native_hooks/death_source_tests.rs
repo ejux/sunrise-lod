@@ -220,10 +220,10 @@ pub(crate) fn player_arrow(
         "actual bow release spawned an arrow"
     );
     game.entities.projectiles.update(0, |arrow| {
-        arrow.position = Vec3::new(4.5, 80.5, 4.5);
-        arrow.previous = arrow.position;
-        arrow.velocity = Vec3::new(4.0, 0.0, 0.0);
-        arrow.id
+        arrow.core.position = Vec3::new(4.5, 80.5, 4.5);
+        arrow.previous = arrow.core.position;
+        arrow.core.velocity = Vec3::new(4.0, 0.0, 0.0);
+        arrow.core.id
     })
 }
 
@@ -233,7 +233,7 @@ pub(crate) fn finish_projectile_death(game: &mut sunrise_gameplay::game::ServerG
         game.entities
             .mobs
             .iter()
-            .find(|mob| mob.id == id)
+            .find(|mob| mob.core.id == id)
             .unwrap()
             .health
             <= 0.0
@@ -309,10 +309,10 @@ fn skeleton_arrow_death_credits_the_skeleton_not_the_player() {
                     Some(Who::Mob(42)),
                 );
                 shot.left_owner = true;
-                shot.velocity = Vec3::new(4.0, 0.0, 0.0);
+                shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
                 shot.arrow.as_mut().unwrap().fired_from_weapon = Some(weapon.clone());
                 game.add_projectile(shot);
-                let arrow = game.entities.projectiles[0].id;
+                let arrow = game.entities.projectiles[0].core.id;
                 finish_projectile_death(game, 43);
                 let seen = seen.lock().unwrap();
                 assert_eq!(seen.deaths.len(), 1);
@@ -348,7 +348,7 @@ pub(crate) fn cancelled_mob(heal: bool) {
                     game.entities
                         .mobs
                         .iter()
-                        .any(|mob| mob.id == 44 && !mob.removed)
+                        .any(|mob| mob.core.id == 44 && !mob.removed)
                 );
             }
             game.tick_creature_entities().unwrap();
@@ -357,14 +357,19 @@ pub(crate) fn cancelled_mob(heal: bool) {
                     .entities
                     .mobs
                     .iter()
-                    .any(|mob| mob.id == 44 && !mob.removed),
+                    .any(|mob| mob.core.id == 44 && !mob.removed),
                 "body removed at tick 20"
             );
         } else {
             for _ in 0..25 {
                 game.tick_creature_entities().unwrap();
             }
-            let mob = game.entities.mobs.iter().find(|mob| mob.id == 44).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter()
+                .find(|mob| mob.core.id == 44)
+                .unwrap();
             assert_eq!((mob.health, mob.death_time, mob.removed), (5.0, 0, false));
         }
         for _ in 0..5 {
@@ -501,7 +506,7 @@ fn cancelled_body_reconstruction_keeps_the_hit_and_original_twenty_tick_deadline
                 let tag = game.vehicle_tree_nbt(44).unwrap();
                 let state = game.capture_vehicle_tree_state(44).unwrap();
                 assert!(game.mob_object(44).unwrap().accepted_hit.is_none());
-                game.entities.mobs.retain(|body| body.id != 44);
+                game.entities.mobs.retain(|body| body.core.id != 44);
                 game.detach_entity(44);
                 game.native_leaves_flush();
                 let restored = game.restore_vehicle_tree_state(tag, state).unwrap().root;
@@ -610,7 +615,7 @@ fn cancelled_corpse_ordinary_saved_load_does_not_retry_death_or_restart_its_cloc
                     game.tick_creature_entities().unwrap();
                 }
                 let saved = game.vehicle_tree_nbt(44).unwrap();
-                game.entities.mobs.retain(|body| body.id != 44);
+                game.entities.mobs.retain(|body| body.core.id != 44);
                 game.forget_entity(44);
                 game.native_leaves_flush();
                 // Ordinary disk reconstruction: deliberately no runtime transfer token.
@@ -806,9 +811,9 @@ pub(crate) fn skeleton_shot_at_guest(game: &mut sunrise_gameplay::game::ServerGa
         Some(Who::Mob(42)),
     );
     shot.left_owner = true;
-    shot.velocity = Vec3::new(4.0, 0.0, 0.0);
+    shot.core.velocity = Vec3::new(4.0, 0.0, 0.0);
     game.add_projectile(shot);
-    game.entities.projectiles[0].id
+    game.entities.projectiles[0].core.id
 }
 
 /// An arrow kills a guest: `living_drops` hears the source `living_death` heard (#4843): an

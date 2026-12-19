@@ -109,6 +109,7 @@ mod sheep_dye_fixture;
 mod shulker_bullet_probe;
 mod situational_music_fixture;
 mod skin_image_fixture;
+mod skull_profile_fixture;
 mod sound_engine_fixture;
 mod sound_event_fixture;
 mod spawn_rules_fixture;
@@ -229,6 +230,7 @@ probes! {
     server_files_probe,
     situational_music_fixture,
     skin_image_fixture,
+    skull_profile_fixture,
     late_entity_pair_fixture,
     sheep_dye_fixture,
     shulker_bullet_probe,

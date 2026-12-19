@@ -6,8 +6,13 @@ use mod_api::{
 use sunrise_mod_runtime::attachments::{AttachmentType, CheckedAttachmentType};
 
 const CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |value| Ok(Compound::from_iter([("counter".into(), Tag::Int(*value))])),
-    decode: |tag| match tag.get(&"counter".into()) {
+    encode: |value, _| {
+        Ok(Some(Compound::from_iter([(
+            "counter".into(),
+            Tag::Int(*value),
+        )])))
+    },
+    decode: |tag, _| match tag.get(&"counter".into()) {
         Some(Tag::Int(value)) => Ok(*value),
         _ => Err(AttachmentError::Decode),
     },
@@ -27,7 +32,18 @@ pub fn raw_value() -> CheckedAttachmentType<i32> {
         namespace: "chunk_disk_fixture",
         name: "disk_value",
         default: || 0,
-        codec: Some(CODEC),
+        codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+            encode: |value, _| {
+                Ok(Some(Compound::from_iter([(
+                    "counter".into(),
+                    Tag::Int(*value),
+                )])))
+            },
+            decode: |tag, _| match tag.get(&"counter".into()) {
+                Some(Tag::Int(value)) => Ok(*value),
+                _ => Err(AttachmentError::Decode),
+            },
+        }),
         copy_on_death: false,
         sync_codec: None,
     })

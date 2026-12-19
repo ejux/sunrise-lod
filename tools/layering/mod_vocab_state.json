@@ -99,6 +99,11 @@
     "category": "set-once socket",
     "reason": "Set-once platform callback registration; mutable platform storage lives above the engine."
   },
+  "item/item_stack.rs::INSTANCE_IDENTITY_COMPONENTS": {
+    "type": "std::sync::OnceLock<Vec<String>>",
+    "category": "set-once socket",
+    "reason": "Frozen sorted list of custom component IDs registered with per_stack_instance_identity, installed once during register_components so mod_api::ItemStack::split strips them on a partial split."
+  },
   "parts/attachment_types.rs::attachment_sync_projection::COMPONENTS": {
     "type": "std::cell::RefCell<[String;2]>",
     "category": "scratch buffer",

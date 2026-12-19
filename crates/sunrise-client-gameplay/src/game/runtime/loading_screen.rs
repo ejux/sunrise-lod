@@ -385,7 +385,6 @@ impl Loading {
             build_renderer(
                 window.clone(),
                 options.offscreen,
-                &loaded.pack,
                 &client_pack,
                 &gui,
                 self.renderer.as_ref().map_or(

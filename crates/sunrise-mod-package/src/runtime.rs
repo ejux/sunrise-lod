@@ -24,15 +24,25 @@ impl Runtime {
         &self.packages
     }
 
-    /// Validate compiled native mods and active built-in mods against executable-adjacent package
-    /// folders under `sunrise-native-mods/`. Built-in entries (`expected.builtin == true`) must
-    /// match `builtin = true` manifests; dynamic native mods (`expected.builtin == false`) must
-    /// match `[native]` (`builtin = false`) manifests.
-    pub fn load(executable: &Path, built: &[BuiltMod]) -> Result<Self, RuntimeError> {
+    /// Validate compiled native mods (`built`, expecting `builtin = false`) and active built-in
+    /// mods (`builtins`, expecting `builtin = true`) against executable-adjacent package folders
+    /// under `sunrise-native-mods/`.
+    pub fn load_with_builtins(
+        executable: &Path,
+        built: &[BuiltMod],
+        builtins: &[BuiltMod],
+    ) -> Result<Self, RuntimeError> {
         let root = executable.with_file_name(NATIVE_DIR);
-        let mut packages = Vec::with_capacity(built.len());
+        let mut all_built = Vec::with_capacity(built.len() + builtins.len());
+        all_built.extend_from_slice(built);
+        all_built.extend_from_slice(builtins);
+        let mut packages = Vec::with_capacity(all_built.len());
         let mut refused = Vec::new();
-        for expected in built {
+        for (expected, expected_builtin) in built
+            .iter()
+            .map(|entry| (entry, false))
+            .chain(builtins.iter().map(|entry| (entry, true)))
+        {
             let path = root.join(expected.id);
             match packages::read_native(&path) {
                 Ok(package) => {
@@ -41,10 +51,11 @@ impl Runtime {
                         || crate::manifest::parse_version(expected.version).as_ref()
                             != Ok(&m.version)
                         || m.side != expected.side
-                        || m.builtin != expected.builtin
+                        || m.builtin != expected_builtin
                     {
                         refused.push(PackageError::Identity {
                             expected: *expected,
+                            expected_builtin,
                             path,
                             found: Box::new(package.manifest),
                         });
@@ -60,7 +71,7 @@ impl Runtime {
         }
         if refused.is_empty() {
             Ok(Self {
-                built: built.to_vec(),
+                built: all_built,
                 packages,
             })
         } else {
@@ -78,6 +89,7 @@ pub enum PackageError {
     },
     Identity {
         expected: BuiltMod,
+        expected_builtin: bool,
         path: PathBuf,
         found: Box<Manifest>,
     },
@@ -98,6 +110,7 @@ impl std::fmt::Display for RuntimeError {
                 }
                 PackageError::Identity {
                     expected,
+                    expected_builtin,
                     path,
                     found,
                 } => {
@@ -108,7 +121,7 @@ impl std::fmt::Display for RuntimeError {
                         expected.id,
                         expected.version,
                         expected.side,
-                        kind(expected.builtin),
+                        kind(*expected_builtin),
                         path.display(),
                         found.id,
                         found.version,
@@ -136,13 +149,11 @@ mod tests {
             id: "machines",
             version: "1.2.3",
             side: Side::Both,
-            builtin: false,
         },
         BuiltMod {
             id: "local",
             version: "2.0.0",
             side: Side::Client,
-            builtin: false,
         },
     ];
 
@@ -187,7 +198,7 @@ mod tests {
             path
         }
         fn load(&self) -> Result<Runtime, RuntimeError> {
-            Runtime::load(&self.0.join("sunrise-engine"), BUILT)
+            Runtime::load_with_builtins(&self.0.join("sunrise-engine"), BUILT, &[])
         }
     }
     impl Drop for Fixture {
@@ -292,7 +303,6 @@ mod tests {
             id: "sunrise_probe",
             version: "0.1.0",
             side: Side::Client,
-            builtin: true,
         };
         let path = f.0.join(NATIVE_DIR).join(builtin_meta.id);
         std::fs::create_dir_all(&path).unwrap();
@@ -301,31 +311,35 @@ mod tests {
             "id = 'sunrise_probe'\nname = 'Probe'\nversion = '0.1.0'\nside = 'client'\nbuiltin = true\n",
         )
         .unwrap();
-        let rt = Runtime::load(&f.0.join("sunrise-client"), &[builtin_meta]).unwrap();
+        let rt =
+            Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[], &[builtin_meta]).unwrap();
         assert_eq!(rt.built(), &[builtin_meta]);
         assert!(rt.packages()[0].manifest.builtin);
         // Same built-in folder refused when expected as a dynamic native mod.
-        let as_native = BuiltMod {
-            builtin: false,
-            ..builtin_meta
-        };
-        let err = Runtime::load(&f.0.join("sunrise-client"), &[as_native]).unwrap_err();
+        let err = Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[builtin_meta], &[])
+            .unwrap_err();
         assert!(matches!(
             &err.refused[..],
-            [PackageError::Identity { expected, .. }] if !expected.builtin
+            [PackageError::Identity {
+                expected_builtin: false,
+                ..
+            }]
         ));
         // A [native] folder refused when expected as a built-in.
         let native_meta = BuiltMod {
             id: "sunrise_fake",
             version: "0.1.0",
             side: Side::Client,
-            builtin: true,
         };
         f.package(native_meta, true);
-        let err = Runtime::load(&f.0.join("sunrise-client"), &[native_meta]).unwrap_err();
+        let err = Runtime::load_with_builtins(&f.0.join("sunrise-client"), &[], &[native_meta])
+            .unwrap_err();
         assert!(matches!(
             &err.refused[..],
-            [PackageError::Identity { expected, .. }] if expected.builtin
+            [PackageError::Identity {
+                expected_builtin: true,
+                ..
+            }]
         ));
     }
 }

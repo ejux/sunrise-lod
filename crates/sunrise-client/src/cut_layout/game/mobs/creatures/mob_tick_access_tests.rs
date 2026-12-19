@@ -127,11 +127,11 @@ fn a_removed_mob_handle_resolves_nothing_in_a_later_callback() {
                 "a removed mob's handle resolves nothing"
             );
             assert!(
-                !game.entities.mobs.iter().any(|mob| mob.id == 71),
+                !game.entities.mobs.iter().any(|mob| mob.core.id == 71),
                 "the allowed mob was removed"
             );
             assert!(
-                game.entities.mobs.iter().any(|mob| mob.id == 72),
+                game.entities.mobs.iter().any(|mob| mob.core.id == 72),
                 "the denied mob stayed"
             );
         });
@@ -170,11 +170,11 @@ fn mob_despawn_handles_resolve_the_ticking_mob_and_its_peers() {
             }
             // `Allow` removed 72 during the pass; 71 is still there.
             assert!(
-                game.entities.mobs.iter().any(|mob| mob.id == 71),
+                game.entities.mobs.iter().any(|mob| mob.core.id == 71),
                 "the denied mob stayed"
             );
             assert!(
-                !game.entities.mobs.iter().any(|mob| mob.id == 72),
+                !game.entities.mobs.iter().any(|mob| mob.core.id == 72),
                 "the allowed mob was removed"
             );
         });
@@ -203,9 +203,14 @@ fn entity_tick_pre_reads_and_moves_the_ticking_mob() {
                 &[Some([1.0, 80.0, 0.5])],
                 "the Pre handle read the mob's position once"
             );
-            let mob = game.entities.mobs.iter().find(|mob| mob.id == 71).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter()
+                .find(|mob| mob.core.id == 71)
+                .unwrap();
             assert_eq!(
-                mob.position.y, 90.0,
+                mob.core.position.y, 90.0,
                 "the tick started from the position the handle wrote"
             );
         });
@@ -232,7 +237,7 @@ impl mod_api::Hooks for PassProbe {
         let spawned = mod_api::EntityRef::new(event.mob.entity().epoch(), 74);
         self.records.lock().unwrap().push(PassObservation {
             actor: event.mob.entity().id(),
-            peer_velocity: host.entity(72).and_then(|peer| peer.velocity(host)),
+            peer_velocity: host.entity(72).and_then(|peer| peer.delta_movement(host)),
             spawned_position: spawned.position(host),
             spawned_handles: [
                 host.entity(74).is_some(),
@@ -262,8 +267,8 @@ fn scoped_despawn_view_tracks_peer_turns_and_defers_mid_pass_spawns() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_two_pigs(|game| {
-            game.entities.mobs[1].position.x = 4.0;
-            game.entities.mobs[1].velocity = Vec3::new(0.001, 0.0, 0.0);
+            game.entities.mobs[1].core.position.x = 4.0;
+            game.entities.mobs[1].core.velocity = Vec3::new(0.001, 0.0, 0.0);
             let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             let mut observer = Mob::new(73, kind, Vec3::new(7.0, 80.0, 0.5), 0.0);
             observer.no_ai = true;
@@ -309,7 +314,12 @@ fn scoped_despawn_view_tracks_peer_turns_and_defers_mid_pass_spawns() {
                     },
                 ]
             );
-            let spawned = game.entities.mobs.iter().find(|mob| mob.id == 74).unwrap();
+            let spawned = game
+                .entities
+                .mobs
+                .iter()
+                .find(|mob| mob.core.id == 74)
+                .unwrap();
             assert_eq!(spawned.age, 0, "the mid-pass spawn has not taken a turn");
             records.lock().unwrap().clear();
             game.tick_creature_entities().unwrap();
@@ -393,8 +403,8 @@ fn a_tick_hook_discards_another_mob_nested() {
                 &[(72, true, true)],
                 "the nested discard ran, and the actor's handle still resolved"
             );
-            assert!(game.entities.mobs.iter().any(|mob| mob.id == 71));
-            assert!(!game.entities.mobs.iter().any(|mob| mob.id == 72));
+            assert!(game.entities.mobs.iter().any(|mob| mob.core.id == 71));
+            assert!(!game.entities.mobs.iter().any(|mob| mob.core.id == 72));
         });
     });
 }
@@ -451,7 +461,7 @@ pub(crate) fn pig_ticks(replace_cancels: bool) -> TickCalls {
                 .entities
                 .mobs
                 .iter()
-                .position(|mob| mob.id == 71)
+                .position(|mob| mob.core.id == 71)
                 .unwrap();
             game.entities.mobs.update(first, |mob| {
                 mob.no_ai = false;
@@ -459,7 +469,7 @@ pub(crate) fn pig_ticks(replace_cancels: bool) -> TickCalls {
                 mob.ground.on_ground = false;
                 // Already falling: a mob moves by its velocity before gravity adds to it, so
                 // one at rest would not move in its first tick.
-                mob.velocity = Vec3::new(0.0, -0.5, 0.0);
+                mob.core.velocity = Vec3::new(0.0, -0.5, 0.0);
             });
             game.tick_creature_entities().unwrap();
         });
@@ -483,7 +493,12 @@ fn lethal_burning_applies_totem_effects_before_the_effect_pass() {
                 )));
         });
         game.tick_creature_entities().unwrap();
-        let mob = game.entities.mobs.iter().find(|mob| mob.id == 71).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter()
+            .find(|mob| mob.core.id == 71)
+            .unwrap();
         assert!(mob.alive());
         assert!(mob.extra.main_hand_stack().is_none());
         assert!(!mob.has_effect("minecraft:poison"));
@@ -518,7 +533,7 @@ fn trader_milk_finishes_before_its_own_entity_tick_post() {
                 .get("minecraft:wandering_trader")
                 .unwrap()
                 .clone();
-            let mut trader = Mob::new(71, kind, game.entities.mobs[0].position, 0.0);
+            let mut trader = Mob::new(71, kind, game.entities.mobs[0].core.position, 0.0);
             trader.no_gravity = true;
             trader.ground.on_ground = true;
             trader.add_effect("minecraft:invisibility", 3600, 0);
@@ -530,7 +545,7 @@ fn trader_milk_finishes_before_its_own_entity_tick_post() {
                 .entities
                 .mobs
                 .iter()
-                .position(|mob| mob.id == 71)
+                .position(|mob| mob.core.id == 71)
                 .unwrap();
             assert_eq!(
                 game.entities.mobs[i].extra.main_hand_id(),
@@ -703,7 +718,7 @@ fn named_mobs_and_projectiles_yield_only_for_subscribed_phase() {
                 assert!(game.run_command(
                     "summon minecraft:arrow 1.5 80.5 5.5 {NoGravity:1b,Motion:[1.0d,0.0d,0.0d]}"
                 ));
-                arrow_id = game.common.entities.projectiles[0].id;
+                arrow_id = game.common.entities.projectiles[0].core.id;
                 game.server.ticked_entities_through = u32::MAX;
                 BORROWED_MOB_YIELDS.with(|count| count.set(0));
                 PROJECTILE_HANDBACKS.with(|count| count.set(0));
@@ -838,7 +853,7 @@ fn mob_equipment_change_fires_before_post_and_skips_canceled_ticks() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 71)
+                    .find(|m| m.core.id == 71)
                     .unwrap()
                     .extra
                     .live
@@ -849,7 +864,7 @@ fn mob_equipment_change_fires_before_post_and_skips_canceled_ticks() {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == 72)
+                    .find(|m| m.core.id == 72)
                     .unwrap()
                     .extra
                     .live
@@ -938,7 +953,7 @@ fn an_equipped_mob_discarded_by_despawn_does_not_report_equipment() {
                     .entities
                     .mobs
                     .iter()
-                    .map(|m| m.id)
+                    .map(|m| m.core.id)
                     .collect::<Vec<_>>(),
                 [72]
             );

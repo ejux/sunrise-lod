@@ -370,7 +370,7 @@ fn release(
             f64::from(at[1]) + 0.5 - f64::from(m.height() / 2.0),
             f64::from(at[2]) + 0.5 + delta * f64::from(facing[1]),
         );
-        m.position = p;
+        m.core.position = p;
         m.previous = p;
     }
     host.sound(
@@ -381,7 +381,7 @@ fn release(
             f64::from(at[2]) + 0.5,
         ],
     );
-    let id = m.id;
+    let id = m.core.id;
     Some(host.add(m).then_some(id))
 }
 

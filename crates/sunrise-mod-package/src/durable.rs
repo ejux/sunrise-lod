@@ -12,6 +12,92 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, fs::File};
 
+const TEMP_PREFIX: &str = ".sunrise-write-";
+
+fn temporary_pid(name: &str) -> Option<u32> {
+    let (pid, id) = name
+        .strip_prefix(TEMP_PREFIX)?
+        .strip_suffix(".tmp")?
+        .split_once('-')?;
+    id.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
+fn process_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        #[rustfmt::skip]
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+        };
+        #[rustfmt::skip]
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // Querying a process by ID does not require pointers or transfer ownership.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            // GetLastError reads the calling thread's last error.
+            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0;
+        // The handle is valid and code points to writable storage.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // The handle was returned by OpenProcess and is closed exactly once.
+        unsafe { CloseHandle(handle) };
+        ok == 0 || code == STILL_ACTIVE as u32
+    }
+    #[cfg(unix)]
+    {
+        if pid > i32::MAX as u32 {
+            return true;
+        }
+        // Signal zero checks existence without sending a signal.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+/// Removes temporaries [`write_with`] left in `dir` by processes that are gone.
+/// Call only at an exclusive recovery point; a live writer's temporary is kept.
+pub fn remove_abandoned(dir: &Path) -> io::Result<usize> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(temporary_pid) else {
+            continue;
+        };
+        // shortcut: PID reuse retains stale files; shared network folders can mistake a remote
+        // writer for a dead one. If cross-host locking is needed, use host-aware ownership;
+        // deleting a live temporary makes its writer's rename fail without losing existing data.
+        if process_alive(pid) {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if removed != 0 {
+        sync_dir(dir)?;
+    }
+    Ok(removed)
+}
+
 #[cfg(any(unix, windows))]
 fn parent(path: &Path) -> &Path {
     path.parent()
@@ -23,9 +109,18 @@ fn parent(path: &Path) -> &Path {
 /// On Windows [`replace`] instead uses a write-through move.
 pub fn sync_parent(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    fs::File::open(parent(path))?.sync_all()?;
+    sync_dir(parent(path))?;
     #[cfg(not(unix))]
     let _ = path;
+    Ok(())
+}
+
+/// Syncs the directory `dir` itself, including any entry removed from it (Unix).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -81,7 +176,7 @@ pub fn write_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) 
     for _ in 0..16 {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let temporary =
-            path.with_file_name(format!(".sunrise-write-{}-{id}.tmp", std::process::id()));
+            path.with_file_name(format!("{TEMP_PREFIX}{}-{id}.tmp", std::process::id()));
         let mut file = match File::create_new(&temporary) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -112,6 +207,41 @@ pub fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn reclaims_only_temporaries_of_gone_writers() {
+        let dir = std::env::temp_dir().join(format!(
+            "sunrise-private-durable-reclaim-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write(&dir.join("api.json"), b"kept").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let stale = dir.join(format!(".sunrise-write-{dead}-0.tmp"));
+        let live = dir.join(format!(".sunrise-write-{}-999.tmp", std::process::id()));
+        let unparseable = dir.join(".sunrise-write-notapid.tmp");
+        let foreign = dir.join("other.tmp");
+        for path in [&stale, &live, &unparseable, &foreign] {
+            fs::write(path, b"x").unwrap();
+        }
+        assert_eq!(remove_abandoned(&dir).unwrap(), 1);
+        assert!(!stale.exists());
+        assert!(live.exists() && unparseable.exists() && foreign.exists());
+        assert_eq!(fs::read(dir.join("api.json")).unwrap(), b"kept");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert_eq!(remove_abandoned(&dir).unwrap(), 0);
+        assert_eq!(remove_abandoned(&dir.join("missing")).unwrap(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn writes_whole_and_leaves_no_temporary_file() {

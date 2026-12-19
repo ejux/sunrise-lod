@@ -20,9 +20,9 @@ impl crate::game::CommonGame<'_> {
         }
     }
     pub fn set_projectile_source(attack: &mut Attack, shot: &Projectile) {
-        attack.projectile = Some(shot.id as i32);
+        attack.projectile = Some(shot.core.id as i32);
         attack.enchantment_direct = Some(sunrise_sim::health::EnchantmentActor {
-            id: shot.id as i32,
+            id: shot.core.id as i32,
             kind: shot.entity_type().into(),
             motion: None,
         });

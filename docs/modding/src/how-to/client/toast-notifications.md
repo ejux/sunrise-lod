@@ -40,6 +40,14 @@ text components. Return `Flow::Cancel` to discard only that candidate, or
 `Flow::Continue` after optionally replacing either component. No slot, animation
 or toast sound is started for a cancelled candidate.
 
+## Keep clear of visible toasts
+
+`ScreensClientHost::visible_toasts()` gives one `[x, y, width, height]` rectangle in GUI
+pixels for each toast on screen (`ToastManager.visibleToasts`), in draw order, as the last frame
+drew it. A toast still sliding in is partly off the right edge. A recipe viewer reflows its
+top-right panel around these instead of covering them. The list is empty while F1 hides the GUI,
+and the now-playing music toast at the top left is not in it.
+
 ## Toast families and edits
 
 The families are `Advancement`, `Recipe`, `Tutorial`, `System`, `Mod` and `Other`

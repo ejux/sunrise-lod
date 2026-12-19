@@ -106,7 +106,7 @@ fn health(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> f32 
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .health
         }
@@ -162,7 +162,7 @@ fn hurt_time(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> i
     game.entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
         .hurt_time
 }
@@ -201,7 +201,12 @@ fn deferred_stronger_hits_do_not_count_hurt_timers_down_twice() {
     game.creatures.deferred_hits = true;
     assert!(game.mob_hits_mob(target, 4.0, Damage::mob(first, [0.0; 3])));
     assert!(game.mob_hits_mob(target, 6.0, Damage::mob(second, [0.0; 3])));
-    let victim = game.entities.mobs.iter().find(|m| m.id == target).unwrap();
+    let victim = game
+        .entities
+        .mobs
+        .iter()
+        .find(|m| m.core.id == target)
+        .unwrap();
     assert_eq!((victim.hurt_time, victim.invulnerable), (9, 19));
     assert_eq!(victim.health, 94.0);
 
@@ -211,12 +216,17 @@ fn deferred_stronger_hits_do_not_count_hurt_timers_down_twice() {
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == target)
+        .find(|m| m.core.id == target)
         .unwrap();
     victim.hurt_time = 8;
     victim.invulnerable = 18;
     assert!(game.mob_hits_mob(target, 8.0, Damage::mob(first, [0.0; 3])));
-    let victim = game.entities.mobs.iter().find(|m| m.id == target).unwrap();
+    let victim = game
+        .entities
+        .mobs
+        .iter()
+        .find(|m| m.core.id == target)
+        .unwrap();
     assert_eq!((victim.hurt_time, victim.invulnerable), (8, 18));
     assert_eq!(victim.health, 92.0);
 }
@@ -245,8 +255,9 @@ fn a_broadcast_target_replaces_only_a_farther_one() {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
+            .core
             .position
     };
     let (near_at, far_at) = (place(&game, near), place(&game, far));
@@ -259,7 +270,7 @@ fn a_broadcast_target_replaces_only_a_farther_one() {
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == receiver)
+        .find(|m| m.core.id == receiver)
         .unwrap();
     // No current target: the broadcast's is taken.
     m.ai.target = None;
@@ -328,7 +339,7 @@ fn the_sensed_receivers_are_visible_adult_hoglins() {
         .entities
         .mobs
         .iter()
-        .find(|m| m.id == receiver)
+        .find(|m| m.core.id == receiver)
         .unwrap()
         .extra
         .piglin
@@ -550,7 +561,7 @@ fn target_of(
     game.entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
         .ai
         .target
@@ -564,7 +575,7 @@ fn set_target(
     game.entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
         .ai
         .target = target;

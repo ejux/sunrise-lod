@@ -309,19 +309,38 @@ pub fn mover() -> u64 {
     MOVER.with(Cell::get)
 }
 
-/// Appends to `out` the colliders meeting `bounds` that `entity` collides with. An identity of
-/// 0 is the move [`as_mover`] names; with none named (a ray, a projectile's path) it is exempt
-/// from nothing and meets every collider.
-pub fn near(entity: EntityIdentity, bounds: Aabb, out: &mut Vec<OrientedCollider>) {
+fn visit_near(entity: EntityIdentity, bounds: Aabb, mut f: impl FnMut(&OrientedCollider) -> bool) {
     // EntityGetter.getEntityCollisions expands its query by 1e-7.
     let area = bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
     let mover = mover_of(entity);
     visit_scene(area, mover, |id, collider| {
         if SHOVE.with(Cell::get) != Some((mover, id)) {
-            out.push(collider.clone());
+            f(collider)
+        } else {
+            false
         }
+    });
+}
+
+/// Appends to `out` the colliders meeting `bounds` that `entity` collides with. An identity of
+/// 0 is the move [`as_mover`] names; with none named (a ray, a projectile's path) it is exempt
+/// from nothing and meets every collider.
+pub fn near(entity: EntityIdentity, bounds: Aabb, out: &mut Vec<OrientedCollider>) {
+    visit_near(entity, bounds, |collider| {
+        out.push(collider.clone());
         false
     });
+}
+
+/// Allocation-free check matching whether any collider [`near`] would return
+/// intersects `bounds` (honouring any active [`Shove`] exemption).
+pub fn any_near_intersecting(entity: EntityIdentity, bounds: Aabb) -> bool {
+    let mut hit = false;
+    visit_near(entity, bounds, |collider| {
+        hit = collider.intersects(bounds);
+        hit
+    });
+    hit
 }
 
 /// Whether a collider box `entity` collides with overlaps `bounds` (the thin box at a body's
@@ -554,6 +573,32 @@ mod tests {
         in_level(Prepared::new(vec![block_at(0.0, &[])]), || {
             in_level(Prepared::empty(), || assert_eq!(found(5, 0.0), 0));
             assert_eq!(found(5, 0.0), 1);
+        });
+    }
+
+    #[test]
+    fn any_near_intersecting_honours_active_shove_and_keeps_other_colliders() {
+        let mut shoved = block_at(0.0, &[]);
+        shoved.id = 41;
+        let mut other = block_at(0.0, &[]);
+        other.id = 42;
+        let box_at_origin = Aabb::new(Vec3::new(0.2, 0.2, 0.2), Vec3::new(0.8, 0.8, 0.8));
+        in_level(Prepared::new(vec![shoved]), || {
+            assert!(any_near_intersecting(EntityIdentity(5), box_at_origin));
+            let _guard = Shove::enter(5, 41);
+            assert!(
+                !any_near_intersecting(EntityIdentity(5), box_at_origin),
+                "the actively shoving collider must be exempted"
+            );
+        });
+        let mut shoved = block_at(0.0, &[]);
+        shoved.id = 41;
+        in_level(Prepared::new(vec![shoved, other]), || {
+            let _guard = Shove::enter(5, 41);
+            assert!(
+                any_near_intersecting(EntityIdentity(5), box_at_origin),
+                "an unrelated collider at the same spot must still block"
+            );
         });
     }
 }

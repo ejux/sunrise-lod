@@ -243,7 +243,7 @@ fn a_detonate_listener_edits_reorders_and_adds_positions() {
             .entities
             .dropped
             .iter()
-            .map(|e| (e.stack.item.to_string(), e.stack.count, e.position))
+            .map(|e| (e.stack.item.to_string(), e.stack.count, e.core.position))
             .collect();
         assert_eq!(drops.len(), 1, "{drops:?}");
         let (item, count, at) = &drops[0];
@@ -329,7 +329,7 @@ fn drops_of_one_item_merge_at_the_first_blocks_position() {
             .entities
             .dropped
             .iter()
-            .map(|e| (e.stack.item.to_string(), e.stack.count, e.position))
+            .map(|e| (e.stack.item.to_string(), e.stack.count, e.core.position))
             .collect();
         assert_eq!(drops.len(), 1, "{drops:?}");
         let (item, count, at) = &drops[0];

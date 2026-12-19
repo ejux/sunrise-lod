@@ -37,10 +37,10 @@ fn stand_by_hint(
     hint: usize,
     id: u32,
 ) -> Option<&sunrise_sim::entities::ArmorStand> {
-    if stands.get(hint).is_some_and(|s| s.id == id) {
+    if stands.get(hint).is_some_and(|s| s.core.id == id) {
         return stands.get(hint);
     }
-    stands.iter().find(|s| s.id == id)
+    stands.iter().find(|s| s.core.id == id)
 }
 
 fn stand_by_hint_mut(
@@ -48,10 +48,10 @@ fn stand_by_hint_mut(
     hint: usize,
     id: u32,
 ) -> Option<&mut sunrise_sim::entities::ArmorStand> {
-    if stands.get(hint).is_some_and(|s| s.id == id) {
+    if stands.get(hint).is_some_and(|s| s.core.id == id) {
         return stands.get_mut(hint);
     }
-    stands.iter_mut().find(|s| s.id == id)
+    stands.iter_mut().find(|s| s.core.id == id)
 }
 
 /// `EquipmentSlot.getName` of each `mobs::finalize` slot (hands, feet to head).
@@ -440,7 +440,7 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|stand| stand.id == id)
+            .find(|stand| stand.core.id == id)
         {
             return Some(effect(&mut stand.random));
         }
@@ -449,7 +449,7 @@ impl ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|boat| boat.id == id)
+            .position(|boat| boat.core.id == id)
         {
             return Some(
                 self.common
@@ -463,7 +463,7 @@ impl ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|cart| cart.id == id)?;
+            .position(|cart| cart.core.id == id)?;
         Some(
             self.common
                 .entities
@@ -508,11 +508,17 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|stand| stand.id == id)
+            .find(|stand| stand.core.id == id)
         {
             return Some(copy(&stand.random));
         }
-        if let Some(boat) = self.common.entities.boats.iter().find(|boat| boat.id == id) {
+        if let Some(boat) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .find(|boat| boat.core.id == id)
+        {
             return Some(copy(&boat.random));
         }
         let cart = self
@@ -520,7 +526,7 @@ impl ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .find(|cart| cart.id == id)?;
+            .find(|cart| cart.core.id == id)?;
         Some(copy(&cart.random))
     }
     /// `Player.attack`'s extra knockback: `getKnockback` (the ATTACK_KNOCKBACK
@@ -829,7 +835,7 @@ impl ServerGame<'_> {
                             .entities
                             .mobs
                             .iter_mut()
-                            .find(|mob| mob.id == id && !mob.fire_immune())
+                            .find(|mob| mob.core.id == id && !mob.fire_immune())
                         {
                             mob.ignite_for_ticks(ticks);
                         }
@@ -840,7 +846,7 @@ impl ServerGame<'_> {
                             .entities
                             .armor_stands
                             .iter_mut()
-                            .find(|stand| stand.id == id && !stand.mod_fire_immune)
+                            .find(|stand| stand.core.id == id && !stand.mod_fire_immune)
                         {
                             stand.fire_ticks = stand.fire_ticks.max(ticks);
                         }
@@ -911,6 +917,7 @@ impl ServerGame<'_> {
                             attacker: Some(Who::Player),
                             from,
                             direct: None,
+                            direct_on_fire: false,
                             attacker_species: None,
                         },
                     );
@@ -1240,9 +1247,9 @@ impl ServerGame<'_> {
     pub fn wear_mob_piece(&mut self, id: u32, slot: usize, amount: u32) {
         use sunrise_sim::mobs::finalize as f;
         let (at, stack, is_stand) = if let Some(m) =
-            self.common.entities.mobs.iter().find(|m| m.id == id)
+            self.common.entities.mobs.iter().find(|m| m.core.id == id)
         {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             let Some(stack) = f::item_stack(m, slot).filter(|s| {
                 amount > 0 && sunrise_sim::stations::is_damageable(server_world_items!(self), s)
             }) else {
@@ -1254,9 +1261,9 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
-            let at = [a.position.x, a.position.y, a.position.z];
+            let at = [a.core.position.x, a.core.position.y, a.core.position.z];
             let Some(stack) = a
                 .equipment
                 .get(slot)
@@ -1285,7 +1292,7 @@ impl ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
             else {
                 return;
             };
@@ -1297,7 +1304,13 @@ impl ServerGame<'_> {
             }
             a.equipment.set(slot, None);
         } else {
-            let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+            let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+            else {
                 return;
             };
             if damage < max {
@@ -1708,8 +1721,8 @@ impl ServerGame<'_> {
                     .mob_index
                     .find_ref(&self.common.entities.mobs, id)?];
                 TickBody {
-                    position: mob.position,
-                    movement: mob.position.subtract(mob.previous),
+                    position: mob.core.position,
+                    movement: mob.core.position.subtract(mob.previous),
                     width: mob.kind.width,
                     tick: mob.age.wrapping_add(1),
                     grounded: mob.ground.on_ground,
@@ -1723,10 +1736,10 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == id)?;
+                    .find(|stand| stand.core.id == id)?;
                 TickBody {
-                    position: stand.position,
-                    movement: stand.position.subtract(stand.previous),
+                    position: stand.core.position,
+                    movement: stand.core.position.subtract(stand.previous),
                     width: stand.bounds().size().x,
                     tick: stand.enchantment_tick,
                     grounded: stand.ground.on_ground,
@@ -1765,7 +1778,7 @@ impl ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == actor)
+            .position(|p| p.core.id == actor)
         {
             let sound = self
                 .common
@@ -1778,7 +1791,7 @@ impl ServerGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == actor)
+            .find(|t| t.core.id == actor)
         {
             (
                 Some(Target::Trident(actor)),
@@ -1853,7 +1866,7 @@ impl ServerGame<'_> {
         use super::native_mobs::equipment_stack_matches;
 
         let stand = &mut self.common.entities.armor_stands[index];
-        let block = BlockPos::containing(stand.position);
+        let block = BlockPos::containing(stand.core.position);
         let moved = !landed && stand.enchantment_block.replace(block) != Some(block);
         // `collectEquipmentChanges` walks every `EquipmentSlot`, body and
         // saddle included; only the six slots below wear enchantments.
@@ -1866,7 +1879,7 @@ impl ServerGame<'_> {
         if !moved && !landed && !any_initial_change {
             return;
         }
-        let id = stand.id;
+        let id = stand.core.id;
         let mut changed = [false; 8];
         if any_initial_change {
             if let Some(epoch) = self.living_equipment_notify_epoch() {
@@ -1923,8 +1936,12 @@ impl ServerGame<'_> {
         let Some(stand) = stand_by_hint(&self.common.entities.armor_stands, index, id) else {
             return;
         };
-        let at = [stand.position.x, stand.position.y, stand.position.z];
-        let who = Who::Mob(stand.id);
+        let at = [
+            stand.core.position.x,
+            stand.core.position.y,
+            stand.core.position.z,
+        ];
+        let who = Who::Mob(stand.core.id);
         let equipment = stand
             .equipment
             .iter()

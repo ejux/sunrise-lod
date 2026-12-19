@@ -91,7 +91,7 @@ mod tests {
             game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
                 .unwrap();
             game.lan_assign_ids();
-            let tnt = id(game.entities.tnts[0].id);
+            let tnt = id(game.entities.tnts[0].core.id);
             assert_eq!(
                 game.with_resident_slot(&DimensionKey::OVERWORLD, tnt, |slot| slot.is_bound()),
                 SlotAccess::Done(false)
@@ -358,19 +358,19 @@ mod tests {
             game.reset_entity_residency();
             game.add_primed_tnt(BlockPos::new(0, 70, 0), 0.0, 80, None, None);
             let mut tnt = game.entities.tnts.remove(0);
-            let retired = tnt.id;
-            tnt.id = 0;
+            let retired = tnt.core.id;
+            tnt.core.id = 0;
             game.entities.tnts.push(tnt);
             assert_eq!(game.server_resident_entity(retired), EntityLookup::Missing);
             assert_eq!(game.server_resident_entity(0), EntityLookup::Missing);
             game.lan_assign_ids();
-            let id = game.entities.tnts[0].id;
+            let id = game.entities.tnts[0].core.id;
             assert_ne!(id, 0);
             assert!(
                 matches!(game.server_resident_entity(id), EntityLookup::Found { value: Target::Tnt(found), .. } if found == id)
             );
             game.lan_assign_ids();
-            assert_eq!(game.entities.tnts[0].id, id);
+            assert_eq!(game.entities.tnts[0].core.id, id);
             assert_eq!(game.resident_entities.table.get_mut().end_tick(), Ok(()));
         });
     }

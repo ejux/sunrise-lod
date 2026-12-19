@@ -232,7 +232,9 @@ struct WanderToPosition {
 fn too_far(m: &Mob, p: [f64; 3], distance: f64) -> bool {
     // BlockPos.closerToCenterThan.
     let (x, y, z) = (p[0].floor() + 0.5, p[1].floor() + 0.5, p[2].floor() + 0.5);
-    let d = (x - m.position.x).powi(2) + (y - m.position.y).powi(2) + (z - m.position.z).powi(2);
+    let d = (x - m.core.position.x).powi(2)
+        + (y - m.core.position.y).powi(2)
+        + (z - m.core.position.z).powi(2);
     d >= distance * distance
 }
 impl Goal for WanderToPosition {
@@ -258,15 +260,15 @@ impl Goal for WanderToPosition {
         }
         if too_far(m, p, 10.0) {
             let d = [
-                p[0].floor() - m.position.x,
-                p[1].floor() - m.position.y,
-                p[2].floor() - m.position.z,
+                p[0].floor() - m.core.position.x,
+                p[1].floor() - m.core.position.y,
+                p[2].floor() - m.core.position.z,
             ];
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
             let at = [
-                d[0] / len * 10.0 + m.position.x,
-                d[1] / len * 10.0 + m.position.y,
-                d[2] / len * 10.0 + m.position.z,
+                d[0] / len * 10.0 + m.core.position.x,
+                d[1] / len * 10.0 + m.core.position.y,
+                d[2] / len * 10.0 + m.core.position.z,
             ];
             m.nav_move_to(cx.w, at, self.speed);
         } else {
@@ -280,9 +282,9 @@ pub fn within_home(m: &Mob) -> bool {
         return true;
     };
     let pos = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     super::goals::within_home(home, radius, pos)
 }

@@ -83,7 +83,7 @@ impl MobWorld<'_> {
         };
         let visibility = seen.visibility_percent(looking.species());
         let visibility = match self.mob_hooks {
-            Some(hooks) => hooks.living_visibility_mob(target, looking.id, visibility),
+            Some(hooks) => hooks.living_visibility_mob(target, looking.core.id, visibility),
             None => visibility,
         };
         (range * visibility.clamp(0.0, 10.0)).max(2.0).powi(2)

@@ -315,12 +315,28 @@ pub(crate) mod tests {
                     let maps = BlockMaps::from_values(
                         [(
                             "minecraft:copper_block",
-                            BlockMapValue::Oxidizable("minecraft:oxidized_copper".into()),
+                            BlockMapValue::Oxidizable {
+                                next_oxidation_stage: "minecraft:oxidized_copper".into(),
+                                generate_block_transform: true,
+                            },
                         )],
                         |_| 0,
                     );
                     server.res.behaviours().set_block_maps(Some(Arc::new(maps)));
+                    let mobs = sunrise_world::worldgen::weighted::OptionalWeightedList::new_positive_unbounded(
+                        vec![("minecraft:creeper".to_owned(), 1)],
+                    )
+                    .unwrap();
+                    server
+                        .res
+                        .behaviours()
+                        .monster_room_mobs()
+                        .publish(Some(Arc::new(mobs)));
                     assert_eq!(next(), Some(oxidized));
+                    assert!(
+                        window.res.behaviours().monster_room_mobs().current().is_some(),
+                        "monster_room_mobs override must be visible while server is open"
+                    );
                     if failed_open {
                         Err("open failed after map publication".into())
                     } else {
@@ -338,6 +354,15 @@ pub(crate) mod tests {
                 }
                 // The window and its resource tables outlive both kinds of session.
                 assert_eq!(next(), Some(exposed), "failed_open = {failed_open}");
+                assert!(
+                    window
+                        .res
+                        .behaviours()
+                        .monster_room_mobs()
+                        .current()
+                        .is_none(),
+                    "monster_room_mobs must clear on server stop (failed_open = {failed_open})"
+                );
             }
         });
     }
@@ -1060,7 +1085,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == victim)
+                .position(|m| m.core.id == victim)
                 .unwrap();
             let ticks_since_hurt = 17;
             assert!(game.entities.mobs[slot].ai.last_hurt_by_ref.is_none());
@@ -1068,10 +1093,10 @@ pub(crate) mod tests {
                 m.age = (m.ai.last_hurt_by_time + ticks_since_hurt) as u32;
             });
             // The victim joined first, but re-enters the bystander's section last.
-            let at = game.entities.mobs[slot].position;
+            let at = game.entities.mobs[slot].core.position;
             let outside = sunrise_core::geometry::Vec3::new(at.x, 50.0, at.z);
             for (from, to) in [(at, outside), (outside, at)] {
-                game.entities.mobs.update(slot, |m| m.position = to);
+                game.entities.mobs.update(slot, |m| m.core.position = to);
                 game.entity_section_step(victim, [from.x, from.y, from.z], [to.x, to.y, to.z]);
             }
             let living = game

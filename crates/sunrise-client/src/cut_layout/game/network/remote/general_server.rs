@@ -142,7 +142,7 @@ pub(crate) mod tests {
                 };
                 game.load_listed(PACKAGE, None, None, record.to_tag())
                     .unwrap();
-                let id = game.entities.general.rows[0].id as i32;
+                let id = game.entities.general.rows[0].core.id as i32;
                 add_guest(game);
                 let at = Vec3::new(0.5, 65.0, 0.5);
                 let mut body = PlayerMotion::new(game.motion, at);

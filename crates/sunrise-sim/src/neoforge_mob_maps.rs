@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock};
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     VillagerDistances,
+    MonsterRoomMobs,
     ParrotImitations,
     VillagerTypes,
     RaidHeroGifts,
@@ -19,6 +20,7 @@ impl Kind {
     pub const fn field(self) -> &'static str {
         match self {
             Self::VillagerDistances => "acceptable_villager_distance",
+            Self::MonsterRoomMobs => "weight",
             Self::ParrotImitations => "sound",
             Self::VillagerTypes => "villager_type",
             Self::RaidHeroGifts => "loot_table",
@@ -34,43 +36,53 @@ pub struct BuiltinMap {
     pub registry: &'static str,
     pub kind: Kind,
 }
-pub const MAPS: [BuiltinMap; 6] = [
+
+const fn mob_map(id: &'static str, directory: &'static str, kind: Kind) -> BuiltinMap {
+    let spec = mod_api::__private::builtin_data_map(id);
     BuiltinMap {
-        id: "neoforge:acceptable_villager_distances",
-        directory: "entity_type",
-        registry: "minecraft:entity_type",
-        kind: Kind::VillagerDistances,
-    },
-    BuiltinMap {
-        id: "neoforge:parrot_imitations",
-        directory: "entity_type",
-        registry: "minecraft:entity_type",
-        kind: Kind::ParrotImitations,
-    },
-    BuiltinMap {
-        id: "neoforge:villager_types",
-        directory: "worldgen/biome",
-        registry: "minecraft:worldgen/biome",
-        kind: Kind::VillagerTypes,
-    },
-    BuiltinMap {
-        id: "neoforge:raid_hero_gifts",
-        directory: "villager_profession",
-        registry: "minecraft:villager_profession",
-        kind: Kind::RaidHeroGifts,
-    },
-    BuiltinMap {
-        id: "neoforge:vibration_frequencies",
-        directory: "game_event",
-        registry: "minecraft:game_event",
-        kind: Kind::VibrationFrequencies,
-    },
-    BuiltinMap {
-        id: "neoforge:villager_compostables",
-        directory: "item",
-        registry: "minecraft:item",
-        kind: Kind::VillagerCompostables,
-    },
+        id: spec.id,
+        directory,
+        registry: spec.registry,
+        kind,
+    }
+}
+
+pub const MAPS: [BuiltinMap; 7] = [
+    mob_map(
+        "neoforge:acceptable_villager_distances",
+        "entity_type",
+        Kind::VillagerDistances,
+    ),
+    mob_map(
+        "neoforge:monster_room_mobs",
+        "entity_type",
+        Kind::MonsterRoomMobs,
+    ),
+    mob_map(
+        "neoforge:parrot_imitations",
+        "entity_type",
+        Kind::ParrotImitations,
+    ),
+    mob_map(
+        "neoforge:villager_types",
+        "worldgen/biome",
+        Kind::VillagerTypes,
+    ),
+    mob_map(
+        "neoforge:raid_hero_gifts",
+        "villager_profession",
+        Kind::RaidHeroGifts,
+    ),
+    mob_map(
+        "neoforge:vibration_frequencies",
+        "game_event",
+        Kind::VibrationFrequencies,
+    ),
+    mob_map(
+        "neoforge:villager_compostables",
+        "item",
+        Kind::VillagerCompostables,
+    ),
 ];
 /// The professions with a hero gift (`GiveGiftToHero.GIFTS`).
 const GIFT_PROFESSIONS: [&str; 13] = [
@@ -91,6 +103,14 @@ const GIFT_PROFESSIONS: [&str; 13] = [
 
 /// `WorkAtComposter.COMPOSTABLE_ITEMS`.
 const COMPOSTABLES: [&str; 2] = ["minecraft:wheat_seeds", "minecraft:beetroot_seeds"];
+
+/// `NeoForgeDataMapsProvider.java:81-84` from `MonsterRoomFeature.MOBS`
+/// (`[SKELETON, ZOMBIE, ZOMBIE, SPIDER]`, each occurrence weighted by 100).
+const VANILLA_MONSTER_ROOM_MOBS: [(&str, i32); 3] = [
+    ("minecraft:skeleton", 100),
+    ("minecraft:spider", 100),
+    ("minecraft:zombie", 200),
+];
 
 /// `SoundEvents.EMPTY`'s id: the happy ghast's silent imitation.
 const EMPTY_SOUND: &str = "minecraft:intentionally_empty";
@@ -175,9 +195,9 @@ pub fn decode_villager_type(value: &Value) -> Result<u8, String> {
 pub fn decode_gift(value: &Value) -> Result<String, String> {
     resource(value, "loot_table")
 }
-/// Gson's exact decimal intValue: truncate, retain the low 32 bits, then
-/// apply the codec's range. Work is bounded by input length, not its exponent.
-pub fn decode_frequency(value: &serde_json::value::RawValue) -> Result<i32, String> {
+/// Gson's exact decimal intValue: truncate and retain the low 32 bits.
+/// Work is bounded by input length, not its exponent.
+fn decode_java_int(value: &serde_json::value::RawValue) -> Result<i32, String> {
     let text = number(value)?;
     let negative = text.starts_with('-');
     let unsigned = text.strip_prefix('-').unwrap_or(text);
@@ -214,11 +234,24 @@ pub fn decode_frequency(value: &serde_json::value::RawValue) -> Result<i32, Stri
     if negative {
         bits = bits.wrapping_neg();
     }
-    let frequency = bits as i32;
+    Ok(bits as i32)
+}
+/// Gson's exact decimal intValue, then apply `VibrationFrequency.FREQUENCY_CODEC`'s 1..=15 range.
+pub fn decode_frequency(value: &serde_json::value::RawValue) -> Result<i32, String> {
+    let frequency = decode_java_int(value)?;
     if (1..=15).contains(&frequency) {
         Ok(frequency)
     } else {
         Err("frequency must truncate and wrap to 1..15".into())
+    }
+}
+/// `MonsterRoomMob.WEIGHT_CODEC` (`ExtraCodecs.NON_NEGATIVE_INT`, 0..=i32::MAX).
+pub fn decode_monster_room_weight(value: &serde_json::value::RawValue) -> Result<i32, String> {
+    let weight = decode_java_int(value)?;
+    if weight >= 0 {
+        Ok(weight)
+    } else {
+        Err("weight must be non-negative".into())
     }
 }
 pub fn decode_compostable(value: &Value) -> Result<bool, String> {
@@ -236,6 +269,10 @@ pub fn vanilla_layer(kind: Kind) -> BTreeMap<String, Value> {
                     json!({ "acceptable_villager_distance": vanilla_villager_distance(s)? }),
                 ))
             })
+            .collect(),
+        Kind::MonsterRoomMobs => VANILLA_MONSTER_ROOM_MOBS
+            .iter()
+            .map(|(entity, weight)| ((*entity).to_owned(), json!({ "weight": weight })))
             .collect(),
         Kind::ParrotImitations => vanilla_species()
             .filter_map(|(s, id)| {
@@ -284,6 +321,7 @@ pub fn vanilla_layer(kind: Kind) -> BTreeMap<String, Value> {
 #[derive(Debug, Default)]
 pub struct NeoForgeMobMaps {
     villager_distances: Option<HashMap<String, f32>>,
+    monster_room_mobs: Option<Arc<sunrise_world::worldgen::weighted::OptionalWeightedList<String>>>,
     parrot_imitations: Option<ParrotImitations>,
     villager_types: Option<HashMap<String, u8>>,
     hero_gifts: Option<HashMap<String, String>>,
@@ -324,6 +362,24 @@ impl NeoForgeMobMaps {
     }
     pub fn set_distances(&mut self, values: BTreeMap<String, f32>) {
         self.villager_distances = Some(keyed(values));
+    }
+    /// Install a non-vanilla `neoforge:monster_room_mobs` weighted table.
+    /// Rejects empty/all-zero tables and totals overflowing `i32::MAX` (`WeightedRandom.getTotalWeight`)
+    /// so the caller refuses the invalid candidate and keeps the previous valid generation.
+    pub fn set_monster_room_mobs(&mut self, values: BTreeMap<String, i32>) -> Result<(), String> {
+        let list = sunrise_world::worldgen::weighted::OptionalWeightedList::new_positive_unbounded(
+            values.into_iter().collect(),
+        )
+        .map_err(|error| format!("neoforge:monster_room_mobs weighted list invalid: {error}"))?;
+        self.monster_room_mobs = Some(Arc::new(list));
+        Ok(())
+    }
+    /// `None` when the merged map equals vanilla's starting entries, preserving
+    /// vanilla's `Util.getRandom(MOBS)` draw in `MonsterRoomFeature`.
+    pub fn monster_room_mobs(
+        &self,
+    ) -> Option<Arc<sunrise_world::worldgen::weighted::OptionalWeightedList<String>>> {
+        self.monster_room_mobs.clone()
     }
     pub fn set_parrots(&mut self, values: BTreeMap<String, &'static str>) {
         // Membership is vanilla union map keys. A removed vanilla entry uses

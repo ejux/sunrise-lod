@@ -224,8 +224,9 @@ impl ClientGame<'_> {
         let atlas = &self.client.gui.atlas;
         let uv = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // BannerRenderer: the flag sways with a per-banner phase.
-        let phase =
-            (((u64::from(mob.id) * 7 + u64::from(mob.age)) % 100) as f32 + alpha as f32) / 100.0;
+        let phase = (((u64::from(mob.core.id) * 7 + u64::from(mob.age)) % 100) as f32
+            + alpha as f32)
+            / 100.0;
         let mut flag_poses = Poses::new(flag);
         flag_poses.xrot(
             "flag",
@@ -616,7 +617,7 @@ impl ClientGame<'_> {
                 .client
                 .player_model
                 .as_ref()
-                .is_some_and(|p| p.id == mob.id && p.kind.id == mob.kind.id);
+                .is_some_and(|p| p.core.id == mob.core.id && p.kind.id == mob.kind.id);
             let mut stack = if local_player {
                 let Some(stack) = self.common.stack_in(if off_hand {
                     sunrise_gameplay_common::game::held_items::OFFHAND_SLOT
@@ -649,16 +650,25 @@ impl ClientGame<'_> {
                 stack.data_mut().charged = vec![ItemStack::new("minecraft:arrow", 1)];
             }
             let mut owner = super::item_draw::owner_at(
-                [mob.position.x, mob.position.y, mob.position.z],
+                [
+                    mob.core.position.x,
+                    mob.core.position.y,
+                    mob.core.position.z,
+                ],
                 mob.body_yaw,
                 &mob.kind.id,
             );
+            owner.entity_id = if local_player {
+                u32::try_from(self.own_entity_id()).ok()
+            } else {
+                Some(mob.core.id)
+            };
             owner.fishing_cast_with_this_item = if local_player {
                 self.cast_rod().is_some() && self.main_hand_rod() != off_hand
             } else {
                 let active = self.client.remote_hooks.iter().filter(|h| h.owner_fishing);
                 fishing_cast_item(
-                    mob.id,
+                    mob.core.id,
                     active.map(|hook| hook.owner),
                     mob.extra.main_hand_stack().is_some_and(|s| {
                         self.stack_can_perform(
@@ -690,7 +700,7 @@ impl ClientGame<'_> {
                 (_, false) => (Context::ThirdPersonRightHand, 2),
             };
             // `updateForLiving`: seeded by the entity id plus the context ordinal.
-            let seed = mob.id as i32 + ordinal;
+            let seed = mob.core.id as i32 + ordinal;
             let hand = if off_hand {
                 sunrise_client::cit::Hand::Off
             } else {
@@ -701,7 +711,7 @@ impl ClientGame<'_> {
                 let entity_id = if local_player {
                     self.own_entity_id() as u32
                 } else {
-                    mob.id
+                    mob.core.id
                 };
                 let hand = if off_hand {
                     mod_api::Hand::Off
@@ -745,7 +755,7 @@ impl ClientGame<'_> {
             .client
             .player_model
             .as_ref()
-            .is_some_and(|p| p.id == mob.id && p.kind.id == mob.kind.id);
+            .is_some_and(|p| p.core.id == mob.core.id && p.kind.id == mob.kind.id);
         let mut stack = if local_player {
             let Some(stack) = &self.common.armor[0] else {
                 return;
@@ -884,12 +894,21 @@ impl ClientGame<'_> {
             return;
         }
         use sunrise_assets::item_model::DisplayContext;
-        let owner = super::item_draw::owner_at(
-            [mob.position.x, mob.position.y, mob.position.z],
+        let mut owner = super::item_draw::owner_at(
+            [
+                mob.core.position.x,
+                mob.core.position.y,
+                mob.core.position.z,
+            ],
             mob.body_yaw,
             &mob.kind.id,
         );
-        let seed = mob.id as i32 + 5;
+        owner.entity_id = if mob.core.id == 0 {
+            u32::try_from(self.own_entity_id()).ok()
+        } else {
+            Some(mob.core.id)
+        };
+        let seed = mob.core.id as i32 + 5;
         let state = self.resolve_item(&stack, DisplayContext::Head, Some(&owner), seed);
         let mut poses = [glam::Mat4::IDENTITY; sunrise_sim::mobs::illusioner::COPIES];
         for (&head, dst) in heads[..head_count].iter().zip(&mut poses) {
@@ -911,7 +930,7 @@ impl ClientGame<'_> {
 /// minecart is no mob, so it is not found), else the wearer's own.
 fn worn_head_animation(wearer: &Mob, mount: Option<u32>, mobs: &[Mob], alpha: f32) -> f32 {
     mount
-        .and_then(|id| mobs.iter().find(|m| m.id == id))
+        .and_then(|id| mobs.iter().find(|m| m.core.id == id))
         .map_or_else(
             || sunrise_sim::mobs::anim::state(wearer, alpha).pos,
             |v| sunrise_sim::mobs::anim::walk_position(v, alpha),

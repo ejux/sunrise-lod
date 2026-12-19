@@ -71,7 +71,7 @@ impl GoalCx<'_, '_> {
             return None;
         }
         let id = entity.id();
-        if id == self.m.id {
+        if id == self.m.core.id {
             return Some(Resolved::Own);
         }
         if self.w.selected_player().is_some()
@@ -125,7 +125,7 @@ impl GoalCx<'_, '_> {
             .goal_host
             .expect("a goal context is built only where a goal host is");
         let epoch = host.epoch().expect("a goal host is built only in a world");
-        MobRef::new(EntityRef::new(epoch, self.m.id))
+        MobRef::new(EntityRef::new(epoch, self.m.core.id))
     }
 
     /// `Host::entity`: the id resolves in the tick's view — the ticking mob,
@@ -201,8 +201,8 @@ impl GoalCx<'_, '_> {
     /// The entity's position, or None where unresolvable.
     fn position(&self, entity: EntityRef) -> Option<sunrise_core::geometry::Vec3> {
         match self.resolve(entity)? {
-            Resolved::Own => Some(self.m.position),
-            Resolved::Live(mob) => Some(mob.position),
+            Resolved::Own => Some(self.m.core.position),
+            Resolved::Live(mob) => Some(mob.core.position),
             Resolved::Player => self.w.selected_player().map(|p| p.position),
             Resolved::Seen(seen) => Some(seen.position),
             Resolved::Dragon(info) => Some(info.position),
@@ -221,10 +221,10 @@ impl GoalCx<'_, '_> {
             .map(|p| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32])
     }
 
-    fn r_entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+    fn r_entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]> {
         match self.resolve(entity)? {
-            Resolved::Own => Some(self.m.velocity),
-            Resolved::Live(mob) => Some(mob.velocity),
+            Resolved::Own => Some(self.m.core.velocity),
+            Resolved::Live(mob) => Some(mob.core.velocity),
             Resolved::Player => self.w.selected_player().map(|p| p.velocity),
             Resolved::Seen(seen) => Some(seen.velocity),
             Resolved::Dragon(_) => None,
@@ -277,8 +277,8 @@ impl GoalCx<'_, '_> {
 
     fn r_entity_eye_height(&self, entity: EntityRef) -> Option<f64> {
         match self.resolve(entity)? {
-            Resolved::Own => Some(self.m.eye_y() - self.m.position.y),
-            Resolved::Live(mob) => Some(mob.eye_y() - mob.position.y),
+            Resolved::Own => Some(self.m.eye_y() - self.m.core.position.y),
+            Resolved::Live(mob) => Some(mob.eye_y() - mob.core.position.y),
             Resolved::Player => self.w.selected_player().map(|p| p.eye[1] - p.position.y),
             Resolved::Seen(seen) => Some(seen.eye_y - seen.position.y),
             Resolved::Dragon(info) => Some(info.eye_y - info.position.y),
@@ -290,10 +290,10 @@ impl GoalCx<'_, '_> {
         match self.resolve(entity)? {
             Resolved::Own => {
                 let y = self.m.eye_y();
-                Some([self.m.position.x, y, self.m.position.z])
+                Some([self.m.core.position.x, y, self.m.core.position.z])
             }
             Resolved::Player => self.w.selected_player().map(|p| p.eye),
-            Resolved::Live(mob) => Some([mob.position.x, mob.eye_y(), mob.position.z]),
+            Resolved::Live(mob) => Some([mob.core.position.x, mob.eye_y(), mob.core.position.z]),
             Resolved::Seen(seen) => Some([seen.position.x, seen.eye_y, seen.position.z]),
             Resolved::Dragon(info) => Some([info.position.x, info.eye_y, info.position.z]),
             Resolved::Unavailable => None,
@@ -447,7 +447,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
                     if !self.m.valid_target(
                         self.w,
                         &mobs::goals::TargetFacts::Mob {
-                            id: self.m.id,
+                            id: self.m.core.id,
                             species: self.m.species(),
                             alive: self.m.alive(),
                             invulnerable: self.m.invulnerable_flag,
@@ -456,7 +456,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
                     ) {
                         return false;
                     }
-                    Some(Who::Mob(self.m.id))
+                    Some(Who::Mob(self.m.core.id))
                 }
                 Some(Resolved::Player) => {
                     // The write handle's player rules over the tick's view,
@@ -499,7 +499,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
                     if !self.m.valid_target(
                         self.w,
                         &mobs::goals::TargetFacts::Mob {
-                            id: mob.id,
+                            id: mob.core.id,
                             species: mob.species(),
                             alive: mob.alive(),
                             invulnerable: mob.invulnerable_flag,
@@ -508,7 +508,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
                     ) {
                         return false;
                     }
-                    Some(Who::Mob(mob.id))
+                    Some(Who::Mob(mob.core.id))
                 }
                 Some(Resolved::Dragon(_) | Resolved::Unavailable) | None => return false,
             },
@@ -527,7 +527,7 @@ impl GoalCxBackend for GoalCx<'_, '_> {
     }
 
     fn delta_movement(&self) -> [f64; 3] {
-        let v = self.m.velocity;
+        let v = self.m.core.velocity;
         [v.x, v.y, v.z]
     }
 
@@ -539,14 +539,14 @@ impl GoalCxBackend for GoalCx<'_, '_> {
             return false;
         }
         let [x, y, z] = velocity;
-        self.m.velocity = Vec3::new(x, y, z);
+        self.m.core.velocity = Vec3::new(x, y, z);
         true
     }
 
     fn add_delta_movement(&mut self, delta: [f64; 3]) -> bool {
         // `Entity.addDeltaMovement`: a delta that is not finite is not
         // added, and `setDeltaMovement` refuses a sum that overflows.
-        let v = self.m.velocity;
+        let v = self.m.core.velocity;
         let sum = [v.x + delta[0], v.y + delta[1], v.z + delta[2]];
         delta.iter().all(|d| d.is_finite()) && self.set_delta_movement(sum)
     }
@@ -599,10 +599,10 @@ impl BehaviorCxBackend for GoalCx<'_, '_> {
         let who = match target {
             None => None,
             Some(living) => match self.resolve(living.entity()) {
-                Some(Resolved::Own) => Some(Who::Mob(self.m.id)),
+                Some(Resolved::Own) => Some(Who::Mob(self.m.core.id)),
                 Some(Resolved::Player) => Some(Who::Player),
                 Some(Resolved::Seen(seen)) => Some(Who::Mob(seen.id)),
-                Some(Resolved::Live(mob)) => Some(Who::Mob(mob.id)),
+                Some(Resolved::Live(mob)) => Some(Who::Mob(mob.core.id)),
                 Some(Resolved::Dragon(_) | Resolved::Unavailable) | None => return false,
             },
         };
@@ -629,7 +629,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
     }
 
     fn merchant_trading_player_lent(&self, mob: &Mob) -> Option<mod_api::PlayerRef> {
-        let conn = self.lan_trade_conn(mob.id)?;
+        let conn = self.lan_trade_conn(mob.core.id)?;
         self.player(self.lan_trade_player(conn)?)
     }
 
@@ -677,7 +677,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
     }
 
     fn mob_tags(&self, mob: &Mob) -> Option<EntityTags<'_>> {
-        Some(self.saved_entity_tags(super::commands::Target::Mob(mob.id)))
+        Some(self.saved_entity_tags(super::commands::Target::Mob(mob.core.id)))
     }
 
     fn mob_name(&self, mob: &Mob, actor: &Mob, world: &MobWorld<'_>) -> String {
@@ -692,7 +692,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
         self.common
             .persist
             .live
-            .binary_search_by_key(&mob.id, |entry| entry.0)
+            .binary_search_by_key(&mob.core.id, |entry| entry.0)
             .is_ok()
     }
 
@@ -701,7 +701,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
             .portals
             .level
             .entities
-            .get(&mob.id)
+            .get(&mob.core.id)
             .map_or(0, |p| p.cooldown)
     }
 
@@ -731,7 +731,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
     }
 
     fn mob_player_credit(&self, mob: &Mob) -> Option<Option<u32>> {
-        let credit = *self.server.last_hurt_by_player.get(&mob.id)?;
+        let credit = *self.server.last_hurt_by_player.get(&mob.core.id)?;
         Some(
             self.resolve_player_credit(credit)
                 .and_then(|conn| self.player_entity_id_by_connection(conn))
@@ -756,14 +756,14 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
                 // selection while the persisted binding is still borrowed.
                 let redirected = world
                     .player_selection
-                    .filter(|selection| mob.id == actor.id && selection.has_switched())
+                    .filter(|selection| mob.core.id == actor.core.id && selection.has_switched())
                     .and_then(|selection| selection.selected())
                     .map(|player| player.entity_id);
                 let id = match redirected {
                     Some(id) => id,
                     None => {
                         let host = self.server.lan.as_ref()?;
-                        let conn = host.mob_players.get(&mob.id)?;
+                        let conn = host.mob_players.get(&mob.core.id)?;
                         sunrise_gameplay_common::game::entity_ids::entity_id_bits(
                             host.hub.guest(*conn)?.entity_id,
                         )
@@ -776,7 +776,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
             Who::Mob(id) => {
                 // Mob tick temporarily lends the list, so the regular game
                 // lookup cannot see it. The disjoint loan holds live mobs.
-                let other = if id == mob.id {
+                let other = if id == mob.core.id {
                     mob
                 } else {
                     world.live_mobs?.find(id)?
@@ -803,7 +803,7 @@ impl mobs::part_goals::GoalHost for ServerGame<'_> {
     fn mob_on_block(&self, mob: &Mob) -> [i32; 3] {
         sunrise_gameplay_common::game::native_entity_motion_values::on_block_position(
             mob.ground.supporting_block,
-            mob.position,
+            mob.core.position,
         )
     }
 
@@ -983,7 +983,7 @@ impl crate::game::ServerGame<'_> {
                 Some(LivingRef::new(EntityRef::new(epoch, id)))
             }
         };
-        let entity = MobRef::new(EntityRef::new(epoch, mob.id));
+        let entity = MobRef::new(EntityRef::new(epoch, mob.core.id));
         let context = GoalCx {
             m: mob,
             w: world,
@@ -1023,8 +1023,8 @@ impl crate::game::ServerGame<'_> {
         }
         match context.resolve(target.entity()) {
             Some(Resolved::Player) => mobs::TargetChange::Set(Some(Who::Player)),
-            Some(Resolved::Own) => mobs::TargetChange::Set(Some(Who::Mob(context.m.id))),
-            Some(Resolved::Live(mob)) => mobs::TargetChange::Set(Some(Who::Mob(mob.id))),
+            Some(Resolved::Own) => mobs::TargetChange::Set(Some(Who::Mob(context.m.core.id))),
+            Some(Resolved::Live(mob)) => mobs::TargetChange::Set(Some(Who::Mob(mob.core.id))),
             Some(Resolved::Seen(seen)) => mobs::TargetChange::Set(Some(Who::Mob(seen.id))),
             Some(Resolved::Dragon(_) | Resolved::Unavailable) | None => mobs::TargetChange::Keep,
         }

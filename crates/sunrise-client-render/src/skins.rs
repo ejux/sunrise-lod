@@ -5,8 +5,8 @@
 
 pub use sunrise_level::profile_lookup::{
     NameOrId, ProfileInfo, ProfileResolver, Resolve, ResolvedProfile, Signature, TEXTURE_URIS,
-    Textures, base64_decode, cape_location, discovery_texture_uris, dynamic_nbt, location,
-    nbt_text, parse_profile, profile_texture_nbt, profile_uuid_nbt, property_signature, sha1,
+    Textures, base64_decode, cape_location, discovery_texture_uris, location, nbt_text,
+    parse_profile, partial_profile_id, profile_texture_nbt, property_signature, sha1,
     skin_location, texture_hash, unpack, valid_player_name,
 };
 #[cfg(test)]
@@ -110,12 +110,6 @@ pub fn services_profile_textures(profile: &serde_json::Value) -> Textures {
         elytra: None,
         signature: Signature::Unsigned,
     }
-}
-
-/// `profile_skin_url` on a block entity's `profile` NBT (`SkullBlockEntity`), checked against the
-/// live `texture_uris()` list.
-pub fn profile_skin_url_nbt(profile: &sunrise_core::nbt::Tag) -> Option<String> {
-    sunrise_level::profile_lookup::profile_skin_url_nbt(profile, texture_uris())
 }
 
 /// `ProfileResolver.Cached` with client head-profile caches (`HeadProfiles`).

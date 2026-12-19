@@ -35,7 +35,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == caller)
+            .position(|m| m.core.id == caller)
         else {
             return;
         };
@@ -62,9 +62,9 @@ impl ServerGame<'_> {
         }
         let kind = zombie.kind.clone();
         let from = [
-            zombie.position.x.floor() as i32,
-            zombie.position.y.floor() as i32,
-            zombie.position.z.floor() as i32,
+            zombie.core.position.x.floor() as i32,
+            zombie.core.position.y.floor() as i32,
+            zombie.core.position.z.floor() as i32,
         ];
         let mut own = std::mem::replace(&mut zombie.random, LegacyRandom::new(0));
         let mut rules = std::mem::replace(
@@ -96,7 +96,13 @@ impl ServerGame<'_> {
             .and_then(|host| host.mob_players.get(&caller).copied())
             .or(self.server.lan_acting);
         self.set_event_ai_target(id, Some(target), player);
-        if let Some(reinforcement) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(reinforcement) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             // ZOMBIE_REINFORCEMENT_CALLEE_CHARGE.
             finalize::add_modifier(
                 reinforcement,

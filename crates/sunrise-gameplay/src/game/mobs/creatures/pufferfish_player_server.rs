@@ -47,9 +47,9 @@ impl crate::game::ServerGame<'_> {
             })
             .map(|m| {
                 (
-                    m.id,
+                    m.core.id,
                     m.extra.size,
-                    [m.position.x, m.position.y, m.position.z],
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
                     self.mob_entity(m),
                     m.silent,
                 )

@@ -201,14 +201,14 @@ fn spawner_batch(
         .mobs
         .iter()
         .skip(mob_start)
-        .map(|mob| (mob.id, mob.kind.id.strip_prefix("minecraft:").unwrap()))
+        .map(|mob| (mob.core.id, mob.kind.id.strip_prefix("minecraft:").unwrap()))
         .chain(
             game.entities
                 .general
                 .rows
                 .iter()
                 .skip(general_start)
-                .map(|row| (row.id, "relay")),
+                .map(|row| (row.core.id, "relay")),
         )
         .collect();
     installed.sort_unstable_by_key(|&(id, _)| id);

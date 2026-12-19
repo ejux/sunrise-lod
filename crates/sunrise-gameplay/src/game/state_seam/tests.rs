@@ -343,9 +343,6 @@ fn spectator_arrival(role: ExecutionRole, mode: Travel) {
             game.server.world_root = scratch.path().to_path_buf();
             if role == ExecutionRole::DedicatedServer {
                 game.options.dedicated = Some(Vec::new());
-                game.common
-                    .native_lifecycle
-                    .begin_open(Some(mod_api::Authority::DedicatedServer));
             }
             game.native_level_opened(Dim::Overworld);
             game.server_lifecycle_world_ready();

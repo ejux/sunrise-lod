@@ -125,7 +125,7 @@ fn a_dragon_fireball_saves_and_loads_as_itself_without_raw_data() {
         Vec3::new(1.5, 70.0, -2.5),
         None,
     );
-    p.velocity = Vec3::new(0.1, 0.0, 0.0);
+    p.core.velocity = Vec3::new(0.1, 0.0, 0.0);
     p.acceleration = 0.1;
     p.age = 3;
     let tag = fireball_to_nbt(
@@ -152,7 +152,7 @@ fn a_dragon_fireball_saves_and_loads_as_itself_without_raw_data() {
     );
     let back = fireball_from_nbt(&tag, None).unwrap();
     assert_eq!(back.kind, ProjectileKind::DragonFireball);
-    assert_eq!(back.velocity, p.velocity);
+    assert_eq!(back.core.velocity, p.core.velocity);
     assert_eq!(back.owner_uuid, Some([5, 6, 7, 8]));
     assert!(saved_with_chunk(&back));
 }

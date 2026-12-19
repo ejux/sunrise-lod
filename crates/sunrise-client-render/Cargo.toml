@@ -124,6 +124,8 @@ path = "examples/standard_pack_gpu_entities.rs"
 [dev-dependencies]
 sunrise-render-shaderpack = { path = "../sunrise-render-shaderpack", features = ["test-support"] }
 sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
+# Its own `test-support` for the integration tests: the shared child-result check (`test_process`).
+sunrise-client-render = { path = ".", features = ["test-support"] }
 tempfile = "3"
 mod_platform = { package = "sunrise-mod-api", path = "../sunrise-mod-api", features = ["testing"] }
 sunrise-perf = { path = "../sunrise-perf" }

@@ -28,7 +28,7 @@ impl ServerGame<'_> {
             }
             _ => None,
         };
-        let position = [m.position.x, m.position.y, m.position.z];
+        let position = [m.core.position.x, m.core.position.y, m.core.position.z];
         self.create_wither_rose_at(position, wither);
     }
     /// `LivingEntity.createWitherRose` for a dying player (`ServerPlayer.die`),
@@ -47,7 +47,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|o| o.id == id && o.alive() && o.species() == Species::Wither)
+            .any(|o| o.core.id == id && o.alive() && o.species() == Species::Wither)
     }
     fn create_wither_rose_at(&mut self, position: [f64; 3], wither: Option<u32>) {
         let Some(wither) = wither else {
@@ -186,8 +186,13 @@ impl ServerGame<'_> {
             90.0
         };
         let id = self.create_triggered("minecraft:wither", at, yaw);
-        if let Some(m) = id.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
-        {
+        if let Some(m) = id.and_then(|id| {
+            self.common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+        }) {
             m.persistent = true;
             sunrise_sim::mobs::wither::make_invulnerable(m);
         }
@@ -280,7 +285,7 @@ impl ServerGame<'_> {
                 };
                 if id >= SPECIAL
                     && mod_api::__private::enabled_listened(mod_api::HookId::LivingDeath)
-                    && self.server.combat.0.attack().projectile != Some(p.id as i32)
+                    && self.server.combat.0.attack().projectile != Some(p.core.id as i32)
                 {
                     let attack = self.projectile_attack(p);
                     self.with_attack(attack, hit);
@@ -290,7 +295,7 @@ impl ServerGame<'_> {
             }
             Some(Who::Mob(id)) => {
                 let owner_species = owner
-                    .and_then(|o| self.common.entities.mobs.iter().find(|m| m.id == o))
+                    .and_then(|o| self.common.entities.mobs.iter().find(|m| m.core.id == o))
                     .map(|m| sunrise_sim::mobs::species::vanilla_id(m.species()));
                 let source = Damage {
                     kind,
@@ -298,6 +303,7 @@ impl ServerGame<'_> {
                     from: skull.from,
                     // `magic()` for an ownerless skull names no entity.
                     direct: live_owner.is_some().then(|| p.entity_type()),
+                    direct_on_fire: false,
                     attacker_species: owner_species,
                 };
                 let mut survived_hit = false;
@@ -334,7 +340,7 @@ impl ServerGame<'_> {
                             .entities
                             .mobs
                             .get(index)
-                            .is_some_and(|m| m.id == id && m.alive());
+                            .is_some_and(|m| m.core.id == id && m.alive());
                         survived_hit = hit && alive;
                         hit && !alive
                     }
@@ -357,7 +363,7 @@ impl ServerGame<'_> {
                     self.mob_post_attack(
                         id,
                         live_owner,
-                        Some((p.id, "minecraft:wither_skull")),
+                        Some((p.core.id, "minecraft:wither_skull")),
                         Some("minecraft:wither_skull"),
                     );
                 }
@@ -367,7 +373,7 @@ impl ServerGame<'_> {
                         Some(Who::Player) => self.entity(self.own_entity_id() as u32),
                         None => None,
                     }
-                    .or_else(|| self.entity(p.id));
+                    .or_else(|| self.entity(p.core.id));
                     self.add_mob_effect(
                         id,
                         sunrise_level::effects::EffectInstance::new("wither", wither_ticks, 1),
@@ -381,7 +387,7 @@ impl ServerGame<'_> {
             None => {}
         }
         // Projectile.onHit emits PROJECTILE_LAND after onHitEntity and before WitherSkull.onHit explodes.
-        self.projectile_hit_landed_event(p.id, p.owner, hit);
+        self.projectile_hit_landed_event(p.core.id, p.owner, hit);
         self.server.combat.0.explosion_owner = owner;
         self.server.combat.0.explosion_in_water = p.touching_water;
         // The blast's source names a player owner, for the dragon's kill credit.
@@ -394,17 +400,17 @@ impl ServerGame<'_> {
         ) {
             self.server.combat.0.blast_resistance_cap = Some(0.8);
         }
-        self.server.combat.0.explosion_direct = Some((p.id, p.entity_type()));
+        self.server.combat.0.explosion_direct = Some((p.core.id, p.entity_type()));
         let result = self.with_impacting_projectile(p, |g| {
             g.with_hive_emptying_blast(|g| {
                 g.explode(
-                    Some(p.id),
+                    Some(p.core.id),
                     at,
                     1.0,
                     super::explosion::ExplosionSource::default()
-                        .with_silence(g.entity_silent(p.id))
+                        .with_silence(g.entity_silent(p.core.id))
                         .with_entity(
-                            p.id,
+                            p.core.id,
                             "minecraft:wither_skull",
                             sunrise_sim::health::DirectEntity::Projectile,
                         ),
@@ -436,7 +442,7 @@ impl ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|q| q.id == p.id && q.join == p.join);
+            .position(|q| q.core.id == p.core.id && q.core.join == p.core.join);
         if let Some(row) = row {
             self.common.entities.projectiles.remove(row);
         }
@@ -452,7 +458,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && m.alive())
+                    .find(|m| m.core.id == id && m.alive())
                 {
                     w.heal(
                         &self.common.loop_context,

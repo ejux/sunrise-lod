@@ -44,10 +44,10 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
         let mut m = spear_zombie();
         assert!(start_using_item(&mut m, false));
         m.extra.using_item = main_hand_kinetic(&m).expect("an iron spear").delay_ticks + 1;
-        m.position = Vec3::new(0.0, 80.0, 0.0);
+        m.core.position = Vec3::new(0.0, 80.0, 0.0);
         // Last tick it ran 0.1 blocks toward the target (`Entity.lastKnownSpeed`).
         m.previous = Vec3::new(0.0, 80.0, -0.1);
-        m.velocity = Vec3::new(0.0, 0.0, 0.1);
+        m.core.velocity = Vec3::new(0.0, 0.0, 0.1);
         m
     };
     let stabs = |events: &[MobEvent]| {
@@ -102,7 +102,10 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
                     }
                 ]
             ));
-            assert_eq!((m.position, m.velocity), (start, Vec3::new(0.0, 0.0, 0.1)));
+            assert_eq!(
+                (m.core.position, m.core.velocity),
+                (start, Vec3::new(0.0, 0.0, 0.1))
+            );
             let paused = m.clone();
             assert!(ai::resume_hostless_after_stab(
                 &mut m,
@@ -111,7 +114,7 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
                 &mut events
             ));
             assert_eq!(stabs(&events), 1);
-            assert_ne!(m.position, start);
+            assert_ne!(m.core.position, start);
 
             // Settling the stab discarded the attacker (an `EntityMount` callback of a target
             // it dismounted can): its tick ends without moving, alone or with a vehicle loan.
@@ -124,7 +127,10 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
                 &mut level.level(),
                 &mut events
             ));
-            assert_eq!((m.position, m.velocity), (start, Vec3::new(0.0, 0.0, 0.1)));
+            assert_eq!(
+                (m.core.position, m.core.velocity),
+                (start, Vec3::new(0.0, 0.0, 0.1))
+            );
             assert!(events.is_empty());
             let mut mobs = sunrise_sim::join_seq::JoinList::default();
             mobs.push(m);
@@ -140,14 +146,14 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
                 ),
                 ai::TickProgress::Complete(false)
             ));
-            assert_eq!(mobs[0].position, start);
+            assert_eq!(mobs[0].core.position, start);
             assert!(events.is_empty());
 
             let mut m = charging();
             let mut events = Vec::new();
             assert!(ai::tick(&mut m, w, &mut level.level(), &mut events));
             assert_eq!(stabs(&events), 1);
-            assert_ne!(m.position, start);
+            assert_ne!(m.core.position, start);
 
             // Not yet past the spear's delay: nothing to stab.
             let mut m = charging();
@@ -158,7 +164,7 @@ fn a_mob_tick_stops_at_its_stabs_before_the_mob_moves() {
                 ai::UntilStab::Complete(true)
             );
             assert_eq!(stabs(&events), 0);
-            assert_ne!(m.position, start);
+            assert_ne!(m.core.position, start);
         },
     ));
 }

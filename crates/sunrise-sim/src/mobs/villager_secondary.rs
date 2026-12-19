@@ -20,7 +20,7 @@ pub(super) fn sense_secondary(m: &mut Mob, w: &MobWorld) {
         mem(m).secondary_job_site.clear();
         return;
     }
-    let c = block_of(m.position);
+    let c = block_of(m.core.position);
     let mut sites = Vec::new();
     for x in -4..=4 {
         for y in -2..=2 {

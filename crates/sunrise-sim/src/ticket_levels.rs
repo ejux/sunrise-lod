@@ -153,7 +153,11 @@ impl ViewedTicket {
 /// `(min_x, min_z, max_x, max_z)` that holds every chunk that can random tick,
 /// so a scan of the residents need not ask each one of them.
 #[derive(Clone, Default)]
-pub struct Levels(Option<Arc<Map>>, Option<(i32, i32, i32, i32)>);
+pub struct Levels(
+    Option<Arc<Map>>,
+    Option<(i32, i32, i32, i32)>,
+    Option<Arc<[(i32, i32)]>>,
+);
 
 /// The levels by chunk: a grid over the tickets' bounding box while it is
 /// small (players near each other, the usual case), sparse 16×16 tiles otherwise.
@@ -196,6 +200,54 @@ impl Map {
             Self::Sparse(map) => map.get(&(x, z)).copied().unwrap_or(NONE),
             Self::Tiled(map) => map.get(x, z),
         }
+    }
+    /// Every chunk whose ticket levels allow random ticking
+    /// (`loading <= BLOCK_TICKING && sim <= ENTITY_TICKING`), sorted in lexical
+    /// `(x, z)` order. Computed once per `ChunkTickets` rebuild so
+    /// `random_tick_chunks` does not scan all loaded chunks or re-sort each tick.
+    fn random_tick_keys(&self) -> Arc<[(i32, i32)]> {
+        let mut keys = Vec::new();
+        match self {
+            Self::Grid {
+                x0,
+                z0,
+                width,
+                depth,
+                cells,
+            } => {
+                // Iterating x outer, z inner yields lexical (x, z) order directly.
+                let (w, d) = (*width as usize, *depth as usize);
+                for dx in 0..w {
+                    let x = x0.wrapping_add(dx as i32);
+                    for dz in 0..d {
+                        let (loading, sim) = cells[dz * w + dx];
+                        if loading <= BLOCK_TICKING && sim <= ENTITY_TICKING {
+                            keys.push((x, z0.wrapping_add(dz as i32)));
+                        }
+                    }
+                }
+            }
+            #[cfg(test)]
+            Self::Sparse(map) => {
+                for (&(x, z), &(loading, sim)) in map {
+                    if loading <= BLOCK_TICKING && sim <= ENTITY_TICKING {
+                        keys.push((x, z));
+                    }
+                }
+                keys.sort_unstable();
+            }
+            Self::Tiled(Tiled(tiles)) => {
+                for (&(tx, tz), tile) in tiles {
+                    for (i, &(loading, sim)) in tile.iter().enumerate() {
+                        if loading <= BLOCK_TICKING && sim <= ENTITY_TICKING {
+                            keys.push((tx * 16 + (i as i32 & 15), tz * 16 + (i as i32 >> 4)));
+                        }
+                    }
+                }
+                keys.sort_unstable();
+            }
+        }
+        Arc::from(keys)
     }
     /// Each chunk whose loading level is `FULL` or better, with that level.
     fn for_each_loaded(&self, mut visit: impl FnMut(i32, i32, u8)) {
@@ -405,6 +457,12 @@ impl Levels {
     pub fn random_tick_bounds(&self) -> Option<(i32, i32, i32, i32)> {
         self.1
     }
+    /// Pre-sorted `(x, z)` coordinates of every chunk `random_ticking` answers
+    /// `true` for, or `None` when there are no tickets at all (every loaded
+    /// chunk random-ticks).
+    pub fn random_tick_keys(&self) -> Option<&[(i32, i32)]> {
+        self.2.as_deref()
+    }
     /// The loading track has `FullChunkStatus.ENTITY_TICKING`, independently
     /// of whether the simulation tracker also permits entities to tick.
     pub fn loaded_entity_ticking(&self, x: i32, z: i32) -> bool {
@@ -492,12 +550,17 @@ impl ChunkTickets {
         }
         let levels = match sources.as_ref() {
             Some(s) => {
-                let map = Some(Arc::new(compute(s, self.recording)));
+                let map = Arc::new(compute(s, self.recording));
+                let keys = map.random_tick_keys();
                 // Tickets with no random tick of their own still get a box, an
                 // empty one: `None` is for a game with no tickets at all.
-                Levels(map, Some(random_bounds(s).unwrap_or((1, 1, 0, 0))))
+                Levels(
+                    Some(map),
+                    Some(random_bounds(s).unwrap_or((1, 1, 0, 0))),
+                    Some(keys),
+                )
             }
-            None => Levels(None, None),
+            None => Levels(None, None, None),
         };
         if self.recording {
             self.changes
@@ -970,9 +1033,20 @@ mod tests {
                         view_distance: view,
                         simulation_distance: sim,
                     };
-                    let a = Levels(Some(Arc::new(compute(&s, false))), random_bounds(&s));
-                    let b = Levels(Some(Arc::new(compute(&s, true))), random_bounds(&s));
+                    let map_a = Arc::new(compute(&s, false));
+                    let map_b = Arc::new(compute(&s, true));
+                    let a = Levels(
+                        Some(Arc::clone(&map_a)),
+                        random_bounds(&s),
+                        Some(map_a.random_tick_keys()),
+                    );
+                    let b = Levels(
+                        Some(Arc::clone(&map_b)),
+                        random_bounds(&s),
+                        Some(map_b.random_tick_keys()),
+                    );
                     assert_eq!(a.random_tick_bounds(), b.random_tick_bounds());
+                    assert_eq!(a.random_tick_keys(), b.random_tick_keys());
                     for z in -36..=60 {
                         for x in -36..=60 {
                             for predicate in [
@@ -1671,6 +1745,51 @@ mod tiled_tests {
                 }
             }
             assert_eq!(tiled.get(50_000, -50_000), NONE);
+        }
+    }
+
+    #[test]
+    fn random_tick_keys_match_random_ticking_and_are_sorted() {
+        let mut tickets = ChunkTickets::default();
+        assert!(tickets.levels().random_tick_keys().is_none());
+
+        // Grid case (nearby players) and Tiled case (far-apart players).
+        for players in [vec![(0, 0), (5, -3)], vec![(-1000, -1000), (1000, 1000)]] {
+            tickets.update(Some(Sources {
+                players,
+                forced: vec![(20, 20)],
+                portal: vec![],
+                spawn: vec![],
+                dragon: None,
+                viewed: vec![],
+                view_distance: 8,
+                simulation_distance: 6,
+            }));
+            let levels = tickets.levels();
+            let keys = levels
+                .random_tick_keys()
+                .expect("ticketed levels have keys");
+            assert!(keys.windows(2).all(|w| w[0] < w[1]), "keys strictly sorted");
+            for &(x, z) in keys {
+                assert!(
+                    levels.random_ticking(x, z),
+                    "key ({x},{z}) must random tick"
+                );
+            }
+            // Also verify no chunk outside `keys` answers true inside the bounding box of a player.
+            let set: std::collections::HashSet<(i32, i32)> = keys.iter().copied().collect();
+            for &(px, pz) in &[(-1000, -1000), (0, 0), (5, -3), (20, 20), (1000, 1000)] {
+                for dz in -10..=10 {
+                    for dx in -10..=10 {
+                        let k = (px + dx, pz + dz);
+                        assert_eq!(
+                            levels.random_ticking(k.0, k.1),
+                            set.contains(&k),
+                            "mismatch at {k:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

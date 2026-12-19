@@ -74,7 +74,7 @@ fn installed_native_listener_intercepts_ai_setter_and_preserves_species_effects(
             let target = Mob::new(9010, kind, Vec3::new(2.0, 64.0, 0.0), 0.0);
             let seen = [target.seen(None, game.items())];
             let epoch = game.native_lifecycle.epoch().unwrap();
-            let replacement = LivingRef::new(EntityRef::new(epoch, target.id));
+            let replacement = LivingRef::new(EntityRef::new(epoch, target.core.id));
             let world = game.mob_world_base(&seen);
             assert!(world.mob_hooks.is_some());
             assert!(world.goal_host.is_some());
@@ -88,12 +88,12 @@ fn installed_native_listener_intercepts_ai_setter_and_preserves_species_effects(
                 let kind = game.res.mob_types().get(species).unwrap().clone();
                 let mut actor = Mob::new(id, kind, Vec3::ZERO, 0.0);
                 actor.age = 321;
-                actor.set_target(Some(Who::Mob(target.id)));
+                actor.set_target(Some(Who::Mob(target.core.id)));
                 let flag_before = actor.extra.flag;
                 let counter_before = actor.extra.counter;
                 *decision.lock().unwrap() = Decision::Cancel;
                 assert_eq!(actor.set_ai_target(&world, None), mobs::TargetChange::Keep);
-                assert_eq!(actor.ai.target, Some(Who::Mob(target.id)));
+                assert_eq!(actor.ai.target, Some(Who::Mob(target.core.id)));
                 assert_eq!(
                     (actor.extra.flag, actor.extra.counter),
                     (flag_before, counter_before)
@@ -102,7 +102,7 @@ fn installed_native_listener_intercepts_ai_setter_and_preserves_species_effects(
                 *decision.lock().unwrap() =
                     Decision::Replace(Some(LivingRef::new(EntityRef::new(epoch, 99999))));
                 assert_eq!(actor.set_ai_target(&world, None), mobs::TargetChange::Keep);
-                assert_eq!(actor.ai.target, Some(Who::Mob(target.id)));
+                assert_eq!(actor.ai.target, Some(Who::Mob(target.core.id)));
                 assert_eq!(
                     (actor.extra.flag, actor.extra.counter),
                     (flag_before, counter_before)
@@ -110,7 +110,7 @@ fn installed_native_listener_intercepts_ai_setter_and_preserves_species_effects(
 
                 *decision.lock().unwrap() = Decision::Replace(None);
                 assert_eq!(
-                    actor.set_ai_target(&world, Some(Who::Mob(target.id))),
+                    actor.set_ai_target(&world, Some(Who::Mob(target.core.id))),
                     mobs::TargetChange::Set(None)
                 );
                 assert_eq!(actor.ai.target, None);
@@ -122,9 +122,9 @@ fn installed_native_listener_intercepts_ai_setter_and_preserves_species_effects(
                 *decision.lock().unwrap() = Decision::Replace(Some(replacement));
                 assert_eq!(
                     actor.set_ai_target(&world, None),
-                    mobs::TargetChange::Set(Some(Who::Mob(target.id)))
+                    mobs::TargetChange::Set(Some(Who::Mob(target.core.id)))
                 );
-                assert_eq!(actor.ai.target, Some(Who::Mob(target.id)));
+                assert_eq!(actor.ai.target, Some(Who::Mob(target.core.id)));
                 if !brain {
                     assert!(actor.extra.flag);
                     assert_eq!(actor.extra.counter, 321);

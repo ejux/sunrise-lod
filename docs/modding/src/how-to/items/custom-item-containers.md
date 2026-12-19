@@ -86,6 +86,8 @@ impl Hooks for MyMod {
 }
 ```
 
+For a component that holds a per-stack instance identifier (such as an animation ID) that should not prevent identical stacks from merging, register it with `ComponentType::new("mymod:id").per_stack_instance_identity()`: it is ignored by stack-merging equality, stripped only from the new stack on partial splits and creative clones, and still synced across slots and equipment.
+
 Define one shared `BundleConfig` for the container's component id, capacity multiplier (`1` =
 64 normal items, `4` = 256, `8` = 512, etc.), and optional item tag filter:
 

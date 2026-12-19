@@ -128,13 +128,7 @@ fn shader_pack_generation_continues_across_a_renderer_rebuild() {
                 // The new renderer counts its own pack before the game publishes it.
                 write_shader_pack(&other, "fancy");
                 let mut replacement = game
-                    .renderer_for(
-                        window,
-                        &game.common.pack,
-                        &game.client.client_pack,
-                        &game.client.gui,
-                        None,
-                    )
+                    .renderer_for(window, &game.client.client_pack, &game.client.gui, None)
                     .unwrap();
                 install_on(&mut replacement, &other);
                 game.adopt_renderer(replacement);

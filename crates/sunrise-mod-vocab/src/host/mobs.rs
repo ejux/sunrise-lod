@@ -381,6 +381,25 @@ pub trait MobsBackendMut {
         at: [f64; 3],
         speed: f64,
     ) -> Result<bool, WantedPositionError>;
+    /// Side: server.
+    /// `Slime.SlimeMoveControl.setDirection(yRot, isAggressive)` followed by
+    /// `setWantedMovement(speed)`, the pair `SlimeAttackGoal`,
+    /// `SlimeRandomDirectionGoal` and `SlimeKeepOnJumpingGoal` steer with:
+    /// the yaw (degrees) the slime turns to and hops toward, whether it hops
+    /// often (the aggressive jump delay, a third as long), and the speed
+    /// modifier it hops at. A slime ignores `mob_set_wanted_position` because
+    /// its move control reads only these. The mob's own goals may replace the
+    /// wish on their next tick. Applies to a slime, a magma cube, a sulfur
+    /// cube and mod mobs on those templates. False, with nothing changed,
+    /// for any other mob, a non-finite yaw or speed, a stale or unavailable
+    /// mob, a client, and the dragon.
+    fn mob_set_slime_direction(
+        &mut self,
+        mob: MobRef,
+        yaw: f32,
+        aggressive: bool,
+        speed: f64,
+    ) -> bool;
 
     /// Side: server.
     /// `JumpControl.jump`: the mob jumps on its next own tick by its own

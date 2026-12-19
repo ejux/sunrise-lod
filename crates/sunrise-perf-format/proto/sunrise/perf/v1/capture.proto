@@ -370,6 +370,9 @@ enum WarningCode {
   WARNING_CODE_GPU_UNAVAILABLE = 6;
   // A zero Linux RLIMIT_RTTIME forced stack sampling to use wall-clock timers.
   WARNING_CODE_RTTIME_WALL_ONLY = 7;
+  // Stack samples were asked for, but no sampler could start for this side (the platform has
+  // no sampler backend, or the side's thread cannot be sampled): the side has no samples.
+  WARNING_CODE_SAMPLER_UNAVAILABLE = 9;
 }
 
 message Warning {

@@ -54,6 +54,7 @@ has the comparison and its commands.
 
 import argparse
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -191,6 +192,43 @@ DONE = r'INFO\]: Done \('
 PUMPKIN_READY = r'Server is now running|Done \('
 TICK_AVERAGE = re.compile(r'Average time per tick: ([0-9.]+) ?ms')
 TICK_PERCENTILES = re.compile(r'P50: ([0-9.]+) ?ms P95: ([0-9.]+) ?ms P99: ([0-9.]+) ?ms')
+GAMETIME = re.compile(r'The game time is (-?\d+) tick\(s\)')
+LOG_MSG = r'(?:INFO\]: (?:System chat: )?|System chat: )'
+SUMMON_CMD = re.compile(r'^/?summon\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$')
+SUMMONED_LINE = re.compile(LOG_MSG + r'Summoned new (.+)$')
+EXECUTE_COUNT = re.compile(LOG_MSG + r'Test passed\. Count: (\d+)')
+EXECUTE_PASS = re.compile(LOG_MSG + r'Test passed\s*$')
+EXECUTE_FAIL = re.compile(LOG_MSG + r'Test failed(?:\. Count: (\d+))?\s*$')
+TICK_FROZEN = re.compile(LOG_MSG + r'The game is frozen\s*$')
+TICK_RUNNING = re.compile(LOG_MSG + r'The game is running normally\s*$')
+CONSOLE_REFUSAL = re.compile(
+    r'<--\[HERE\]|\[Server thread/ERROR\]:|'
+    + LOG_MSG
+    + r'(?:Unknown |Incorrect argument for command|Expected |Invalid |'
+    r'Unable to summon entity|Can\'t |'
+    r'Monsters cannot be summoned|No entity was found|No player was found|'
+    r'No blocks were filled|Test failed|Could not |Cannot |Failed to )'
+)
+# Send spawn plans in batches so large plans do not saturate a single tick.
+SPAWN_PLAN_BATCH = 256
+NON_MOB_ENTITIES = frozenset({
+    'minecraft:armor_stand', 'minecraft:item', 'minecraft:experience_orb',
+    'minecraft:minecart', 'minecraft:chest_minecart', 'minecraft:furnace_minecart',
+    'minecraft:tnt_minecart', 'minecraft:hopper_minecart', 'minecraft:spawner_minecart',
+    'minecraft:command_block_minecart', 'minecraft:tnt', 'minecraft:falling_block',
+    'minecraft:painting', 'minecraft:item_frame', 'minecraft:glow_item_frame',
+    'minecraft:leash_knot', 'minecraft:arrow', 'minecraft:spectral_arrow',
+    'minecraft:trident', 'minecraft:firework_rocket', 'minecraft:lightning_bolt',
+    'minecraft:end_crystal', 'minecraft:eye_of_ender', 'minecraft:area_effect_cloud',
+    'minecraft:potion', 'minecraft:splash_potion', 'minecraft:lingering_potion',
+    'minecraft:experience_bottle', 'minecraft:snowball', 'minecraft:egg',
+    'minecraft:ender_pearl', 'minecraft:fireball', 'minecraft:small_fireball',
+    'minecraft:dragon_fireball', 'minecraft:wither_skull', 'minecraft:wind_charge',
+    'minecraft:breeze_wind_charge', 'minecraft:llama_spit', 'minecraft:shulker_bullet',
+    'minecraft:evoker_fangs', 'minecraft:ominous_item_spawner', 'minecraft:marker',
+    'minecraft:interaction', 'minecraft:text_display', 'minecraft:block_display',
+    'minecraft:item_display', 'minecraft:fishing_bobber', 'minecraft:player',
+})
 
 
 # The newest Paper build for the pinned version, from PaperMC's download API (dev-only, never committed).
@@ -455,8 +493,366 @@ def populate(server, spec, seed):
 def entity_load_status(directory):
     """Read the server's own TPS, tick timings and per-player latency."""
     result = subprocess.run([BIN / f'sunrise-server{EXE}', '--dir', directory, 'status', '--json'],
-                            check=True, capture_output=True, text=True, timeout=5)
+                            check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     return (json.loads(result.stdout).get('sample') or {}).get('game') or {}
+
+
+def canonical_entity_type(token):
+    return token if ':' in token else f'minecraft:{token}'
+
+
+def entity_family(entity_type):
+    if entity_type == 'minecraft:armor_stand':
+        return 'armor_stand'
+    if entity_type == 'minecraft:item':
+        return 'item'
+    if entity_type in NON_MOB_ENTITIES or entity_type.endswith(('_boat', '_chest_boat', '_raft', '_chest_raft')):
+        return 'other'
+    return 'mob'
+
+
+def parse_coord(token):
+    if token.startswith('^'):
+        return None
+    if token.startswith('~'):
+        rest = token[1:]
+        return True, (float(rest) if rest else 0.0)
+    return False, float(token)
+
+
+def plan_alternation(entity_types):
+    families = [entity_family(t) for t in entity_types]
+    first_shulker = next((i for i, t in enumerate(entity_types) if t == 'minecraft:shulker'), None)
+    if first_shulker is None:
+        pre_shulker_stands = sum(1 for f in families if f == 'armor_stand')
+        mid_pass_stand_cuts = 0
+        post_mob_stands = 0
+    else:
+        pre_shulker_stands = sum(1 for f in families[:first_shulker] if f == 'armor_stand')
+        pending_stands = 0
+        mid_pass_stand_cuts = 0
+        for f in families[first_shulker:]:
+            if f == 'armor_stand':
+                pending_stands += 1
+            elif f == 'mob' and pending_stands > 0:
+                mid_pass_stand_cuts += 1
+                pending_stands = 0
+        post_mob_stands = pending_stands
+    return {
+        'mobs': sum(1 for f in families if f == 'mob'),
+        'armor_stands': sum(1 for f in families if f == 'armor_stand'),
+        'items': sum(1 for f in families if f == 'item'),
+        'other': sum(1 for f in families if f == 'other'),
+        'type_transitions': sum(1 for a, b in zip(entity_types, entity_types[1:]) if a != b),
+        'family_transitions': sum(1 for a, b in zip(families, families[1:]) if a != b),
+        'first_shulker_index': first_shulker,
+        'pre_shulker_stands': pre_shulker_stands,
+        'mid_pass_stand_cuts': mid_pass_stand_cuts,
+        'post_mob_stands': post_mob_stands,
+    }
+
+
+def parse_spawn_plan(path):
+    path = Path(path)
+    raw = path.read_bytes()
+    text = raw.decode('utf-8')
+    commands = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    if not commands:
+        raise ValueError(f'spawn plan {path} has no commands')
+    summons = []
+    counts_by_type = {}
+    parsed_coords = []
+    for index, command in enumerate(commands):
+        match = SUMMON_CMD.match(command)
+        if not match:
+            continue
+        entity_type = canonical_entity_type(match.group(1))
+        coords = tuple(parse_coord(match.group(i)) for i in (2, 3, 4))
+        nbt = match.group(5) or ''
+        summons.append({
+            'command_index': index,
+            'type': entity_type,
+            'coords': coords,
+            'has_custom_name': 'CustomName' in nbt,
+        })
+        counts_by_type[entity_type] = counts_by_type.get(entity_type, 0) + 1
+        if all(c is not None for c in coords):
+            parsed_coords.append(coords)
+    bounds = None
+    chunk_offsets = []
+    if summons and len(parsed_coords) == len(summons):
+        rel_flags = tuple(c[0] for c in parsed_coords[0])
+        if all(tuple(c[0] for c in coords) == rel_flags for coords in parsed_coords):
+            mins = [min(coords[axis][1] for coords in parsed_coords) for axis in range(3)]
+            maxs = [max(coords[axis][1] for coords in parsed_coords) for axis in range(3)]
+            bounds = {'relative': list(rel_flags), 'min': mins, 'max': maxs}
+            if rel_flags[0] == rel_flags[2]:
+                chunks = {(math.floor(coords[0][1]) >> 4, math.floor(coords[2][1]) >> 4) for coords in parsed_coords}
+                chunk_offsets = [[cx, cz] for cx, cz in sorted(chunks)]
+    entity_types = [s['type'] for s in summons]
+    return {
+        'path': str(path),
+        'sha256': hashlib.sha256(raw).hexdigest(),
+        'commands': commands,
+        'summons': summons,
+        'summon_count': len(summons),
+        'counts_by_type': dict(sorted(counts_by_type.items())),
+        'order_sha256': hashlib.sha256('\n'.join(entity_types).encode('utf-8')).hexdigest(),
+        'alternation': plan_alternation(entity_types),
+        'bounds': bounds,
+        'chunk_offsets': chunk_offsets,
+    }
+
+
+def wait_lines_since(server, start, pattern, timeout):
+    regex = re.compile(pattern)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        lines = server.since(start)
+        for index, line in enumerate(lines):
+            if regex.search(line):
+                return lines[:index + 1]
+        process = getattr(server, 'process', None)
+        if process is not None and process.poll() is not None:
+            raise RuntimeError('the server exited:\n' + '\n'.join(server.since(0)[-20:]))
+        time.sleep(0.05)
+    raise RuntimeError(f'no {pattern!r} within {timeout} s')
+
+
+def query_gametime(server, timeout=15):
+    start = server.count()
+    server.console('time query gametime')
+    lines = wait_lines_since(server, start, GAMETIME.pattern, timeout)
+    for line in reversed(lines):
+        if match := GAMETIME.search(line):
+            return int(match.group(1))
+    raise RuntimeError('time query gametime produced no tick count')
+
+
+def query_entity_count(server, selector, positioned=None, timeout=15):
+    start = server.count()
+    prefix = f'execute positioned {positioned} ' if positioned else 'execute '
+    server.console(f'{prefix}if entity {selector}')
+    pattern = f'(?:{EXECUTE_COUNT.pattern}|{EXECUTE_PASS.pattern}|{EXECUTE_FAIL.pattern}|{CONSOLE_REFUSAL.pattern})'
+    lines = wait_lines_since(server, start, pattern, timeout)
+    for line in lines:
+        if match := EXECUTE_COUNT.search(line):
+            return int(match.group(1))
+        if EXECUTE_PASS.search(line):
+            return 1
+        if EXECUTE_FAIL.search(line):
+            return 0
+        if CONSOLE_REFUSAL.search(line):
+            raise RuntimeError(f'entity count query failed for {selector}: {line}')
+    raise RuntimeError(f'entity count query got no answer for {selector}')
+
+
+def query_plan_counts(server, counts_by_type):
+    return {entity_type: query_entity_count(server, f'@e[type={entity_type}]') for entity_type in counts_by_type}
+
+
+def format_coord_num(value):
+    text = f'{value:.3f}'.rstrip('0').rstrip('.')
+    return '0' if text == '-0' else text
+
+
+def expected_summon_display(summon):
+    if summon['has_custom_name']:
+        return None
+    entity_type = summon['type']
+    if entity_family(entity_type) not in ('mob', 'armor_stand'):
+        return None
+    return entity_type.split(':', 1)[1].replace('_', ' ')
+
+
+def apply_spawn_plan(server, directory, kind, bots, args, plan, status_fn=entity_load_status):
+    setup_started = time.monotonic()
+    loaded_before_plan = None
+    bot_origin = None
+    if bots > 0:
+        if kind == 'sunrise':
+            names = [f'Bot{i}' for i in range(bots)]
+            deadline = time.monotonic() + max(120, bots * args.join_every + 120)
+            status = {}
+            players = {}
+            while time.monotonic() < deadline:
+                try:
+                    status = status_fn(directory)
+                    players = {p['name']: p for p in status.get('players', [])}
+                except (subprocess.SubprocessError, OSError, ValueError):
+                    status, players = {}, {}
+                if all(name in players for name in names) and (status.get('chunks') or 0) > 0:
+                    break
+                time.sleep(0.5)
+            else:
+                missing = sorted(set(names) - players.keys())
+                raise RuntimeError(f'spawn plan setup timed out waiting for bots/chunks: missing={missing}')
+            loaded_before_plan = status.get('chunks')
+            bot_origin = [math.floor(v) for v in players[names[0]]['position']]
+        else:
+            time.sleep(bots * args.join_every)
+
+    bounds = plan['bounds']
+    if bounds and plan['chunk_offsets']:
+        if bounds['relative'][0] and bounds['relative'][2]:
+            origin_cx, origin_cz = 0, 0
+        elif not bounds['relative'][0] and not bounds['relative'][2] and bot_origin is not None:
+            origin_cx, origin_cz = bot_origin[0] >> 4, bot_origin[2] >> 4
+        else:
+            origin_cx = origin_cz = None
+        if origin_cx is not None:
+            far = max(max(abs(cx - origin_cx), abs(cz - origin_cz)) for cx, cz in plan['chunk_offsets'])
+            if far > args.simulation_distance:
+                raise RuntimeError(
+                    f'spawn plan reaches chunk offset {far} beyond simulation distance {args.simulation_distance}')
+
+    freeze_start = server.count()
+    server.console('tick freeze')
+    wait_lines_since(server, freeze_start, TICK_FROZEN.pattern, 30)
+
+    summons_by_index = {s['command_index']: s for s in plan['summons']}
+    admitted_sequence = []
+    admitted_by_name = {}
+    commands = plan['commands']
+    for batch_idx, offset in enumerate(range(0, len(commands), SPAWN_PLAN_BATCH)):
+        batch = commands[offset:offset + SPAWN_PLAN_BATCH]
+        batch_start = server.count()
+        for command in batch:
+            server.console(command)
+        marker = f'spawn-plan-batch-{batch_idx}'
+        server.console(f'say {marker}')
+        lines = wait_lines_since(server, batch_start, re.escape(marker), 180)[:-1]
+        prior_replies = 0
+        for idx, line in enumerate(lines):
+            if CONSOLE_REFUSAL.search(line):
+                # A syntax_failure prints an error line before `<--[HERE]`; back up if only the latter matched.
+                if '<--[HERE]' in line and idx > 0:
+                    local_idx = min(max(prior_replies - 1, 0), len(batch) - 1)
+                    detail = f'{lines[idx - 1]} | {line}'
+                else:
+                    local_idx = min(prior_replies, len(batch) - 1)
+                    detail = line
+                    if idx + 1 < len(lines) and '<--[HERE]' in lines[idx + 1]:
+                        detail = f'{line} | {lines[idx + 1]}'
+                raise RuntimeError(
+                    f'spawn plan refused at command {offset + local_idx + 1} '
+                    f'({batch[local_idx]!r}): {detail}')
+            if re.search(LOG_MSG, line):
+                prior_replies += 1
+        batch_summons = [summons_by_index[offset + i] for i in range(len(batch)) if (offset + i) in summons_by_index]
+        batch_admitted = [m.group(1) for line in lines if (m := SUMMONED_LINE.search(line))]
+        if len(batch_admitted) != len(batch_summons):
+            raise RuntimeError(
+                f'spawn plan batch {batch_idx} admitted {len(batch_admitted)} of {len(batch_summons)} summons')
+        for summon, name in zip(batch_summons, batch_admitted):
+            expected = expected_summon_display(summon)
+            if expected is not None and name.lower() != expected:
+                raise RuntimeError(
+                    f'spawn plan command {summon["command_index"] + 1} expected {expected!r}, admitted {name!r}')
+            admitted_sequence.append(name)
+            admitted_by_name[name] = admitted_by_name.get(name, 0) + 1
+
+    counts_after_plan = query_plan_counts(server, plan['counts_by_type'])
+    if counts_after_plan != plan['counts_by_type']:
+        raise RuntimeError(
+            f'spawn plan live counts differ after replay: expected {plan["counts_by_type"]}, got {counts_after_plan}')
+
+    counts_in_bounds = None
+    if bounds and bounds['relative'] in ([True, True, True], [False, False, False]):
+        mins = [v - 1.0 for v in bounds['min']]
+        deltas = [(hi - lo) + 2.0 for lo, hi in zip(bounds['min'], bounds['max'])]
+        dx, dy, dz = (format_coord_num(v) for v in deltas)
+        if bounds['relative'] == [True, True, True]:
+            positioned = ' '.join(f'~{format_coord_num(v)}' for v in mins)
+            selector_fmt = f'@e[type={{entity_type}},dx={dx},dy={dy},dz={dz}]'
+        else:
+            bx, by, bz = (format_coord_num(v) for v in mins)
+            positioned = None
+            selector_fmt = f'@e[type={{entity_type}},x={bx},y={by},z={bz},dx={dx},dy={dy},dz={dz}]'
+        counts_in_bounds = {
+            entity_type: query_entity_count(server, selector_fmt.format(entity_type=entity_type), positioned=positioned)
+            for entity_type in plan['counts_by_type']
+        }
+        if counts_in_bounds != plan['counts_by_type']:
+            raise RuntimeError(
+                f'spawn plan position check failed: expected {plan["counts_by_type"]}, got {counts_in_bounds}')
+
+    loaded_after_plan = None
+    if kind == 'sunrise':
+        # The supervisor refreshes `status --json` once per second; wait for a post-plan sample.
+        status_deadline = time.monotonic() + 10.0
+        total_entities = 0
+        while True:
+            try:
+                status = status_fn(directory)
+            except (subprocess.SubprocessError, OSError, ValueError):
+                status = {}
+            loaded_after_plan = status.get('chunks')
+            total_entities = sum(level.get('entities', 0) for level in status.get('levels', []))
+            if loaded_after_plan and total_entities >= plan['summon_count']:
+                break
+            if time.monotonic() >= status_deadline:
+                raise RuntimeError(
+                    f'spawn plan status check failed: chunks={loaded_after_plan}, entities={total_entities}')
+            time.sleep(0.25)
+
+    unfreeze_start = server.count()
+    server.console('tick unfreeze')
+    wait_lines_since(server, unfreeze_start, TICK_RUNNING.pattern, 30)
+
+    admitted_types = [f'minecraft:{name.lower().replace(" ", "_")}' for name in admitted_sequence]
+    return {
+        'path': plan['path'],
+        'sha256': plan['sha256'],
+        'command_count': len(commands),
+        'summon_count': plan['summon_count'],
+        'planned_counts': plan['counts_by_type'],
+        'planned_order_sha256': plan['order_sha256'],
+        'admitted_count': len(admitted_sequence),
+        'admitted_by_name': dict(sorted(admitted_by_name.items())),
+        'admitted_order_sha256': hashlib.sha256('\n'.join(admitted_sequence).encode('utf-8')).hexdigest(),
+        'admitted_alternation': plan_alternation(admitted_types),
+        'alternation': plan['alternation'],
+        'active_chunks': {
+            'planned_chunk_offsets': plan['chunk_offsets'],
+            'planned_chunk_count': len(plan['chunk_offsets']),
+            'loaded_before_plan': loaded_before_plan,
+            'loaded_after_plan': loaded_after_plan,
+        },
+        'counts_after_plan': counts_after_plan,
+        'counts_in_bounds': counts_in_bounds,
+        'capture_boundaries': {
+            'warmup_seconds': args.warmup,
+            'setup_seconds': round(time.monotonic() - setup_started, 2),
+        },
+    }
+
+
+def spawn_plan_equal(left, right):
+    """Compare two run records for equal spawn-plan workloads before comparing timings."""
+    mismatches = []
+    lp, rp = left.get('spawn_plan'), right.get('spawn_plan')
+    if not isinstance(lp, dict) or not isinstance(rp, dict):
+        return False, ['missing spawn_plan record']
+    for key in ('sha256', 'admitted_count', 'admitted_by_name', 'admitted_order_sha256', 'admitted_alternation',
+                'alternation', 'counts_after_plan', 'counts_in_bounds', 'counts_before_measure',
+                'counts_after_measure'):
+        if lp.get(key) != rp.get(key):
+            mismatches.append(f'{key}: {lp.get(key)!r} != {rp.get(key)!r}')
+    lc, rc = lp.get('active_chunks') or {}, rp.get('active_chunks') or {}
+    for key in ('planned_chunk_count', 'loaded_before_measure', 'loaded_after_measure'):
+        if lc.get(key) != rc.get(key):
+            mismatches.append(f'active_chunks.{key}: {lc.get(key)!r} != {rc.get(key)!r}')
+    lb, rb = lp.get('capture_boundaries') or {}, rp.get('capture_boundaries') or {}
+    if lb.get('warmup_seconds') != rb.get('warmup_seconds'):
+        mismatches.append(f'capture_boundaries.warmup_seconds: {lb.get("warmup_seconds")!r} != {rb.get("warmup_seconds")!r}')
+    for side, b in (('left', lb), ('right', rb)):
+        if b.get('gametime_start') is None or b.get('gametime_end') is None or (b.get('ticks_measured') or 0) <= 0:
+            mismatches.append(f'{side} missing valid capture_boundaries gametime')
+    lw, rw = lb.get('wall_seconds'), rb.get('wall_seconds')
+    if lw is None or rw is None or abs(lw - rw) > max(0.1 * max(lw, rw), 2.0):
+        mismatches.append(f'capture_boundaries.wall_seconds: {lw!r} vs {rw!r}')
+    return not mismatches, mismatches
 
 
 def prepare_entity_load(server, directory, bots, args, deadline):
@@ -508,6 +904,11 @@ def run_once(kind, bots, behaviour, args, out):
         name += f'-spread-{args.spread_bots}'
     elif args.water_stands:
         name += f'-water-stands-{args.water_stands}'
+    elif args.spawn_plan:
+        name += f'-plan-{args.spawn_plan.stem}'
+        if args.out is not None:
+            name += f'-{args.out.stem}'
+    plan = parse_spawn_plan(args.spawn_plan) if args.spawn_plan else None
     directory = out / name
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
@@ -548,7 +949,8 @@ def run_once(kind, bots, behaviour, args, out):
                 server.console(f'summon {kind} {x} 100 {z} {{PersistenceRequired:1b}}')
         time.sleep(5)
         report = out / f'{name}-bots.json'
-        total = bots * args.join_every + args.warmup + args.seconds
+        plan_budget = max(15, math.ceil(len(plan['commands']) / 150) + 10) if plan else 0
+        total = bots * args.join_every + plan_budget + args.warmup + args.seconds
         # The summary comes back on stdout after the per-second lines, so it works over ssh too.
         # No bots: the idle server, measured the same way.
         bots_started = time.monotonic()
@@ -559,14 +961,29 @@ def run_once(kind, bots, behaviour, args, out):
              *(['--explore-speed', str(args.explore_speed)] if args.explore_speed else []),
              *(['--height', '0', '--ground'] if args.ground else []),
              *(['--capture', str(args.capture)] if args.capture else [])],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         bot_lines = []
         threading.Thread(target=lambda: bot_lines.extend(bot_process.stdout), daemon=True).start()
         # All bots in, then the warm-up.
+        plan_record = None
         if entity_load:
             measure_at = bots_started + bots * args.join_every + args.warmup
             prepare_entity_load(server, directory, bots, args, measure_at)
             time.sleep(max(0, measure_at - time.monotonic()))
+        elif plan is not None:
+            plan_record = apply_spawn_plan(server, directory, kind, bots, args, plan)
+            time.sleep(args.warmup)
+            counts_before = query_plan_counts(server, plan['counts_by_type'])
+            if counts_before != plan['counts_by_type']:
+                raise RuntimeError(
+                    f'spawn plan counts drifted during warmup: expected {plan["counts_by_type"]}, got {counts_before}')
+            plan_record['counts_before_measure'] = counts_before
+            if kind == 'sunrise':
+                status_before = entity_load_status(directory)
+                plan_record['active_chunks']['loaded_before_measure'] = status_before.get('chunks')
+                plan_record['active_chunks']['levels_before_measure'] = status_before.get('levels', [])
+            plan_record['capture_boundaries']['gametime_start'] = query_gametime(server)
+            plan_record['capture_boundaries']['wall_start_unix'] = round(time.time(), 3)
         elif args.entities:
             time.sleep(bots * args.join_every)
             populate(server, args.entities, args.seed)
@@ -614,6 +1031,24 @@ def run_once(kind, bots, behaviour, args, out):
                 elif (t := tick_query(server)) is not None:
                     ticks.append(t)
                 next_query = now + 5
+        if plan_record is not None:
+            wall_end = time.time()
+            gametime_end = query_gametime(server)
+            counts_after = query_plan_counts(server, plan['counts_by_type'])
+            if counts_after != plan['counts_by_type']:
+                raise RuntimeError(
+                    f'spawn plan counts drifted during measurement: expected {plan["counts_by_type"]}, got {counts_after}')
+            plan_record['counts_after_measure'] = counts_after
+            if kind == 'sunrise':
+                status_after = entity_load_status(directory)
+                plan_record['active_chunks']['loaded_after_measure'] = status_after.get('chunks')
+                plan_record['active_chunks']['levels_after_measure'] = status_after.get('levels', [])
+            bounds_rec = plan_record['capture_boundaries']
+            bounds_rec['gametime_end'] = gametime_end
+            bounds_rec['ticks_measured'] = gametime_end - bounds_rec['gametime_start']
+            bounds_rec['wall_end_unix'] = round(wall_end, 3)
+            bounds_rec['wall_seconds'] = round(wall_end - bounds_rec['wall_start_unix'], 3)
+            result['spawn_plan'] = plan_record
         bot_process.wait(timeout=total + 120)
         time.sleep(0.5)
         measured, rest = [], []
@@ -756,6 +1191,8 @@ def main():
                            help='teleport idle bots onto a grid in a flat world for natural spawning')
     scenarios.add_argument('--water-stands', type=int, default=0, metavar='COUNT',
                            help='summon armor stands into a bubble-column tank near idle bots')
+    scenarios.add_argument('--spawn-plan', type=Path, default=None, metavar='PATH',
+                           help='replay a UTF-8 file of console commands in order while frozen before warm-up')
     parser.add_argument('--ground', action='store_true',
                         help='a flat survival world, the bots walking on its ground and saying so in every move')
     parser.add_argument('--bots-via', default='', help="a command prefix to run the bots elsewhere ('ssh host')")
@@ -777,6 +1214,15 @@ def main():
             parser.error('entity load scenarios require --servers sunrise --behaviour idle --ground')
         if args.entities or args.farm or any(int(n) < 1 for n in args.bots.split(',')):
             parser.error('entity load scenarios require at least one bot and their own entity setup')
+    if args.spawn_plan is not None:
+        if args.entities or args.farm:
+            parser.error('--spawn-plan cannot be combined with --entities or --farm')
+        if not args.spawn_plan.is_file():
+            parser.error(f'--spawn-plan file not found: {args.spawn_plan}')
+        try:
+            parse_spawn_plan(args.spawn_plan)
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            parser.error(f'invalid --spawn-plan: {e}')
     args.pumpkin_files = None
     out = lab.LOCAL / 'server-bench'
     out.mkdir(parents=True, exist_ok=True)
@@ -800,6 +1246,7 @@ def main():
         'settings': {**{k: v for k, v in vars(args).items() if k != 'pumpkin_files'}, 'out': str(args.out),
                      'pumpkin': str(args.pumpkin) if args.pumpkin else None,
                      'capture': str(args.capture) if args.capture else None,
+                     'spawn_plan': str(args.spawn_plan) if args.spawn_plan else None,
                      'properties': {**PROPERTIES, 'view-distance': str(args.view_distance),
                                     'simulation-distance': str(args.simulation_distance)}},
         'runs': runs,
@@ -829,6 +1276,8 @@ def main():
                 f'{w["waited_ticks_per_second"]}' for server, w in row['servers'].items())
             print(f'{row["behaviour"]:8} {row["bots"]:>4}  {"equal" if row["equal"] else "NOT EQUAL"}  {cells}')
     print(f'\nWrote {path}')
+    if args.spawn_plan is not None and any('error' in r for r in runs):
+        return 1
 
 
 if __name__ == '__main__':

@@ -212,7 +212,7 @@ pub(crate) mod tests {
                     game.res.facts(),
                     BlockPos::new(5, 64, 5),
                     planks,
-                    Some((horse.id, "minecraft:horse")),
+                    Some((horse.core.id, "minecraft:horse")),
                     Step,
                 );
                 assert_eq!(answered.place.as_str(), "mymod:unused_place");

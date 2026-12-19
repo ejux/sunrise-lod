@@ -39,29 +39,29 @@ pub fn summon_target(game: &mut crate::game::ServerGame<'_>, target: &str) -> Tr
     match target {
         "armor_stand" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {}"));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_equipped" => {
             assert!(game.run_command(
                 r#"summon minecraft:armor_stand 3.5 64.0 4.5 {equipment:{head:{id:"minecraft:iron_helmet",count:1}}}"#
             ));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_marker" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Marker:1b}"));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_small" | "armor_stand_small_high" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Small:1b}"));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_nogravity" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {NoGravity:1b}"));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "armor_stand_invisible" => {
             assert!(game.run_command("summon minecraft:armor_stand 3.5 64.0 4.5 {Invisible:1b}"));
-            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().id)
+            TrackedTarget::Stand(game.common.entities.armor_stands.last().unwrap().core.id)
         }
         "painting" => {
             assert!(game.run_command(
@@ -107,7 +107,7 @@ pub fn summon_target(game: &mut crate::game::ServerGame<'_>, target: &str) -> Tr
             assert!(game.run_command(
                 "summon minecraft:pig 3.5 64.0 6.5 {NoAI:1b,Silent:1b,leash:[I;3,64,4]}"
             ));
-            let pig_id = game.common.entities.mobs.last().unwrap().id;
+            let pig_id = game.common.entities.mobs.last().unwrap().core.id;
             game.tick_server(false).unwrap();
             let id = *game
                 .server
@@ -121,7 +121,7 @@ pub fn summon_target(game: &mut crate::game::ServerGame<'_>, target: &str) -> Tr
             assert!(game.run_command(
                 r#"summon minecraft:falling_block 3.5 65.0 4.5 {BlockState:"minecraft:sand",Time:1,Motion:[0.0d,0.0d,0.0d]}"#
             ));
-            TrackedTarget::Falling(game.common.entities.falling.last().unwrap().id)
+            TrackedTarget::Falling(game.common.entities.falling.last().unwrap().core.id)
         }
         "cushion" => {
             assert!(game.run_command(
@@ -135,11 +135,16 @@ pub fn summon_target(game: &mut crate::game::ServerGame<'_>, target: &str) -> Tr
 
 pub fn target_alive(game: &crate::game::ServerGame<'_>, target: TrackedTarget) -> bool {
     match target {
-        TrackedTarget::Stand(id) => game.common.entities.armor_stands.iter().any(|a| a.id == id),
+        TrackedTarget::Stand(id) => game
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .any(|a| a.core.id == id),
         TrackedTarget::Painting(id) => game.common.entities.paintings.iter().any(|p| p.id == id),
         TrackedTarget::Frame(id) => game.common.entities.item_frames.iter().any(|f| f.id == id),
         TrackedTarget::Cushion(id) => game.common.entities.cushions.iter().any(|c| c.id == id),
-        TrackedTarget::Falling(id) => game.common.entities.falling.iter().any(|f| f.id == id),
+        TrackedTarget::Falling(id) => game.common.entities.falling.iter().any(|f| f.core.id == id),
         TrackedTarget::ExplicitKnot(id) => game.server.others.0.iter().any(|o| o.id == id),
         TrackedTarget::NaturalKnot { id, .. } => {
             game.common.entities.knots.iter().any(|k| k.id == id)
@@ -155,10 +160,10 @@ pub fn target_bounds(game: &crate::game::ServerGame<'_>, target: TrackedTarget) 
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .unwrap();
             if a.marker {
-                Aabb::new(a.position, a.position)
+                Aabb::new(a.core.position, a.core.position)
             } else {
                 a.bounds()
             }

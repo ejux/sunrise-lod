@@ -17,6 +17,19 @@ pub(in crate::game::client_side) fn draw_input<'a>(
     let item = mod_api::__private::item_key(&stack.item)?;
     let Ok(display) =
         crate::game::client_side::item_model_context::display_context(&context.display);
+    let holder = if matches!(context.display, DisplayContext::Gui) {
+        None
+    } else {
+        context
+            .owner
+            .and_then(|owner| owner.entity_id)
+            .and_then(|id| {
+                game.common
+                    .native_lifecycle
+                    .epoch()
+                    .map(|epoch| mod_api::EntityRef::new(epoch, id))
+            })
+    };
     Some(SpecialModelInput {
         host: game,
         item,
@@ -25,6 +38,7 @@ pub(in crate::game::client_side) fn draw_input<'a>(
             display,
             context.level.map(|level| level.game_time),
             game.frame_world_partial_tick() as f32,
+            holder,
         ),
     })
 }

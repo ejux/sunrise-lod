@@ -398,7 +398,7 @@ fn villager(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, at: [f64
     let mut m = Mob::new(id, kind, Vec3::new(at[0], at[1], at[2]), 0.0);
     m.ground.on_ground = true;
     game.entities.mobs.push(m);
-    let join = game.entities.mobs.last().unwrap().join;
+    let join = game.entities.mobs.last().unwrap().core.join;
     game.flush_resident_mob_parts(id, join);
 }
 
@@ -425,9 +425,9 @@ fn with_villager_tick(
     let mut w = game.mob_world_base(&snapshot);
     w.goal_host = Some(&*game);
     let mut events = Vec::new();
-    let index = mobs.iter().position(|m| m.id == id).unwrap();
+    let index = mobs.iter().position(|m| m.core.id == id).unwrap();
     f(&mut mobs[index], &w, level, &mut events);
-    let join = mobs[index].join;
+    let join = mobs[index].core.join;
     game.entities
         .mobs
         .restore(mobs, RestoreOrder::SurvivorsFirst);
@@ -442,9 +442,9 @@ fn villager_tick(
     day_time: i64,
     level: &mut DamageLevel<'_>,
 ) {
-    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
         mobs::villager_brain::ensure_brain(m, game_time, day_time);
-        let join = m.join;
+        let join = m.core.join;
         game.flush_resident_mob_parts(id, join);
     }
     with_villager_tick(
@@ -467,7 +467,7 @@ fn random_states(
     level: &mut DamageLevel<'_>,
 ) -> ((u64, Option<f64>), (u64, Option<f64>)) {
     let mobs = game.entities.mobs.lift();
-    let mob = mobs.iter().find(|m| m.id == id).unwrap();
+    let mob = mobs.iter().find(|m| m.core.id == id).unwrap();
     let mob_state = (&mob.random).into();
     game.entities
         .mobs
@@ -495,7 +495,7 @@ fn behaviors_join_after_vanilla_of_their_priority_and_activity() {
         let mut level = test_level.level();
         villager_tick(game, 8, 100, 3000, &mut level);
         let keys = mobs::villager_brain::entry_keys(
-            game.entities.mobs.iter().find(|m| m.id == 8).unwrap(),
+            game.entities.mobs.iter().find(|m| m.core.id == 8).unwrap(),
         )
         .unwrap();
         let mods: Vec<_> = keys.iter().enumerate().filter(|(_, k)| k.2).collect();
@@ -748,7 +748,7 @@ fn mob_of(game: &mut sunrise_gameplay::game::ServerGame<'_>, kind: &str, id: u32
     let mut m = Mob::new(id, kind, Vec3::new(at[0], at[1], at[2]), 0.0);
     m.ground.on_ground = true;
     game.entities.mobs.push(m);
-    let join = game.entities.mobs.last().unwrap().join;
+    let join = game.entities.mobs.last().unwrap().core.join;
     game.flush_resident_mob_parts(id, join);
 }
 
@@ -760,9 +760,9 @@ fn animal_tick(
     day_time: i64,
     level: &mut DamageLevel<'_>,
 ) {
-    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
         mobs::animal_brain::ensure_brain(m);
-        let join = m.join;
+        let join = m.core.join;
         game.flush_resident_mob_parts(id, join);
     }
     with_villager_tick(
@@ -833,7 +833,7 @@ fn animal_behaviors_join_after_vanilla_of_their_priority() {
             animal_tick(game, 8, 100, 3000, &mut level);
             bare = Some(
                 mobs::animal_brain::entry_keys(
-                    game.entities.mobs.iter().find(|m| m.id == 8).unwrap(),
+                    game.entities.mobs.iter().find(|m| m.core.id == 8).unwrap(),
                 )
                 .unwrap(),
             );
@@ -846,9 +846,10 @@ fn animal_behaviors_join_after_vanilla_of_their_priority() {
         let mut test_level = sunrise_sim::health::TestLevel::new(0);
         let mut level = test_level.level();
         animal_tick(game, 8, 100, 3000, &mut level);
-        let joined =
-            mobs::animal_brain::entry_keys(game.entities.mobs.iter().find(|m| m.id == 8).unwrap())
-                .unwrap();
+        let joined = mobs::animal_brain::entry_keys(
+            game.entities.mobs.iter().find(|m| m.core.id == 8).unwrap(),
+        )
+        .unwrap();
         let vanilla: Vec<_> = joined.iter().filter(|k| !k.2).cloned().collect();
         assert_eq!(vanilla, bare, "vanilla's order stands");
         let core_mod = joined
@@ -944,9 +945,9 @@ fn monster_tick(
     day_time: i64,
     level: &mut DamageLevel<'_>,
 ) {
-    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+    if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
         mobs::monster_brain::ensure_brain(m);
-        let join = m.join;
+        let join = m.core.join;
         game.flush_resident_mob_parts(id, join);
     }
     with_villager_tick(
@@ -969,8 +970,8 @@ fn warden_tick(
     day_time: i64,
     level: &mut DamageLevel<'_>,
 ) {
-    if let Some(m) = game.entities.mobs.iter().find(|m| m.id == id) {
-        let join = m.join;
+    if let Some(m) = game.entities.mobs.iter().find(|m| m.core.id == id) {
+        let join = m.core.join;
         game.flush_resident_mob_parts(id, join);
     }
     with_villager_tick(
@@ -1043,7 +1044,7 @@ fn warden_behaviors_join_after_vanilla_of_their_priority() {
             warden_tick(game, 8, 100, 3000, &mut level);
             bare = Some(
                 mobs::warden_brain::entry_keys(
-                    game.entities.mobs.iter().find(|m| m.id == 8).unwrap(),
+                    game.entities.mobs.iter().find(|m| m.core.id == 8).unwrap(),
                 )
                 .unwrap(),
             );
@@ -1064,9 +1065,10 @@ fn warden_behaviors_join_after_vanilla_of_their_priority() {
         let mut test_level = sunrise_sim::health::TestLevel::new(0);
         let mut level = test_level.level();
         warden_tick(game, 8, 100, 3000, &mut level);
-        let joined =
-            mobs::warden_brain::entry_keys(game.entities.mobs.iter().find(|m| m.id == 8).unwrap())
-                .unwrap();
+        let joined = mobs::warden_brain::entry_keys(
+            game.entities.mobs.iter().find(|m| m.core.id == 8).unwrap(),
+        )
+        .unwrap();
         let vanilla: Vec<_> = joined.iter().filter(|k| !k.2).cloned().collect();
         assert_eq!(vanilla, bare, "vanilla's order stands");
         let (i, key) = joined

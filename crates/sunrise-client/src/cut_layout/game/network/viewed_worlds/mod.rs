@@ -52,10 +52,9 @@ pub(crate) mod tests {
             sunrise_client_lib::audio::Audio, sunrise_gameplay_common::game::Options,
             sunrise_gameplay_common::game::Progress, sunrise_gameplay_common::game::execution_role,
         };
-        let root = std::path::PathBuf::from(
-            std::env::var_os("SUNRISE_TEST_RESOURCES")
-                .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-        );
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
         let settings = Settings::default();
         let mut gui = None;
         let mut loaded = load_resources(
@@ -768,7 +767,7 @@ pub(crate) mod tests {
         assert!(pig.on_ground);
         let r = game.client.remote.as_ref().unwrap();
         assert!(r.tracked_entity(50).is_none(), "not in the player's world");
-        assert!(game.entities.mobs.iter().all(|m| m.id != 50));
+        assert!(game.entities.mobs.iter().all(|m| m.core.id != 50));
         let gone = C::RemoveEntities(play::RemoveEntities { ids: vec![50] });
         game.handle_packet(run(1, &[gone])).unwrap();
         let nether = &game

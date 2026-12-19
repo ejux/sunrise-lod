@@ -108,6 +108,13 @@ impl CarverCatalog {
                     .cloned()
                     .ok_or_else(|| format!("unknown carver tag {tag}"))
             },
+            defined_tag: Some(&|tag| {
+                let tag = match crate::worldgen::tags::identifier(tag) {
+                    Ok(tag) => tag,
+                    Err(error) => return Some(Err(error.to_string())),
+                };
+                self.tags.get(&tag).cloned().map(Ok)
+            }),
         };
         let direct = std::cell::RefCell::new(BTreeMap::new());
         let holders = resolve_with_inline(&value, &lookup, false, &|holder| {

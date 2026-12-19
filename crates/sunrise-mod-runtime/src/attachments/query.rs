@@ -12,7 +12,8 @@ use std::{
 };
 
 use super::{
-    AttachmentError, AttachmentType, CheckedAttachmentType,
+    AttachmentDescriptorRef, AttachmentError, AttachmentType, CheckedAttachmentType, CodecContext,
+    SharedCodecContext,
     index::{AttachmentIndex, AttachmentOwner, AttachmentRow, AttachmentSnapshot},
 };
 
@@ -116,6 +117,7 @@ impl AttachmentQueryScope {
 pub struct AttachmentBatch<H> {
     rows: Option<Arc<AttachmentSnapshot<H>>>,
     scope: Option<AttachmentQueryScope>,
+    decode_context: SharedCodecContext,
 }
 
 impl<H> AttachmentBatch<H> {
@@ -124,6 +126,7 @@ impl<H> AttachmentBatch<H> {
         Self {
             rows: Some(rows),
             scope: None,
+            decode_context: SharedCodecContext::empty(),
         }
     }
 
@@ -132,7 +135,15 @@ impl<H> AttachmentBatch<H> {
         Self {
             rows: None,
             scope: None,
+            decode_context: SharedCodecContext::empty(),
         }
+    }
+
+    /// Attach a read-only registry decode context to this capture.
+    #[doc(hidden)]
+    pub fn with_decode_context(mut self, context: SharedCodecContext) -> Self {
+        self.decode_context = context;
+        self
     }
 
     /// Bind this capture to the game's current frame, if there is one.
@@ -147,11 +158,11 @@ impl<H> AttachmentBatch<H> {
         self
     }
 
-    fn check_key<T>(&self, key: &AttachmentType<T>) -> Result<(), AttachmentError> {
+    fn check_key(&self, namespace: &str, name: &str) -> Result<(), AttachmentError> {
         if !self
             .rows
             .as_ref()
-            .is_none_or(|rows| rows.matches(key.namespace, key.name))
+            .is_none_or(|rows| rows.matches(namespace, name))
         {
             return Err(AttachmentError::TypeMismatch);
         }
@@ -165,10 +176,10 @@ impl<H> AttachmentBatch<H> {
         key: &AttachmentType<T>,
     ) -> Result<AttachmentQuery<'_, H, T>, AttachmentError> {
         key.validate_policy()?;
-        self.check_key(key)?;
+        self.check_key(key.namespace, key.name)?;
         Ok(AttachmentQuery {
             batch: self,
-            key,
+            key: AttachmentDescriptorRef::Raw(key),
             epoch: None,
         })
     }
@@ -180,11 +191,10 @@ impl<H> AttachmentBatch<H> {
         key: &'key CheckedAttachmentType<T>,
         epoch: u64,
     ) -> Result<AttachmentQuery<'key, H, T>, AttachmentError> {
-        let key = key.as_type();
-        self.check_key(key)?;
+        self.check_key(key.namespace(), key.name())?;
         Ok(AttachmentQuery {
             batch: self,
-            key,
+            key: AttachmentDescriptorRef::Checked(key),
             epoch: Some(epoch),
         })
     }
@@ -196,7 +206,7 @@ impl<H> AttachmentBatch<H> {
 #[non_exhaustive]
 pub struct AttachmentQuery<'key, H, T: 'static> {
     batch: AttachmentBatch<H>,
-    key: &'key AttachmentType<T>,
+    key: AttachmentDescriptorRef<'key, T>,
     epoch: Option<u64>,
 }
 
@@ -213,6 +223,7 @@ impl<H: Copy, T: Send + Sync + 'static> AttachmentQuery<'_, H, T> {
                 .iter(),
             key: self.key,
             scope: self.batch.scope.as_ref(),
+            decode_context: self.batch.decode_context.as_ref(),
             epoch: self.epoch,
         }
     }
@@ -240,7 +251,7 @@ impl<H: Copy + Eq + Hash, T: Send + Sync + 'static> AttachmentQuery<'_, H, T> {
         };
         let value = rows[slot]
             .entry
-            .read_in_installation(self.key, self.epoch)
+            .read_in_installation(self.key, self.epoch, self.batch.decode_context.as_ref())
             .map_err(AttachmentRowError::Value)?;
         Ok(read(Some(value)))
     }
@@ -250,9 +261,10 @@ impl<H: Copy + Eq + Hash, T: Send + Sync + 'static> AttachmentQuery<'_, H, T> {
 #[non_exhaustive]
 pub struct AttachmentIter<'q, H, T: 'static> {
     rows: slice::Iter<'q, AttachmentRow<H>>,
-    key: &'q AttachmentType<T>,
+    key: AttachmentDescriptorRef<'q, T>,
     epoch: Option<u64>,
     scope: Option<&'q AttachmentQueryScope>,
+    decode_context: CodecContext<'q>,
 }
 
 impl<'q, H: Copy, T: Send + Sync + 'static> AttachmentIter<'q, H, T> {
@@ -268,7 +280,7 @@ impl<'q, H: Copy, T: Send + Sync + 'static> AttachmentIter<'q, H, T> {
         };
         let value = row
             .entry
-            .read_in_installation(self.key, self.epoch)
+            .read_in_installation(self.key, self.epoch, self.decode_context)
             .map_err(AttachmentRowError::Value)?;
         Ok(Some(AttachmentRowRef {
             holder: row.holder,
@@ -373,8 +385,8 @@ mod tests {
         name: "value",
         default: || panic!("query must not initialize defaults"),
         codec: Some(AttachmentCodec {
-            encode: |_| unreachable!(),
-            decode: |saved| {
+            encode: |_, _| unreachable!(),
+            decode: |saved, _| {
                 DECODES.fetch_add(1, Ordering::Relaxed);
                 match saved.get(&"n".into()) {
                     Some(Tag::Int(n)) => Ok(*n as u32),
@@ -392,8 +404,8 @@ mod tests {
         Arc::new(AttachmentEntry {
             state: super::super::Entry::Decoded(Decoded {
                 value: Arc::new(value),
+                owner: "engine",
                 persistence: None,
-                encoded: None,
                 synced: None,
                 policy: AttachmentPolicy {
                     copy_on_death: false,

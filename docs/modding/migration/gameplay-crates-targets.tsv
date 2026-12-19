@@ -700,7 +700,7 @@ sunrise_client::game::creatures::projectile_targets::extents	sunrise_gameplay_co
 sunrise_client::game::creatures::projectile_targets::is_pickable_projectile	sunrise_gameplay_common::game::creatures::projectile_targets::is_pickable_projectile	moved	
 sunrise_client::game::creatures::projectile_targets::knot_bounds	sunrise_gameplay_common::game::creatures::projectile_targets::knot_bounds	moved	
 sunrise_client::game::creatures::projectile_targets::projectile_skips_no_physics	sunrise_gameplay_common::game::creatures::projectile_targets::projectile_skips_no_physics	moved	
-sunrise_client::game::creatures::seen	sunrise_gameplay_common::game::creatures::seen	moved	
+sunrise_client::game::creatures::seen	sunrise_gameplay_common::game::creatures::seen	moved	removed in later builds that reuse mob projections
 sunrise_client::game::creatures::thrown_item_axes	sunrise_gameplay_common::game::creatures::thrown_item_axes	moved	
 sunrise_client::game::creatures::thrown_item_quad	sunrise_gameplay_common::game::creatures::thrown_item_quad	moved	
 sunrise_client::game::creatures::to_loot	sunrise_gameplay_common::game::creatures::to_loot	moved	
@@ -3139,7 +3139,7 @@ sunrise_client::game::server_side::combat::Game::note_direct_entity	sunrise_game
 sunrise_client::game::server_side::combat::Game::note_named_attacker	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::note_named_attacker	moved	
 sunrise_client::game::server_side::combat::Game::note_player_attacker	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::note_player_attacker	moved	body changed
 sunrise_client::game::server_side::combat::Game::note_uncredited_attacker	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::note_uncredited_attacker	moved	body changed
-sunrise_client::game::server_side::combat::Game::player_hurt_by	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::player_hurt_by	moved	body changed
+sunrise_client::game::server_side::combat::Game::player_hurt_by	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::player_hurt_by	moved	removed in later builds that sample parked guests
 sunrise_client::game::server_side::combat::Game::player_main_hand_custom_name	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::player_main_hand_custom_name	moved	body changed
 sunrise_client::game::server_side::combat::Game::recheck_combat	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::recheck_combat	moved	body changed
 sunrise_client::game::server_side::combat::Game::record_combat	sunrise_gameplay::game::server_side::combat::crate::game::ServerGame::record_combat	moved	body changed
@@ -3819,7 +3819,7 @@ sunrise_client::game::server_side::creatures_server::Game::mob_pearl_teleport	su
 sunrise_client::game::server_side::creatures_server::Game::mooshroom_shear_puff	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::mooshroom_shear_puff	moved	
 sunrise_client::game::server_side::creatures_server::Game::player_entity_id_by_connection	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::player_entity_id_by_connection	moved	body changed
 sunrise_client::game::server_side::creatures_server::Game::player_identity	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::player_identity	moved	body changed
-sunrise_client::game::server_side::creatures_server::Game::player_view	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::player_view	moved	body changed
+sunrise_client::game::server_side::creatures_server::Game::player_view	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::player_view	moved	removed in later builds that sample parked guests
 sunrise_client::game::server_side::creatures_server::Game::projectile_breaks_block	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::projectile_breaks_block	moved	body changed
 sunrise_client::game::server_side::creatures_server::Game::projectile_hit	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::projectile_hit	moved	
 sunrise_client::game::server_side::creatures_server::Game::projectile_hit_landed	sunrise_gameplay::game::server_side::creatures_server::crate::game::ServerGame::projectile_hit_landed	moved	body changed
@@ -5393,7 +5393,7 @@ sunrise_client::game::server_side::lan_mobs::Game::guest_mob_event	sunrise_gamep
 sunrise_client::game::server_side::lan_mobs::Game::lan_block_trigger_boxes	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_block_trigger_boxes	moved	body changed
 sunrise_client::game::server_side::lan_mobs::Game::lan_guest_feet	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_guest_feet	moved	body changed
 sunrise_client::game::server_side::lan_mobs::Game::lan_guest_mob_events	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_guest_mob_events	moved	body changed
-sunrise_client::game::server_side::lan_mobs::Game::lan_guest_views	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_guest_views	moved	body changed
+sunrise_client::game::server_side::lan_mobs::Game::lan_guest_views	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_guest_views	moved	removed in later builds that sample parked guests
 sunrise_client::game::server_side::lan_mobs::Game::lan_hook_triggers	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_hook_triggers	moved	body changed
 sunrise_client::game::server_side::lan_mobs::Game::lan_present	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_present	moved	body changed
 sunrise_client::game::server_side::lan_mobs::Game::lan_projectile_hit	sunrise_gameplay::game::server_side::lan_mobs::ServerGame::lan_projectile_hit	moved	body changed
@@ -8365,7 +8365,7 @@ sunrise_client::game::server_side::piglins::Game::piglin_throw_items	sunrise_gam
 sunrise_client::game::server_side::piglins::Game::piglin_wanted	sunrise_gameplay::game::server_side::piglins::ServerGame::piglin_wanted	moved	
 sunrise_client::game::server_side::piglins::Game::piglin_wants	sunrise_gameplay::game::server_side::piglins::ServerGame::piglin_wants	moved	
 sunrise_client::game::server_side::piglins::Game::start_admiring	sunrise_gameplay::game::server_side::piglins::ServerGame::start_admiring	moved	body changed
-sunrise_client::game::server_side::piglins::Game::wearing_gold	sunrise_gameplay::game::server_side::piglins::ServerGame::wearing_gold	moved	body changed
+sunrise_client::game::server_side::piglins::Game::wearing_gold	sunrise_gameplay::game::server_side::piglins::ServerGame::wearing_gold	moved	removed in later builds that sample parked guests
 sunrise_client::game::server_side::piglins::piglin_replace	sunrise_gameplay::game::server_side::piglins::piglin_replace	moved	
 sunrise_client::game::server_side::piston_carry_state::Game::finish_piston_position_changes	sunrise_gameplay::game::server_side::piston_carry_state::ServerGame::finish_piston_position_changes	moved	body changed
 sunrise_client::game::server_side::piston_push_carrying_server::Game::server_any_collider_moved	sunrise_gameplay::game::server_side::piston_push_carrying_server::crate::game::ServerGame::server_any_collider_moved	moved	
@@ -9114,7 +9114,6 @@ sunrise_client::game::server_side::structure_blocks::Game::template_from_world	s
 sunrise_client::game::server_side::structure_blocks::Game::trigger_structure_block	sunrise_gameplay::game::server_side::structure_blocks::ServerGame::trigger_structure_block	moved	body changed
 sunrise_client::game::server_side::structure_blocks::Game::write_template	sunrise_gameplay::game::server_side::structure_blocks::ServerGame::write_template	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::bucket_sulfur_cube	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::bucket_sulfur_cube	moved	body changed
-sunrise_client::game::server_side::sulfur_cubes::Game::burning_arrow_primes	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::burning_arrow_primes	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::eject_sulfur_block	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::eject_sulfur_block	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::interact_sulfur_cube	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::interact_sulfur_cube	moved	body changed
 sunrise_client::game::server_side::sulfur_cubes::Game::sulfur_cube_pickups	sunrise_gameplay::game::server_side::sulfur_cubes::ServerGame::sulfur_cube_pickups	moved	body changed
@@ -9914,7 +9913,7 @@ sunrise_client::game::write_level_for_role	sunrise_gameplay_common::game::write_
 	sunrise_gameplay_common::game::game_mode_common::crate::game::CommonGame::block_in_holder_set	new	
 	sunrise_gameplay_common::game::game_mode_common::crate::game::CommonGame::has_miss_time	new	
 	sunrise_gameplay_common::game::game_mode_common::crate::game::CommonGame::mode_id	new	
-	sunrise_gameplay_common::game::game_mode_common::crate::game::CommonGame::spectator	new	
+	sunrise_gameplay_common::game::game_mode_common::crate::game::CommonGame::spectator	new	removed in later builds that sample parked guests
 	sunrise_gameplay_common::game::general::GeneralTypeCatalog::is_empty	new	
 	sunrise_gameplay_common::game::general::GeneralTypeCatalog::piston_push_reaction	new	
 	sunrise_gameplay_common::game::general::crate::game::CommonGame::general_object	new	
@@ -9926,9 +9925,9 @@ sunrise_client::game::write_level_for_role	sunrise_gameplay_common::game::write_
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::charge_ticks	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::glider_worn	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::has_death_protection	new	
-	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::held	new	
+	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::held	new	removed in later builds that sample parked guests
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::held_mut	new	
-	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::held_slot	new	
+	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::held_slot	new	removed in later builds that sample parked guests
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::hook_block_hit	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::hook_position	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::hook_status	new	
@@ -9941,7 +9940,7 @@ sunrise_client::game::write_level_for_role	sunrise_gameplay_common::game::write_
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::player_equipment	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::sanitize_attack_speed	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stack_attack_range	new	
-	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stack_in	new	
+	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stack_in	new	removed in later builds that sample parked guests
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stack_in_mut	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stack_melee_damage_type	new	
 	sunrise_gameplay_common::game::held_items::crate::game::CommonGame::stop_sprint_after_extra_knockback	new	

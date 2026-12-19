@@ -91,10 +91,9 @@ def main():
     assert {flag for _, flag, _ in vanilla} == {True, False}, 'the cases must exercise both flag values'
 
     rust_out = build / 'rust.txt'
-    rust_out.unlink(missing_ok=True)
-    harness.run_logged(
+    harness.run_tests(
         ['cargo', 'test', '--locked', '-p', 'sunrise-gameplay', '--lib', '--', '--ignored', '--exact', FIXTURE],
-        build, 'rust',
+        build, 'rust', outputs=[rust_out],
         env=dict(os.environ,
                  SUNRISE_DRAGON_SPAWN_CASES=str(inputs),
                  SUNRISE_DRAGON_SPAWN_OUTPUT=str(rust_out),

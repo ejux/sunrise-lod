@@ -32,21 +32,21 @@ mod nested_spawn_tests {
             };
             game.entities
                 .projectiles
-                .bind_residency(&journal, owner, |p| (p.id, p.join));
+                .bind_residency(&journal, owner, |p| (p.core.id, p.core.join));
             let mut shot = Projectile::new(
                 sunrise_sim::projectiles::ProjectileKind::Egg,
                 Vec3::new(3.5, 80.0, 3.5),
                 None,
             );
-            shot.id = 71;
+            shot.core.id = 71;
             game.entities.projectiles.push(shot);
-            let join = game.entities.projectiles[0].join;
+            let join = game.entities.projectiles[0].core.join;
             let mut pass = game.entities.projectiles.lift();
             let mut child = pass[0].clone();
-            child.id = 72;
-            child.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
+            child.core.id = 72;
+            child.core.join = sunrise_sim::join_seq::JoinSeq::UNJOINED;
             game.entities.projectiles.push(child);
-            let child_join = game.entities.projectiles[0].join;
+            let child_join = game.entities.projectiles[0].core.join;
             game.native_settle_impacts(
                 &mut pass,
                 Vec::new(),
@@ -54,7 +54,7 @@ mod nested_spawn_tests {
                 &mut Vec::new(),
                 &mut Vec::new(),
             );
-            assert_eq!(pass.iter().map(|p| p.id).collect::<Vec<_>>(), [71, 72]);
+            assert_eq!(pass.iter().map(|p| p.core.id).collect::<Vec<_>>(), [71, 72]);
             game.entities
                 .projectiles
                 .restore(pass, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
@@ -82,7 +82,7 @@ mod nested_spawn_tests {
                 game.entities
                     .projectiles
                     .iter()
-                    .map(|p| (p.id, p.join))
+                    .map(|p| (p.core.id, p.core.join))
                     .collect::<Vec<_>>(),
                 [(71, join), (72, child_join)]
             );
@@ -130,7 +130,7 @@ mod nested_spawn_tests {
                     sunrise_core::geometry::Vec3::new(3.5, 80.0, 3.5),
                     None,
                 );
-                p.id = id;
+                p.core.id = id;
                 p
             }
             game.world.chunks.insert(
@@ -145,9 +145,9 @@ mod nested_spawn_tests {
                 taken.push(shot(id));
             }
             let _ = taken.remove(1);
-            let mut expected: Vec<_> = taken.iter().map(|p| (p.id, p.join)).collect();
+            let mut expected: Vec<_> = taken.iter().map(|p| (p.core.id, p.core.join)).collect();
             game.entities.projectiles.push(shot(72));
-            let join = game.entities.projectiles[0].join;
+            let join = game.entities.projectiles[0].core.join;
             expected.push((72, join));
             game.native_settle_impacts(
                 &mut taken,
@@ -157,11 +157,14 @@ mod nested_spawn_tests {
                 &mut Vec::new(),
             );
             assert_eq!(
-                taken.iter().map(|p| (p.id, p.join)).collect::<Vec<_>>(),
+                taken
+                    .iter()
+                    .map(|p| (p.core.id, p.core.join))
+                    .collect::<Vec<_>>(),
                 expected
             );
             assert_eq!(taken[2].age, 0);
-            assert_eq!(taken[2].join, join);
+            assert_eq!(taken[2].core.join, join);
             game.entities
                 .projectiles
                 .restore(taken, sunrise_sim::join_seq::RestoreOrder::SpawnsFirst);
@@ -170,10 +173,10 @@ mod nested_spawn_tests {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == 72)
+                .find(|p| p.core.id == 72)
                 .unwrap();
             assert_eq!(spawned.age, 1);
-            assert_eq!(spawned.join, join);
+            assert_eq!(spawned.core.join, join);
         });
     }
 }

@@ -20,15 +20,15 @@ fn stale() -> Tag {
 fn spawned_trader_home_restricts_and_survives_save() {
     let mut m = mob(Species::WanderingTrader, "minecraft:wandering_trader");
     crate::mobs::trader::start_visit(&mut m, [4, 201, 0]);
-    m.position = Vec3::new(19.5, 201.0, 0.5);
+    m.core.position = Vec3::new(19.5, 201.0, 0.5);
     assert!(crate::mobs::trader::within_home(&m));
-    m.position = Vec3::new(20.5, 201.0, 0.5);
+    m.core.position = Vec3::new(20.5, 201.0, 0.5);
     assert!(!crate::mobs::trader::within_home(&m));
     let saved = mob_to_nbt(&m, [0; 4], None, None, |_| None, &Default::default());
     assert_eq!(saved.get("home_radius"), Some(&Tag::Int(16)));
     assert_eq!(saved.get("home_pos"), Some(&Tag::IntArray(vec![4, 201, 0])));
     let mut loaded = mob(Species::WanderingTrader, "minecraft:wandering_trader");
-    loaded.position = m.position;
+    loaded.core.position = m.core.position;
     read_mob_home(&mut loaded, &saved);
     assert!(!crate::mobs::trader::within_home(&loaded));
 }

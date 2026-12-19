@@ -63,17 +63,17 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
         let p = level.parts();
         if p.mobs[i].species() != Species::Allay
             || !p.mobs[i].alive()
-            || !p.ticked.contains(&p.mobs[i].id)
+            || !p.ticked.contains(&p.mobs[i].core.id)
         {
             continue;
         }
-        let pos = p.mobs[i].position;
+        let pos = p.mobs[i].core.position;
         // The dance follows the jukebox events the allay hears (`mob_listen`), `Allay.tick` and `aiStep`.
         let Some(held) = p.mobs[i].extra.main_hand_stack().cloned() else {
             p.mobs[i].extra.point = None;
             continue;
         };
-        let id = p.mobs[i].id;
+        let id = p.mobs[i].core.id;
         let loots = p.mobs[i].can_pick_up_loot();
         let no_ai = p.mobs[i].no_ai;
         // `Mob.aiStep`'s looting loop asks for no AI: `canPickUpLoot` and mob_griefing gate it.
@@ -90,7 +90,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                 e.pickup_delay == 0
                     && allay::considers_item_equal(&held, &e.stack)
                     && room(&p.mobs[i], &e.stack) > 0
-                    && reach.contains(e.position)
+                    && reach.contains(e.core.position)
             })
         } else {
             // The sensor looks in the allay's box grown by (32, 16, 32).
@@ -104,7 +104,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
                             && allay::considers_item_equal(&held, &e.stack)
                             && room(&v.mobs[i], &e.stack) > 0
                     })
-                    .map(|(j, e)| (j, e.position.distance_squared(pos), e.position))
+                    .map(|(j, e)| (j, e.core.position.distance_squared(pos), e.core.position))
                     .filter(|(_, d, _)| *d < 32.0 * 32.0)
                     .filter(|(_, _, at)| at.y <= high && at.y + 0.25 >= low)
                     // ItemEntity's eye height is 0.2125.
@@ -125,7 +125,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
         };
         let p = level.parts();
         let e = &p.dropped[j];
-        if reach.contains(e.position) {
+        if reach.contains(e.core.position) {
             let item = e.clone();
             let max = p.mobs[i].kind.inventory_stack_limit(&e.stack);
             let take = p.mobs[i]
@@ -146,7 +146,7 @@ pub fn tick_allays(level: &mut impl AllayLevel) {
             level.play_sound("minecraft:entity.item.pickup", at, 0.2, pitch);
             level.parts().mobs[i].extra.point = None;
         } else {
-            p.mobs[i].extra.point = Some([e.position.x, e.position.y, e.position.z]);
+            p.mobs[i].extra.point = Some([e.core.position.x, e.core.position.y, e.core.position.z]);
         }
     }
 }
@@ -165,7 +165,7 @@ fn allay_liked_uuid(level: &mut impl AllayLevel, i: usize) -> [i32; 4] {
 fn allay_liked_player(level: &mut impl AllayLevel, i: usize) -> Option<Vec3> {
     let (tame, mob_position) = {
         let m = &level.parts().mobs[i];
-        (m.extra.tame, m.position)
+        (m.extra.tame, m.core.position)
     };
     if !tame {
         return None;
@@ -211,7 +211,7 @@ fn allay_deliver(level: &mut impl AllayLevel, i: usize) {
             None => return,
         },
     };
-    let eye = Vec3::new(m.position.x, m.eye_y(), m.position.z);
+    let eye = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
     if target.distance_squared(eye) >= 9.0 {
         return;
     }
@@ -219,15 +219,15 @@ fn allay_deliver(level: &mut impl AllayLevel, i: usize) {
         return;
     };
     let from = [
-        m.position.x,
-        m.position.y + m.eye_height() - 0.2,
-        m.position.z,
+        m.core.position.x,
+        m.core.position.y + m.eye_height() - 0.2,
+        m.core.position.z,
     ];
     // BehaviorUtils.throwItem: the vector runs from the allay's feet.
     let d = [
-        target.x - m.position.x,
-        target.y + 1.0 - m.position.y,
-        target.z - m.position.z,
+        target.x - m.core.position.x,
+        target.y + 1.0 - m.core.position.y,
+        target.z - m.core.position.z,
     ];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
     let v = [d[0] / len * 0.2, d[1] / len * 0.3, d[2] / len * 0.2];
@@ -247,7 +247,7 @@ fn allay_deliver(level: &mut impl AllayLevel, i: usize) {
     // ItemEntity.setDefaultPickUpDelay.
     level.spawn_item(stack, from, v, 10);
     // BehaviorUtils.throwItem: ItemEntity.setThrower(the allay).
-    let id = level.parts().mobs[i].id;
+    let id = level.parts().mobs[i].core.id;
     let allay = level.mob_uuid(id);
     if let Some(thrown) = level.just_spawned_item() {
         thrown.thrower = Some(allay);

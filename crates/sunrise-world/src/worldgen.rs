@@ -43,6 +43,7 @@ pub mod fungus;
 pub mod generator;
 mod generator_blocks;
 mod generator_decoration;
+pub(crate) use generator_decoration::loot_table_nbt;
 mod generator_structures;
 pub mod height_provider;
 pub mod iceberg;

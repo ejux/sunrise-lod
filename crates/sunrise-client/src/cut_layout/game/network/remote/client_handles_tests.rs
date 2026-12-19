@@ -236,7 +236,7 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         assert_eq!(me.position(game), Some([1.5, 65.0, -2.5]));
         assert_eq!(me.rotation(game), Some([90.0, 10.0]));
         game.player.as_mut().unwrap().velocity = Vec3::new(0.0, -0.5, 0.25);
-        assert_eq!(me.velocity(game), Some([0.0, -0.5, 0.25]));
+        assert_eq!(me.delta_movement(game), Some([0.0, -0.5, 0.25]));
 
         // Last death: the login/respawn packet's, as a GlobalPos.
         let died = player.last_death_location(game).unwrap();
@@ -391,13 +391,13 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         .unwrap();
         let other = game.entity(31).unwrap();
         assert_eq!(other.position(game), Some([10.0, 64.0, 12.0]));
-        assert!(other.velocity(game).is_some());
+        assert!(other.delta_movement(game).is_some());
         assert!(other.rotation(game).is_some());
         assert!(game.living(other).is_none(), "only the local player");
         assert!(game.entity(99).is_none());
         let untracked = EntityRef::new(me.epoch(), 99);
         assert_eq!(untracked.position(game), None);
-        assert_eq!(untracked.velocity(game), None);
+        assert_eq!(untracked.delta_movement(game), None);
 
         // The spawn tracks an item before its item-stack metadata supplies a body.
         game.spawn_entity(32, "minecraft:item", [10.0, 64.0, 12.0], [0.0; 3]);

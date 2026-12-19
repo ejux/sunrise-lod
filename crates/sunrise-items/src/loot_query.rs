@@ -248,6 +248,25 @@ impl Items {
             }
         })
     }
+    /// `LivingEntity.dropFromEntityInteractLootTable`: the `entity_interact` table `id`
+    /// with `TARGET_ENTITY` (the clicked entity), optional `INTERACTING_ENTITY` and
+    /// `TOOL`; draws from `random`, which the caller takes from the table's random sequence
+    /// ([`Items::loot_sequence`]) when it names one.
+    pub fn entity_interact_loot(
+        &self,
+        id: &str,
+        target: crate::items::EntityTarget<'_>,
+        interacting: Option<crate::items::EntityTarget<'_>>,
+        held: Option<&ItemStack>,
+        random: &mut impl RandomSource,
+    ) -> Vec<ItemStack> {
+        let Some(table) = self.loot.get(id) else {
+            return vec![];
+        };
+        sunrise_world::loot::query::with_query(sunrise_world::loot::query::current_query(), || {
+            self.entity_interact_roll(id, table, target, interacting, held, random)
+        })
+    }
 }
 
 #[cfg(test)]

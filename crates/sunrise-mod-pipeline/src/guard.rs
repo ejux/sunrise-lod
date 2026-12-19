@@ -12,11 +12,17 @@ pub const MAX_EXPANDED_BYTES: usize = sunrise_glsl::MAX_EXPANDED;
 
 /// Why an expanded mod-pipeline GLSL stage may not be handed to naga.
 pub fn refusal(text: &str) -> Option<(Option<usize>, String)> {
-    if text.len() > MAX_EXPANDED_BYTES {
+    refusal_within(text, MAX_EXPANDED_BYTES)
+}
+
+/// [`refusal`] for a stage that may hold `max_bytes` (a shader pack's program, which its own
+/// preprocessor bounds, instead of [`MAX_EXPANDED_BYTES`]).
+pub fn refusal_within(text: &str, max_bytes: usize) -> Option<(Option<usize>, String)> {
+    if text.len() > max_bytes {
         return Some((
             None,
             format!(
-                "{} bytes of expanded shader; a stage may hold {MAX_EXPANDED_BYTES}",
+                "{} bytes of expanded shader; a stage may hold {max_bytes}",
                 text.len()
             ),
         ));
@@ -49,6 +55,17 @@ pub fn guarded<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stage held to its own size ([`refusal_within`]) is refused past it; a larger budget lets
+    /// the same stage through.
+    #[test]
+    fn a_stage_is_held_to_the_size_it_is_given() {
+        let long = format!("// {}", "x".repeat(MAX_EXPANDED_BYTES));
+        assert_eq!(refusal_within(&long, 2 * MAX_EXPANDED_BYTES), None);
+        let (at, msg) = refusal_within(&long, 1000).unwrap();
+        assert_eq!(at, None);
+        assert!(msg.ends_with("a stage may hold 1000"), "{msg}");
+    }
 
     #[test]
     fn guarded_runs_on_large_stack_and_catches_panics() {

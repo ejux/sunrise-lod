@@ -744,7 +744,7 @@ impl<'g, T: crate::game::native_hooks::fire::FireHooks<'g>> GameHooks<'g> for T 
 /// Register namespaced NBT component types before content loads.
 pub fn native_component_types(
     context: &mod_api::RegistrationContext,
-    types: &mut Vec<mod_api::Answered<String>>,
+    types: &mut Vec<mod_api::Answered<mod_api::ComponentType>>,
 ) {
     crate::game::native_hooks::fire::fire_component_types(context, types);
 }

@@ -117,7 +117,7 @@ fn a_hit_that_deals_no_damage_has_no_knockback_anger_or_exhaustion() {
     let pig = &game.entities.mobs[0];
     assert_eq!(pig.health, 10.0, "the pig took no damage");
     assert_eq!(
-        (pig.velocity.x, pig.velocity.z),
+        (pig.core.velocity.x, pig.core.velocity.z),
         (0.0, 0.0),
         "the pig was knocked back by a hit that deals no damage"
     );
@@ -155,7 +155,7 @@ fn the_melee_knockback_scales_with_the_attackers_attack_knockback() {
     aim_at_mob(&mut game);
     // A fully charged hit at 0 ATTACK_KNOCKBACK: only the hit's own 0.4 knockback.
     assert!(game.attack(), "the attack reached the pig");
-    let plain = game.entities.mobs[0].velocity.z;
+    let plain = game.entities.mobs[0].core.velocity.z;
     assert!(
         (plain - 0.4).abs() < 1e-6,
         "a plain hit's knockback: {plain}, expected 0.4"
@@ -167,12 +167,12 @@ fn the_melee_knockback_scales_with_the_attackers_attack_knockback() {
         "minecraft:attack_knockback",
         5.0,
     );
-    game.entities.mobs[0].velocity = Vec3::ZERO;
+    game.entities.mobs[0].core.velocity = Vec3::ZERO;
     game.entities.mobs[0].invulnerable = 0;
     game.entities.mobs[0].last_hurt = 0.0;
     game.server.attack_ticks = 20;
     assert!(game.attack(), "the second attack reached the pig");
-    let boosted = game.entities.mobs[0].velocity.z;
+    let boosted = game.entities.mobs[0].core.velocity.z;
     assert!(
         (boosted - 2.7).abs() < 1e-6,
         "the knockback of ATTACK_KNOCKBACK 5: {boosted}, expected 2.7"

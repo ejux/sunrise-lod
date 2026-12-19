@@ -25,7 +25,7 @@ def main():
         build, 'VanillaDragonRenderOracle', jars, baking.client_libraries(), lock['minecraft']['java_major'])
     harness.java_run(build, classes, dependencies, 'VanillaDragonRenderOracle', [build / 'client.json'], 'client')
     (build / 'rust.json').unlink(missing_ok=True)
-    harness.run_logged(
+    harness.run_tests(
         ['cargo', 'test', '--locked', '-p', 'sunrise-client-gameplay', '--lib',
          'dragon_render::tests::dragon_render_parity_fixture', '--', '--exact', '--ignored'],
         build, 'rust', env=dict(os.environ, SUNRISE_DRAGON_RENDER_OUTPUT=str(build / 'rust.json')))

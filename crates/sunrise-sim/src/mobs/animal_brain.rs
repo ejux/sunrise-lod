@@ -426,7 +426,7 @@ pub fn init(m: &mut Mob, shuffle_seed: i64) {
 /// `register_behaviors` dispatch can run on the owning `Game` first.
 pub fn ensure_brain(m: &mut Mob) {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, seed);
     }
 }
@@ -537,7 +537,7 @@ pub(super) fn tick_until_birth(
     breed: bool,
 ) -> Option<(Box<MobEvent>, BrainBreed)> {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, seed);
         brain(m)?;
     }
@@ -744,8 +744,8 @@ fn targetable(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
             if !p.alive || p.spectator {
                 return false;
             }
-            let r =
-                (range * w.player_visibility(p, m.id, p.visibility_percent(m.species()))).max(2.0);
+            let r = (range * w.player_visibility(p, m.core.id, p.visibility_percent(m.species())))
+                .max(2.0);
             m.distance_sqr(p.position) <= r * r && m.sees(w, who)
         }
         Who::Mob(id) => {
@@ -1271,7 +1271,7 @@ impl B {
                 if let Who::Mob(id) = partner {
                     cx.events.push(MobEvent::BreedTarget {
                         mob: id,
-                        partner: m.id,
+                        partner: m.core.id,
                     });
                 }
                 let speed = if m.species() == Species::Axolotl {
@@ -1435,7 +1435,7 @@ impl B {
                 let found = find_closest(m, w, |m, who| {
                     who == Who::Player
                         && w.target_info(who)
-                            .is_some_and(|t| t.position.distance_squared(m.position) <= 36.0)
+                            .is_some_and(|t| t.position.distance_squared(m.core.position) <= 36.0)
                         && m.rider.is_none()
                 });
                 let Some(t) = found else { return false };
@@ -1479,7 +1479,7 @@ impl B {
                 let found = find_closest(m, w, |m, who| {
                     who == Who::Player
                         && w.target_info(who)
-                            .is_some_and(|t| t.position.distance_squared(m.position) <= 36.0)
+                            .is_some_and(|t| t.position.distance_squared(m.core.position) <= 36.0)
                 });
                 let Some(t) = found else { return false };
                 // Ticker.tickDownAndCheck (UniformInt 40..80 on the level random).
@@ -1694,7 +1694,7 @@ impl B {
                 if let Who::Mob(id) = partner {
                     cx.events.push(MobEvent::LockGaze {
                         mob: id,
-                        partner: m.id,
+                        partner: m.core.id,
                     });
                 }
                 if let Some(t) = cx.w.target_info(partner)
@@ -1712,7 +1712,7 @@ impl B {
                         super::finalize::set_age(m, 6000, Some(cx.w));
                     }
                     cx.events.push(MobEvent::Breed {
-                        parent: m.id,
+                        parent: m.core.id,
                         partner: id,
                         equine: None,
                         parent_variant: None,
@@ -1725,7 +1725,7 @@ impl B {
                         // both from the parent's random; the game lays the
                         // egg. Vanilla makes the draw inside the `mob_drops`
                         // check, so it is skipped with the rule off.
-                        let at = [m.position.x, m.position.y, m.position.z];
+                        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                         if let Some(amount) = super::breeding_experience(m, cx.w.mob_drops) {
                             cx.events.push(MobEvent::Experience { at, amount });
                         }
@@ -1998,7 +1998,7 @@ fn tracker_visible(m: &mut Mob, w: &MobWorld, t: Tracker) -> bool {
 fn reached(m: &Mob, w: &MobWorld, walk: &WalkTarget) -> bool {
     walk.target
         .block(w)
-        .is_some_and(|p| manhattan(p, block_of(m.position)) <= walk.close)
+        .is_some_and(|p| manhattan(p, block_of(m.core.position)) <= walk.close)
 }
 /// `MoveToTargetSink.tryComputePath`.
 fn compute_path(
@@ -2104,7 +2104,10 @@ fn breed_partner(m: &mut Mob, w: &MobWorld) -> Option<Who> {
 
 /// `Sniffer.transitionTo`: the state and its sound (`this.playSound`, muted by silence).
 pub(crate) fn transition(m: &mut Mob, cx: &mut Bx, to: u8) {
-    let (at, silent) = ([m.position.x, m.position.y, m.position.z], m.silent);
+    let (at, silent) = (
+        [m.core.position.x, m.core.position.y, m.core.position.z],
+        m.silent,
+    );
     let sound = |n: &'static str, p: f32| (!silent).then_some(MobEvent::Sound(n, at, 1.0, p));
     match to {
         sniffer::FEELING_HAPPY => cx.events.extend(sound("entity.sniffer.happy", 1.0)),
@@ -2433,7 +2436,7 @@ fn axolotl_speed(m: &Mob, chase: bool) -> f32 {
 }
 pub fn set_play_dead(m: &mut Mob) {
     if m.extra.animal_brain.is_none() {
-        init(m, i64::from(m.id));
+        init(m, i64::from(m.core.id));
     }
     mem(m).play_dead_ticks.set(super::axolotl::PLAY_DEAD_TICKS);
 }
@@ -2446,7 +2449,7 @@ pub fn hunting_cooldown(m: &Mob) -> Option<i64> {
 }
 pub fn set_hunting_cooldown(m: &mut Mob, ticks: i64) {
     if m.extra.animal_brain.is_none() {
-        init(m, i64::from(m.id));
+        init(m, i64::from(m.core.id));
     }
     if ticks > 0 {
         mem(m).hunting_cooldown.set_ttl(true, ticks);
@@ -2632,9 +2635,9 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
                 return false;
             }
             let p = [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ];
             if cx.w.fluid(p[0], p[1], p[2]) == crate::blocks::Fluid::Water {
                 return false;
@@ -2701,8 +2704,11 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
             let mut fallback: Option<Vec3> = None;
             for (h, v) in [(1, 1), (3, 3), (5, 5), (6, 5), (7, 7), (10, 7)] {
                 let point = if let Some(p) = fallback {
-                    let delta =
-                        Vec3::new(p.x - m.position.x, p.y - m.position.y, p.z - m.position.z);
+                    let delta = Vec3::new(
+                        p.x - m.core.position.x,
+                        p.y - m.core.position.y,
+                        p.z - m.core.position.z,
+                    );
                     let length = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
                     let n = if length < 1.0e-5 {
                         Vec3::ZERO
@@ -2710,9 +2716,9 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
                         Vec3::new(delta.x / length, delta.y / length, delta.z / length)
                     };
                     Some(Vec3::new(
-                        m.position.x + n.x * f64::from(h),
-                        m.position.y + n.y * f64::from(v),
-                        m.position.z + n.z * f64::from(h),
+                        m.core.position.x + n.x * f64::from(h),
+                        m.core.position.y + n.y * f64::from(v),
+                        m.core.position.z + n.z * f64::from(h),
                     ))
                 } else {
                     let mut p = m.default_random_pos(cx.w, h, v);
@@ -3203,14 +3209,14 @@ mod axolotl_parity_tests {
                 );
                 let mut brain = empty_brain();
                 brain.mem.visible_mobs.set(Visible {
-                    list: vec![Who::Mob(prey.id)],
-                    cache: vec![(Who::Mob(prey.id), true)],
+                    list: vec![Who::Mob(prey.core.id)],
+                    cache: vec![(Who::Mob(prey.core.id), true)],
                 });
                 axolotl.extra.animal_brain = Some(Box::new(brain));
                 sense_axolotl_attackables(&mut axolotl, &w);
                 assert_eq!(
                     mem(&mut axolotl).nearest_attackable.value(),
-                    Some(Who::Mob(prey.id))
+                    Some(Who::Mob(prey.core.id))
                 );
             }
         ));
@@ -3252,6 +3258,69 @@ mod axolotl_parity_tests {
     #[test]
     fn axolotl_has_native_activity_brain_not_fallback_goals() {
         assert!(kind_for_species(Species::Axolotl).is_some());
+    }
+}
+
+#[cfg(test)]
+mod brain_tick_count_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// `Sniffer.customServerAiStep` ticks the brain once per AI step (#6470): a memory with a
+    /// time to live counts down by one a tick, and so does every brain-run species', the
+    /// ghastling (a baby happy ghast, whose brain runs only while it is one) included.
+    #[test]
+    #[ignore = "daily"]
+    fn an_animal_brain_ticks_once_per_ai_step() {
+        // Prepared data through the tests' one boundary, which fails (never skips) on a missing input.
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "entity-types.json",
+            "movement-properties.nbt",
+            "sunrise-resources.json",
+            "facts.json",
+            "block-tags.json",
+        ]]);
+        assert!(crate::mobs::world::with_resource_test_world(
+            &root,
+            &[],
+            true,
+            true,
+            |_, _| {},
+            |w, types| {
+                for (kind, baby) in [
+                    ("minecraft:sniffer", false),
+                    ("minecraft:copper_golem", false),
+                    ("minecraft:axolotl", false),
+                    ("minecraft:tadpole", false),
+                    ("minecraft:happy_ghast", true),
+                ] {
+                    let mut m = Mob::new(
+                        1,
+                        Arc::new(types.types[kind].clone()),
+                        Vec3::new(0.5, 80.0, 0.5),
+                        0.0,
+                    );
+                    if baby {
+                        crate::mobs::finalize::set_baby(&mut m, true);
+                        assert!(m.is_baby(), "{kind}");
+                    }
+                    ensure_brain(&mut m);
+                    // `forgetOutdatedMemories` decrements it once per brain tick; nothing the
+                    // brain runs in three ticks sets it.
+                    mem(&mut m).sniff_cooldown.set_ttl((), 100);
+                    let mut fixture = crate::health::TestLevel::new(0);
+                    let mut events = Vec::new();
+                    for tick in 1..=3 {
+                        assert!(m.tick(w, &mut fixture.level(), &mut events), "{kind}");
+                        assert_eq!(
+                            mem(&mut m).sniff_cooldown.ttl(),
+                            100 - tick,
+                            "{kind} tick {tick}"
+                        );
+                    }
+                }
+            }
+        ));
     }
 }
 
@@ -3324,7 +3393,7 @@ fn close_doors(m: &mut Mob, cx: &mut Bx, from: [i32; 3], to: [i32; 3]) {
             f64::from(door[1]) + 0.5,
             f64::from(door[2]) + 0.5,
         );
-        if centre.distance_squared(m.position) >= 9.0 || door_open(cx.w, door) != Some(true) {
+        if centre.distance_squared(m.core.position) >= 9.0 || door_open(cx.w, door) != Some(true) {
             continue;
         }
         cx.events.push(MobEvent::SetDoorOpen {

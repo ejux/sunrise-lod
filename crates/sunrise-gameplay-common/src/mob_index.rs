@@ -21,14 +21,14 @@ pub struct MobIndex {
 
 impl MobIndex {
     /// The position of the mob with this id in `mobs`, as
-    /// `mobs.iter().position(|m| m.id == id)`.
+    /// `mobs.iter().position(|m| m.core.id == id)`.
     pub fn find(&mut self, mobs: &[Mob], id: u32) -> Option<usize> {
-        self.position(mobs, |m| m.id, id)
+        self.position(mobs, |m| m.core.id, id)
     }
 
     /// Read-only lookup: checks the cached slot before falling back to linear search.
     pub fn find_ref(&self, mobs: &[Mob], id: u32) -> Option<usize> {
-        self.position_ref(mobs, |m| m.id, id)
+        self.position_ref(mobs, |m| m.core.id, id)
     }
 
     fn position_ref<T>(&self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
@@ -54,7 +54,7 @@ impl MobIndex {
         Some(i)
     }
 
-    /// The mob with this id, as `mobs.iter_mut().find(|m| m.id == id)`.
+    /// The mob with this id, as `mobs.iter_mut().find(|m| m.core.id == id)`.
     pub fn get_mut<'a>(
         &mut self,
         mobs: &'a mut sunrise_sim::join_seq::JoinList<Mob>,
@@ -64,7 +64,7 @@ impl MobIndex {
         Some(&mut mobs[i])
     }
 
-    /// The mob with this id, as `mobs.iter().find(|m| m.id == id)`.
+    /// The mob with this id, as `mobs.iter().find(|m| m.core.id == id)`.
     pub fn get<'a>(&mut self, mobs: &'a [Mob], id: u32) -> Option<&'a Mob> {
         let i = self.find(mobs, id)?;
         Some(&mobs[i])

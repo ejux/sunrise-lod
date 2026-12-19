@@ -13,7 +13,8 @@ use mod_api::{
     ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
         Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
-        TextFieldCallback, WidgetNarration, WidgetTooltip, is_allowed_chat_character,
+        TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
+        is_allowed_chat_character,
     },
 };
 use std::cell::{Cell, RefCell};
@@ -343,7 +344,7 @@ impl MountedScreenWidgets {
         let inner = self.inner.borrow();
         let idx = inner.focused?;
         let entry = inner.entries.get(idx)?.as_ref()?;
-        if entry.disabled {
+        if entry.disabled || !entry.owner.is_enabled() {
             return None;
         }
         match &entry.kind {
@@ -351,10 +352,14 @@ impl MountedScreenWidgets {
             MountedWidgetKind::TextField {
                 edit_box, visible, ..
             } => visible.then_some([edit_box.x, edit_box.y, edit_box.width, edit_box.height]),
-            MountedWidgetKind::Custom(widget) => {
-                let rect = widget.bounds();
-                (widget.visible() && valid_widget_rect(rect)).then_some(rect)
-            }
+            MountedWidgetKind::Custom(widget) => entry
+                .owner
+                .call("screen widget", "screen_widget_focused_rect", || {
+                    let rect = widget.bounds();
+                    (widget.visible() && valid_widget_rect(rect)).then_some(rect)
+                })
+                .ok()
+                .flatten(),
         }
     }
 
@@ -447,6 +452,7 @@ pub enum MountedWidgetKind {
         tab_order_group: i32,
         on_change: Option<Box<TextFieldCallback>>,
         on_submit: Option<Box<TextFieldCallback>>,
+        formatter: Option<Box<TextFieldFormatter>>,
     },
     Custom(Box<dyn ScreenWidget>),
 }
@@ -640,6 +646,7 @@ fn text_field_to_kind(field: TextField) -> MountedWidgetKind {
         tab_order_group: parts.tab_order_group,
         on_change: parts.on_change,
         on_submit: parts.on_submit,
+        formatter: parts.formatter,
     }
 }
 
@@ -2907,6 +2914,7 @@ impl crate::game::ClientGame<'_> {
                         tooltip,
                         tooltip_delay,
                         tab_order_group,
+                        formatter,
                         ..
                     } => {
                         if *visible {
@@ -2936,6 +2944,26 @@ impl crate::game::ClientGame<'_> {
                             }
                             edit_box.focused = focused && *active;
                             let mark = widgets::frame_mark();
+                            // The mod's formatter runs as its owner, isolated like its other
+                            // callbacks; a run it refuses or fails to give draws as nothing,
+                            // so a failing mask never shows the value.
+                            let format_disabled = std::cell::Cell::new(entry.disabled);
+                            let engine_format = formatter.as_ref().map(|format| {
+                                let owner = &entry.owner;
+                                let format_disabled = &format_disabled;
+                                move |run: &str, at: usize| -> Text {
+                                    let mut disabled = format_disabled.get();
+                                    let text = call_owner(
+                                        owner,
+                                        &mut disabled,
+                                        "text_field_format",
+                                        || format(run, at),
+                                    );
+                                    format_disabled.set(disabled);
+                                    text.and_then(|text| text.try_into_engine(&()).ok())
+                                        .unwrap_or_else(|| Text::literal(""))
+                                }
+                            });
                             edit_box.draw_mounted_at(
                                 batch,
                                 &self.client.gui.atlas,
@@ -2945,8 +2973,12 @@ impl crate::game::ClientGame<'_> {
                                     alpha: *alpha,
                                     tab_order_group: *tab_order_group,
                                     tooltip_hint,
+                                    formatter: engine_format
+                                        .as_ref()
+                                        .map(|f| f as &dyn Fn(&str, usize) -> Text),
                                 },
                             );
+                            entry.disabled = format_disabled.get();
                             widgets::mark_mounted(mark, entry.id.raw(), true);
                             if let Some(hint) = hint
                                 && edit_box.value.is_empty()
@@ -4269,6 +4301,80 @@ mod inventory_native_action_tests {
         assert_eq!(
             InventoryNativeAction::RecipeBook(RecipeBookAction::OverlayRecipe(usize::MAX)).encode(),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod focused_rect_tests {
+    use super::{MountedScreenWidgets, MountedWidgetEntry, MountedWidgetKind, ScreenWidget};
+    use mod_api::__private::game::CallbackOwner;
+    use mod_api::{Hooks, ModEntry, ScreenWidgetId, testing::with_dispatch};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct QuietMod;
+    #[mod_api::__subscriptions]
+    impl Hooks for QuietMod {}
+
+    struct PanickingBounds {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ScreenWidget for PanickingBounds {
+        fn bounds(&self) -> [f32; 4] {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            panic!("bounds boom");
+        }
+    }
+
+    #[test]
+    fn a_panicking_custom_bounds_is_contained_and_poisons_its_owner() {
+        mod_platform::__private::test_platform::install();
+        mod_platform::__private::initialize()
+            .expect("engine test runtime initializes before mod dispatch");
+        with_dispatch(
+            vec![ModEntry::new("faulty_widget", Box::new(QuietMod))].into(),
+            || {
+                let _ = mod_api::__private::take_hook_panics();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let widgets = MountedScreenWidgets::default();
+                let owner = CallbackOwner::for_mod("faulty_widget");
+                let id = ScreenWidgetId::from_raw(1);
+                {
+                    let mut inner = widgets.inner.borrow_mut();
+                    inner.entries.push(Some(MountedWidgetEntry {
+                        id,
+                        owner: owner.clone(),
+                        disabled: false,
+                        kind: MountedWidgetKind::Custom(Box::new(PanickingBounds {
+                            calls: Arc::clone(&calls),
+                        })),
+                    }));
+                    inner.order.push(id);
+                    inner.focused = Some(0);
+                }
+
+                assert_eq!(widgets.focused_rect(), None);
+                assert_eq!(calls.load(Ordering::Relaxed), 1);
+                assert!(!owner.is_enabled());
+                assert!(
+                    mod_api::__private::take_hook_panics()
+                        .iter()
+                        .any(|notice| notice.mod_id == "faulty_widget"
+                            && notice.hook == "screen_widget_focused_rect"),
+                    "expected a screen_widget_focused_rect panic notice"
+                );
+
+                assert_eq!(widgets.focused_rect(), None);
+                assert_eq!(
+                    calls.load(Ordering::Relaxed),
+                    1,
+                    "a poisoned widget must not be invoked again"
+                );
+            },
         );
     }
 }

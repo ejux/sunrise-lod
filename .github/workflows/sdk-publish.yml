@@ -145,6 +145,31 @@ jobs:
         env:
           PREVIOUS: ${{ steps.previous.outputs.build }}
         run: python3 tools/prebuilt_game.py index dist ${PREVIOUS:+--previous "$PREVIOUS" surface-diff.json}
+      # The renderer of this workflow's revision, which a dispatched older build commit may predate (daily.yml).
+      - uses: actions/checkout@v4
+        with:
+          path: workflow-tools
+          sparse-checkout: tools/ci
+          persist-credentials: false
+      # Here, where the previous SDK's surface.json was fetched and checked, and before any draft is deleted.
+      - name: The release body
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.build }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sdk-body"
+          versions=()
+          if [[ -n "$PREVIOUS" ]]; then
+            versions=(--previous-surface previous-surface.json --surface dist/surface.json)
+          fi
+          python3 workflow-tools/tools/ci/nightly.py sdk-body dist/sdk.json "$RUNNER_TEMP/sdk-body/sdk-body.md" "${versions[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-body
+          path: ${{ runner.temp }}/sdk-body/sdk-body.md
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # Overwritten by a rerun, so every later job reads this attempt's files.
       - uses: actions/upload-artifact@v4
         with:
@@ -226,6 +251,11 @@ jobs:
         with:
           name: sdk-signature
           path: dist
+      # Outside dist: not an asset.
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-body
+          path: ${{ runner.temp }}/sdk-body
       - uses: actions/download-artifact@v4
         if: env.PUBLISH != 'true'
         with:
@@ -275,8 +305,8 @@ jobs:
             fi
             gh release delete "$TAG" --yes
           fi
-          body="$RUNNER_TEMP/sdk-body.md"
-          python3 tools/ci/nightly.py sdk-body dist/sdk.json "$body"
+          # Written by the index job before anything here deletes a draft.
+          body="$RUNNER_TEMP/sdk-body/sdk-body.md"
           gh release create "$TAG" dist/* --target "$COMMIT" --prerelease --latest=false ${DRAFT:+--draft} \
             --title "Mod SDK ${COMMIT::10}" \
             --notes-file "$body"

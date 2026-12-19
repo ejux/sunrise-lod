@@ -32,8 +32,10 @@ pub struct PiglinAlert {
 /// difficulty, chance and spawn tests are the game's (`call_reinforcements`).
 pub fn after_hurt(m: &mut Mob, source: &Damage) {
     if let Some(target) = m.ai.target.or(source.attacker) {
-        m.outbox
-            .push(MobEvent::Reinforcements { mob: m.id, target });
+        m.outbox.push(MobEvent::Reinforcements {
+            mob: m.core.id,
+            target,
+        });
     }
 }
 
@@ -227,15 +229,23 @@ pub fn drowned_client_tick(m: &mut Mob) {
 pub fn drowned_move_control(m: &mut Mob, w: &super::MobWorld) {
     let target = m.target_info(w);
     if drowned_wants_to_swim(m, w) && m.fluids.in_water {
-        if target.is_some_and(|t| t.position.y > m.position.y) || m.extra.flag2 {
-            m.velocity = Vec3::new(m.velocity.x, m.velocity.y + 0.002, m.velocity.z);
+        if target.is_some_and(|t| t.position.y > m.core.position.y) || m.extra.flag2 {
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x,
+                m.core.velocity.y + 0.002,
+                m.core.velocity.z,
+            );
         }
         if m.ai.mov.operation != super::control::Operation::MoveTo || m.ai.nav.is_done() {
             m.set_speed(0.0);
             return;
         }
         let [wx, wy, wz] = m.ai.mov.wanted;
-        let (xd, mut yd, zd) = (wx - m.position.x, wy - m.position.y, wz - m.position.z);
+        let (xd, mut yd, zd) = (
+            wx - m.core.position.x,
+            wy - m.core.position.y,
+            wz - m.core.position.z,
+        );
         let dd = (xd * xd + yd * yd + zd * zd).sqrt();
         yd /= dd;
         let y_rot = sunrise_core::geometry::trig::atan2_degrees(zd, xd) - 90.0;
@@ -245,14 +255,18 @@ pub fn drowned_move_control(m: &mut Mob, w: &super::MobWorld) {
         let speed = m.ai.speed + 0.125 * (target_speed - m.ai.speed);
         m.set_speed(speed);
         let s = f64::from(speed);
-        m.velocity = Vec3::new(
-            m.velocity.x + s * xd * 0.005,
-            m.velocity.y + s * yd * 0.1,
-            m.velocity.z + s * zd * 0.005,
+        m.core.velocity = Vec3::new(
+            m.core.velocity.x + s * xd * 0.005,
+            m.core.velocity.y + s * yd * 0.1,
+            m.core.velocity.z + s * zd * 0.005,
         );
     } else {
         if !m.ground.on_ground {
-            m.velocity = Vec3::new(m.velocity.x, m.velocity.y - 0.008, m.velocity.z);
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x,
+                m.core.velocity.y - 0.008,
+                m.core.velocity.z,
+            );
         }
         let speed = m.movement_speed();
         m.ground_move_tick(w, speed);
@@ -276,9 +290,9 @@ pub(super) fn drowned_travel(
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
             m.set_velocity(Vec3::new(
-                m.velocity.x * 0.9,
-                m.velocity.y * 0.9,
-                m.velocity.z * 0.9,
+                m.core.velocity.x * 0.9,
+                m.core.velocity.y * 0.9,
+                m.core.velocity.z * 0.9,
             ));
         },
     )
@@ -301,10 +315,10 @@ fn drowned_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let Some(t) = cx.w.target_info(who) else {
         return;
     };
-    let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
-    let xd = t.position.x - m.position.x;
+    let start = Vec3::new(m.core.position.x, m.eye_y() - 0.1, m.core.position.z);
+    let xd = t.position.x - m.core.position.x;
     let yd = t.position.y + (t.bounds.max_position().y - t.bounds.min_position().y) / 3.0 - start.y;
-    let zd = t.position.z - m.position.z;
+    let zd = t.position.z - m.core.position.z;
     let dist = (xd * xd + zd * zd).sqrt();
     let mut trident = crate::items::ItemStack::new("minecraft:trident", 1);
     if m.extra.main_hand_id() == Some("minecraft:trident")
@@ -314,7 +328,7 @@ fn drowned_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
             trident.enchant(e, *l);
         }
     }
-    let mut p = Projectile::new(ProjectileKind::Trident, start, Some(Who::Mob(m.id)));
+    let mut p = Projectile::new(ProjectileKind::Trident, start, Some(Who::Mob(m.core.id)));
     if let Some(a) = p.arrow.as_mut() {
         a.set_item(&trident);
     }
@@ -453,7 +467,7 @@ impl Goal for DrownedGoToBeach {
         self.0.find_nearest(m, cx.w, beach_target)
             && !cx.w.daylight
             && m.fluids.in_water
-            && m.position.y >= f64::from(cx.w.sea_level - 3)
+            && m.core.position.y >= f64::from(cx.w.sea_level - 3)
     }
     #[inline]
     fn can_continue(&mut self, _m: &mut Mob, cx: &mut Cx) -> bool {
@@ -486,7 +500,7 @@ impl Goal for DrownedSwimUp {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        !cx.w.daylight && m.fluids.in_water && m.position.y < f64::from(cx.w.sea_level - 2)
+        !cx.w.daylight && m.fluids.in_water && m.core.position.y < f64::from(cx.w.sea_level - 2)
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
@@ -504,8 +518,8 @@ impl Goal for DrownedSwimUp {
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         let sea = f64::from(cx.w.sea_level);
-        if m.position.y < sea - 1.0 && (m.ai.nav.is_done() || drowned_close_to_next_pos(m)) {
-            let to = [m.position.x, sea - 1.0, m.position.z];
+        if m.core.position.y < sea - 1.0 && (m.ai.nav.is_done() || drowned_close_to_next_pos(m)) {
+            let to = [m.core.position.x, sea - 1.0, m.core.position.z];
             match m.default_random_pos_towards(cx.w, 4, 8, to, std::f64::consts::FRAC_PI_2) {
                 None => self.stuck = true,
                 Some(p) => {
@@ -575,7 +589,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
         } else {
             if m.sees(cx.w, target) {
                 let range = m.attrs.follow_range;
-                let (id, pos) = (m.id, m.position);
+                let (id, pos) = (m.core.id, m.core.position);
                 let others: Vec<u32> =
                     cx.w.others
                         .iter()
@@ -593,7 +607,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
                 for other in others {
                     cx.events.push(MobEvent::PiglinAlertTarget(PiglinAlert {
                         mob: other,
-                        source: m.id,
+                        source: m.core.id,
                         target,
                     }));
                 }
@@ -1012,11 +1026,15 @@ pub(super) fn bow_shot(m: &mut Mob, who: Who, cx: &mut Cx, power: f32) {
         return;
     };
     // AbstractArrow(type, mob, ...) starts at getEyeY() - 0.1F, widened.
-    let start = Vec3::new(m.position.x, m.eye_y() - f64::from(0.1_f32), m.position.z);
+    let start = Vec3::new(
+        m.core.position.x,
+        m.eye_y() - f64::from(0.1_f32),
+        m.core.position.z,
+    );
     let height = t.bounds.max_position().y - t.bounds.min_position().y;
-    let xd = t.position.x - m.position.x;
+    let xd = t.position.x - m.core.position.x;
     let yd = t.position.y + height / 3.0 - start.y;
-    let zd = t.position.z - m.position.z;
+    let zd = t.position.z - m.core.position.z;
     let dist = (xd * xd + zd * zd).sqrt();
     // AbstractArrow.setBaseDamageFromMob: power * 2 + triangle(difficulty * 0.11, 0.57425).
     let id = i32::from(cx.w.difficulty.id);
@@ -1033,7 +1051,7 @@ pub(super) fn bow_shot(m: &mut Mob, who: Who, cx: &mut Cx, power: f32) {
             effect,
         },
         start,
-        Some(Who::Mob(m.id)),
+        Some(Who::Mob(m.core.id)),
     );
     // From the arrow's own random, after its UUID.
     let damage =
@@ -1049,7 +1067,7 @@ pub(super) fn bow_shot(m: &mut Mob, who: Who, cx: &mut Cx, power: f32) {
         (14 - id * 4) as f32,
     );
     cx.events.push(MobEvent::BowShot {
-        mob: m.id,
+        mob: m.core.id,
         // ProjectileUtil.getWeaponHoldingHand(this, Items.BOW).
         weapon: if m.extra.using_off_hand {
             m.extra
@@ -1097,9 +1115,9 @@ impl Goal for DrownedGoToWater {
             return false;
         }
         let (bx, by, bz) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         for _ in 0..10 {
             let p = [
@@ -1183,7 +1201,7 @@ impl Goal for MoveThroughVillage {
         let w = cx.w;
         let block = |p: Vec3| [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
         let section = |p: [i32; 3]| [p[0] >> 4, p[1] >> 4, p[2] >> 4];
-        let pos = block(m.position);
+        let pos = block(m.core.position);
         let villages = village_sections(m, w);
         // ServerLevel.isCloseToVillage(pos, 6).
         if sections_to_village(&villages, section(pos)) > 6 {
@@ -1255,7 +1273,7 @@ impl Goal for MoveThroughVillage {
         !m.ai.nav.is_done()
             && !closer_to_center(
                 self.poi,
-                m.position,
+                m.core.position,
                 f64::from(m.width()) + f64::from(self.distance),
             )
     }
@@ -1268,7 +1286,9 @@ impl Goal for MoveThroughVillage {
     /// visited.
     #[inline]
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
-        if m.ai.nav.is_done() || closer_to_center(self.poi, m.position, f64::from(self.distance)) {
+        if m.ai.nav.is_done()
+            || closer_to_center(self.poi, m.core.position, f64::from(self.distance))
+        {
             self.visited.push(self.poi);
         }
     }
@@ -1310,7 +1330,7 @@ impl Goal for AttackTurtleEgg {
     /// RemoveBlockGoal.canUse
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !cx.w.can_grief(m.id) {
+        if !cx.w.can_grief(m.core.id) {
             return false;
         }
         if self.base.next_start > 0 {
@@ -1320,7 +1340,7 @@ impl Goal for AttackTurtleEgg {
         // Most of the level holds no turtle egg: its sections' palettes say
         // so without the walk of every cell in reach.
         let egg = |s| &*cx.w.facts.get(s).name == "minecraft:turtle_egg";
-        let id = m.id;
+        let id = m.core.id;
         if self.base.may_find(m, cx.w, egg)
             && self
                 .base
@@ -1336,7 +1356,7 @@ impl Goal for AttackTurtleEgg {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let id = m.id;
+        let id = m.core.id;
         self.base
             .can_continue(cx.w, |w, p| turtle_egg_target(w, id, p))
     }
@@ -1353,9 +1373,9 @@ impl Goal for AttackTurtleEgg {
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         self.base.tick_within(m, cx.w, 1.14);
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         let egg = |p: [i32; 3]| cx.w.block_name(p[0], p[1], p[2]) == "minecraft:turtle_egg";
         let eat = [
@@ -1378,7 +1398,7 @@ impl Goal for AttackTurtleEgg {
             f64::from(eat[2]) + 0.5,
         ];
         if self.since_reached > 0 {
-            m.velocity.y = 0.3;
+            m.core.velocity.y = 0.3;
             // The egg crumb particles' spread.
             for _ in 0..3 {
                 m.random.next_float();
@@ -1390,7 +1410,7 @@ impl Goal for AttackTurtleEgg {
             });
         }
         if self.since_reached % 2 == 0 {
-            m.velocity.y = -0.3;
+            m.core.velocity.y = -0.3;
             if self.since_reached % 6 == 0 {
                 let pitch = 0.9 + m.random.next_float() * 0.2;
                 let b = self.base.block;
@@ -1410,7 +1430,7 @@ impl Goal for AttackTurtleEgg {
             cx.events.push(MobEvent::BreakBlock {
                 pos: eat,
                 drop: false,
-                by: Some(m.id),
+                by: Some(m.core.id),
                 breaker: None,
             });
             // The egg's particles and sound follow only a destruction.
@@ -1443,7 +1463,12 @@ impl Goal for AttackTurtleEgg {
                 0.7,
                 pitch,
             ));
-            super::after_break(cx.events, cx.w.asks_living_destroy_block, m.id, effects);
+            super::after_break(
+                cx.events,
+                cx.w.asks_living_destroy_block,
+                m.core.id,
+                effects,
+            );
         }
         self.since_reached += 1;
     }
@@ -1466,7 +1491,7 @@ mod conversion_tests {
             MobEvent::Convert {
                 from, kind, params, ..
             } => {
-                let mut m = new(kind, from.position, from.yaw);
+                let mut m = new(kind, from.core.position, from.yaw);
                 crate::mobs::conversion::single(from, &mut m, *params);
                 Some(m)
             }
@@ -1547,7 +1572,7 @@ mod conversion_tests {
         assert_eq!(d.extra.drop_chances.as_deref(), Some(&[2.0; 8]));
         assert!(d.extra.pick_up_loot);
         assert!(d.has_effect("minecraft:speed"));
-        assert_eq!(d.position, Vec3::new(0.5, 64.0, 0.5));
+        assert_eq!(d.core.position, Vec3::new(0.5, 64.0, 0.5));
     }
 
     #[test]

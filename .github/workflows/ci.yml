@@ -118,6 +118,9 @@ jobs:
           cargo +stable clippy --workspace --all-targets --locked -- -D warnings
           # The server build (released as sunrise-engine): the game without sound or controllers.
           cargo +stable clippy -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --locked --no-default-features -- -D warnings
+          # The vanilla game the parity harnesses build and test (tools/lab.py VANILLA_GAME): sound, no extras.
+          cargo +stable clippy -p sunrise-game --all-targets --locked \
+            $(python3 -c 'import sys; sys.path.insert(0, "tools"); import lab; print(" ".join(lab.VANILLA_GAME))') -- -D warnings
       - name: Check generated mod API signatures
         run: python3 tools/ci/check_api_boundary.py
   verify-test:

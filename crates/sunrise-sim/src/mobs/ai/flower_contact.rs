@@ -12,7 +12,41 @@ pub(super) fn flower_contact_effects(m: &mut Mob, w: &MobWorld) {
     if !m.alive() {
         return;
     }
-    let (from, to) = (m.previous, m.position);
+    let want_rose = w.difficulty.base != 0 && !m.invulnerable_flag;
+    let want_blossom = m.species() == Species::Bee && !m.has_effect("minecraft:poison");
+    if !want_rose && !want_blossom {
+        return;
+    }
+    let (from, to) = (m.previous, m.core.position);
+    let reach = m.bounds_at(from).union_bounds(m.bounds_at(to));
+    let (lo, hi) = (reach.min_position(), reach.max_position());
+    if lo.x.is_finite()
+        && lo.y.is_finite()
+        && lo.z.is_finite()
+        && hi.x.is_finite()
+        && hi.y.is_finite()
+        && hi.z.is_finite()
+    {
+        let min = [
+            lo.x.floor() as i32,
+            lo.y.floor() as i32,
+            lo.z.floor() as i32,
+        ];
+        let max = [
+            hi.x.floor() as i32,
+            hi.y.floor() as i32,
+            hi.z.floor() as i32,
+        ];
+        // Almost no overworld sections hold a wither rose or open eyeblossom:
+        // skip the FxHashSet allocation and block sweep whenever palettes say none exist.
+        if !w.world.may_hold(min, max, |s| {
+            let name = &*w.facts.get(s).name;
+            (want_rose && name == "minecraft:wither_rose")
+                || (want_blossom && name == "minecraft:open_eyeblossom")
+        }) {
+            return;
+        }
+    }
     let mut flowers = FlowerInside { m, w };
     // The whole path in one pass, as this pass always swept it: no 16-iteration
     // budget, a fresh visited set, nothing queued.
@@ -53,12 +87,7 @@ impl crate::block_contact::InsideWalk for FlowerInside<'_, '_> {
         self.w.world.block(at.x, at.y, at.z)
     }
     fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
-        self.w.registry.state(state).is_none_or(|d| {
-            matches!(
-                d.name.as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
-            )
-        })
+        self.w.facts.is_air(state)
     }
     fn inside_shape(
         &mut self,
@@ -70,13 +99,13 @@ impl crate::block_contact::InsideWalk for FlowerInside<'_, '_> {
     fn entity_inside(
         &mut self,
         p: sunrise_core::position::BlockPos,
-        _state: sunrise_world::registry::BlockStateId,
+        state: sunrise_world::registry::BlockStateId,
         _step: i32,
         _precise: bool,
         _effects: &mut NoEffects,
     ) -> std::result::Result<(), ()> {
         let (m, w) = (&mut *self.m, self.w);
-        match w.block_name(p.x, p.y, p.z) {
+        match &*w.facts.get(state).name {
             "minecraft:wither_rose" => {
                 // World difficulty, not the regional one, and
                 // isInvulnerableTo(wither) (the invulnerable flag, not the hit

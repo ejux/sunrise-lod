@@ -10,7 +10,7 @@ fn tie_player_mob(
 ) -> (u32, u32) {
     game.summon_with_nbt("minecraft:pig", fence.map(f64::from), "{}")
         .unwrap();
-    let mob = game.entities.mobs.last().unwrap().id;
+    let mob = game.entities.mobs.last().unwrap().core.id;
     assert!(game.set_leash(Target::Mob(mob), Holder::Player, None));
     assert!(game.use_knot(fence, false));
     let knot = game.server.knot_state.knot_ids[&fence];
@@ -107,7 +107,7 @@ fn natural_knot_last_boat_notification_excludes_its_old_resident_payload() {
         let (mob, knot) = tie_player_mob(game, fence);
         game.summon_with_nbt("minecraft:oak_boat", [1.0, 70.0, 1.0], "{}")
             .unwrap();
-        let boat = game.entities.boats[0].id;
+        let boat = game.entities.boats[0].core.id;
         assert!(game.set_leash(Target::Boat(boat), Holder::Knot(fence), None));
         assert!(game.detach_leash(Target::Mob(mob), false));
         assert_eq!(game.natural_knot(knot), Some(fence));
@@ -121,7 +121,7 @@ fn natural_knot_last_boat_notification_excludes_its_old_resident_payload() {
         let (mob, knot) = tie_player_mob(game, fence);
         game.summon_with_nbt("minecraft:oak_boat", [1.0, 70.0, 1.0], "{}")
             .unwrap();
-        let boat = game.entities.boats[0].id;
+        let boat = game.entities.boats[0].core.id;
         assert!(game.set_leash(Target::Boat(boat), Holder::Knot(fence), None));
         assert!(game.detach_leash(Target::Mob(mob), false));
         game.release_stored_boat_leash(0, false);

@@ -78,7 +78,7 @@ impl ServerGame<'_> {
         }
         let at = {
             let m = &self.common.entities.mobs[index];
-            [m.position.x, m.position.y, m.position.z]
+            [m.core.position.x, m.core.position.y, m.core.position.z]
         };
         if item.is_empty() {
             // Empty hand: the golem throws what it carries back.
@@ -114,13 +114,13 @@ impl ServerGame<'_> {
             // level.playSound(null, this, COPPER_GOLEM_SHEAR, PLAYERS, 1, 1).
             let shear = LevelSound::new("minecraft:entity.copper_golem.shear", at, 1.0, 1.0)
                 .in_source(SoundSource::Players);
-            self.play_bound_sound(shear, self.common.entities.mobs[index].id, None);
+            self.play_bound_sound(shear, self.common.entities.mobs[index].core.id, None);
             let antenna = self.common.entities.mobs[index].saddle_item();
             self.common.entities.mobs[index].set_saddle(None);
-            let id = self.common.entities.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             self.mob_equip_event(id, at, false);
             if let Some(a) = antenna {
-                let p = self.common.entities.mobs[index].position;
+                let p = self.common.entities.mobs[index].core.position;
                 self.spawn_at_location(p, 1.5, a);
             }
             // mobInteract: gameEvent(SHEAR, player) after the shear, before the
@@ -131,7 +131,7 @@ impl ServerGame<'_> {
             return true;
         }
         let block = {
-            let p = self.common.entities.mobs[index].position;
+            let p = self.common.entities.mobs[index].core.position;
             [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32]
         };
         if name == "minecraft:honeycomb" && !waxed {
@@ -146,7 +146,7 @@ impl ServerGame<'_> {
             // level.playSound(null, this, AXE_SCRAPE, getSoundSource(), 1, 1).
             let scrape = LevelSound::new("minecraft:item.axe.scrape", at, 1.0, 1.0)
                 .in_source(SoundSource::Neutral);
-            self.play_bound_sound(scrape, self.common.entities.mobs[index].id, None);
+            self.play_bound_sound(scrape, self.common.entities.mobs[index].core.id, None);
             self.server_level_event_at(3004, block, 0);
             self.damage_held_tool();
             return true;
@@ -155,7 +155,7 @@ impl ServerGame<'_> {
             let m = &mut self.common.entities.mobs[index];
             m.extra.vector[0] = -1.0;
             m.extra.variant = sunrise_sim::mobs::copper_golem::weather_previous(m.extra.variant);
-            let id = m.id;
+            let id = m.core.id;
             self.common.persist.force_meta(id, 16);
             let scrape = LevelSound::new("minecraft:item.axe.scrape", at, 1.0, 1.0)
                 .in_source(SoundSource::Neutral);
@@ -174,7 +174,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == target)
+            .find(|m| m.core.id == target)
             && m.saddle_item().is_none()
         {
             m.set_saddle(Some(ItemStack::new(item, 1)));
@@ -248,8 +248,8 @@ impl ServerGame<'_> {
             .get(self.common.world.block(p[0], p[1], p[2]))
             .name
             .clone();
-        let base = name
-            .trim_start_matches("minecraft:")
+        let base = sunrise_level::containers::stock_factory(&name)
+            .map_or("", |name| name.trim_start_matches("minecraft:"))
             .trim_start_matches("waxed_");
         let kind = if !base.ends_with("copper_chest") {
             "chest"
@@ -276,19 +276,19 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == id && !m.removed)
+            .position(|m| m.core.id == id && !m.removed)
         else {
             return;
         };
         let statue_at = self.with_entity_held_out(id, |game| {
             let mut m = game.entities.mobs[i].clone();
             let became_statue = game.golem_turn_to_statue(&mut m);
-            let position = m.position.components();
+            let position = m.core.position.components();
             if let Some(i) = game
                 .entities
                 .mobs
                 .iter()
-                .position(|x| x.id == id && !x.removed)
+                .position(|x| x.core.id == id && !x.removed)
             {
                 game.entities.mobs.update(i, |owner| {
                     sunrise_sim::join_seq::store_back(owner, m);
@@ -315,9 +315,9 @@ impl ServerGame<'_> {
     }
     pub(in crate::game::server_side) fn golem_turn_to_statue(&mut self, m: &mut Mob) -> bool {
         let pos = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         let pose = ["standing", "sitting", "running", "star"]
             [m.random.next_int_bound(4).unwrap_or(0) as usize];
@@ -357,7 +357,7 @@ impl ServerGame<'_> {
             .common
             .persist
             .raw
-            .get(&m.id)
+            .get(&m.core.id)
             .and_then(|raw| raw.get("CustomName"))
             .filter(|name| match name {
                 Tag::String(s) => s.to_string_lossy() == *plain,
@@ -382,7 +382,13 @@ impl ServerGame<'_> {
             },
             _ => None,
         };
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.custom_name = plain;
             m.custom_name_text = Some(sunrise_sim::entity_nbt::name_text(&name));
         }
@@ -397,7 +403,7 @@ impl ServerGame<'_> {
         }
     }
     pub(in crate::game) fn golem_drop_equipment(&mut self, m: &mut Mob) {
-        let at = m.position;
+        let at = m.core.position;
         for stack in sunrise_gameplay_common::game::golem_preserved_equipment(m) {
             self.spawn_at_location(at, 0.0, stack);
         }
@@ -449,7 +455,13 @@ impl ServerGame<'_> {
         if let Some(name) = name {
             self.name_golem(id, name);
         }
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.yaw = yaw;
             m.previous_yaw = yaw;
             m.body_yaw = yaw;

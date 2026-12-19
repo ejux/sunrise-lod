@@ -9,7 +9,7 @@
 //! differs between runs of the game, and decides which of several fitting
 //! items fills an ingredient. `Stacked` keeps an explicit order: the order
 //! items were first counted, or one given (the harness passes the oracle's).
-use super::{Env, GRID, Kind, MAIN, Menu, PLAYER, RESULT, split, tidy};
+use super::{Env, GRID, Kind, MAIN, Menu, PLAYER, RESULT, tidy};
 use crate::{
     crafting::{Ingredient, Placement},
     items::ItemStack,
@@ -519,7 +519,7 @@ impl Menu {
             Some(k) => &mut self.state.sources[k][i],
         };
         let taken = match cell.as_mut() {
-            Some(have) if (count as u32) < have.count => split(have, count as u32),
+            Some(have) if (count as u32) < have.count => have.split_off(count as u32),
             _ => cell.take().expect("found"),
         };
         tidy(cell);
@@ -576,7 +576,7 @@ impl Menu {
                 .as_ref()
                 .map_or(0, |s| s.count);
             let space = Self::max_stack(env, stack).saturating_sub(have);
-            let mut part = split(stack, space);
+            let mut part = stack.split_off(space);
             self.inventory_add_at(env, slot, &mut part);
         }
     }

@@ -21,21 +21,21 @@ fn a_refused_arrow_reverses_without_a_hit_sound() {
         Some(Who::Player),
     );
     arrow.random.0 = LegacyRandom::new(7);
-    arrow.velocity = Vec3::new(3.0, -1.0, 2.0);
+    arrow.core.velocity = Vec3::new(3.0, -1.0, 2.0);
     arrow.yaw = 15.0;
     let mut oracle = LegacyRandom::new(7);
     let expect_yaw = 15.0 + 170.0 + oracle.next_float() * 20.0;
     let mut state = arrow.arrow.take().expect("an arrow");
     deflect_reverse(
-        &mut arrow.velocity,
+        &mut arrow.core.velocity,
         &mut arrow.yaw,
         &mut state,
         &mut arrow.random.0,
     );
     // power 0.2, and REVERSE multiplies by -power * 0.5.
-    assert!((arrow.velocity.x - -0.3).abs() < 1e-6);
-    assert!((arrow.velocity.y - 0.1).abs() < 1e-6);
-    assert!((arrow.velocity.z - -0.2).abs() < 1e-6);
+    assert!((arrow.core.velocity.x - -0.3).abs() < 1e-6);
+    assert!((arrow.core.velocity.y - 0.1).abs() < 1e-6);
+    assert!((arrow.core.velocity.z - -0.2).abs() < 1e-6);
     assert!((arrow.yaw - expect_yaw).abs() < 1e-4);
     assert!(!state.removed, "the reversed arrow stays in the world");
     assert!(
@@ -55,7 +55,7 @@ fn a_refused_arrow_reverses_without_a_hit_sound() {
 fn a_bounced_arrow_keeps_its_place_in_a_mixed_batch() {
     let row = |id| {
         let mut p = Projectile::new(ProjectileKind::Snowball, Vec3::new(0.0, 1.0, 0.0), None);
-        p.id = id;
+        p.core.id = id;
         p
     };
     let live = [row(3), row(1)];

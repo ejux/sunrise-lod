@@ -208,7 +208,7 @@ fn cause_damage_and_explosion_post_attributed_game_events() {
     let mut game = game(&mut resources);
     summon(&mut game, ",Fire:200s");
     assert!(game.run_command("summon pig 14.5 100 2.5 {NoAI:1b}"));
-    let pig_id = game.entities.mobs[0].id;
+    let pig_id = game.entities.mobs[0].core.id;
     let at = [2.5, 100.0, 8.5];
 
     // Burning stand hurt by in_fire (0.15) posts entity_damage attributed to the pig.

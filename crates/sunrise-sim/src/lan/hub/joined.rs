@@ -60,6 +60,7 @@ impl Hub {
             self.sync_attachments.then_some(&attachment_lookup);
         let level = self.entities.entry(dimension.clone()).or_default();
         level.range_percent = Some(self.entity_range_percent);
+        level.attachment_codec_context = self.attachment_codec_context.clone();
         let (types, sync) = (&mut self.entity_types, &self.sync);
         level.pair_after_tick(entities, &self.riding, &mut viewers, attachments, |kind| {
             entity_type(types, sync, kind)

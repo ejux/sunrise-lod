@@ -271,6 +271,7 @@ sunrise-sim mobs::living::climbable_tests::a_horse_in_vines_is_still_pushable li
 sunrise-sim mobs::living::climbable_tests::a_horse_pressed_into_a_ladder_gains_no_height lib daily resources
 sunrise-sim mobs::living::climbable_tests::an_equine_and_a_flying_monster_are_never_on_a_climbable lib daily resources
 sunrise-sim mobs::living::farmland_event_tests::a_mob_trampling_farmland_posts_block_change_from_it lib daily resources
+sunrise-sim mobs::living::fluid_heights::tests::a_box_over_a_chunk_border_reads_both_chunks lib daily resources
 sunrise-sim mobs::living::fluid_heights::tests::a_mob_measures_fluids_from_its_bottom_and_tracks_lava_at_its_eyes lib daily resources
 sunrise-sim mobs::living::tests::a_bubble_column_lifts_a_mob_after_travel_not_inside_it lib daily resources
 sunrise-sim mobs::living::tests::a_gliding_mob_passes_through_vines_but_not_a_ladder lib daily resources

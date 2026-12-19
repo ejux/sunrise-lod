@@ -37,11 +37,11 @@ fn the_hand_swap_event_keeps_whole_stacks() {
                 .unwrap();
         };
         swap(game);
-        let m = game.entities.mobs.iter().find(|m| m.id == 31).unwrap();
+        let m = game.entities.mobs.iter().find(|m| m.core.id == 31).unwrap();
         assert_eq!(m.extra.slot_stack(MAINHAND), Some(&shield));
         assert_eq!(m.extra.slot_stack(OFFHAND), Some(&sword));
         swap(game);
-        let m = game.entities.mobs.iter().find(|m| m.id == 31).unwrap();
+        let m = game.entities.mobs.iter().find(|m| m.core.id == 31).unwrap();
         assert_eq!(m.extra.slot_stack(MAINHAND), Some(&sword));
         assert_eq!(m.extra.slot_stack(OFFHAND), Some(&shield));
     });

@@ -13,7 +13,7 @@ fn saved(m: &Mob) -> Tag {
 fn loaded_speed_fallback_survives_a_no_raw_save() {
     let input = sunrise_core::nbt::parse_snbt(r#"{id:"minecraft:pig",UUID:[I;202,0,0,1],Pos:[2.5d,200d,4.5d],Health:10f,NoAI:1b,NoGravity:1b,active_effects:[{id:"minecraft:speed",amplifier:1b,duration:40,show_icon:1b,hidden_effect:{duration:200,ambient:1b,show_particles:0b,show_icon:0b}}]}"#).unwrap().0;
     let m = mob_from_nbt(&input, &types(), 7, None).unwrap();
-    assert_eq!(m.id, 7);
+    assert_eq!(m.core.id, 7);
     assert_eq!(m.kind.id, "minecraft:pig");
     assert!(m.no_ai && m.no_gravity);
     assert_eq!(m.health, 10.0);

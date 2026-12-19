@@ -107,8 +107,8 @@ pub(crate) mod controller_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon minecraft:oak_boat 4.5 200 4.5"));
-        let boat = game.entities.boats[0].id;
-        let start = game.entities.boats[0].position;
+        let boat = game.entities.boats[0].core.id;
+        let start = game.entities.boats[0].core.position;
         game.lan_host(
             sunrise_gameplay::game::server_side::lan::LanSettings {
                 port: 0,
@@ -173,14 +173,14 @@ pub(crate) mod controller_tests {
         game.server.lan = Some(host);
         game.guest_move_vehicle(2, &move_to(start.x + 0.3));
         assert_eq!(
-            game.entities.boats[0].position, start,
+            game.entities.boats[0].core.position, start,
             "the second seat moves nothing"
         );
         game.guest_move_vehicle(3, &move_to(start.x + 0.3));
         assert!(
-            (game.entities.boats[0].position.x - (start.x + 0.3)).abs() < 1.0e-9,
+            (game.entities.boats[0].core.position.x - (start.x + 0.3)).abs() < 1.0e-9,
             "the driver moves the boat: {:?}",
-            game.entities.boats[0].position
+            game.entities.boats[0].core.position
         );
         // handleMoveVehicle's `vehicle.move` runs AbstractBoat.checkFallDamage:
         // a boat that lands on the ground (a fall loaded from its save, here)
@@ -200,7 +200,7 @@ pub(crate) mod controller_tests {
             .registry
             .default_state("minecraft:cobweb")
             .unwrap();
-        let p = game.entities.boats[0].position;
+        let p = game.entities.boats[0].core.position;
         game.world
             .set(
                 p.x.floor() as i32,
@@ -237,8 +237,10 @@ pub(crate) mod controller_tests {
             });
         }
         let driver_at = host.hub.guests.iter().position(|g| g.conn == 3).unwrap();
-        let mut me =
-            sunrise_sim::motion::PlayerMotion::new(game.motion, game.entities.boats[0].position);
+        let mut me = sunrise_sim::motion::PlayerMotion::new(
+            game.motion,
+            game.entities.boats[0].core.position,
+        );
         me.entity_id = 900;
         game.player = Some(me);
         game.start_riding(boat);
@@ -273,14 +275,14 @@ pub(crate) mod controller_tests {
             [900, driver_id as u32],
             "the guest gets in behind this game's player"
         );
-        let at = game.entities.boats[0].position;
+        let at = game.entities.boats[0].core.position;
         assert_eq!(
             game.entities.boats[0].yaw, 0.0,
             "the seats below are for a boat facing south"
         );
         game.guest_move_vehicle(3, &move_to(at.x + 0.3));
         assert_eq!(
-            game.entities.boats[0].position, at,
+            game.entities.boats[0].core.position, at,
             "behind this game's player, the guest moves nothing"
         );
         // Its rider tick (`positionRider`) puts it on the back seat: -0.6 along the boat's facing
@@ -309,7 +311,7 @@ pub(crate) mod controller_tests {
         // `absSnapTo`).
         let request = move_to(at.x + 0.3);
         game.guest_move_vehicle(3, &request);
-        let moved = game.entities.boats[0].position;
+        let moved = game.entities.boats[0].core.position;
         assert_eq!(
             [moved.x, moved.y, moved.z],
             request.position,
@@ -331,7 +333,14 @@ pub(crate) mod controller_tests {
             g.vehicle_order = 0;
         });
         assert!(game.run_command("summon minecraft:oak_chest_boat 4.5 200 6.5"));
-        let chest = game.entities.boats.iter().find(|b| b.chest).unwrap().id;
+        let chest = game
+            .entities
+            .boats
+            .iter()
+            .find(|b| b.chest)
+            .unwrap()
+            .core
+            .id;
         game.start_riding(chest);
         game.lan_guest_packet(3, interact(chest));
         assert_eq!(
@@ -379,7 +388,7 @@ pub(crate) mod controller_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon minecraft:horse 4.5 210 4.5 {NoAI:1b,Tame:1b}"));
-        let horse = game.entities.mobs[0].id;
+        let horse = game.entities.mobs[0].core.id;
         game.entities.mobs[0].extra.set_saddled(true);
         game.entities.mobs[0].rider = Some(sunrise_sim::mobs::equine::Rider {
             client: true,
@@ -455,7 +464,7 @@ pub(crate) mod controller_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == horse)
+                .find(|mob| mob.core.id == horse)
                 .unwrap();
             assert!(mob.alive());
             assert!(mob.extra.main_hand_stack().is_none());
@@ -529,7 +538,7 @@ pub(crate) mod controller_tests {
             game.guest_move_vehicle(2, &move_to(y, false));
         }
         assert_eq!(
-            game.entities.mobs[0].position.y, 204.0,
+            game.entities.mobs[0].core.position.y, 204.0,
             "the guest moves the horse"
         );
         assert_eq!(
@@ -572,7 +581,7 @@ pub(crate) mod controller_tests {
         // the fall (a fall loaded from its save, here) before the move counts.
         game.guest_move_vehicle(2, &move_to(205.5, false));
         assert_eq!(
-            game.entities.mobs[0].position.y, 205.5,
+            game.entities.mobs[0].core.position.y, 205.5,
             "the guest lifts the horse"
         );
         game.entities.mobs[0].fall_distance = 4.0;
@@ -586,7 +595,7 @@ pub(crate) mod controller_tests {
             },
         );
         assert_eq!(
-            game.entities.mobs[0].position.x, 6.5,
+            game.entities.mobs[0].core.position.x, 6.5,
             "the guest moves the horse on"
         );
         assert_eq!(
@@ -606,7 +615,7 @@ pub(crate) mod controller_tests {
             },
         );
         assert_eq!(
-            game.entities.mobs[0].position.x, 6.5,
+            game.entities.mobs[0].core.position.x, 6.5,
             "the move is put back"
         );
         assert_eq!(

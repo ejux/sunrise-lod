@@ -156,7 +156,7 @@ impl Hooks for Observer {
             Flow::Continue
         }
     }
-    fn entity_leave_level(&self, _: &mut dyn ServerHost, event: &mut EntityLeaveLevelEvent<'_>) {
+    fn entity_leave_level(&self, _: mod_api::HostSide<'_>, event: &mut EntityLeaveLevelEvent<'_>) {
         let mut heard = HEARD.lock().unwrap();
         heard.left.push(event.entity);
         heard.order.push((false, event.entity));
@@ -403,14 +403,14 @@ fn a_removal_then_abort_keeps_the_row_map_and_rider() {
             assert_eq!(game.entity(pig.id()), None);
             assert!(!game.entity_discard(boat), "not removed twice");
             assert!(
-                game.entities.boats.iter().any(|b| b.id == boat.id()),
+                game.entities.boats.iter().any(|b| b.core.id == boat.id()),
                 "the row stays"
             );
             let mount = |game: &crate::game::ServerGame<'_>| {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == cow.id())
+                    .find(|m| m.core.id == cow.id())
                     .unwrap()
                     .extra
                     .mount
@@ -449,7 +449,7 @@ fn a_removal_then_commit_runs_each_effect_once() {
         let queued = game.persist.removals.iter();
         assert_eq!(queued.filter(|t| **t == boat_target).count(), 1);
         game.native_leaves_flush();
-        assert!(!game.entities.boats.iter().any(|b| b.id == boat.id()));
+        assert!(!game.entities.boats.iter().any(|b| b.core.id == boat.id()));
         assert_eq!(heard().left, [boat.id()], "told once");
     });
 }
@@ -465,7 +465,7 @@ fn a_killed_mobs_oozing_spawns_only_at_commit() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == zombie)
+            .position(|m| m.core.id == zombie)
             .unwrap();
         (game.entities.mobs[at].extra.effects).push(StoredEffect::new("minecraft:oozing", 600, 0));
         let slimes = |game: &crate::game::ServerGame<'_>| {
@@ -487,7 +487,7 @@ fn a_killed_mobs_oozing_spawns_only_at_commit() {
             game.entities
                 .mobs
                 .iter()
-                .any(|m| m.id == zombie.id() && m.removed)
+                .any(|m| m.core.id == zombie.id() && m.removed)
         );
     });
 }
@@ -919,7 +919,7 @@ fn commit_tells_the_joins_before_the_effects_of_the_removals() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == zombie)
+            .position(|m| m.core.id == zombie)
             .unwrap();
         (game.entities.mobs[at].extra.effects).push(StoredEffect::new("minecraft:oozing", 600, 0));
         let zombie = game.entity(zombie).unwrap();

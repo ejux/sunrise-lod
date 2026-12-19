@@ -38,7 +38,13 @@ mod tests {
     impl SpecialModelRenderer for NoDraw {
         type Argument = ();
 
-        fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+        fn extract_argument(
+            &self,
+            _: &dyn ClientHost,
+            _: &SpecialModelStack<'_>,
+            _: &SpecialModelContext,
+        ) {
+        }
 
         fn submit(
             &self,

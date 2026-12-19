@@ -223,6 +223,9 @@ fn test(&self, context: &mut dyn mod_api::LootTypeContext) -> Result<bool, Strin
   item tags, including empty tags. Both return identifiers without resolving keys. Each call
   scans every bound item tag and builds a new list, so keep them out of per-tick and
   per-entity hooks; for one known tag, `is_in_tag` is a single lookup.
+- `registry_tag_names(&registry)` lists every bound tag name of any registry
+  (`listTagIds`); in a loot callback only `minecraft:item` has names, and any other registry
+  returns `None`. On a host it covers the vanilla, client-synced and custom registries.
 
 Neither callback can edit tags or access a mutable host. Evaluating a type without a
 registered codec does not copy a tag snapshot.

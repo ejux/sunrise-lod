@@ -187,6 +187,7 @@ pub(in crate::game) fn part_snapshot(
         >,
     >,
     scopes: &sunrise_mod_runtime::attachments::AttachmentQueryScopes,
+    decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
     entity: BlockEntityRef,
     (namespace, name): (&str, &str),
 ) -> Result<mod_api::AttachmentBatch, mod_api::PartStateError> {
@@ -216,7 +217,10 @@ pub(in crate::game) fn part_snapshot(
     } else {
         AttachmentBatch::empty()
     };
-    Ok(batch.in_scope(scopes).into())
+    Ok(batch
+        .in_scope(scopes)
+        .with_decode_context(decode_context)
+        .into())
 }
 
 /// The handle of the loaded block entity at `pos`, without loading a chunk or taking one

@@ -52,7 +52,10 @@ impl MobWorld<'_> {
         state: BlockStateId,
         cause: BlockSoundCause,
     ) -> Cow<'_, BlockSoundType> {
-        let (pos, entity) = (BlockPos::new(x, y, z), Some((m.id, m.kind.id.as_str())));
+        let (pos, entity) = (
+            BlockPos::new(x, y, z),
+            Some((m.core.id, m.kind.id.as_str())),
+        );
         let level = FrictionLevel {
             world: self.world,
             registry: self.registry,

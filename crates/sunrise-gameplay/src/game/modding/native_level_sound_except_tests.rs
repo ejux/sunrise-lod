@@ -438,7 +438,7 @@ fn committed_effects_leave_unrelated_queues_intact_prevent_sound_recursion_and_k
                     game.entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == zombie_id)
+                        .find(|m| m.core.id == zombie_id)
                         .unwrap()
                         .set_equipment_stack(EquipmentSlot::Head as usize, Some(helmet));
                     let zombie_living = LivingRef::new(game.entity(zombie_id).unwrap());
@@ -1423,7 +1423,7 @@ fn cross_level_sound_listener_block_writes_journal_by_dimension_on_abort_commit_
                     let stack = sunrise_items::items::ItemStack::new("minecraft:stone", 1);
                     game.spawn_item(stack, at, [0.0; 3], 10);
                     let entity = game
-                        .entity(game.entities.dropped.last().unwrap().id)
+                        .entity(game.entities.dropped.last().unwrap().core.id)
                         .unwrap();
                     let item = game.item_entity(entity).unwrap();
                     let abandoned_abort = game.storage_transaction(|game, _| {
@@ -1656,11 +1656,11 @@ fn cross_level_sound_listener_player_attachment_writes_rollback_to_original_and_
     in_isolated_process(
         "cross_level_sound_listener_player_attachment_writes_rollback_to_original_and_preserve_nested_merge",
         || {
-            use mod_api::{AttachmentKey, Flow, HostSide, ServerHost};
+            use mod_api::{AttachmentCodec, AttachmentKey, Flow, HostSide, ServerHost};
             use std::sync::Mutex;
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
             use sunrise_core::nbt::{Compound, Tag};
-            use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, Holder};
+            use sunrise_mod_runtime::attachments::{AttachmentError, Holder};
 
             const ORIGINAL: i32 = 10;
             const TENTATIVE_OVERWORLD: i32 = 20;
@@ -1687,10 +1687,10 @@ fn cross_level_sound_listener_player_attachment_writes_rollback_to_original_and_
                                 || 0i32,
                             )
                             .serialize(AttachmentCodec {
-                                encode: |value| {
-                                    Ok(Compound::from([("n".into(), Tag::Int(*value))]))
+                                encode: |value, _| {
+                                    Ok(Some(Compound::from([("n".into(), Tag::Int(*value))])))
                                 },
-                                decode: |data| match data.get(&"n".into()) {
+                                decode: |data, _| match data.get(&"n".into()) {
                                     Some(Tag::Int(n)) => Ok(*n),
                                     _ => Err(AttachmentError::Decode),
                                 },
@@ -1955,8 +1955,8 @@ fn same_uuid_fake_players_across_levels_rollback_attachment_health_and_inventory
                 name: "mark",
                 default: || 0,
                 codec: Some(AttachmentCodec {
-                    encode: |value| Ok(Compound::from([("n".into(), Tag::Int(*value))])),
-                    decode: |data| match data.get(&"n".into()) {
+                    encode: |value, _| Ok(Some(Compound::from([("n".into(), Tag::Int(*value))]))),
+                    decode: |data, _| match data.get(&"n".into()) {
                         Some(Tag::Int(n)) => Ok(*n),
                         _ => Err(AttachmentError::Decode),
                     },
@@ -2026,11 +2026,11 @@ fn same_uuid_fake_players_across_levels_rollback_attachment_health_and_inventory
                                 "cross_level_fake_test:mark",
                                 || 0i32,
                             )
-                            .serialize(AttachmentCodec {
-                                encode: |value| {
-                                    Ok(Compound::from([("n".into(), Tag::Int(*value))]))
+                            .serialize(mod_api::AttachmentCodec {
+                                encode: |value, _| {
+                                    Ok(Some(Compound::from([("n".into(), Tag::Int(*value))])))
                                 },
-                                decode: |data| match data.get(&"n".into()) {
+                                decode: |data, _| match data.get(&"n".into()) {
                                     Some(Tag::Int(n)) => Ok(*n),
                                     _ => Err(AttachmentError::Decode),
                                 },

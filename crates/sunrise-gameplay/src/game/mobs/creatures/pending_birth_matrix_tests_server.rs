@@ -35,7 +35,7 @@ pub fn breed_pair_credited(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == base + 1)
+        .find(|m| m.core.id == base + 1)
         .unwrap();
     parent.random = LegacyRandom::new(0);
     let live_baby = !matches!(
@@ -53,7 +53,7 @@ pub fn breed_pair_credited(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == base + 2)
+        .find(|m| m.core.id == base + 2)
         .unwrap();
     partner.extra.in_love = 600;
     let child = game.breed(
@@ -107,7 +107,7 @@ pub fn split(game: &mut crate::game::ServerGame<'_>, mode: u32) -> Vec<Mob> {
     game.common.entities.mobs.clear();
     let mut dying = cube(game, "minecraft:slime", 4, SEED);
     game.server.next_entity = next_parent_id(game, mode);
-    dying.id = game.server.next_entity;
+    dying.core.id = game.server.next_entity;
     game.split_cube_children(&mut dying);
     game.common.entities.mobs.to_vec()
 }

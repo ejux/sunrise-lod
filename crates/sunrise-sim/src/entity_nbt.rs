@@ -203,6 +203,85 @@ impl Base<'_> {
     }
 }
 
+/// Write an ordered tree of passenger saves, omitting a rider's subtree when its
+/// own save is unavailable. Build it bottom-up without recursing through rides.
+pub fn write_passenger_tree<C>(
+    cx: &mut C,
+    tag: &mut Tag,
+    id: u32,
+    passengers: impl Fn(&C, u32) -> Vec<u32>,
+    mut own_nbt: impl FnMut(&mut C, u32) -> Option<Tag>,
+) {
+    // Leave room for the enclosing save and the entity's own data.
+    const SAVE_NESTING_MARGIN: usize = 64;
+    const ROOT: usize = usize::MAX;
+    let mut nodes: Vec<(usize, Tag)> = Vec::new();
+    let mut pending: Vec<(usize, u32)> = passengers(cx, id)
+        .into_iter()
+        .rev()
+        .map(|rider| (ROOT, rider))
+        .collect();
+    // Nesting of each node under `tag`: one compound and one list per level.
+    let mut levels: Vec<usize> = Vec::new();
+    while let Some((parent, rider)) = pending.pop() {
+        let level = if parent == ROOT {
+            1
+        } else {
+            levels[parent] + 1
+        };
+        // The disk writer's own recursion guard: past it no tree can be written, so a chain
+        // this deep is cut here and said so, never built (its drop would recurse as deep).
+        if level * 2 + SAVE_NESTING_MARGIN > sunrise_core::nbt::DISK_WRITE_NESTING_GUARD {
+            log::error!("entity {rider}: passenger chain deeper than {level} riders is not saved");
+            continue;
+        }
+        let Some(own) = own_nbt(cx, rider) else {
+            continue;
+        };
+        let node = nodes.len();
+        levels.push(level);
+        nodes.push((parent, own));
+        pending.extend(
+            passengers(cx, rider)
+                .into_iter()
+                .rev()
+                .map(|child| (node, child)),
+        );
+    }
+    let mut attached: Vec<Vec<Tag>> = (0..=nodes.len()).map(|_| Vec::new()).collect();
+    for (node, (parent, mut own)) in nodes.into_iter().enumerate().rev() {
+        let mut children = std::mem::take(&mut attached[node]);
+        children.reverse();
+        add_passengers(&mut own, children);
+        let slot = if parent == ROOT {
+            attached.len() - 1
+        } else {
+            parent
+        };
+        attached[slot].push(own);
+    }
+    let mut riders = attached.pop().unwrap_or_default();
+    riders.reverse();
+    add_passengers(tag, riders);
+}
+
+/// `riders` under `tag`'s `Passengers`, after the passengers it kept from
+/// loading (`Entity.saveWithoutId`).
+pub fn add_passengers(tag: &mut Tag, riders: Vec<Tag>) {
+    if let Tag::Compound(c) = tag {
+        let mut list = match c.get(&"Passengers".into()) {
+            Some(Tag::List(l)) => l.clone(),
+            _ => Vec::new(),
+        };
+        list.extend(riders);
+        if list.is_empty() {
+            c.remove(&"Passengers".into());
+        } else {
+            c.insert("Passengers".into(), Tag::List(list));
+        }
+    }
+}
+
 /// `Entity.saveWithoutId`'s common fields for entities Sunrise keeps as raw
 /// compounds: each one is inserted only when the loaded compound has no value
 /// for it, so explicit values survive.
@@ -826,8 +905,8 @@ pub fn item_entity_to_nbt(
     let base = Base {
         id: "minecraft:item",
         uuid,
-        position: e.position,
-        motion: e.velocity,
+        position: e.core.position,
+        motion: e.core.velocity,
         rotation: e.rotation,
         on_ground: e.ground.on_ground,
         fall_distance: e.fall_distance,
@@ -1000,17 +1079,14 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         size_answer: None,
         attachment_lifetime: Default::default(),
         rotation: rotation(tag),
-        join: Default::default(),
         no_gravity: flag(tag, "NoGravity"),
         health: i32::from(short("Health", 5)),
         fire_ticks: i32::from(short("Fire", 0)),
-        id,
+        core: crate::entity_core::EntityCore::new(id, position, motion(tag)),
         stack,
         thrower: item_uuid_from_tag(tag.get("Thrower")),
         target: item_uuid_from_tag(tag.get("Owner")),
-        position,
         previous: position,
-        velocity: motion(tag),
         ground: sunrise_world::ground_support::GroundState::from_ground_flag(flag(tag, "OnGround")),
         vertical_collision: false,
         // Entity.load: getDoubleOr, any number widened.
@@ -1090,8 +1166,8 @@ pub fn orb_to_nbt(o: &ExperienceOrb, uuid: [i32; 4]) -> Tag {
     let base = Base {
         id: "minecraft:experience_orb",
         uuid,
-        position: o.position,
-        motion: o.velocity,
+        position: o.core.position,
+        motion: o.core.velocity,
         rotation: o.rotation,
         on_ground: o.ground.on_ground,
         fall_distance: o.fall_distance,
@@ -1130,12 +1206,9 @@ pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
         attachment_lifetime: Default::default(),
         fall_distance: float(tag.get("fall_distance")).unwrap_or(0.0),
         rotation: rotation(tag),
-        join: Default::default(),
         no_gravity: flag(tag, "NoGravity"),
-        id: 0,
-        position,
+        core: crate::entity_core::EntityCore::new(0, position, motion(tag)),
         previous: position,
-        velocity: motion(tag),
         // `getShortOr("Value", 0)`, unclamped.
         value: number(tag.get("Value")).unwrap_or(0) as i16 as i32,
         // `getShortOr("Age", 0)`: a signed short, unclamped.
@@ -1370,8 +1443,8 @@ pub fn armor_stand_tag(
     let base = Base {
         id: "minecraft:armor_stand",
         uuid,
-        position: a.position,
-        motion: a.velocity,
+        position: a.core.position,
+        motion: a.core.velocity,
         rotation: [a.yaw, a.pitch],
         on_ground: a.ground.on_ground,
         fall_distance: a.enchantment_fall_distance,
@@ -1494,7 +1567,7 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     // AttributeMap.load makes an instance for each saved attribute.
     a.speed_instance = matches!(tag.get("attributes"), Some(Tag::List(list))
         if list.iter().any(|attr| text(attr.get("id")).as_deref() == Some(SPEED_ATTRIBUTE)));
-    a.velocity = loaded_motion(tag);
+    a.core.velocity = loaded_motion(tag);
     a.health = float(tag.get("Health")).unwrap_or(20.0) as f32;
     a.death_time = number(tag.get("DeathTime")).unwrap_or(0) as i16;
     a.fire_ticks = i32::from(number(tag.get("Fire")).unwrap_or(0) as i16);
@@ -2783,7 +2856,7 @@ mod tests {
         for id in ["cow", ":cow", "minecraft:cow", "test:cow"] {
             let tag = Tag::compound([("id", string(id)), ("Pos", pos()), ("NoAI", Tag::Byte(1))]);
             let mob = mob_from_nbt(&tag, &types, 7, None).expect(id);
-            assert_eq!(mob.position, Vec3::new(4.5, 220.0, 6.5));
+            assert_eq!(mob.core.position, Vec3::new(4.5, 220.0, 6.5));
             assert!(mob.no_ai);
         }
         let unknown = Tag::compound([("id", string("other:cow")), ("Pos", pos())]);
@@ -2978,14 +3051,18 @@ mod tests {
             ("Motion", doubles([1.0e10, -0.5, -10.5])),
         ]);
         let a = armor_stand_from_nbt(&tag, 7).unwrap();
-        assert_eq!(a.velocity, Vec3::new(0.0, -0.5, 0.0));
+        assert_eq!(a.core.velocity, Vec3::new(0.0, -0.5, 0.0));
         let tag = Tag::compound([
             ("id", string("minecraft:armor_stand")),
             ("Pos", doubles([0.0, 64.0, 0.0])),
             ("Motion", doubles([10.0, 0.0, -10.0])),
         ]);
         let a = armor_stand_from_nbt(&tag, 7).unwrap();
-        assert_eq!(a.velocity, Vec3::new(10.0, 0.0, -10.0), "10 itself stays");
+        assert_eq!(
+            a.core.velocity,
+            Vec3::new(10.0, 0.0, -10.0),
+            "10 itself stays"
+        );
     }
 
     fn falling_decode_registry() -> BlockRegistry {
@@ -3417,7 +3494,6 @@ mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 2.5,
             rotation: [0.0, 0.0],
-            join: Default::default(),
             no_gravity: false,
             health: 2,
             fire_ticks: 73,
@@ -3449,7 +3525,7 @@ mod tests {
             (back.age, back.pickup_delay, back.ground.on_ground),
             (120, 10, true)
         );
-        assert_eq!(back.position.x, 100.5);
+        assert_eq!(back.core.position.x, 100.5);
         assert_eq!(back.fall_distance, 2.5);
         assert_eq!(back.thrower, e.thrower);
         let mut cleared = back;
@@ -4177,12 +4253,9 @@ mod tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: crate::entity_core::EntityCore::new(0, Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO),
             no_gravity: false,
-            id: 0,
-            position: Vec3::new(1.0, 2.0, 3.0),
             previous: Vec3::ZERO,
-            velocity: Vec3::ZERO,
             value: 7,
             age: 3,
             ground: Default::default(),

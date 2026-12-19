@@ -126,7 +126,7 @@ macro_rules! shared_parts {
     ($ty:ty, $kind:ident $(, |$e:ident, $game:ident| $shared:expr)?) => {
         impl SharedParts for $ty {
             fn target(&self) -> Target {
-                Target::$kind(self.id)
+                Target::$kind(self.core.id)
             }
             $(
                 fn shared(&self, $game: &ServerGame<'_>) -> Shared<'_> {
@@ -196,7 +196,8 @@ shared_parts!(Projectile, Projectile, |e, game| Shared {
     fire: Some(e.arrow.as_ref().map_or(e.fire_ticks, |a| a.fire_ticks)),
     air: Some(e.air_supply),
     visual_fire: Some(e.has_visual_fire),
-    portal: matches!(e.kind, ProjectileKind::EnderPearl).then(|| game.pearl_portal_cooldown(e.id)),
+    portal: matches!(e.kind, ProjectileKind::EnderPearl)
+        .then(|| game.pearl_portal_cooldown(e.core.id)),
     ..Shared::default()
 });
 shared_parts!(Rocket, Rocket, |e, _game| Shared {
@@ -566,7 +567,7 @@ fn decorations(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items, 
         .iter()
         .filter(|e| e.extra.leash.is_some() || e.extra.leash_pending.is_some())
     {
-        (0u8, e.id, e.extra.leash_player, e.extra.leash_knot_id).hash(&mut knots.hash);
+        (0u8, e.core.id, e.extra.leash_player, e.extra.leash_knot_id).hash(&mut knots.hash);
         hash_leash(&mut knots.hash, e.extra.leash, e.extra.leash_pending);
     }
     for e in game
@@ -576,7 +577,7 @@ fn decorations(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items, 
         .iter()
         .filter(|e| e.leash.is_some() || e.leash_pending.is_some())
     {
-        (1u8, e.id, e.leash_player, e.leash_knot_id).hash(&mut knots.hash);
+        (1u8, e.core.id, e.leash_player, e.leash_knot_id).hash(&mut knots.hash);
         hash_leash(&mut knots.hash, e.leash, e.leash_pending);
     }
     knots.append(out, "leash_knots");
@@ -1029,7 +1030,7 @@ fn end_entities(game: &ServerGame<'_>, shared: &mut EntityGroups, items: &Items,
                 potion.guest,
             )
                 .hash(h);
-            (&potion.effects, &potion.hidden, &potion.ambient).hash(h);
+            optional_tag(h, potion.contents.to_nbt().as_ref());
             hash_victims(h, &potion.victims);
             text(h, Some(&potion.source));
             potion.custom_particle.is_some().hash(h);
@@ -1200,7 +1201,7 @@ fn seats(game: &ServerGame<'_>) -> Group {
         .values()
         .filter_map(|e| e.as_mob())
         .collect();
-    let retained_ids: BTreeSet<_> = retained.iter().map(|e| e.id).collect();
+    let retained_ids: BTreeSet<_> = retained.iter().map(|e| e.core.id).collect();
     let mobs = game
         .common
         .entities
@@ -1208,7 +1209,7 @@ fn seats(game: &ServerGame<'_>) -> Group {
         .iter()
         .chain(retained)
         .filter(|e| !e.removed)
-        .filter_map(|e| Some((e.id, e.extra.mount?)));
+        .filter_map(|e| Some((e.core.id, e.extra.mount?)));
     let rows = game
         .common
         .entities
@@ -1220,9 +1221,9 @@ fn seats(game: &ServerGame<'_>) -> Group {
                 .common
                 .persist
                 .removals
-                .contains(&Target::General(e.id))
+                .contains(&Target::General(e.core.id))
         })
-        .filter_map(|e| Some((e.id, e.mount?)));
+        .filter_map(|e| Some((e.core.id, e.mount?)));
     let bolts = game
         .common
         .entities

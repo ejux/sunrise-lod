@@ -106,7 +106,7 @@ pub fn main() -> Result<()> {
             let world = Open(vec![(Who::Mob(2), target)]);
             let at = shulker::bullet_origin(&m);
             let p = Projectile::shulker_bullet(&world, at, Who::Mob(1), Who::Mob(2), axis, 1);
-            let b = p.position;
+            let b = p.core.position;
             writeln!(
                 out,
                 "{:016x} {:016x} {:016x}",
@@ -127,7 +127,7 @@ pub fn main() -> Result<()> {
                 None,
             );
             p.no_gravity = f["no_gravity"].as_bool().unwrap();
-            p.velocity = Vec3::new(
+            p.core.velocity = Vec3::new(
                 hex_f64(&f["velocity"][0]),
                 hex_f64(&f["velocity"][1]),
                 hex_f64(&f["velocity"][2]),

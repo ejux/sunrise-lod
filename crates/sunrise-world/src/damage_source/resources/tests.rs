@@ -232,6 +232,36 @@ fn invalid_top_definition_refuses_the_snapshot_without_mutating_base() {
 }
 
 #[test]
+fn an_overflowing_exhaustion_decodes_to_infinity_at_world_load() {
+    let f = Fixture::new();
+    let base = Catalog::load(&f.0, &PackOverlay::NONE).unwrap();
+    // json! cannot hold 1e400; write the literal as a pack would.
+    let files = [(
+        "damage_type/demo:heat".to_owned(),
+        vec![br#"{"message_id":"heat","scaling":"never","exhaustion":1e400}"#.to_vec()],
+    )];
+    let packed = base.with_packs(&f.0, &PackOverlay::new(&files)).unwrap();
+    let heat = packed.definition(packed.id("demo:heat").unwrap()).unwrap();
+    assert_eq!(heat.exhaustion, f32::INFINITY);
+    assert_eq!(heat.message_id, "heat");
+}
+
+#[test]
+fn conditions_still_skip_a_definition_with_an_overflowing_number() {
+    let f = Fixture::new();
+    let base = Catalog::load(&f.0, &PackOverlay::NONE).unwrap();
+    let files = [(
+        "damage_type/demo:heat".to_owned(),
+        vec![
+            br#"{"neoforge:conditions":[{"type":"neoforge:never"}],"message_id":"heat","scaling":"never","exhaustion":1e400}"#
+                .to_vec(),
+        ],
+    )];
+    let packed = base.with_packs(&f.0, &PackOverlay::new(&files)).unwrap();
+    assert!(packed.id("demo:heat").is_none());
+}
+
+#[test]
 fn conditions_skip_winning_definitions_before_decode_but_not_tag_layers() {
     let f = Fixture::new();
     f.write("data/demo/damage_type/heat.json", definition("root"));

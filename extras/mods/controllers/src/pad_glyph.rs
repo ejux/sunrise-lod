@@ -309,7 +309,7 @@ mod tests {
     use mod_api::client::hud_layout::{Blend, PoseOp};
     use mod_api::{
         FluidStack, GuiEntity, GuiEntityView, GuiSpriteRegion, GuiVertex, ItemStack,
-        TextLayoutSize, TextLayoutSpec,
+        TextLayoutSize, TextLayoutSpec, TextMeshRef,
     };
 
     fn settings(letters: bool) -> PadSettings {
@@ -372,6 +372,9 @@ mod tests {
             Ok(())
         }
         fn text(&mut self, _: &Text, _: [f32; 2], _: u32, _: bool) -> Result<(), GuiDrawError> {
+            Ok(())
+        }
+        fn draw_text_mesh(&mut self, _: TextMeshRef, _: u32) -> Result<(), GuiDrawError> {
             Ok(())
         }
         fn text_with_word_wrap(

@@ -4,6 +4,7 @@ use super::*;
 
 /// Uses prepared client resources, as `tests` does.
 #[test]
+#[ignore = "daily"]
 fn a_soils_answer_comes_before_the_plants_may_place_on() {
     use std::cell::RefCell;
 
@@ -75,7 +76,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             false
         }
     }
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let b = &f.behaviours;
     let state = |name: &str| f.registry.default_state(name).unwrap();
     let (dandelion, stone, grass, cobblestone) = (

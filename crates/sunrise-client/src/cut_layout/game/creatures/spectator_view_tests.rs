@@ -8,6 +8,7 @@ use sunrise_core::geometry::Vec3;
 use sunrise_level::chunk::Chunk;
 use sunrise_protocol::{
     connection::Pipe,
+    entity_data::{Value, serializer},
     packets::play::{self, Clientbound as C},
 };
 use sunrise_sim::mobs::{Mob, MobTypes};
@@ -201,6 +202,18 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     };
     set_mode(&mut game, GameMode::Survival);
 
+    // Shared flag 6 (0x40) as the server syncs it: a remote client reads glowing from this
+    // `SetEntityData`, matching vanilla 26.3 `Entity.isCurrentlyGlowing`. Bit 0x20 keeps the
+    // body hidden; `apply_set_entity_data_entry` records the flag for any id and `apply` sets
+    // the mob's invisible state.
+    let set_shared_flags = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>, flags: i8| {
+        game.handle_packet(C::SetEntityData(play::SetEntityData {
+            id: 1,
+            values: vec![(0, serializer::BYTE, Value::Byte(flags))],
+        }))
+        .unwrap();
+    };
+
     let draw_mobs_at =
         |game: &sunrise_client_gameplay::game::ClientGame<'_>, cam: glam::DVec3, skinning: bool| {
             game.client.skin_frame.borrow_mut().clear_draws();
@@ -324,12 +337,12 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     let mut want_bow_skin_mats = Vec::with_capacity(illusioner::COPIES * bow_skin_job_count);
     for target in mirror_origins_f32 {
         let mut ref_mob = mob.clone();
-        ref_mob.position = Vec3::new(
+        ref_mob.core.position = Vec3::new(
             f64::from(target.x),
             f64::from(target.y),
             f64::from(target.z),
         );
-        ref_mob.previous = ref_mob.position;
+        ref_mob.previous = ref_mob.core.position;
         // Split bow-only vs bow+head vertices cleanly so we match exact layer submission order.
         let mut bow_only_mob = ref_mob.clone();
         bow_only_mob
@@ -453,7 +466,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
 
     // Glowing + invisible: keeps all 4 mirrors AND records outlines for all 4.
     game.client.glowing_vertices.borrow_mut().clear();
-    game.entities.mobs[0].glowing = true;
+    set_shared_flags(&mut game, 0x20 | 0x40);
     game.entities.mobs[0].extra.set_main_hand_stack(None);
     game.entities.mobs[0]
         .extra
@@ -466,7 +479,7 @@ fn an_invisible_illusioner_draws_four_mirrors_for_an_ordinary_player() {
     );
 
     // Spectator view: illusioner mirrors stay opaque (0xFF), not forced translucent (0x26).
-    game.entities.mobs[0].glowing = false;
+    set_shared_flags(&mut game, 0x20);
     set_mode(&mut game, GameMode::Spectator);
     let (spec_out, _) = draw_mobs_at(&game, camera, false);
     assert_eq!(spec_out.len(), body_verts * illusioner::COPIES);

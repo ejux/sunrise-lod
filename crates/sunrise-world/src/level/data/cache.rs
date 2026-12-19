@@ -168,12 +168,13 @@ const RESOLVED_INPUT_FILES: &[&str] = &[
     "block-tags.json",
     "cached-collision.nbt",
 ];
+#[cfg(test)]
 const FLUID_TAGS_DIR: &str = "data/minecraft/tags/fluid";
 
 impl Cache {
     fn fingerprint(&self, registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
         let mut hasher = Sha256::new();
-        hasher.update(b"sunrise resolved behaviours 2");
+        hasher.update(b"sunrise resolved behaviours 3");
         hasher.update(self.sources_digest(root)?);
         for kind in ["block", "fluid"] {
             let entries = crate::tag_layers::convention::json_entries(kind);
@@ -214,9 +215,15 @@ impl Cache {
             .iter()
             .map(|relative| root.join(relative))
             .collect();
-        let mut fluids: Vec<PathBuf> = fs::read_dir(root.join(FLUID_TAGS_DIR))?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<io::Result<_>>()?;
+        let data = root.join("data");
+        let mut fluids = Vec::new();
+        for namespace in crate::json_folder::namespaces(&data) {
+            match crate::json_folder::list(&data.join(namespace).join("tags/fluid")) {
+                Ok(files) => fluids.extend(files.into_iter().map(|(_, path)| path)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         fluids.sort();
         paths.extend(fluids);
         self.paths_digest(root, &paths)
@@ -1108,6 +1115,31 @@ mod tests {
             .unwrap();
         assert_ne!(cache.sources_digest(&root.0).unwrap(), first);
         assert_eq!(entries(), 2);
+    }
+
+    /// A fluid tag in another namespace, or in a nested folder, is a source of the
+    /// snapshot: adding it or changing it changes the digest.
+    #[test]
+    fn fluid_tags_in_other_namespaces_and_nested_folders_change_the_digest() {
+        let root = FixtureDir::new("fluid-tag-sources");
+        let cache = Cache::new(root.0.clone());
+        for file in RESOLVED_INPUT_FILES {
+            fs::write(root.0.join(file), b"[]").unwrap();
+        }
+        let mut previous = cache.sources_digest(&root.0).unwrap();
+        for relative in [
+            "data/testmod/tags/fluid/wet.json",
+            "data/minecraft/tags/fluid/nested/extra.json",
+        ] {
+            let path = root.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for contents in [&b"{}"[..], b"{\"values\":[]}"] {
+                fs::write(&path, contents).unwrap();
+                let digest = cache.sources_digest(&root.0).unwrap();
+                assert_ne!(digest, previous, "{relative}: {} bytes", contents.len());
+                previous = digest;
+            }
+        }
     }
 
     #[test]

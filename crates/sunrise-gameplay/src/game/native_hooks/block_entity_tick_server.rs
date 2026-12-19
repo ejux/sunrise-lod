@@ -349,7 +349,8 @@ impl crate::game::ServerGame<'_> {
         .then(|| (handle, self.common.world.block(pos.0, pos.1, pos.2)))
     }
     /// `LevelChunk.BoundTickingBlockEntity.tick` for a resident mod block entity.
-    /// Returns whether the ticker was dispatched, so skipped rows have no after-slot.
+    /// Returns whether a ticker ran, so skipped rows have no after-slot: one whose only ticker a
+    /// panic switched off is skipped like one of a mod that is off (#7314).
     pub(crate) fn tick_mod_block_entity_loaded(&mut self, pos: Pos) -> bool {
         use sunrise_level::block_entities::Ticking;
 
@@ -388,6 +389,10 @@ impl crate::game::ServerGame<'_> {
                 }
                 return false;
             }
+        }
+        // No live ticker (its mod off, or poisoned by an earlier panic): nothing ticks it.
+        if !mod_api::__private::block_entity_ticker_runs(kind) {
+            return false;
         }
         let Some(level) = self.level(self.common.dim.id()) else {
             return false;

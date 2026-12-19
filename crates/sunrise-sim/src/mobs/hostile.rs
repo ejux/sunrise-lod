@@ -132,9 +132,9 @@ impl Goal for SilverfishWakeUpFriends {
             return;
         }
         let base = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         // The loops' offsets go 0, 1, -1, 2, -2 and so on.
         let offsets = |limit: i32| std::iter::once(0).chain((1..=limit).flat_map(|i| [i, -i]));
@@ -149,11 +149,11 @@ impl Goal for SilverfishWakeUpFriends {
                     {
                         continue;
                     }
-                    if cx.w.can_grief(m.id) {
+                    if cx.w.can_grief(m.core.id) {
                         cx.events.push(MobEvent::BreakBlock {
                             pos,
                             drop: true,
-                            by: Some(m.id),
+                            by: Some(m.core.id),
                             breaker: None,
                         });
                     } else {
@@ -201,7 +201,7 @@ impl Goal for SilverfishMergeWithStone {
         if m.ai.target.is_some() || !m.ai.nav.is_done() {
             return false;
         }
-        if cx.w.can_grief(m.id)
+        if cx.w.can_grief(m.core.id)
             && m.random
                 .next_int_bound(super::goals::reduced(10))
                 .unwrap_or(1)
@@ -218,9 +218,9 @@ impl Goal for SilverfishMergeWithStone {
             ];
             let d = DIRECTIONS[m.random.next_int_bound(6).unwrap_or(0) as usize];
             let pos = [
-                m.position.x.floor() as i32 + d[0],
-                (m.position.y + 0.5).floor() as i32 + d[1],
-                m.position.z.floor() as i32 + d[2],
+                m.core.position.x.floor() as i32 + d[0],
+                (m.core.position.y + 0.5).floor() as i32 + d[1],
+                m.core.position.z.floor() as i32 + d[2],
             ];
             if super::spawn_selection::infested_host(cx.w.block_name(pos[0], pos[1], pos[2])) {
                 self.merge = Some(pos);
@@ -243,7 +243,7 @@ impl Goal for SilverfishMergeWithStone {
             cx.events.push(MobEvent::Infest {
                 pos,
                 infested: true,
-                poof: Some(m.id),
+                poof: Some(m.core.id),
             });
             m.removed = true;
         }
@@ -256,9 +256,9 @@ impl Goal for SilverfishMergeWithStone {
 /// Entity.getLightLevelDependentMagicValue at the eye.
 pub fn mob_brightness(m: &Mob, w: &MobWorld) -> f32 {
     w.brightness(
-        m.position.x.floor() as i32,
+        m.core.position.x.floor() as i32,
         m.eye_y().floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.z.floor() as i32,
     )
 }
 /// The same with the override a mob can give it: `Blaze` and `Vex` report a
@@ -395,8 +395,8 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
         // Creeper.tick: `gameEvent(GameEvent.PRIME_FUSE)` with the sound.
         events.push(MobEvent::GameEvent {
             event: "minecraft:prime_fuse",
-            at: [m.position.x, m.position.y, m.position.z],
-            source: m.id,
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
+            source: m.core.id,
             state: sunrise_world::registry::BlockStateId(0),
         });
     }
@@ -413,66 +413,28 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
             ),
         };
         events.push(MobEvent::ExplosionSource {
-            mob: m.id,
+            mob: m.core.id,
             charged: m.extra.charged,
             name,
             in_water: m.fluids.in_water,
             kind: m.kind.id.clone(),
         });
         events.push(MobEvent::Explode(
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             radius,
             m.species(),
             m.silent,
         ));
-        // Creeper.spawnLingeringCloud: the effects it has make a cloud where it stood, after the
-        // blast. A hidden effect (`hideParticles`) takes no part in the cloud's colour.
+        // Creeper.spawnLingeringCloud: copy the active instances, not their weaker chains.
         if !m.extra.effects.is_empty() {
-            // The ids a potion's effects carry: vanilla ones without the namespace.
-            let effects: Vec<_> = m
-                .extra
-                .effects
-                .iter()
-                .map(|e| {
-                    (
-                        e.id.strip_prefix("minecraft:").unwrap_or(e.id),
-                        e.duration,
-                        e.amplifier,
-                    )
-                })
-                .collect();
-            let color = sunrise_game_data::potions::effects_color(
-                effects
-                    .iter()
-                    .filter(|(id, ..)| !m.extra.hidden_effects.contains(id))
-                    .map(|(id, _, amp)| (*id, *amp)),
-            );
-            let hidden = effects
-                .iter()
-                .filter(|(id, ..)| {
-                    m.extra
-                        .hidden_effects
-                        .iter()
-                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == *id)
-                })
-                .map(|(id, ..)| *id)
-                .collect();
-            let ambient = effects
-                .iter()
-                .filter(|(id, ..)| {
-                    m.extra
-                        .ambient_effects
-                        .iter()
-                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == *id)
-                })
-                .map(|(id, ..)| *id)
-                .collect();
             events.push(MobEvent::LingeringCloud {
-                at: [m.position.x, m.position.y, m.position.z],
-                effects,
-                hidden,
-                ambient,
-                color,
+                at: [m.core.position.x, m.core.position.y, m.core.position.z],
+                effects: m
+                    .extra
+                    .effects
+                    .iter()
+                    .map(|effect| m.active_effect(effect))
+                    .collect(),
             });
         }
         m.removed = true;

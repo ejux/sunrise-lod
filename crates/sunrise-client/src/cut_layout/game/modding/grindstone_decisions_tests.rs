@@ -614,9 +614,9 @@ fn an_outer_abort_undoes_an_accepted_grindstone_take() {
             game.server.next_entity = matching_id - 1;
             game.add_orb([1.5, 64.5, 1.5], 3);
             let orb = &mut game.entities.orbs[0];
-            orb.position = Vec3::new(1.5, 64.5, 1.5);
+            orb.core.position = Vec3::new(1.5, 64.5, 1.5);
             orb.age = 42;
-            let join = orb.join;
+            let join = orb.core.join;
             let (tx, rx) = mpsc::channel();
             game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                 g.sender = PlayerSender::new(tx, Arc::default());

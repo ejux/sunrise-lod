@@ -88,7 +88,12 @@ pub(crate) fn step(game: &mut sunrise_gameplay::game::ServerGame<'_>) {
 
 pub(crate) fn mob(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> usize {
     match game.target_with_uuid(sunrise_sim::save::uuid_from_text(uuid).unwrap()) {
-        Some(super::Target::Mob(id)) => game.entities.mobs.iter().position(|m| m.id == id).unwrap(),
+        Some(super::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     }
 }
@@ -140,7 +145,7 @@ fn two_leads_on_one_fence_share_one_knot() {
     let id = knots(&game)[0];
     let uuid = knot_uuid(&mut game);
     let other = mob(&mut game, OTHER_PIG);
-    let other = game.entities.mobs[other].id;
+    let other = game.entities.mobs[other].core.id;
     game.break_leash(other, false, false);
     assert_eq!(knots(&game), [id]);
     assert_eq!(knot_uuid(&mut game), uuid);
@@ -156,7 +161,7 @@ fn a_knot_tied_again_after_its_last_lead_is_a_new_entity() {
     let first = knots(&game)[0];
     let first_uuid = knot_uuid(&mut game);
     let pig = mob(&mut game, PIG);
-    let pig = game.entities.mobs[pig].id;
+    let pig = game.entities.mobs[pig].core.id;
     game.break_leash(pig, false, false);
     assert!(knots(&game).is_empty(), "no lead holds it: gone");
     assert!(!game.run_command(&format!("execute if entity {AT_FENCE}")));

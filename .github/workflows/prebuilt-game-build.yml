@@ -57,13 +57,13 @@ jobs:
           CROSS_MACOS: ${{ inputs.dev && vars.DEV_ON_DYNA_MACOS || '' }}
           # The launcher builds native mods with the windows-gnu toolchain and its own MinGW linker.
           ALL: >-
-            [{"name": "linux", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04", "blacksmith": "blacksmith-16vcpu-ubuntu-2204",
+            [{"name": "linux", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "linkage": true},
-            {"name": "linux-server", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04", "blacksmith": "blacksmith-16vcpu-ubuntu-2204",
+            {"name": "linux-server", "dyna": "DEV_ON_DYNA_LINUX", "os": "ubuntu-22.04",
               "target": "x86_64-unknown-linux-gnu", "server": true},
-            {"name": "windows", "dyna": "DEV_ON_DYNA_WINDOWS", "os": "windows-latest", "blacksmith": "blacksmith-16vcpu-windows-2025",
+            {"name": "windows", "dyna": "DEV_ON_DYNA_WINDOWS", "os": "windows-latest",
               "target": "x86_64-pc-windows-gnu", "linkage": true},
-            {"name": "macos", "dyna": "DEV_ON_DYNA_MACOS", "os": "macos-15", "blacksmith": "blacksmith-6vcpu-macos-15", "target": "aarch64-apple-darwin"}]
+            {"name": "macos", "dyna": "DEV_ON_DYNA_MACOS", "os": "macos-15", "target": "aarch64-apple-darwin"}]
         run: |
           case "$LEGS" in
             all) pick='.' ;;
@@ -83,19 +83,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.fresh.outputs.matrix) }}
-    # Blacksmith's machines (owner, 2026-11-18): 16 vCPUs for Linux and Windows, the M4 Mac, the same images as
-    # GitHub's with the Rust cache beside them. The repository variable BLACKSMITH=off puts every leg back on `os`.
-    # BLACKSMITH_DEV=on (the owner's switch; unset or anything else is off) puts every leg of a Dev release back on
-    # Blacksmith while BLACKSMITH stays off (the Windows leg took 68m on GitHub's windows-latest on 2026-11-25);
-    # BLACKSMITH_DEV_MACOS=on does so for its macOS leg alone (88m36 on GitHub's macos-15 the same day).
-    # DEV_ON_DYNA_LINUX (both Linux legs), DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS (the owner's switches; unset or
-    # anything but `on` is off) build that leg of a Dev release on Dyna's Linux runners instead (docs/release-flow.md):
-    # Linux against glibc 2.35 with zig, the windows-gnu and macOS legs cross-compiled (tools/ci/cross/). `cross-check`
-    # below runs what needs the leg's own platform, on GitHub's runner.
-    runs-on: >-
-      ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' ||
-      (vars.BLACKSMITH != 'off' || (inputs.dev && (vars.BLACKSMITH_DEV == 'on' || (matrix.name == 'macos' && vars.BLACKSMITH_DEV_MACOS == 'on'))))
-      && matrix.blacksmith || matrix.os }}
+    # Build on GitHub-hosted runners (or dyna-large if a DEV_ON_DYNA_* switch is explicitly set on a Dev build).
+    runs-on: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' || matrix.os }}
     # Hosted macOS runner speed varies: 41 to 90+ minutes observed. Windows without its build cache (the first run after
     # a lock or toolchain change saves it) takes over 85 minutes in "Build and collect" alone.
     timeout-minutes: ${{ (matrix.os == 'macos-15' && 120) || (matrix.os == 'windows-latest' && 180) || 90 }}

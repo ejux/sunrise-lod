@@ -237,6 +237,26 @@ impl BlockHit {
     }
 }
 
+/// The look a block presents to its neighbours' connected textures
+/// (`LevelRef::set_appearance`): NeoForge's `BlockState.getAppearance` answer, published as data.
+#[derive(sunrise_mod_api_macros::Wire, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// exhaustive: the presented state and the sides it is presented toward are the whole value
+pub struct Appearance {
+    /// The state a connected texture reads in place of the block's own.
+    pub state: BlockState,
+    /// The sides it is presented toward, one bit per `Direction` ordinal (down 0, up 1, north 2,
+    /// south 3, west 4, east 5). A neighbour sees it only when a side of this block that faces the
+    /// neighbour is in the mask; an empty mask presents nothing.
+    pub faces: u8,
+}
+
+impl Appearance {
+    /// New.
+    pub fn new(state: BlockState, faces: u8) -> Self {
+        Self { state, faces }
+    }
+}
+
 /// The result of previewing a tool's block transformation. Applying it is a separate action.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

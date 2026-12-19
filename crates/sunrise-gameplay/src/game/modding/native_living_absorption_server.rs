@@ -40,7 +40,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };

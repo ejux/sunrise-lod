@@ -42,7 +42,7 @@ fn with_scene(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
             id: PAINTING,
             pos: [4, 70, 6],
             facing: 0,
-            variant: "minecraft:kebab".into(),
+            variant: Some("minecraft:kebab".into()),
             asset: None,
             width: 1,
             height: 1,
@@ -96,18 +96,24 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
         // Open air: the whole way.
         assert_eq!(
             game.entity_move_by(stand, [0.0, 0.0, 1.0], MoveCause::SelfMovement),
-            Some([0.0, 0.0, 1.0])
+            Ok([0.0, 0.0, 1.0])
         );
-        assert_eq!(game.entities.armor_stands[0].position.z, 1.5);
-        game.entities.armor_stands[0].velocity = Vec3::new(0.3, 0.0, 0.1);
-        // Towards the wall at x = 2: the stand's half width (0.25) stops it at x = 1.75.
+        assert_eq!(game.entities.armor_stands[0].core.position.z, 1.5);
+        game.entities.armor_stands[0].core.velocity = Vec3::new(0.3, 0.0, 0.1);
+        // Towards the wall at x = 2: the stand's half width (0.25) stops it at x = 1.75
+        // (`2.0 - 0.25 = 1.75`, displacement `1.75 - 0.5 = 1.25`, both exact in IEEE-754 double).
         let moved = game
             .entity_move_by(stand, [3.0, 0.0, 0.0], MoveCause::SelfMovement)
             .unwrap();
-        assert!((moved[0] - 1.25).abs() < 1.0e-6 && moved[1] == 0.0 && moved[2] == 0.0);
-        assert!((game.entities.armor_stands[0].position.x - 1.75).abs() < 1.0e-6);
+        assert_eq!(moved[0].to_bits(), 1.25_f64.to_bits());
+        assert_eq!(moved[1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(moved[2].to_bits(), 0.0_f64.to_bits());
         assert_eq!(
-            game.entities.armor_stands[0].velocity,
+            game.entities.armor_stands[0].core.position.x.to_bits(),
+            1.75_f64.to_bits()
+        );
+        assert_eq!(
+            game.entities.armor_stands[0].core.velocity,
             Vec3::new(0.3, 0.0, 0.1),
             "a blocked move keeps the velocity"
         );
@@ -118,8 +124,9 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
             .unwrap();
         assert_eq!(moved, [1.0, 0.0, 0.0]);
         game.entities.armor_stands[0].marker = false;
-        // A piston's cause applies its per-tick limit, 0.51 a block on an axis: a second move in
-        // the same tick (a mob keeps its own budget) goes nowhere.
+        // A piston's cause applies its per-tick limit (`Mth.clamp(delta + 0.0, -0.51, 0.51) - 0.0 = 0.51`):
+        // a second move in the same tick (a mob keeps its own budget) goes nowhere.
+        // At x = 8.5, `(8.5 + 0.51) - 8.5 = 0.5099999999999998` in IEEE-754 double.
         let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
         game.entities.mobs.push(sunrise_sim::mobs::Mob::new(
             PIG,
@@ -131,24 +138,30 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
         let first = game
             .entity_move_by(pig, [1.0, 0.0, 0.0], MoveCause::Piston)
             .unwrap();
-        assert!((first[0] - 0.51).abs() < 1.0e-6);
+        assert_eq!(first[0].to_bits(), 0.5099999999999998_f64.to_bits());
+        assert_eq!(first[1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(first[2].to_bits(), 0.0_f64.to_bits());
         assert_eq!(
             game.entity_move_by(pig, [1.0, 0.0, 0.0], MoveCause::Piston),
-            Some([0.0; 3])
+            Ok([0.0; 3])
         );
-        // Bad deltas, hanging entities and a stale handle.
+        // Large finite deltas are accepted (no artificial ±64 cap; piston still caps at 0.51).
+        // At x = 2.75, `(2.75 + 0.51) - 2.75 = 0.5099999999999998` in IEEE-754 double.
+        let big = game
+            .entity_move_by(stand, [65.0, 0.0, 0.0], MoveCause::Piston)
+            .unwrap();
+        assert_eq!(big[0].to_bits(), 0.5099999999999998_f64.to_bits());
+        assert_eq!(big[1].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(big[2].to_bits(), 0.0_f64.to_bits());
+        // Non-finite deltas, hanging entities and a stale handle.
         assert_eq!(
             game.entity_move_by(stand, [f64::NAN; 3], MoveCause::Piston),
-            None
-        );
-        assert_eq!(
-            game.entity_move_by(stand, [65.0, 0.0, 0.0], MoveCause::Piston),
-            None
+            Err(mod_api::MoveWriteError::NotFinite)
         );
         let frame = game.entity(FRAME).unwrap();
         assert_eq!(
             game.entity_move_by(frame, [1.0, 0.0, 0.0], MoveCause::SelfMovement),
-            None
+            Err(mod_api::MoveWriteError::Unavailable)
         );
         let gone = mod_api::EntityRef::new(
             mod_api::WorldEpoch::new(stand.epoch().get() + 1),
@@ -156,7 +169,7 @@ fn move_by_stops_at_a_wall_and_refuses_what_has_no_physics() {
         );
         assert_eq!(
             game.entity_move_by(gone, [1.0, 0.0, 0.0], MoveCause::SelfMovement),
-            None
+            Err(mod_api::MoveWriteError::Stale)
         );
     });
 }

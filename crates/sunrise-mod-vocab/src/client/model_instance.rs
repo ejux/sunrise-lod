@@ -162,12 +162,15 @@ pub trait InstanceGroupContext {
     }
 }
 
-/// Opaque access to the retained-group operations, not to the world or other client services.
+/// Opaque access to the retained-group, prepared-item and text-mesh operations, not to the world
+/// or other client services.
 // hidden: only the handle can open the group backend.
-// exhaustive: private field; only constructed inside this crate.
+// exhaustive: crate-private field; only constructed inside this crate.
 // no wire: scoped backend borrow.
 #[doc(hidden)]
-pub struct InstanceGroupBackendRef<'a>(&'a dyn crate::prelude::ClientRenderClientBackend);
+pub struct InstanceGroupBackendRef<'a>(
+    pub(crate) &'a dyn crate::prelude::ClientRenderClientBackend,
+);
 
 impl<H: crate::ClientHost + ?Sized> InstanceGroupContext for H {
     fn instance_group_backend(&self) -> Option<InstanceGroupBackendRef<'_>> {
@@ -417,10 +420,16 @@ mod tests {
                 self.calls.borrow_mut().push("prepared_item_destroy");
                 Ok(())
             }
+            fn text_mesh_destroy(&self, _: crate::TextMeshRef) -> Result<(), crate::TextMeshError> {
+                self.calls.borrow_mut().push("text_mesh_destroy");
+                Ok(())
+            }
         }
 
         let item = PreparedItemRef::from_parts(2, 0).unwrap();
         assert_eq!(item.destroy(&Bare), Err(crate::ModelError::StaleModel));
+        let text = crate::TextMeshRef::from_parts(3, 0).unwrap();
+        assert_eq!(text.destroy(&Bare), Err(crate::TextMeshError::Stale));
 
         let host = Recording {
             calls: std::cell::RefCell::new(Vec::new()),
@@ -432,6 +441,7 @@ mod tests {
             .unwrap();
         group.destroy(&host).unwrap();
         item.destroy(&host).unwrap();
+        text.destroy(&host).unwrap();
         assert_eq!(
             *host.calls.borrow(),
             vec![
@@ -439,7 +449,8 @@ mod tests {
                 "set_len",
                 "set_transform",
                 "destroy",
-                "prepared_item_destroy"
+                "prepared_item_destroy",
+                "text_mesh_destroy"
             ]
         );
     }

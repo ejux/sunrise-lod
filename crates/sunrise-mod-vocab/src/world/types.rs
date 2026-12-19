@@ -457,10 +457,86 @@ impl LevelRef {
     pub fn entity_by_uuid(self, host: &dyn ServerHost, uuid: EntityUuid) -> Option<EntityRef> {
         crate::backend::backend_of(host)?.level_entity_by_uuid(self, uuid)
     }
+    /// Side: both.
+    /// Check the block light at `pos` again (`LevelLightEngine.checkBlock`), at the level's
+    /// next light update, as an edit there is checked; checking the same position again before
+    /// then queues nothing. A block declaring `dynamic_light` is asked `light_emission` again
+    /// first: the light engine never asks on its own, so a part whose answer reads more than
+    /// the block's state (the block below, the depth, synced block-entity data) calls this
+    /// when that changes. On a server, clients take the new light from the server's light
+    /// update and ask their own parts again. On a client, it asks the client's `light_emission`
+    /// part again and queues on the client's own `light_edits` to relight locally; nothing goes
+    /// to the server. False, with nothing queued, off the level in place, for a stale handle,
+    /// for a viewed foreign client level, before client login, and for a position that isn't
+    /// loaded or is outside build height.
+    /// Pass the active server or client hook host, or borrow its `HostSide`.
+    pub fn check_light(self, host: &mut (impl HostSideMut + ?Sized), pos: [i32; 3]) -> bool {
+        match host.host_side_mut() {
+            HostSide::Server(host) => crate::backend::backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+            HostSide::Client(host) => crate::backend::client_backend_mut_of(host)
+                .is_some_and(|backend| backend.level_check_light(self, pos)),
+        }
+    }
     /// The open of the world the handle belongs to.
     pub fn epoch(self) -> WorldEpoch {
         self.epoch
     }
+}
+
+#[cfg(test)]
+#[test]
+fn check_light_uses_the_active_sides_backend() {
+    struct Stub {
+        server_calls: Vec<[i32; 3]>,
+        client_calls: Vec<[i32; 3]>,
+    }
+    impl Host for Stub {}
+    crate::impl_host_areas!(Stub);
+    impl ServerHost for Stub {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(BackendMutRef::of(self))
+        }
+    }
+    crate::impl_server_host_areas!(Stub);
+    impl BackendMut for Stub {}
+    crate::impl_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.server_calls.push(pos);
+            true
+        }
+    }
+    impl ClientHost for Stub {
+        fn client_backend_mut(&mut self) -> Option<ClientBackendMutRef<'_>> {
+            Some(ClientBackendMutRef::of(self))
+        }
+    }
+    crate::impl_client_host_areas!(Stub);
+    impl ClientBackendMut for Stub {}
+    crate::impl_client_backend_mut_areas!(Stub, except(level_light));
+    impl prelude::LevelLightClientBackendMut for Stub {
+        fn level_check_light(&mut self, _: LevelRef, pos: [i32; 3]) -> bool {
+            self.client_calls.push(pos);
+            true
+        }
+    }
+
+    let level = LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD);
+    let mut stub = Stub {
+        server_calls: Vec::new(),
+        client_calls: Vec::new(),
+    };
+    assert!(level.check_light(&mut stub, [1, 64, 2]));
+    assert!(level.check_light(&mut stub as &mut dyn ServerHost, [3, 64, 4]));
+    let mut server_side = HostSide::Server(&mut stub);
+    assert!(level.check_light(&mut server_side, [5, 64, 6]));
+    let client: &mut dyn ClientHost = &mut stub;
+    assert!(level.check_light(client, [7, 64, 8]));
+    let mut client_side = HostSide::Client(client);
+    assert!(level.check_light(&mut client_side, [9, 64, 10]));
+    assert_eq!(stub.server_calls, [[1, 64, 2], [3, 64, 4], [5, 64, 6]]);
+    assert_eq!(stub.client_calls, [[7, 64, 8], [9, 64, 10]]);
 }
 
 /// A live watered area in one server level. Created by [`LevelRef::add_water_ticket`].
@@ -1873,6 +1949,20 @@ pub trait LevelHost {
     fn has_item_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
         None
     }
+    /// Whether the first provider for [`crate::ENERGY`] at `pos` and `side` answers, as in
+    /// NeoForge's `Level.getCapability(Capabilities.Energy.BLOCK, pos, side)`. `None` as the
+    /// side means unsided, not a search over faces. A provider with zero capacity still answers.
+    /// Returns `Some(false)` for a resident block with no answer, and `None` for an unavailable
+    /// view, unloaded chunk or invalid position. Clients use their resident world and installed
+    /// providers. The game's own answer is a buffer declared with `Registrar::block_energy`. The
+    /// declared-buffer table is built only by the server's block entity pass, so a client view
+    /// (a placement prediction included), or a server before its first block entity pass, cannot
+    /// resolve the game's buffer. Where it would reach it, at a resident mod block entity that no
+    /// provider registered `before_game` answers for, it returns `None`, and no provider after
+    /// the game's is asked. Does not allocate a handler, load chunks or query the server.
+    fn has_energy_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
+        None
+    }
     /// The number of slots on this side, using local resident storage on client views.
     /// Never generates loot or loads chunks. None for unloaded positions or
     /// unsupported storage. Owning game thread only, never in worker hook bodies.
@@ -2018,6 +2108,15 @@ pub trait LevelHost {
     /// (`>= 9`). Both sides answer for the level the view belongs to. None where
     /// [`Self::is_raining`] is None.
     fn sky_darken(&self) -> Option<i32> {
+        None
+    }
+    /// The dimension of the level this view belongs to, as `LevelRef::dimension` gives it
+    /// (`DimensionKey::OVERWORLD`), so a hook that carries no dimension can name the level it
+    /// fires in. Both sides answer for the level the view belongs to; the returned
+    /// `DimensionKey` compares directly or borrows its name via `dim.id(host)` where a `Host` is
+    /// available. `None` in a callback whose level view has no dimension: the friction and hit
+    /// hooks have none.
+    fn dimension(&self) -> Option<DimensionKey> {
         None
     }
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
@@ -2564,5 +2663,34 @@ impl BossBarOverlay {
     /// The overlay with that name, or None for one vanilla doesn't have.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|overlay| overlay.name() == name)
+    }
+}
+
+#[cfg(test)]
+mod level_host_dimension_tests {
+    use crate::{BlockEntityRef, Compound, DimensionKey, LevelHost, LevelRandomHost};
+
+    struct BareLevel;
+
+    impl LevelHost for BareLevel {
+        fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_level_view_that_does_not_know_its_level_answers_no_dimension() {
+        let level = BareLevel;
+        assert_eq!(level.dimension(), None);
+        assert_eq!(LevelHost::dimension(&level), None);
+    }
+
+    /// Compile-only: a level random host, such as the one `pre_remove_side_effects` lends,
+    /// reaches the dimension through its `LevelHost` supertrait.
+    #[allow(dead_code)]
+    fn a_dimension_is_reachable_through_a_random_host(
+        host: &mut dyn LevelRandomHost,
+    ) -> Option<DimensionKey> {
+        host.dimension()
     }
 }

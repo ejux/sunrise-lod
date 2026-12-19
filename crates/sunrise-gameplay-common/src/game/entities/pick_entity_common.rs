@@ -98,7 +98,7 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| m.kind.id.as_str())
             .or_else(|| {
                 self.entities
@@ -111,11 +111,11 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             // Mob.getPickResult: SpawnEggItem.byId.
             let egg = format!("{kind}_spawn_egg");
             return self.items().get(&egg).map(|_| ItemStack::new(&egg, 1));
-        } else if let Some(b) = self.entities.boats.iter().find(|b| b.id == id) {
+        } else if let Some(b) = self.entities.boats.iter().find(|b| b.core.id == id) {
             b.entity_type()
-        } else if let Some(c) = self.entities.carts.iter().find(|c| c.id == id) {
+        } else if let Some(c) = self.entities.carts.iter().find(|c| c.core.id == id) {
             c.kind.item().to_owned()
-        } else if self.entities.armor_stands.iter().any(|a| a.id == id) {
+        } else if self.entities.armor_stands.iter().any(|a| a.core.id == id) {
             "minecraft:armor_stand".to_owned()
         } else if let Some(c) = self.entities.cushions.iter().find(|c| c.id == id) {
             c.item()
@@ -153,7 +153,7 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == uid)
+                    .find(|m| m.core.id == uid)
                     .map(|m| m.bounds())
                     .or_else(|| self.tracked_special_box(id))
                     .or_else(|| self.side_pick_knot_fence(uid).map(knot_bounds))?;

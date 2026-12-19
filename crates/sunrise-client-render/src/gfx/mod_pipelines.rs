@@ -1236,28 +1236,7 @@ pub(super) fn sampled_layout_entries(
     nearest: bool,
 ) -> [wgpu::BindGroupLayoutEntry; 2] {
     let filterable = !nearest && sampler_filtering(sampler);
-    [
-        wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        },
-        wgpu::BindGroupLayoutEntry {
-            binding: binding + 1,
-            visibility,
-            ty: wgpu::BindingType::Sampler(if filterable {
-                wgpu::SamplerBindingType::Filtering
-            } else {
-                wgpu::SamplerBindingType::NonFiltering
-            }),
-            count: None,
-        },
-    ]
+    super::oit::texture_sampler_layout(binding, visibility, filterable)
 }
 
 /// The device sampler for a mod set-1 [`Sampler`] entry, made once when its pipeline is
@@ -1972,22 +1951,7 @@ impl ModPipelines {
                     continue;
                 }
                 oit_samplers.push((binding, sample_idx));
-                layout_entries.push(wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: stages,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                });
-                layout_entries.push(wgpu::BindGroupLayoutEntry {
-                    binding: binding + 1,
-                    visibility: stages,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count: None,
-                });
+                layout_entries.extend(super::oit::sample_layout(binding, stages));
             }
             let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Mod pipeline OIT"),
@@ -2815,16 +2779,11 @@ impl ModPipelines {
                         resource: buf.as_entire_binding(),
                     });
                 }
-                for &(binding, sample_idx) in &stage.oit_samplers {
-                    entries.push(wgpu::BindGroupEntry {
-                        binding,
-                        resource: wgpu::BindingResource::TextureView(samples.views[sample_idx]),
-                    });
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: binding + 1,
-                        resource: wgpu::BindingResource::Sampler(&self.non_filtering_sampler),
-                    });
-                }
+                entries.extend(super::oit::sample_entries(
+                    &stage.oit_samplers,
+                    &samples.views,
+                    &self.non_filtering_sampler,
+                ));
                 stage.group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Mod pipeline OIT"),
                     layout: &stage.group_layout,

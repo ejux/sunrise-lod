@@ -11,6 +11,7 @@ When a scene block includes a mod block entity, `block_entity_submit` draws it u
 a read-only borrow of the supplied entity data (`event.entity.nbt()`, `item_slot`,
 `copy_item_slot`) and full-bright lighting. The hook's `pos` is relative to
 the scene; it does not identify a block in the client level.
+A face whose neighbour lies outside the `i32` coordinate range is not occluded by a scene block.
 
 For a menu screen, use the draw context from `MenuScreen::with_draw(|host, frame, draw| ...)`.
 Build a scene in the factory and capture it by value in the draw callback so its state belongs to

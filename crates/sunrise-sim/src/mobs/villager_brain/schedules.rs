@@ -64,7 +64,7 @@ pub struct Bx<'a, 'w, 'l> {
 /// `register_behaviors` dispatch can run on the owning `Game` first.
 pub fn ensure_brain(m: &mut Mob, game_time: i64, day_time: i64) {
     if brain(m).is_none() {
-        let seed = i64::from(m.id);
+        let seed = i64::from(m.core.id);
         init(m, game_time, day_time, seed);
     }
 }

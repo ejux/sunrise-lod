@@ -257,6 +257,7 @@ Reads accept `Host`; writes accept `ServerHost`.
 | `respawn_config(host)` | Reads the respawn point; `Some(None)` means no point is set. |
 | `set_respawn_config(host, config)` | Sets the point as `/spawnpoint` does, including the `player_set_spawn` veto. Refuses stale, unavailable or dead players (except the original in `player_respawn_position`), unknown dimensions, non-finite yaw and canceled changes. |
 | `text_filtering(host)` | Reads the option announced by the player's client. |
+| `language(host)` | Reads the language announced by the player's client (`"en_us"` for the player running the server or a connectionless acting player; `None` for a stale or unavailable player). |
 | `sleep_ignored(host)` | Reads the sleep-count exclusion setting. |
 | `counts_for_sleep(host)` | Reports whether the player counts toward the night skip. |
 | `sleep_timer(host)` / `set_sleep_timer(host, ticks)` | Reads or writes the signed `Player.sleepCounter`. The write does not move the player or change bed occupancy; the normal tick handles the sleep and wake thresholds. |

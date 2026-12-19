@@ -18,7 +18,7 @@ pub(crate) fn aim_trident_at_wall(
         .unwrap();
     game.world.set(2, 64, 0, stone).unwrap();
     let mut t = ThrownTrident::remote(71, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
-    t.velocity = Vec3::new(4.0, 0.0, 0.0);
+    t.core.velocity = Vec3::new(4.0, 0.0, 0.0);
     t.owner = 7;
     t.left_owner = true;
     t.has_been_shot = false;
@@ -47,13 +47,13 @@ fn an_already_discarded_trident_is_not_ticked_before_sweep() {
         assert!(actor.entity(71).is_none());
         let (age, at) = (
             actor.entities.tridents[0].age,
-            actor.entities.tridents[0].position,
+            actor.entities.tridents[0].core.position,
         );
         actor.tick_tridents();
         assert_eq!(
             (
                 actor.entities.tridents[0].age,
-                actor.entities.tridents[0].position
+                actor.entities.tridents[0].core.position
             ),
             (age, at)
         );

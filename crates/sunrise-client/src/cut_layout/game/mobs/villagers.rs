@@ -1,5 +1,7 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "parity-fixtures"))]
+#[cfg(test)]
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_sim::mobs::Mob;
 #[cfg(test)]
 pub(crate) mod off_level_tests {
@@ -48,7 +50,7 @@ pub(crate) mod off_level_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "tests/villager_witness_tests.rs"]
 pub(crate) mod witness_tests;
 
@@ -127,7 +129,7 @@ pub(crate) mod birth_tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .extra
                     .age,
@@ -143,7 +145,7 @@ pub(crate) mod birth_tests {
             .mobs
             .iter()
             .filter(|m| m.seen(None, game.items()).bed == Some(BED))
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect()
     }
 
@@ -189,15 +191,15 @@ pub(crate) mod birth_tests {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id != parent && m.id != partner)
+            .find(|m| m.core.id != parent && m.core.id != partner)
             .unwrap();
         assert_eq!(baby.extra.age, -24000);
         assert_eq!(baby.extra.variant, 2);
         assert_eq!(baby.extra.bed, Some(BED));
-        assert_eq!(bed_owners(game), vec![baby.id]);
+        assert_eq!(bed_owners(game), vec![baby.core.id]);
         assert_eq!(
             game.server.lan_queues.entity_events,
-            vec![(baby.id as i32, 12)]
+            vec![(baby.core.id as i32, 12)]
         );
     }
 
@@ -252,6 +254,8 @@ pub(crate) mod birth_tests {
         });
     }
 }
+#[cfg(test)]
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
+#[cfg(test)]
 use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;

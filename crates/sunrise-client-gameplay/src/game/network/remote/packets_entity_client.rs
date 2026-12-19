@@ -131,8 +131,8 @@ impl crate::game::ClientGame<'_> {
                     && m.species() == sunrise_sim::mobs::Species::Rabbit
                 {
                     let sample = (
-                        m.position,
-                        m.velocity,
+                        m.core.position,
+                        m.core.velocity,
                         f64::from(m.width()),
                         m.ground.supporting_block.map(|p| [p.x, p.y, p.z]),
                     );
@@ -220,7 +220,7 @@ impl crate::game::ClientGame<'_> {
                 .mob_index
                 .get(&self.common.entities.mobs, p.id as u32)
         {
-            let (at, w, h) = (m.position, f64::from(m.width()), f64::from(m.height()));
+            let (at, w, h) = (m.core.position, f64::from(m.width()), f64::from(m.height()));
             self.death_poof([at.x, at.y, at.z], w, h);
         }
         if p.event == sunrise_gameplay_common::game::totem_common::TOTEM_EVENT {
@@ -233,7 +233,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == p.id as u32)
+                .any(|m| m.core.id == p.id as u32)
         {
             self.poof_particles(p.id as u32);
         }
@@ -250,7 +250,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|pr| pr.id == p.id as u32)
+                .find(|pr| pr.core.id == p.id as u32)
                 .and_then(|pr| {
                     let item = match pr.kind {
                         sunrise_sim::projectiles::ProjectileKind::Snowball => "minecraft:snowball",
@@ -258,7 +258,10 @@ impl crate::game::ClientGame<'_> {
                         sunrise_sim::projectiles::ProjectileKind::Thrown(t) => t.item,
                         _ => return None,
                     };
-                    Some(([pr.position.x, pr.position.y, pr.position.z], item))
+                    Some((
+                        [pr.core.position.x, pr.core.position.y, pr.core.position.z],
+                        item,
+                    ))
                 });
             if let Some((at, item)) = crumbs {
                 self.item_burst(at, item);
@@ -286,8 +289,8 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == p.id as u32)
-                    .map(|m| [m.position.x, m.position.y, m.position.z])
+                    .find(|m| m.core.id == p.id as u32)
+                    .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
             };
             if let Some(at) = at {
                 self.honey_entity_particles(at, p.event);
@@ -328,7 +331,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == p.id as u32)
+            .find(|a| a.core.id == p.id as u32)
         {
             a.client_effects.list.retain(|e| e.id != id);
         }
@@ -343,23 +346,28 @@ impl crate::game::ClientGame<'_> {
         let single = std::slice::from_ref(entry);
         let size_key = self.synched_size_key(id as u32);
         if let Some(r) = self.client.remote.as_mut() {
-            if let (0, Value::Byte(flags)) = (index, value) {
-                if let Some(t) = r.entities.get_mut(&id) {
-                    t.on_fire = flags & 1 != 0;
-                }
-                if flags & 0x40 != 0 {
-                    r.glowing.insert(id);
-                } else {
-                    r.glowing.remove(&id);
+            if let Some(t) = r.entities.get_mut(&id) {
+                match (index, value) {
+                    (0, Value::Byte(flags)) => t.on_fire = flags & 1 != 0,
+                    (1, Value::Int(air)) => t.air_supply = Some(*air),
+                    (2, Value::OptText(name)) => t.custom_name = name.clone(),
+                    (2, Value::Text(name)) => t.custom_name = Some(name.clone()),
+                    (3, Value::Bool(visible)) => t.custom_name_visible = *visible,
+                    (4, Value::Bool(silent)) => t.silent = *silent,
+                    (5, Value::Bool(no_gravity)) => t.no_gravity = *no_gravity,
+                    (7, Value::Int(ticks)) => t.ticks_frozen = *ticks,
+                    _ => {}
                 }
             }
-            if let (4, Value::Bool(silent)) = (index, value) {
-                if id == r.entity_id {
-                    r.local_entity_silent = *silent;
+            match (index, value) {
+                (0, Value::Byte(flags)) if flags & 0x40 != 0 => {
+                    r.glowing.insert(id);
                 }
-                if let Some(t) = r.entities.get_mut(&id) {
-                    t.silent = *silent;
+                (0, Value::Byte(_)) => {
+                    r.glowing.remove(&id);
                 }
+                (4, Value::Bool(silent)) if id == r.entity_id => r.local_entity_silent = *silent,
+                _ => {}
             }
             // Entity.DATA_CUSTOM_NAME and DATA_CUSTOM_NAME_VISIBLE of a general row.
             if let Some(row) = r.general.rows.get_mut(&id) {
@@ -367,60 +375,25 @@ impl crate::game::ClientGame<'_> {
                     (2, Value::OptText(name)) => {
                         row.custom_name = name.as_ref().map(sunrise_client::entity_nbt::name_text);
                     }
+                    (2, Value::Text(name)) => {
+                        row.custom_name = Some(sunrise_client::entity_nbt::name_text(name));
+                    }
                     (3, Value::Bool(visible)) => row.custom_name_visible = *visible,
                     (5, Value::Bool(no_gravity)) => row.no_gravity = *no_gravity,
                     _ => {}
                 }
             }
         }
-        // Entity.DATA_SHARED_FLAGS_ID, DATA_CUSTOM_NAME and
-        // DATA_CUSTOM_NAME_VISIBLE: server NPCs and holograms rely on
-        // these instead of saved NBT.
-        if let Some(m) = self
-            .common
-            .mob_index
-            .get_mut(&mut self.common.entities.mobs, id as u32)
-        {
-            match (index, value) {
-                (0, Value::Byte(flags)) => {
-                    m.invisible = flags & 0x20 != 0;
-                    m.glowing = flags & 0x40 != 0;
-                }
-                (2, Value::OptText(name)) => {
-                    let text = name.as_ref().map(sunrise_sim::entity_nbt::name_text);
-                    m.custom_name = text.as_ref().map(sunrise_game_data::text::Text::plain);
-                    m.custom_name_text = text;
-                }
-                (2, Value::Text(name)) => {
-                    let text = sunrise_sim::entity_nbt::name_text(name);
-                    m.custom_name = Some(text.plain());
-                    m.custom_name_text = Some(text);
-                }
-                (3, Value::Bool(visible)) => m.name_visible = *visible,
-                // Entity.DATA_NO_GRAVITY: `isNoGravity` in the client's own travel.
-                (5, Value::Bool(no_gravity)) => m.no_gravity = *no_gravity,
-                _ => {}
-            }
-        }
-        // Entity.DATA_NO_GRAVITY of an item, which may come before its stack
-        // (`DATA_ITEM`, 8) and so before the item is made.
-        if let (5, Value::Bool(no_gravity)) = (index, value) {
-            if let Some(item) = self
+        // An item body may not exist until DATA_ITEM arrives; the tracker already has the flag.
+        if let (5, Value::Bool(no_gravity)) = (index, value)
+            && let Some(item) = self
                 .common
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == id as u32)
-            {
-                item.no_gravity = *no_gravity;
-            } else if let Some(pending) = self
-                .client
-                .remote
-                .as_mut()
-                .and_then(|r| r.pending_items.get_mut(&id))
-            {
-                pending.no_gravity = *no_gravity;
-            }
+                .find(|d| d.core.id == id as u32)
+        {
+            item.no_gravity = *no_gravity;
         }
         self.remote_mob_data(id, single);
         if let Some(m) = self
@@ -443,8 +416,6 @@ impl crate::game::ClientGame<'_> {
             .get_mut(&mut self.common.entities.mobs, id as u32)
         {
             match (index, value) {
-                // Entity.DATA_TICKS_FROZEN: isFullyFrozen shakes it.
-                (7, Value::Int(ticks)) => m.ticks_frozen = *ticks,
                 // Strider.DATA_SUFFOCATING (after AgeableMob's two
                 // and DATA_BOOST_TIME): a cold strider shakes.
                 (19, Value::Bool(cold)) if m.species() == sunrise_sim::mobs::Species::Strider => {
@@ -460,7 +431,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == id as u32 && &*m.kind.id == "minecraft:mannequin");
+            .any(|m| m.core.id == id as u32 && &*m.kind.id == "minecraft:mannequin");
         let other = mannequin
             || self
                 .client
@@ -483,7 +454,7 @@ impl crate::game::ClientGame<'_> {
                         // setPosToBed leaves the server's position alone
                         // when the client's bed has no sleep shape.
                         if let Some(at) = at {
-                            m.position = at;
+                            m.core.position = at;
                             m.previous = at;
                         }
                         m.head_pitch = 0.0;
@@ -668,17 +639,21 @@ impl crate::game::ClientGame<'_> {
         {
             self.remote_item_data(id, stack);
         }
-        // ExperienceOrb.DATA_VALUE (the icon's size).
-        if *index == 8
-            && let Value::Int(v) = value
-            && let Some(o) = self
+        if matches!(*index, 1 | 5 | 8)
+            && let Some(orb) = self
                 .common
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|o| o.id == id as u32)
+                .find(|orb| orb.core.id == id as u32)
         {
-            o.value = *v;
+            match (index, value) {
+                (1, Value::Int(air)) => orb.air = *air,
+                (5, Value::Bool(no_gravity)) => orb.no_gravity = *no_gravity,
+                // ExperienceOrb.DATA_VALUE (the icon's size).
+                (8, Value::Int(value)) => orb.value = *value,
+                _ => {}
+            }
         }
         self.remote_object_data(id, single);
         self.remote_projectile_data(id, single);
@@ -820,7 +795,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id as u32)
+            .find(|m| m.core.id == id as u32)
             .map(|m| m.kind.id.to_string())
     }
 }
@@ -830,3 +805,72 @@ use sunrise_gameplay_common::game::side_ops::player::PlayerSideGameExt as _;
 use sunrise_gameplay_common::game::block_props::BlockPropsGameExt1 as _;
 
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
+
+#[cfg(all(test, feature = "client"))]
+mod inherited_data_tests {
+    use super::*;
+    use crate::game::client_side::{remote_mob_data, remote_objects::apply_stand_data};
+    use sunrise_core::nbt::Tag;
+    use sunrise_protocol::{entity_data::serializer as s, registry::Builtin};
+    use sunrise_sim::{entities::ArmorStand, entity_nbt};
+
+    fn inherited_values(air: i32) -> [(u8, i32, Value); 5] {
+        [
+            (0, s::BYTE, Value::Byte(0x61)), // On fire, invisible and glowing.
+            (1, s::INT, Value::Int(air)),
+            (
+                2,
+                s::OPTIONAL_COMPONENT,
+                Value::OptText(Some(Tag::String("Replica".into()))),
+            ),
+            (3, s::BOOLEAN, Value::Bool(true)),
+            (5, s::BOOLEAN, Value::Bool(true)),
+        ]
+    }
+
+    #[test]
+    fn stand_metadata_saves_inherited_values_but_not_render_flags() {
+        let mut stand = ArmorStand::new(15, Vec3::ZERO, 0.0);
+        for (index, _, value) in inherited_values(150) {
+            apply_stand_data(&mut stand, index, &value);
+        }
+        let saved = entity_nbt::armor_stand_to_nbt(&stand, [0; 4], None, &Default::default());
+        assert_eq!(saved.get("NoGravity"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("Air"), Some(&Tag::Short(150)));
+        assert_eq!(
+            entity_nbt::name_text(saved.get("CustomName").unwrap()).plain(),
+            "Replica"
+        );
+        assert_eq!(saved.get("CustomNameVisible"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("Invisible"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("Fire"), Some(&Tag::Short(0)));
+        assert!(saved.get("Glowing").is_none());
+        assert!(stand.is_on_fire_with_synced(true));
+        assert!(!stand.is_on_fire_with_synced(false));
+    }
+
+    #[test]
+    fn mob_metadata_saves_inherited_values_but_not_render_flags() {
+        let mut mob = remote_mob_data::tests::fixture_mob("minecraft:zombie");
+        let mut values = Vec::from(inherited_values(120));
+        values.extend([
+            (4, s::BOOLEAN, Value::Bool(true)),
+            (7, s::INT, Value::Int(25)),
+        ]);
+        remote_mob_data::apply(&mut mob, &values, &Builtin::default(), 99);
+        let saved = entity_nbt::mob_to_nbt(&mob, [0; 4], None, None, |_| None, &Default::default());
+        assert_eq!(saved.get("Air"), Some(&Tag::Short(120)));
+        assert_eq!(
+            entity_nbt::name_text(saved.get("CustomName").unwrap()).plain(),
+            "Replica"
+        );
+        assert_eq!(saved.get("CustomNameVisible"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("Silent"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("NoGravity"), Some(&Tag::Byte(1)));
+        assert_eq!(saved.get("TicksFrozen"), Some(&Tag::Int(25)));
+        assert_eq!(saved.get("Fire"), Some(&Tag::Short(0)));
+        assert!(saved.get("Glowing").is_none());
+        assert!(mob.is_on_fire_with_synced(true));
+        assert!(!mob.is_on_fire_with_synced(false));
+    }
+}

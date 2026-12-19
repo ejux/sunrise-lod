@@ -463,6 +463,15 @@ fn with_solid_bit(flags: i64, force: Option<bool>, shape: &VoxelShape) -> i64 {
     (flags & !1) | i64::from(definition.calculate_solid(Some(shape)))
 }
 
+/// `flags` with its redstone conductor bit (bit 2, `state_flags::CONDUCTOR`) set from `shape`:
+/// vanilla's default `isRedstoneConductor` is `isCollisionShapeFullBlock`, so a declared shape
+/// that is not the full cube stops conducting, and one that is starts (#7154).
+fn with_conductor_bit(flags: i64, shape: &VoxelShape) -> Result<i64> {
+    const CONDUCTOR: i64 = 1 << 2;
+    let full = !shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?;
+    Ok((flags & !CONDUCTOR) | if full { CONDUCTOR } else { 0 })
+}
+
 /// Puts a declared state property's values on one of a block's state rows.
 /// Only `facts.json` keeps a state's own row, whose fifth field is
 /// `{"id": …, "properties": {…}}`; the other files' rows are per block, so

@@ -3,6 +3,7 @@
 //! `LeashFenceKnotEntity.interact`), loading and saving who holds what,
 //! breaking, and drawing the rope (`LeashFeatureRenderer`) and the knot.
 use super::commands_common::Target;
+use crate::game::server_side::lan_entities::commit_next_entity_id;
 use mod_api::LootDrops;
 use sunrise_core::nbt::Tag;
 use sunrise_gameplay_common::game::item_abilities::ability::SHEARS_HARVEST;
@@ -83,18 +84,14 @@ impl crate::game::ServerGame<'_> {
         let Some(Holder::Knot(fence)) = holder else {
             return;
         };
-        if self
+        if self.common.entities.mobs.iter().any(|m| {
+            m.core.id != departing && !m.removed && m.extra.leash == Some(Holder::Knot(fence))
+        }) || self
             .common
             .entities
-            .mobs
+            .boats
             .iter()
-            .any(|m| m.id != departing && !m.removed && m.extra.leash == Some(Holder::Knot(fence)))
-            || self
-                .common
-                .entities
-                .boats
-                .iter()
-                .any(|b| b.id != departing && b.leash == Some(Holder::Knot(fence)))
+            .any(|b| b.core.id != departing && b.leash == Some(Holder::Knot(fence)))
         {
             return;
         }
@@ -126,8 +123,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(&id) = self.server.knot_state.knot_ids.get(&fence) {
             return id;
         }
-        self.server.next_entity += 1;
-        let id = self.server.next_entity;
+        let id = commit_next_entity_id(&mut self.server.next_entity);
         self.server.knot_state.knot_ids.insert(fence, id);
         self.common.entities.knots.push(Knot {
             attachment_lifetime: Default::default(),
@@ -174,7 +170,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|mob| !mob.removed && mob.extra.leash == holder)
-            .map(|mob| mob.id)
+            .map(|mob| mob.core.id)
             .collect();
         let boats: Vec<_> = self
             .common
@@ -182,7 +178,7 @@ impl crate::game::ServerGame<'_> {
             .boats
             .iter()
             .filter(|boat| boat.leash == holder)
-            .map(|boat| boat.id)
+            .map(|boat| boat.core.id)
             .collect();
         self.server.knot_state.knot_ids.remove(&fence);
         self.common.entities.knots.retain(|knot| knot.id != id);
@@ -192,7 +188,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|mob| mob.id == id && mob.extra.leash == holder)
+                .any(|mob| mob.core.id == id && mob.extra.leash == holder)
             {
                 self.detach_leash(Target::Mob(id), true);
             }
@@ -203,7 +199,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .any(|boat| boat.id == id && boat.leash == holder)
+                .any(|boat| boat.core.id == id && boat.leash == holder)
             {
                 self.detach_leash(Target::Boat(id), true);
             }
@@ -323,9 +319,9 @@ impl crate::game::ServerGame<'_> {
             .filter(|&i| {
                 let m = &self.common.entities.mobs[i];
                 held_by_acting_player(m.extra.leash, m.extra.leash_player, acting)
-                    && (m.position.x - around.x).abs() <= 16.0
-                    && (m.position.y - around.y).abs() <= 16.0
-                    && (m.position.z - around.z).abs() <= 16.0
+                    && (m.core.position.x - around.x).abs() <= 16.0
+                    && (m.core.position.y - around.y).abs() <= 16.0
+                    && (m.core.position.z - around.z).abs() <= 16.0
             })
             .collect()
     }
@@ -351,7 +347,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == id && !m.alive());
+            .any(|m| m.core.id == id && !m.alive());
         let drop = drop
             && (!dying
                 || self
@@ -370,7 +366,7 @@ impl crate::game::ServerGame<'_> {
         let mobs: Vec<u32> = self
             .player_leashed(center)
             .into_iter()
-            .map(|i| self.common.entities.mobs[i].id)
+            .map(|i| self.common.entities.mobs[i].core.id)
             .collect();
         let boats = self.player_led_boats(center);
         if mobs.is_empty() && boats.is_empty() {
@@ -404,7 +400,13 @@ impl crate::game::ServerGame<'_> {
         };
         match target {
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 let old = m.extra.leash;
@@ -418,7 +420,13 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Target::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return false;
                 };
                 let old = self.common.entities.boats[i].leash;
@@ -446,14 +454,20 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == id && m.extra.leash.is_some());
+                    .any(|m| m.core.id == id && m.extra.leash.is_some());
                 if held {
                     self.break_leash(id, drop, false);
                 }
                 held
             }
             Target::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return false;
                 };
                 let held = self.common.entities.boats[i].leash.is_some();
@@ -484,12 +498,12 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .and_then(|m| {
                 let holder = m.extra.leash;
                 sunrise_sim::mobs::leash::remove(m)?;
                 Some((
-                    [m.position.x, m.position.y, m.position.z],
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
                     sunrise_gameplay_common::game::native_hooks::mob_kind(m),
                     holder,
                 ))
@@ -616,7 +630,7 @@ impl crate::game::ServerGame<'_> {
                             && m.extra.leash == Some(Holder::Knot(fence))
                             && (live_id.is_none() || m.extra.leash_knot_id != live_id)
                     })
-                    .map(|m| m.id)
+                    .map(|m| m.core.id)
                     .collect();
                 for mob_id in mobs {
                     self.break_leash(mob_id, drop, false);
@@ -637,9 +651,9 @@ impl crate::game::ServerGame<'_> {
         // Only this level's: the others' mobs aren't in place.
         if !self.server.lead_killers.is_empty() {
             let (mobs, dim) = (&self.common.entities.mobs, self.common.dim);
-            self.server
-                .lead_killers
-                .retain(|id, (_, at)| *at != dim || mobs.iter().any(|m| m.id == *id && !m.removed));
+            self.server.lead_killers.retain(|id, (_, at)| {
+                *at != dim || mobs.iter().any(|m| m.core.id == *id && !m.removed)
+            });
         }
         let player_uuid = self.common.level.player_uuid.unwrap_or([0, 0, 0, 1]);
         let owner_uuid = self
@@ -693,9 +707,9 @@ impl crate::game::ServerGame<'_> {
             } else if self.common.entities.mobs[i].age > 100 {
                 self.common.entities.mobs[i].extra.leash_pending = None;
                 let at = [
-                    self.common.entities.mobs[i].position.x,
-                    self.common.entities.mobs[i].position.y,
-                    self.common.entities.mobs[i].position.z,
+                    self.common.entities.mobs[i].core.position.x,
+                    self.common.entities.mobs[i].core.position.y,
+                    self.common.entities.mobs[i].core.position.z,
                 ];
                 self.drop_lead_item(at);
             }
@@ -758,7 +772,7 @@ impl crate::game::ServerGame<'_> {
         item: &str,
     ) -> Option<LeashInteraction> {
         let sneaking = self.server_acting_sneak();
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         let at = self.common.entities.mobs[index].center();
         if !self.common.entities.mobs[index].alive() {
             return None;
@@ -793,7 +807,7 @@ impl crate::game::ServerGame<'_> {
                 .mobs
                 .iter()
                 .filter(|m| m.extra.leash == Some(Holder::Mob(id)))
-                .map(|m| m.id)
+                .map(|m| m.core.id)
                 .collect();
             for o in others {
                 self.break_leash_used(o, true);
@@ -860,7 +874,7 @@ impl crate::game::ServerGame<'_> {
         // Shears snip every lead on the knot.
         if knot_hit && self.held_shears(SHEARS_HARVEST) {
             for i in existing {
-                let id = self.common.entities.mobs[i].id;
+                let id = self.common.entities.mobs[i].core.id;
                 self.break_leash_used(id, true);
             }
             self.drop_boat_leashes(&existing_boats);

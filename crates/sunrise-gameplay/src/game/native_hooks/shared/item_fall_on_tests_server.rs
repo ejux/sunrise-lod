@@ -36,8 +36,13 @@ fn a_dropped_item_lands_on_a_fall_on_part() {
             let item = game
                 .level_spawn_item(level, 1.5, 70.0, 1.5, stack, 10)
                 .unwrap();
-            if let Some(i) = game.entities.dropped.iter_mut().find(|i| i.id == item.id()) {
-                i.velocity = sunrise_core::geometry::Vec3::ZERO;
+            if let Some(i) = game
+                .entities
+                .dropped
+                .iter_mut()
+                .find(|i| i.core.id == item.id())
+            {
+                i.core.velocity = sunrise_core::geometry::Vec3::ZERO;
             }
             // The part's write destroys the stone after the batch; it is put back at once,
             // so the item rests on it again and must not be heard landing twice.

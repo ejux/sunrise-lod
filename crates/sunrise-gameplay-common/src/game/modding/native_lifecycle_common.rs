@@ -100,13 +100,38 @@ pub struct NativeLifecycle {
     pub held_joins: Vec<u32>,
     /// Fresh joins awaiting listener decisions, excluded from nested admission scans.
     pub admitting_joins: Vec<u32>,
+    /// Subjects being admitted while their construction and join callbacks can inspect membership.
+    pub membership_admissions: Vec<u32>,
     /// Item notices waiting for their join decision.
     pub pending_item_spawns: Vec<(u32, String, i32, [f64; 3])>,
     /// The log has named the entity id exhaustion (`entity_ids_exhausted`).
     pub ids_exhausted_told: bool,
+    /// Retirement flag for the currently open world epoch (`false` while active, set to `true`
+    /// on `begin_open_at`, `retire`, or drop), shared with push-invalidated
+    /// `BlockCapabilityCache` entries so closing or reopening the world invalidates them in O(1).
+    session_retired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for NativeLifecycle {
+    fn drop(&mut self) {
+        self.session_retired
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl NativeLifecycle {
+    /// Clone of the current epoch's retirement flag (`false` while valid, `true` once retired).
+    #[inline]
+    pub fn session_retired_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.session_retired)
+    }
+
+    fn rotate_session_retired(&mut self) {
+        self.session_retired
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.session_retired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    }
+
     /// The epoch of the world open now, from the start of its open to the end
     /// of its close: what a mod's entity and level handles carry.
     pub fn epoch(&self) -> Option<WorldEpoch> {
@@ -119,6 +144,7 @@ impl NativeLifecycle {
     }
 
     pub fn begin_open_at(&mut self, authority: Option<Authority>, epoch: WorldEpoch) {
+        self.rotate_session_retired();
         self.attempt = Some(OpenAttempt {
             authority,
             epoch: epoch.get(),
@@ -155,6 +181,7 @@ impl NativeLifecycle {
     /// Retire the active epoch (if any) and drop pending scheduled tasks.
     /// Idempotent: returns `true` when an epoch was retired.
     pub fn retire(&mut self) -> bool {
+        self.rotate_session_retired();
         let had = self.attempt.take().is_some();
         self.tasks.clear();
         had

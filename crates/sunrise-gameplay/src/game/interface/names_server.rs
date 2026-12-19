@@ -23,12 +23,12 @@ impl ServerGame<'_> {
         if !m.alive() {
             return false;
         }
-        let entity_id = m.id;
+        let entity_id = m.core.id;
         let entity_name = name.clone();
         m.custom_name = Some(name);
         m.custom_name_text = text;
         m.persistent = true;
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         // itemStack.shrink(1); `Player.interactOn` puts a creative player's
         // count back, which `consume_held` skips for them.
         self.consume_held();

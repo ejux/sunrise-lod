@@ -759,7 +759,12 @@ impl crate::game::ServerGame<'_> {
             Slot::Equipment(i) => self.common.equipment.get(*i).cloned(),
             Slot::Ender(i) => self.server.ender_items.get(*i).cloned().flatten(),
             Slot::Mob(id, key) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == *id)?;
+                let m = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
             }
             Slot::Stand(id, i) => self
@@ -767,7 +772,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == *id)?
+                .find(|a| a.core.id == *id)?
                 .equipment
                 .get(*i)
                 .cloned(),
@@ -776,7 +781,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .find(|e| e.id == *id)
+                .find(|e| e.core.id == *id)
                 .map(|e| e.stack.clone())
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self
@@ -897,7 +902,13 @@ impl crate::game::ServerGame<'_> {
                 None => false,
             },
             Slot::Mob(id, key) => {
-                let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == *id) else {
+                let Some(index) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == *id)
+                else {
                     return false;
                 };
                 let Some(slot) = mob_slot(key) else {
@@ -906,7 +917,7 @@ impl crate::game::ServerGame<'_> {
                 let m = &self.common.entities.mobs[index];
                 let old = m.equipment_stacks()[slot].clone();
                 let first_tick = m.first_tick;
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 let same = match (&old, &stack) {
                     (None, None) => true,
                     (Some(a), Some(b)) => a.same_item_same_components(b),
@@ -944,7 +955,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == *id)
+                    .find(|a| a.core.id == *id)
                 else {
                     return false;
                 };
@@ -954,7 +965,7 @@ impl crate::game::ServerGame<'_> {
                     _ => false,
                 };
                 let emit = !a.first_tick && !same;
-                let at = a.position;
+                let at = a.core.position;
                 if !a.equipment.set(*i, stack) {
                     return false;
                 }
@@ -987,7 +998,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|e| e.id == *id)
+                .find(|e| e.core.id == *id)
             {
                 Some(entity) => {
                     // `ItemEntity.setItem`: the stack is the entity's.

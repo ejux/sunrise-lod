@@ -8,16 +8,13 @@ use sunrise_items::equipment::{BODY, Equipment, SADDLE};
 use sunrise_items::items::ItemStack;
 use sunrise_sim::lan::guest::Guest;
 
-/// `LivingEntity.equipmentHasChanged` negated (`ItemStack.matches`).
+/// `LivingEntity.equipmentHasChanged` negated: exact stack equality including per-stack
+/// instance identity components (unlike `ItemStack::matches`, which ignores them for merging).
 pub(in crate::game) fn equipment_stack_matches(
     now: Option<&ItemStack>,
     prev: Option<&ItemStack>,
 ) -> bool {
-    match (now, prev) {
-        (None, None) => true,
-        (Some(now), Some(prev)) => now.matches(prev),
-        _ => false,
-    }
+    now == prev
 }
 
 pub(in crate::game) fn guest_equipment_slot(g: &Guest, slot: EquipmentSlot) -> Option<&ItemStack> {
@@ -124,4 +121,25 @@ pub(in crate::game) fn spawnable(pos: [f64; 3]) -> bool {
         && (-30_000_000.0..30_000_000.0).contains(&pos[0])
         && (-30_000_000.0..30_000_000.0).contains(&pos[2])
         && (-20_000_000.0..20_000_000.0).contains(&pos[1].floor())
+}
+
+#[cfg(test)]
+mod equipment_sync_tests {
+    use super::equipment_stack_matches;
+    use sunrise_core::nbt::Tag;
+    use sunrise_items::items::ItemStack;
+
+    #[test]
+    fn equipment_stack_matches_detects_per_stack_instance_identity_change() {
+        const ID_KEY: &str = "example:stack_id";
+        sunrise_items::item_data::with_instance_identity_components_for_tests(&[ID_KEY], || {
+            let bare = ItemStack::new("minecraft:iron_sword", 1);
+            let mut with_id = bare.clone();
+            with_id.data_mut().set_other(ID_KEY, Some(Tag::Long(7)));
+            // Stack-merge equality ignores the ID, whereas equipment sync must detect it.
+            assert!(bare.same_item_same_components(&with_id));
+            assert!(!equipment_stack_matches(Some(&with_id), Some(&bare)));
+            assert!(equipment_stack_matches(Some(&with_id), Some(&with_id)));
+        });
+    }
 }

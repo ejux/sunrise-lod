@@ -23,6 +23,7 @@ use std::fmt::Write;
 
 use naga::ShaderStage;
 use naga::front::glsl::InterfaceLimits;
+use sunrise_mod_pipeline::guard;
 
 use crate::Preprocessed;
 
@@ -1544,7 +1545,8 @@ fn work_group_size(code: &str) -> Result<String, String> {
 /// an integer constant expression (GLSL 4.60, 4.4 and 4.4.1): integer literals (decimal, hex or
 /// octal, `u` or not, 4.1.3), `+ - * / %`, brackets, `min`, `max` and
 /// `gl_MaxComputeWorkGroupSize`, the minimum GLSL requires (`ivec3(1024, 1024, 64)`, 7.3); the
-/// translation knows no device.
+/// translation knows no device. Its recursive evaluation has the same depth limit as naga's
+/// GLSL frontend.
 struct ConstantSize<'w> {
     words: &'w [&'w str],
     at: usize,
@@ -1708,17 +1710,45 @@ pub(super) fn split_sampler(ty: &str) -> (String, &'static str) {
 /// Parses and validates one stage, `header` (ours, its first lines) then `code` (the pack's,
 /// rewritten, then our `main`), through `sunrise_glsl::compile_stage`; errors at the pack's files
 /// and lines. The pack's own rewrites run first, on the whole stage: image parameters, integer
-/// bounds and array constructors.
+/// bounds and array constructors. On a thread with a large stack ([`guard::guarded`]), as naga
+/// recurses over the shape of the source.
 fn compile(
     stage: &Stage,
     header: &str,
     code: &str,
     limits: InterfaceLimits,
 ) -> Result<naga::Module, Vec<Error>> {
+    guard::guarded(|| compile_here(stage, header, code, limits))
+        .unwrap_or_else(|message| Err(vec![Error::new(stage.pp.file(), 1, message)]))
+}
+
+fn compile_here(
+    stage: &Stage,
+    header: &str,
+    code: &str,
+    limits: InterfaceLimits,
+) -> Result<naga::Module, Vec<Error>> {
     let header_lines = header.lines().count();
-    let specialized = image_parameters::rewrite(&format!("{header}{code}"))
+    // Check the stage size before and after rewrites that can read or grow it before naga parses it.
+    let refused = |text: &str| {
+        let (at, message) = guard::refusal_within(text, crate::preprocess::MAX_STAGE_BYTES)?;
+        let line = at.map_or(0, |at| text[..at].matches('\n').count());
+        Some(vec![match line.checked_sub(header_lines) {
+            Some(line) if at.is_some() => stage.pp.error_at_line(line, message),
+            // The whole stage, or Sunrise's own header: the stage's file.
+            _ => Error::new(stage.pp.file(), 0, message),
+        }])
+    };
+    let whole = format!("{header}{code}");
+    if let Some(errors) = refused(&whole) {
+        return Err(errors);
+    }
+    let specialized = image_parameters::rewrite(&whole)
         .map_err(|message| vec![Error::new(stage.pp.file(), 1, message)])?;
     let text = integer_bounds::rewrite(&array_constructors::rewrite(&specialized));
+    if let Some(errors) = refused(&text) {
+        return Err(errors);
+    }
     // The rewrites keep every line where it is: the header is the text's first `header_lines`.
     let code_start = match header_lines.checked_sub(1) {
         Some(last) => (text.match_indices('\n').nth(last)).map_or(text.len(), |(at, _)| at + 1),
@@ -1888,6 +1918,42 @@ mod tests {
         let p = item_program("gbuffers_hand", longer, "currentRenderedItemId2", &hand)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(!p.interface.draw);
+    }
+
+    /// A stage the translation makes longer than the guard's byte cap is refused at the pack's
+    /// stage file, not at a line of Sunrise's own header (`<sunrise>`).
+    #[test]
+    fn an_oversize_stage_is_refused_at_its_file() {
+        let pad = format!(
+            "const float {} = 1.0;",
+            "a".repeat(crate::preprocess::MAX_STAGE_BYTES - 512)
+        );
+        let Err(errors) = item_program("gbuffers_hand", &pad, "1.0", &item_game()) else {
+            panic!("translated");
+        };
+        let at: Vec<(&str, u32)> = errors.iter().map(|e| (e.file.as_str(), e.line)).collect();
+        assert_eq!(at, [("gbuffers_hand.fsh", 0)]);
+    }
+
+    /// Work-group sizes are evaluated before the stage is compiled. Both parenthesized and unary
+    /// expressions far past the nesting limit are refused on a small stack.
+    #[test]
+    fn a_work_group_size_nested_too_deep_is_refused() {
+        let sizes = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                [
+                    format!("{}8{}", "(".repeat(100_000), ")".repeat(100_000)),
+                    format!("{}8", "- ".repeat(100_000)),
+                ]
+                .map(|size| work_group_size(&format!("layout(local_size_x = {size}) in;\n")))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for size in sizes {
+            assert!(size.is_err());
+        }
     }
 
     #[test]

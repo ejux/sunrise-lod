@@ -101,7 +101,7 @@ mod tests {
             game.entities
                 .falling
                 .iter()
-                .map(|e| e.id)
+                .map(|e| e.core.id)
                 .collect::<Vec<_>>(),
             [45]
         );
@@ -188,7 +188,7 @@ mod tests {
                 game.entities
                     .falling
                     .iter()
-                    .filter(|f| f.id == id as u32)
+                    .filter(|f| f.core.id == id as u32)
                     .count(),
                 1
             );
@@ -196,19 +196,28 @@ mod tests {
                 .entities
                 .falling
                 .iter()
-                .find(|f| f.id == id as u32)
+                .find(|f| f.core.id == id as u32)
                 .unwrap();
             assert_eq!(
-                [block.position.x, block.position.y, block.position.z],
+                [
+                    block.core.position.x,
+                    block.core.position.y,
+                    block.core.position.z
+                ],
                 position
             );
-            assert_eq!(block.velocity.y, -0.1);
+            assert_eq!(block.core.velocity.y, -0.1);
         }
         let blocks: Vec<_> = game
             .entities
             .falling
             .iter()
-            .map(|f| (f.id, [f.position.x, f.position.y, f.position.z]))
+            .map(|f| {
+                (
+                    f.core.id,
+                    [f.core.position.x, f.core.position.y, f.core.position.z],
+                )
+            })
             .collect();
         assert_eq!(
             blocks,
@@ -319,27 +328,39 @@ mod tests {
             game.entities
                 .falling
                 .iter()
-                .map(|e| e.id)
+                .map(|e| e.core.id)
                 .collect::<Vec<_>>(),
             [41]
         );
         assert_eq!(
-            game.entities.tnts.iter().map(|e| e.id).collect::<Vec<_>>(),
+            game.entities
+                .tnts
+                .iter()
+                .map(|e| e.core.id)
+                .collect::<Vec<_>>(),
             [44]
         );
         assert_eq!(
-            game.entities.orbs.iter().map(|e| e.id).collect::<Vec<_>>(),
+            game.entities
+                .orbs
+                .iter()
+                .map(|e| e.core.id)
+                .collect::<Vec<_>>(),
             [46]
         );
         assert_eq!(
-            game.entities.mobs.iter().map(|e| e.id).collect::<Vec<_>>(),
+            game.entities
+                .mobs
+                .iter()
+                .map(|e| e.core.id)
+                .collect::<Vec<_>>(),
             [48]
         );
         assert_eq!(
             game.entities
                 .dropped
                 .iter()
-                .map(|e| e.id)
+                .map(|e| e.core.id)
                 .collect::<Vec<_>>(),
             [50]
         );

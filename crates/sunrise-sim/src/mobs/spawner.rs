@@ -342,6 +342,27 @@ impl SpawnerTypeFacts {
     }
 }
 
+/// `EntityTypeTest.forExactClass(entity.getClass())` as a type key, for the nearby count of a
+/// type outside the mob table: the wooden boats are all a `Boat` and the wooden chest boats a
+/// `ChestBoat` (`EntityTypes.boatFactory`, `chestBoatFactory`), the bamboo rafts a `Raft` and a
+/// `ChestRaft` (`raftFactory`, `chestRaftFactory`), and every other vanilla type has a class of
+/// its own.
+pub fn spawner_class(id: &str) -> &str {
+    match id {
+        "minecraft:bamboo_raft" | "minecraft:bamboo_chest_raft" => id,
+        _ if id.starts_with("minecraft:") && id.ends_with("_chest_boat") => "minecraft:chest_boat",
+        _ if id.starts_with("minecraft:") && id.ends_with("_boat") => "minecraft:boat",
+        _ => id,
+    }
+}
+
+/// Whether spawn data of `id` takes the attempt of a type outside the mob table: a type
+/// `EntityType.by` knows that the mob table does not hold. [`SpawnerExt::server_attempt`] takes
+/// that path on the same two answers, so a level that runs the attempts itself routes on this.
+pub fn outside_mob_table<L: SpawnerLevel>(l: &L, id: &str) -> bool {
+    l.spawner_type(id).is_some() && l.mob_type(id).is_none()
+}
+
 /// What a spawner reads from the level besides the spawn rules.
 pub trait SpawnerLevel: NaturalLevel {
     /// `hasNearbyAlivePlayer`: a living non-spectator closer than `range`
@@ -359,6 +380,45 @@ pub trait SpawnerLevel: NaturalLevel {
     fn spawner_type(&self, id: &str) -> Option<SpawnerTypeFacts>;
     /// Entities of the exact class of `id` whose box meets `bounds`.
     fn count_entities(&self, id: &str, bounds: Aabb) -> usize;
+    /// `EntityType.loadEntityRecursive` of the spawn data `entity` of `id`, a type outside the mob
+    /// table, snapped to `at`: whether it creates the entity and its passengers. The level keeps
+    /// what it loaded for the attempt's spawn. False (the default) delays, as a null entity does,
+    /// before the nearby count and the yaw draw.
+    fn load_spawner_entity(&self, _entity: &Compound, _id: &str, _at: [f64; 3]) -> bool {
+        false
+    }
+    /// [`Self::count_entities`] for the entity [`Self::load_spawner_entity`] loaded
+    /// (`getEntities(EntityTypeTest.forExactClass(..), box, EntitySelector.NO_SPECTATORS)`):
+    /// every live entity of its exact class ([`spawner_class`]) whose bounding box meets
+    /// `bounds`, wherever the level keeps it.
+    fn count_spawner_entities(&self, _id: &str, _bounds: Aabb) -> usize {
+        0
+    }
+}
+
+/// How one attempt of `BaseSpawner.serverTick`'s loop ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnAttempt {
+    /// `delay` and return.
+    Delay,
+    /// The next attempt (`continue`).
+    Skipped,
+    /// `tryAddFreshEntityWithPassengers` took the entity: the tick ends with a `delay`.
+    Spawned,
+}
+
+/// The box `serverTick` counts nearby entities in: the spawner's block grown by its range.
+fn spawn_area(pos: [i32; 3], range: i32) -> Aabb {
+    let range = f64::from(range);
+    Aabb::new(
+        Vec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])),
+        Vec3::new(
+            f64::from(pos[0] + 1),
+            f64::from(pos[1] + 1),
+            f64::from(pos[2] + 1),
+        ),
+    )
+    .inflate(Vec3::new(range, range, range))
 }
 
 /// `BaseSpawner`'s behaviour, over the data in `chunk::block_entity`.
@@ -406,6 +466,36 @@ pub trait SpawnerExt: Sized {
         spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
         events: &mut Vec<SpawnerEvent>,
     );
+    /// `serverTick` up to its loop: the player range, the rule, the delay and
+    /// `getOrCreateNextSpawnData`. The data the attempts spawn, or None when the tick ends here.
+    fn begin_server_tick<L: SpawnerLevel>(
+        &mut self,
+        l: &L,
+        random: &mut impl RandomSource,
+        pos: [i32; 3],
+        events: &mut Vec<SpawnerEvent>,
+    ) -> Option<SpawnData>;
+    /// `serverTick`'s loop of `spawnCount` [`Self::server_attempt`]s over one level, and its
+    /// closing `delay`.
+    fn server_attempts<L: SpawnerLevel, R: RandomSource + Clone>(
+        &mut self,
+        l: &L,
+        random: &mut R,
+        pos: [i32; 3],
+        data: &SpawnData,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
+        events: &mut Vec<SpawnerEvent>,
+    );
+    /// One attempt of `serverTick`'s loop at `data`; the caller does the `delay` it asks for.
+    fn server_attempt<L: SpawnerLevel, R: RandomSource + Clone>(
+        &self,
+        l: &L,
+        random: &mut R,
+        pos: [i32; 3],
+        data: &SpawnData,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
+        events: &mut Vec<SpawnerEvent>,
+    ) -> SpawnAttempt;
     /// `clientTick`: with a player near and a mob to show, a smoke and flame
     /// particle at a random point of the block (returned) and the spin.
     fn client_tick(
@@ -578,158 +668,199 @@ impl SpawnerExt for Spawner {
         spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
         events: &mut Vec<SpawnerEvent>,
     ) {
-        if !self.near_player(l, pos) || !l.spawner_blocks_work() {
+        let Some(data) = self.begin_server_tick(l, random, pos, events) else {
             return;
+        };
+        self.server_attempts(l, random, pos, &data, spawn, events);
+    }
+    fn begin_server_tick<L: SpawnerLevel>(
+        &mut self,
+        l: &L,
+        random: &mut impl RandomSource,
+        pos: [i32; 3],
+        events: &mut Vec<SpawnerEvent>,
+    ) -> Option<SpawnData> {
+        if !self.near_player(l, pos) || !l.spawner_blocks_work() {
+            return None;
         }
         if self.spawn_delay == -1 {
             self.delay(random, events);
         }
         if self.spawn_delay > 0 {
             self.spawn_delay -= 1;
-            return;
+            return None;
         }
-        let mut delay = false;
         self.next_or_create(random, events);
-        let Some(data) = self.next_data().cloned() else {
-            return;
-        };
+        self.next_data().cloned()
+    }
+    fn server_attempts<L: SpawnerLevel, R: RandomSource + Clone>(
+        &mut self,
+        l: &L,
+        random: &mut R,
+        pos: [i32; 3],
+        data: &SpawnData,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
+        events: &mut Vec<SpawnerEvent>,
+    ) {
+        let mut delay = false;
         for _ in 0..self.spawn_count {
-            // EntityType.by: an unknown type delays.
-            let Some((id, kind)) = data
-                .id()
-                .and_then(|id| l.spawner_type(&id).map(|kind| (id, kind)))
-            else {
-                self.delay(random, events);
-                return;
-            };
-            let at = match read_pos(data.entity.get(&JavaString::from("Pos"))) {
-                Some(p) => p,
-                None => {
-                    let range = f64::from(self.spawn_range);
-                    let x = f64::from(pos[0])
-                        + (random.next_double() - random.next_double()) * range
-                        + 0.5;
-                    let y = f64::from(pos[1] + random.next_int_bound(3).unwrap_or(0) - 1);
-                    let z = f64::from(pos[2])
-                        + (random.next_double() - random.next_double()) * range
-                        + 0.5;
-                    [x, y, z]
-                }
-            };
-            if !l.no_collision(kind.spawn_aabb(at)) {
-                continue;
-            }
-            let block = [
-                at[0].floor() as i32,
-                at[1].floor() as i32,
-                at[2].floor() as i32,
-            ];
-            if let Some(rules) = data.custom_spawn_rules {
-                if !kind.category.friendly() && l.peaceful() {
-                    continue;
-                }
-                if !SpawnData::valid_position(rules, l, block[0], block[1], block[2]) {
-                    continue;
-                }
-                // Custom rules skip SpawnPlacements, not the type check in
-                // EntityType.loadEntityRecursive.
-                if l.peaceful() && !kind.allowed_in_peaceful {
+            match self.server_attempt(l, random, pos, data, spawn, events) {
+                SpawnAttempt::Delay => {
                     self.delay(random, events);
                     return;
                 }
-            } else if !spawn_rules::check_spawn_rules(
-                kind.placement_type(&id),
-                l,
-                Reason::Spawner,
-                random,
-                block,
-            ) {
-                continue;
+                SpawnAttempt::Skipped => {}
+                SpawnAttempt::Spawned => delay = true,
             }
-            // loadEntityRecursive: a type the game cannot create delays.
-            let Some(mob) = l.mob_type(&id) else {
-                self.delay(random, events);
-                return;
-            };
-            let s = mob.species;
-            let around = Aabb::new(
-                Vec3::new(f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])),
-                Vec3::new(
-                    f64::from(pos[0] + 1),
-                    f64::from(pos[1] + 1),
-                    f64::from(pos[2] + 1),
-                ),
-            )
-            .inflate(Vec3::new(
-                f64::from(self.spawn_range),
-                f64::from(self.spawn_range),
-                f64::from(self.spawn_range),
-            ));
-            if l.count_entities(&id, around) as i64 >= i64::from(self.max_nearby_entities) {
-                self.delay(random, events);
-                return;
-            }
-            let yaw = random.next_float() * 360.0;
-            // The entity's own position (Entity.setPos, which a shulker snaps
-            // to its block) for its box and its block.
-            let placed = entity_position(s, at);
-            let own = [
-                placed[0].floor() as i32,
-                placed[1].floor() as i32,
-                placed[2].floor() as i32,
-            ];
-            let scale = cube_scale(&id, &data.entity);
-            let bounds = spawn_selection::spawn_box(
-                placed[0],
-                placed[1],
-                placed[2],
-                mob.width as f32 * scale,
-                mob.height as f32 * scale,
-            );
-            // `loadEntityRecursive` comes before the position check: the configured entity is
-            // loaded now, and the check reads it.
-            if !data.unconfigured() && !l.load_configured(&data.entity, &id, placed, yaw) {
-                self.delay(random, events);
-                return;
-            }
-            let pending = spawn_selection::Pending {
-                yaw,
-                configured: (!data.unconfigured()).then_some(&data.entity),
-            };
-            let position_ok =
-                spawn_selection::position_ok(l, &id, Reason::Spawner, placed, pending, || {
-                    (data.custom_spawn_rules.is_some()
-                        || spawn_selection::mob_spawn_rules(s, l, own[0], own[1], own[2]))
-                        && spawn_selection::spawn_obstruction(
-                            s, l, bounds, true, own[0], own[1], own[2],
-                        )
-                });
-            if !position_ok {
-                continue;
-            }
-            let request = SpawnerSpawn {
-                entity: &data.entity,
-                id: &id,
-                position: placed,
-                yaw,
-                finalize: data.unconfigured(),
-                equipment: data.equipment.as_ref(),
-                trial: false,
-            };
-            let Some(result) = spawn(l, random, &request) else {
-                self.delay(random, events);
-                return;
-            };
-            events.push(SpawnerEvent::LevelEvent(2004));
-            events.push(SpawnerEvent::EntityPlace(result.id, block));
-            if result.mob {
-                events.push(SpawnerEvent::SpawnAnim(result.id));
-            }
-            delay = true;
         }
         if delay {
             self.delay(random, events);
         }
+    }
+    fn server_attempt<L: SpawnerLevel, R: RandomSource + Clone>(
+        &self,
+        l: &L,
+        random: &mut R,
+        pos: [i32; 3],
+        data: &SpawnData,
+        spawn: &mut dyn FnMut(&L, &mut R, &SpawnerSpawn) -> Option<SpawnerAdded>,
+        events: &mut Vec<SpawnerEvent>,
+    ) -> SpawnAttempt {
+        // EntityType.by: an unknown type delays.
+        let Some((id, kind)) = data
+            .id()
+            .and_then(|id| l.spawner_type(&id).map(|kind| (id, kind)))
+        else {
+            return SpawnAttempt::Delay;
+        };
+        let at = match read_pos(data.entity.get(&JavaString::from("Pos"))) {
+            Some(p) => p,
+            None => {
+                let range = f64::from(self.spawn_range);
+                let x =
+                    f64::from(pos[0]) + (random.next_double() - random.next_double()) * range + 0.5;
+                let y = f64::from(pos[1] + random.next_int_bound(3).unwrap_or(0) - 1);
+                let z =
+                    f64::from(pos[2]) + (random.next_double() - random.next_double()) * range + 0.5;
+                [x, y, z]
+            }
+        };
+        if !l.no_collision(kind.spawn_aabb(at)) {
+            return SpawnAttempt::Skipped;
+        }
+        let block = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        if let Some(rules) = data.custom_spawn_rules {
+            if !kind.category.friendly() && l.peaceful() {
+                return SpawnAttempt::Skipped;
+            }
+            if !SpawnData::valid_position(rules, l, block[0], block[1], block[2]) {
+                return SpawnAttempt::Skipped;
+            }
+            // Custom rules skip SpawnPlacements, not the type check in
+            // EntityType.loadEntityRecursive.
+            if l.peaceful() && !kind.allowed_in_peaceful {
+                return SpawnAttempt::Delay;
+            }
+        } else if !spawn_rules::check_spawn_rules(
+            kind.placement_type(&id),
+            l,
+            Reason::Spawner,
+            random,
+            block,
+        ) {
+            return SpawnAttempt::Skipped;
+        }
+        // loadEntityRecursive creates any entity type, not only the mob table's. One outside it
+        // is loaded here, before the nearby count and the yaw draw, and its spawn skips every
+        // step that is only a `Mob`'s; a null entity delays.
+        let mob = l.mob_type(&id);
+        if mob.is_none() && !l.load_spawner_entity(&data.entity, &id, at) {
+            return SpawnAttempt::Delay;
+        }
+        let around = spawn_area(pos, self.spawn_range);
+        let nearby = match mob {
+            Some(_) => l.count_entities(&id, around),
+            None => l.count_spawner_entities(&id, around),
+        };
+        if nearby as i64 >= i64::from(self.max_nearby_entities) {
+            return SpawnAttempt::Delay;
+        }
+        // snapTo(getX(), getY(), getZ(), random.nextFloat() * 360, 0).
+        let yaw = random.next_float() * 360.0;
+        let request = match mob {
+            // Not a `Mob`: no checkSpawnRules, checkSpawnObstruction, finalizeSpawn, equip or
+            // spawnAnim.
+            None => SpawnerSpawn {
+                entity: &data.entity,
+                id: &id,
+                position: at,
+                yaw,
+                finalize: false,
+                equipment: None,
+                trial: false,
+            },
+            Some(mob) => {
+                let s = mob.species;
+                // The entity's own position (Entity.setPos, which a shulker snaps
+                // to its block) for its box and its block.
+                let placed = entity_position(s, at);
+                let own = [
+                    placed[0].floor() as i32,
+                    placed[1].floor() as i32,
+                    placed[2].floor() as i32,
+                ];
+                let scale = cube_scale(&id, &data.entity);
+                let bounds = spawn_selection::spawn_box(
+                    placed[0],
+                    placed[1],
+                    placed[2],
+                    mob.width as f32 * scale,
+                    mob.height as f32 * scale,
+                );
+                // `loadEntityRecursive` comes before the position check: the configured entity is
+                // loaded now, and the check reads it.
+                if !data.unconfigured() && !l.load_configured(&data.entity, &id, placed, yaw) {
+                    return SpawnAttempt::Delay;
+                }
+                let pending = spawn_selection::Pending {
+                    yaw,
+                    configured: (!data.unconfigured()).then_some(&data.entity),
+                };
+                let position_ok =
+                    spawn_selection::position_ok(l, &id, Reason::Spawner, placed, pending, || {
+                        (data.custom_spawn_rules.is_some()
+                            || spawn_selection::mob_spawn_rules(s, l, own[0], own[1], own[2]))
+                            && spawn_selection::spawn_obstruction(
+                                s, l, bounds, true, own[0], own[1], own[2],
+                            )
+                    });
+                if !position_ok {
+                    return SpawnAttempt::Skipped;
+                }
+                SpawnerSpawn {
+                    entity: &data.entity,
+                    id: &id,
+                    position: placed,
+                    yaw,
+                    finalize: data.unconfigured(),
+                    equipment: data.equipment.as_ref(),
+                    trial: false,
+                }
+            }
+        };
+        let Some(result) = spawn(l, random, &request) else {
+            return SpawnAttempt::Delay;
+        };
+        events.push(SpawnerEvent::LevelEvent(2004));
+        events.push(SpawnerEvent::EntityPlace(result.id, block));
+        if result.mob {
+            events.push(SpawnerEvent::SpawnAnim(result.id));
+        }
+        SpawnAttempt::Spawned
     }
     fn client_tick(
         &mut self,

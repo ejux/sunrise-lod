@@ -18,7 +18,7 @@ pub trait PreparedBlockDropsAccess {
         metadata: (ItemKey, NonZeroU32, Option<u32>),
     ) -> Option<ItemStack>;
     fn position(&self, index: usize) -> Option<[f64; 3]>;
-    fn velocity(&self, index: usize) -> Option<[f64; 3]>;
+    fn delta_movement(&self, index: usize) -> Option<[f64; 3]>;
     fn pickup_delay(&self, index: usize) -> Option<i32>;
     fn thrower(&self, index: usize) -> Option<Option<u128>>;
     fn target(&self, index: usize) -> Option<Option<u128>>;
@@ -26,7 +26,7 @@ pub trait PreparedBlockDropsAccess {
     fn age(&self, index: usize) -> Option<i32>;
     fn set_stack(&mut self, index: usize, stack: ItemStack) -> Result<bool, StackWriteError>;
     fn set_position(&mut self, index: usize, position: [f64; 3]) -> bool;
-    fn set_velocity(&mut self, index: usize, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, index: usize, velocity: [f64; 3]) -> bool;
     fn set_pickup_delay(&mut self, index: usize, pickup_delay: i32) -> bool;
     fn set_thrower(&mut self, index: usize, thrower: Option<u128>) -> bool;
     fn set_target(&mut self, index: usize, target: Option<u128>) -> bool;
@@ -200,9 +200,9 @@ impl<'a> PreparedDropView<'a> {
         self.access.position(self.index).unwrap_or([0.0; 3])
     }
 
-    /// The item entity's motion in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.access.velocity(self.index).unwrap_or([0.0; 3])
+    /// The item entity's motion in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.access.delta_movement(self.index).unwrap_or([0.0; 3])
     }
 
     /// Signed ticks before a player may pick up the item entity
@@ -237,11 +237,16 @@ impl<'a> PreparedDropView<'a> {
     pub fn to_item_drop(&self) -> Option<ItemDrop> {
         let stack = self.stack()?.project()?;
         Some(
-            ItemDrop::new(stack, self.position(), self.velocity(), self.pickup_delay())
-                .with_thrower(self.thrower())
-                .with_target(self.target())
-                .with_no_gravity(self.no_gravity())
-                .with_age(self.age()),
+            ItemDrop::new(
+                stack,
+                self.position(),
+                self.delta_movement(),
+                self.pickup_delay(),
+            )
+            .with_thrower(self.thrower())
+            .with_target(self.target())
+            .with_no_gravity(self.no_gravity())
+            .with_age(self.age()),
         )
     }
 }
@@ -278,9 +283,9 @@ impl PreparedDropMut<'_> {
         self.as_view().position()
     }
 
-    /// The item entity's motion in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.as_view().velocity()
+    /// The item entity's motion in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.as_view().delta_movement()
     }
 
     /// Signed ticks before a player may pick up the item entity
@@ -331,9 +336,9 @@ impl PreparedDropMut<'_> {
         self.access.set_position(self.index, position);
     }
 
-    /// Set the item entity's motion in blocks per tick.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) {
-        self.access.set_velocity(self.index, velocity);
+    /// Set the item entity's motion in blocks per tick (`Entity.setDeltaMovement`).
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) {
+        self.access.set_delta_movement(self.index, velocity);
     }
 
     /// Set signed ticks before a player may pick up the item entity
@@ -470,7 +475,7 @@ mod tests {
             self.entries.get(index).map(|entry| entry.position)
         }
 
-        fn velocity(&self, index: usize) -> Option<[f64; 3]> {
+        fn delta_movement(&self, index: usize) -> Option<[f64; 3]> {
             self.entries.get(index).map(|entry| entry.velocity)
         }
 
@@ -511,7 +516,7 @@ mod tests {
             true
         }
 
-        fn set_velocity(&mut self, index: usize, velocity: [f64; 3]) -> bool {
+        fn set_delta_movement(&mut self, index: usize, velocity: [f64; 3]) -> bool {
             let Some(entry) = self.entries.get_mut(index) else {
                 return false;
             };
@@ -652,7 +657,7 @@ mod tests {
                         stack.damage(),
                         stack.damage_component(),
                         drop.position(),
-                        drop.velocity(),
+                        drop.delta_movement(),
                         drop.pickup_delay(),
                         drop.thrower(),
                         drop.target(),
@@ -734,7 +739,7 @@ mod tests {
             assert_eq!(entry.as_view().stack().unwrap().item(), ItemKey(1));
             assert_eq!(entry.stack().unwrap().count(), 4);
             assert_eq!(entry.position(), [0.5, 70.5, 0.5]);
-            assert_eq!(entry.velocity(), [0.05, 0.2, -0.05]);
+            assert_eq!(entry.delta_movement(), [0.05, 0.2, -0.05]);
             assert_eq!(entry.pickup_delay(), 10);
             assert_eq!(entry.thrower(), None);
             assert_eq!(entry.target(), None);
@@ -742,7 +747,7 @@ mod tests {
             assert_eq!(entry.age(), 0);
 
             entry.set_position([3.0, 71.0, -4.0]);
-            entry.set_velocity([0.2, 0.3, 0.4]);
+            entry.set_delta_movement([0.2, 0.3, 0.4]);
             entry.set_pickup_delay(-5);
             assert_eq!(entry.pickup_delay(), -5);
             entry.set_pickup_delay(40_000);

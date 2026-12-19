@@ -465,6 +465,8 @@ Why it exists: the tool shipped only inside each `sdk-<commit>`, so a tool fix r
 - Publishing: a dispatch with `-f dry_run=false` on main, or a push while the repository variable `MOD_TOOL_AUTOPUBLISH`
   is `true` (without it a push run is a dry run). The archives are replaced first and the sums and signature last, so a
   reader catching the release between them fails its check and tries again; the tag moves to the commit.
+- Before upload, the Linux leg builds a fresh native mod against the newest published Dev SDK
+  (`tools/ci/mod_tool.py latest-dev-sdk`): a tool whose generated glue that SDK does not match is not published.
 - A tool is built against any SDK whose layout it knows. A pinned SDK older than the tool's needs stops the build with
   the command that repins it and the SDK's own tool (`sdk-<commit>/tool-<target>.tar.xz`); the install page says which
   tool to take when.

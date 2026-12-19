@@ -64,7 +64,7 @@ pub(crate) mod stand_equip_event_tests {
             .unwrap();
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon armor_stand 6.5 200 10.5 {UUID:[I;130,0,0,1],NoGravity:1b,attributes:[{id:\"minecraft:movement_speed\",base:0.1d}]}"));
-        let id = game.entities.armor_stands[0].id;
+        let id = game.entities.armor_stands[0].core.id;
         assert_eq!(game.uuid_for(id), [130, 0, 0, 1]);
         assert!(
             game.entities.armor_stands[0].speed_instance,
@@ -187,10 +187,10 @@ pub(crate) mod mob_equipment_command_tests {
             .entities
             .mobs
             .iter()
-            .find(|m| game.persist.uuid_of(m.id) == Some([25, 0, 0, n]))
+            .find(|m| game.persist.uuid_of(m.core.id) == Some([25, 0, 0, n]))
             .unwrap();
         assert!(mob.no_ai);
-        (uuid, mob.id)
+        (uuid, mob.core.id)
     }
 
     #[test]
@@ -206,7 +206,7 @@ pub(crate) mod mob_equipment_command_tests {
                 assert!(
                     game.run_command(&format!("item replace entity {uuid} {slot} with {item}"))
                 );
-                let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
                 let actual = if slot == "armor.body" {
                     &mob.extra.equipment[sunrise_items::equipment::BODY]
                 } else {
@@ -228,7 +228,7 @@ pub(crate) mod mob_equipment_command_tests {
                     )),
                     "body must reject a chest item"
                 );
-                let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
                 assert!(
                     mob.extra
                         .slot_stack(sunrise_items::equipment::BODY)
@@ -509,10 +509,10 @@ pub(crate) mod mob_equipment_stack_tests {
             .entities
             .mobs
             .iter()
-            .find(|m| game.persist.uuid_of(m.id) == Some([23, 0, 0, n]))
+            .find(|m| game.persist.uuid_of(m.core.id) == Some([23, 0, 0, n]))
             .unwrap();
         assert!(mob.no_ai);
-        (uuid, mob.id)
+        (uuid, mob.core.id)
     }
 
     fn saved(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Tag {
@@ -538,7 +538,7 @@ pub(crate) mod mob_equipment_stack_tests {
             assert!(game.run_command(&format!(
                 "item replace entity {uuid} weapon.offhand with stick[custom_data={{audit:7}}] 3"
             )));
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             assert_eq!(mob.extra.off_hand_id(), Some("minecraft:stick"));
             let adopted = finalize::item_stack(mob, finalize::OFFHAND).unwrap();
             assert_eq!(
@@ -592,7 +592,7 @@ pub(crate) mod mob_equipment_stack_tests {
             let (uuid, id) = actor(game, "husk", 2);
             assert!(game.run_command("setblock 4 200 4 chest"));
             assert!(game.run_command(&format!("item replace entity {uuid} armor.head with iron_helmet[damage=3,custom_data={{audit:8}}]")));
-            let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+            let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
             let stacks = mob.equipment_stacks();
             let adopted = stacks[5].as_ref().unwrap();
             assert_eq!(
@@ -934,24 +934,25 @@ pub(crate) mod registered_slot_source_preservation_tests {
     fn loaded_snapshot_changes_only_on_existing_reload_with_pack_precedence() {
         let mut resources = None;
         let directory = tempfile::tempdir().unwrap();
-        let (mut game, file) = scene(
+        let (mut fixture, file) = scene(
             &mut resources,
             directory.path().join("slot-source-snapshot-world"),
         );
+        let game = fixture.game_mut();
         let before = game.block_entity_nbt([0, 100, 0]).unwrap();
         let clock = game.world.game_time;
-        count(&mut game, 3); // Higher-priority pack overrides the same id.
+        count(game, 3); // Higher-priority pack overrides the same id.
         std::fs::write(&file, r#"{"type":"minecraft:limit_slots","limit":2,"slot_source":{"type":"minecraft:slot_range","slots":"container.*"}}"#).unwrap();
-        count(&mut game, 3); // Disk edits do not change the loaded snapshot.
+        count(game, 3); // Disk edits do not change the loaded snapshot.
         game.reload_datapacks(true, &game.level.enabled_features.clone())
             .unwrap();
-        count(&mut game, 2);
+        count(game, 2);
         std::fs::write(file, "{").unwrap();
         assert!(
             game.reload_datapacks(true, &game.level.enabled_features.clone())
                 .is_err()
         );
-        count(&mut game, 2); // A refused reload keeps the loaded data (ReloadableServerRegistries).
+        count(game, 2); // A refused reload keeps the loaded data (ReloadableServerRegistries).
         assert!(!game.run_command("execute if slots block 0 100 0 first_three"));
         assert_eq!(game.block_entity_nbt([0, 100, 0]).as_ref(), Some(&before));
         assert_eq!(game.world.game_time, clock);
@@ -965,13 +966,14 @@ pub(crate) mod registered_slot_source_preservation_tests {
     fn quoted_holders_resolve_and_a_non_int_limit_fails_to_parse() {
         let mut resources = None;
         let directory = tempfile::tempdir().unwrap();
-        let (mut game, _) = scene(
+        let (mut fixture, _) = scene(
             &mut resources,
             directory.path().join("slot-source-quoted-world"),
         );
+        let game = fixture.game_mut();
         let before = game.block_entity_nbt([0, 100, 0]).unwrap();
         let clock = game.world.game_time;
-        count(&mut game, 3);
+        count(game, 3);
         for source in [
             r#""parity:first_three""#,
             r#"{type:"group",terms:"parity:first_three"}"#,
@@ -1008,10 +1010,11 @@ pub(crate) mod registered_slot_source_preservation_tests {
     fn a_byte_or_fractional_limit_selects_its_int_value() {
         let mut resources = None;
         let directory = tempfile::tempdir().unwrap();
-        let (mut game, _) = scene(
+        let (mut fixture, _) = scene(
             &mut resources,
             directory.path().join("slot-source-numeric-limit-world"),
         );
+        let game = fixture.game_mut();
         let source = |limit: &str| {
             format!(
                 "{{type:\"limit_slots\",limit:{limit},slot_source:{{type:\"slot_range\",slots:\"container.*\"}}}}"
@@ -1043,17 +1046,14 @@ pub(crate) mod registered_slot_source_preservation_tests {
             source("1b")
         )));
         assert_eq!(
-            held(&mut game),
+            held(game),
             [stack("diamond", 2), stack("dirt", 2), stack("stone", 7)]
         );
         assert!(game.run_command(&format!(
             "item override block 0 100 0 {} with minecraft:emerald 2",
             source("2.5d")
         )));
-        assert_eq!(
-            held(&mut game),
-            [stack("emerald", 2), None, stack("stone", 7)]
-        );
+        assert_eq!(held(game), [stack("emerald", 2), None, stack("stone", 7)]);
     }
 }
 

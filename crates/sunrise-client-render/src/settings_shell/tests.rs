@@ -400,6 +400,40 @@ fn the_keyboard_walks_the_live_rows_past_the_view_and_presses_them() {
 }
 
 #[test]
+fn enter_on_a_focused_slider_marks_its_row_editing_until_escape_or_the_focus_moves() {
+    let mut s = Settings::default();
+    let mut shell = Shell::<Probe>::default();
+    // Tab would enable editing on entry. Set keyboard focus directly to test Enter's toggle.
+    shell.set_focus(Some(Target::Row(SLIDER)));
+    assert_eq!(shell.slider_marks(SLIDER), (false, false));
+    assert!(shell.key(&mut s, K::Enter, None, false, SIZE).is_empty());
+    assert_eq!(shell.slider_marks(SLIDER), (false, true));
+    shell.key(&mut s, K::Escape, None, false, SIZE);
+    assert_eq!(shell.slider_marks(SLIDER), (false, false));
+
+    shell.set_focus(Some(Target::Row(SLIDER)));
+    shell.key(&mut s, K::Enter, None, false, SIZE);
+    assert_eq!(shell.slider_marks(SLIDER), (false, true));
+    shell.key(&mut s, K::ArrowDown, None, false, SIZE);
+    assert_eq!(shell.focus, Some(Target::Row(CHOICE)));
+    assert_eq!(shell.slider_marks(SLIDER), (false, false));
+
+    let at = middle_of(&mut shell, SLIDER, SIZE);
+    let (track, width) = Columns::of(SIZE.0, SIZE.1).track();
+    shell.click(
+        &mut s,
+        (track + width / 2.0, at.1),
+        SIZE,
+        false,
+        false,
+        false,
+    );
+    assert!(shell.slider_marks(SLIDER).0);
+    shell.release();
+    assert!(!shell.slider_marks(SLIDER).0);
+}
+
+#[test]
 fn left_and_right_step_a_focused_choice_and_leave_other_rows() {
     let mut s = Settings::default();
     let mut shell = Shell::<Probe>::default();

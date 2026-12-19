@@ -25,7 +25,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         Some(m.ai.ai_paused)
     }
 
@@ -42,7 +42,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .ok_or(MobAiPauseRefusal::Stale)?;
         m.ai.ai_paused = paused;
         if paused {

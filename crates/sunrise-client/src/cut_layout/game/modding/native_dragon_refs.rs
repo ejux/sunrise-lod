@@ -358,7 +358,7 @@ mod tests {
                 Some("minecraft:ender_dragon")
             );
             assert_eq!(game.entity_rotation(*part), Some([0.0, 0.0]));
-            assert_eq!(game.entity_velocity(*part), Some([0.0; 3]));
+            assert_eq!(game.entity_delta_movement(*part), Some([0.0; 3]));
             assert_eq!(game.entity_level(*part), game.entity_level(dragon));
             assert_eq!(game.entity_is_multipart(*part), Some(false));
             assert_eq!(

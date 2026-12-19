@@ -223,7 +223,7 @@ impl Goal for DefendTrusted {
         self.timestamp = self.hurt_at;
         // `Entity.playSound(FOX_AGGRO, 1.0, 1.0)`: at its feet, unless silent.
         if !m.silent {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             cx.events
                 .push(MobEvent::Sound("entity.fox.aggro", at, 1.0, 1.0));
         }
@@ -354,7 +354,7 @@ pub struct Consumption {
 }
 impl Consumption {
     fn same_item_use(&self, m: &Mob) -> bool {
-        m.id == self.mob
+        m.core.id == self.mob
             && m.alive()
             && !m.removed
             && m.extra.main_hand_stack() == Some(&self.stack)
@@ -370,7 +370,7 @@ impl Consumption {
         self.same_item_use(m)
             && m.species() == Species::Fox
             && !m.no_ai
-            && m.position == expected
+            && m.core.position == expected
             && m.ai.target.is_none()
             && m.ground.on_ground
             && !flag(m, SLEEPING)
@@ -383,7 +383,7 @@ impl Consumption {
         expected: Vec3,
         info: Option<&crate::items::ItemInfo>,
     ) -> bool {
-        if !self.same_item_use(m) || m.position != expected {
+        if !self.same_item_use(m) || m.core.position != expected {
             return false;
         }
         if self.stack.count > 1 {
@@ -418,9 +418,9 @@ pub fn decide_consumption(m: &Mob, w: &MobWorld) -> Option<Consumption> {
         return None;
     }
     Some(Consumption {
-        mob: m.id,
+        mob: m.core.id,
         stack: stack.clone(),
-        from: m.position,
+        from: m.core.position,
         ticks_since_eaten: m.extra.ints[TICKS_SINCE_EATEN],
     })
 }
@@ -440,7 +440,7 @@ pub fn apply_consumption(
         return false;
     }
     let info = w.items.and_then(|items| items.get(&decision.stack.item));
-    let position = m.position;
+    let position = m.core.position;
     decision.finish(m, position, info)
 }
 
@@ -482,11 +482,11 @@ pub fn ai_step_until_consumption(
                 return Some(decision);
             }
         } else if eaten > 560 && m.random.next_float() < 0.1 {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             events.push(MobEvent::Sound("entity.fox.eat", at, 1.0, 1.0));
             // Fox.handleEntityEvent 45: the clients throw the crumbs of the food.
             events.push(MobEvent::EntityEvent {
-                mob: m.id,
+                mob: m.core.id,
                 event: 45,
                 at,
             });
@@ -524,15 +524,15 @@ pub fn finish_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // `Fox.aiStep`, after the living step: one tick in twenty a defending fox
     // growls. `Entity.playSound` is positional and a silent fox stays quiet.
     if flag(m, DEFENDING) && m.random.next_float() < 0.05 && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::Sound("entity.fox.aggro", at, 1.0, 1.0));
     }
     // Faceplanted: crumbs of the snow now and then (level event 2001).
     if flag(m, FACEPLANTED) && m.random.next_float() < 0.2 {
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         events.push(MobEvent::LevelEvent {
             id: 2001,
@@ -588,7 +588,7 @@ fn consume(
             // no silence check or random pitch, and effects keep their list order.
             events.push(MobEvent::ConsumeSound(
                 sound.clone(),
-                BlockPos::containing(m.position),
+                BlockPos::containing(m.core.position),
             ));
         } else {
             m.apply_consume_effect(effect);
@@ -602,8 +602,8 @@ fn consume(
         } else {
             "minecraft:eat"
         },
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: BlockStateId(0),
     });
     true
@@ -638,7 +638,7 @@ pub fn consumed_before_effects(
     // a silent fox's food is still heard.
     if food.is_some() {
         let pitch = m.random.triangle_float(1.0, 0.4);
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::SoundId(consumable.sound.clone(), at, 1.0, pitch));
     }
 }
@@ -666,7 +666,10 @@ impl EmissionWorld for Eater<'_> {
         count: i32,
     ) -> Result<(), Infallible> {
         let m = &mut *self.m;
-        let (at, eye) = ([m.position.x, m.position.y, m.position.z], m.eye_y());
+        let (at, eye) = (
+            [m.core.position.x, m.core.position.y, m.core.position.z],
+            m.eye_y(),
+        );
         let (pitch, yaw) = (m.head_pitch, m.yaw);
         sunrise_level::particle_options::item_use_particles(
             &mut m.random,
@@ -688,7 +691,11 @@ impl EmissionWorld for Eater<'_> {
     /// `Entity.playSound`: at the fox's feet, and nothing from a silent fox.
     fn play_sound(&mut self, sound: String, volume: f32, pitch: f32) -> Result<(), Infallible> {
         if !self.m.silent {
-            let at = [self.m.position.x, self.m.position.y, self.m.position.z];
+            let at = [
+                self.m.core.position.x,
+                self.m.core.position.y,
+                self.m.core.position.z,
+            ];
             self.events
                 .push(MobEvent::SoundId(sound, at, volume, pitch));
         }
@@ -710,7 +717,7 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
     type Random = ();
     type Source = LegacyRandom;
     fn position_field(&self) -> Vec3 {
-        self.mob.position
+        self.mob.core.position
     }
     fn get_random(&mut self) -> Result<(), Infallible> {
         Ok(())
@@ -732,7 +739,7 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
         Ok(())
     }
     fn position(&mut self) -> Result<Vec3, Infallible> {
-        Ok(self.mob.position)
+        Ok(self.mob.core.position)
     }
     fn random_teleport(&mut self, target: Vec3) -> Result<bool, Infallible> {
         Ok(super::living::random_teleport(
@@ -747,7 +754,7 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
         self.events.push(MobEvent::GameEvent {
             event: "minecraft:teleport",
             at: [old.x, old.y, old.z],
-            source: self.mob.id,
+            source: self.mob.core.id,
             state: BlockStateId(0),
         });
         Ok(())
@@ -765,7 +772,7 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
         Ok(())
     }
     fn block_position(&mut self) -> Result<BlockPos, Infallible> {
-        Ok(BlockPos::containing(self.mob.position))
+        Ok(BlockPos::containing(self.mob.core.position))
     }
     fn directional_particles(
         &mut self,
@@ -793,16 +800,16 @@ impl TeleportConsumeWorld for Teleporter<'_, '_> {
 /// `Fox.FoxBehaviorGoal.hasShelter`: out of the sky's sight and not a bad spot.
 fn has_shelter(m: &Mob, w: &MobWorld) -> bool {
     let at = [
-        m.position.x.floor() as i32,
+        m.core.position.x.floor() as i32,
         m.bounds().max(Axis::Y).floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     !w.can_see_sky(at[0], at[1], at[2]) && m.walk_target_value(w, at) >= 0.0
 }
 /// `Fox.FoxBehaviorGoal.alertable`: someone within 12 blocks the fox would
 /// keep watch over (`FoxAlertableEntitiesSelector`).
 fn alertable(m: &Mob, w: &MobWorld) -> bool {
-    let (from, id, y) = (m.position, m.id, m.position.y);
+    let (from, id, y) = (m.core.position, m.core.id, m.core.position.y);
     let mob = w
         .nearby(from, 12.0, |s: &Seen| {
             s.id != id
@@ -834,7 +841,7 @@ fn alertable(m: &Mob, w: &MobWorld) -> bool {
             && (p.position.y - y).abs() <= 6.0
             && {
                 let range = (12.0
-                    * w.player_visibility(p, m.id, p.visibility_percent(m.species())))
+                    * w.player_visibility(p, m.core.id, p.visibility_percent(m.species())))
                 .max(2.0);
                 m.distance_sqr(p.position) <= range * range
             }
@@ -853,9 +860,9 @@ impl Sleep {
             return false;
         }
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         w.daylight
             && has_shelter(m, w)
@@ -886,7 +893,7 @@ impl Goal for Sleep {
         m.ai.jumping = false;
         set_flag(m, SLEEPING, true);
         m.nav_stop();
-        let p = m.position;
+        let p = m.core.position;
         m.ai.mov.set_wanted(p.x, p.y, p.z, 0.0);
     }
     #[inline]
@@ -942,7 +949,7 @@ impl Goal for StrollThroughVillage {
         }
         let villages = village_sections(m, w);
         // ServerLevel.isCloseToVillage(pos, 6).
-        if sections_to_village(&villages, section_of(block_pos(m.position))) > 6 {
+        if sections_to_village(&villages, section_of(block_pos(m.core.position))) > 6 {
             return false;
         }
         let land = m.land_random_pos_scored(w, 15, 7, |p| {
@@ -973,7 +980,7 @@ impl Goal for StrollThroughVillage {
             return;
         };
         let w = cx.w;
-        if !m.ai.nav.is_done() || closer_to_center(wanted, m.position, 10.0) {
+        if !m.ai.nav.is_done() || closer_to_center(wanted, m.core.position, 10.0) {
             return;
         }
         // Vec3.atBottomCenterOf.
@@ -982,7 +989,7 @@ impl Goal for StrollThroughVillage {
             f64::from(wanted[1]),
             f64::from(wanted[2]) + 0.5,
         );
-        let at = m.position;
+        let at = m.core.position;
         let long_distance = at.subtract(target).scale(0.4).add_vector(target);
         let step = block_pos(
             long_distance
@@ -996,7 +1003,7 @@ impl Goal for StrollThroughVillage {
             // moveRandomly.
             let x = -8 + m.random.next_int_bound(16).unwrap_or(0);
             let z = -8 + m.random.next_int_bound(16).unwrap_or(0);
-            let p = block_pos(m.position);
+            let p = block_pos(m.core.position);
             let to = heightmap_pos(w, p[0] + x, p[2] + z);
             m.nav_move_to(w, to.map(f64::from), 1.0);
         }
@@ -1078,7 +1085,7 @@ impl<G: Goal + Clone + 'static> Goal for Wrap<G> {
 /// `Fox.isPathClear`: six points along the way to the target, each with
 /// nothing but replaceable blocks in the three above it.
 fn path_clear(m: &Mob, w: &MobWorld, to: Vec3) -> bool {
-    let (zdiff, xdiff) = (to.z - m.position.z, to.x - m.position.x);
+    let (zdiff, xdiff) = (to.z - m.core.position.z, to.x - m.core.position.x);
     let slope = zdiff / xdiff;
     for i in 0..6 {
         let step = f64::from(i as f32 / 6.0);
@@ -1090,9 +1097,9 @@ fn path_clear(m: &Mob, w: &MobWorld, to: Vec3) -> bool {
         };
         for j in 1..4 {
             let at = [
-                (m.position.x + x).floor() as i32,
-                (m.position.y + f64::from(j)).floor() as i32,
-                (m.position.z + z).floor() as i32,
+                (m.core.position.x + x).floor() as i32,
+                (m.core.position.y + f64::from(j)).floor() as i32,
+                (m.core.position.z + z).floor() as i32,
             ];
             if !w.facts.get(w.world.block(at[0], at[1], at[2])).replaceable {
                 return false;
@@ -1246,7 +1253,7 @@ impl Goal for Pounce {
         if !m.target_info(cx.w).is_some_and(|t| t.alive) {
             return false;
         }
-        let yd = m.velocity.y;
+        let yd = m.core.velocity.y;
         (yd * yd >= f64::from(0.05f32) || m.head_pitch.abs() >= 15.0 || !m.ground.on_ground)
             && !flag(m, FACEPLANTED)
     }
@@ -1261,8 +1268,11 @@ impl Goal for Pounce {
         set_flag(m, INTERESTED, false);
         if let Some(t) = m.target_info(cx.w) {
             m.look_at_speed([t.position.x, t.eye_y, t.position.z], 60.0, 30.0);
-            let u = m.position.vector_to(t.position).normalize();
-            m.velocity = m.velocity.add_vector(Vec3::new(u.x * 0.8, 0.9, u.z * 0.8));
+            let u = m.core.position.vector_to(t.position).normalize();
+            m.core.velocity = m
+                .core
+                .velocity
+                .add_vector(Vec3::new(u.x * 0.8, 0.9, u.z * 0.8));
         }
         m.nav_stop();
     }
@@ -1279,7 +1289,7 @@ impl Goal for Pounce {
             m.look_at_speed([t.position.x, t.eye_y, t.position.z], 60.0, 30.0);
         }
         if !flag(m, FACEPLANTED) {
-            let v = m.velocity;
+            let v = m.core.velocity;
             if v.y * v.y < f64::from(0.03f32) && m.head_pitch != 0.0 {
                 m.head_pitch += 0.2 * wrap(-m.head_pitch);
             } else {
@@ -1299,11 +1309,11 @@ impl Goal for Pounce {
             super::ai::do_hurt_target(m, who, cx);
         } else if m.head_pitch > 0.0
             && m.ground.on_ground
-            && m.velocity.y as f32 != 0.0
+            && m.core.velocity.y as f32 != 0.0
             && cx.w.block_name(
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ) == "minecraft:snow"
         {
             m.head_pitch = 60.0;
@@ -1348,9 +1358,9 @@ impl Goal for SeekShelter {
             return false;
         }
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         let sees_sky = cx.w.can_see_sky(at[0], at[1], at[2]);
         if cx.w.thundering && sees_sky {
@@ -1433,9 +1443,9 @@ impl Goal for Perch {
             self.reset_look(m);
         }
         let at = [
-            m.position.x + self.rel[0],
+            m.core.position.x + self.rel[0],
             m.eye_y(),
-            m.position.z + self.rel[1],
+            m.core.position.z + self.rel[1],
         ];
         let (y, x) = (m.kind.max_head_y_rot, m.kind.max_head_x_rot);
         m.look_at_speed(at, y, x);
@@ -1495,7 +1505,7 @@ impl EatBerries {
             }
             if count > 0 {
                 cx.events.push(MobEvent::DropItem {
-                    mob: m.id,
+                    mob: m.core.id,
                     item: "minecraft:sweet_berries".into(),
                     count: count as u32,
                     at,
@@ -1513,7 +1523,7 @@ impl EatBerries {
         } else {
             // CaveVines.use: one glow berry, the vine goes back to bare.
             cx.events.push(MobEvent::DropItem {
-                mob: m.id,
+                mob: m.core.id,
                 item: "minecraft:glow_berries".into(),
                 count: 1,
                 at,
@@ -1569,14 +1579,14 @@ impl Goal for EatBerries {
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         if self.block.reached {
             if self.waited >= 40 {
-                if cx.w.can_grief(m.id) {
+                if cx.w.can_grief(m.core.id) {
                     self.pick(m, cx);
                 }
             } else {
                 self.waited += 1;
             }
         } else if m.random.next_float() < 0.05 {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             cx.events
                 .push(MobEvent::Sound("entity.fox.sniff", at, 1.0, 1.0));
         }
@@ -1994,21 +2004,25 @@ mod consume_tests {
                 let mut m = Mob::new(1, kind, Vec3::new(0.5, 1.0, 0.5), 0.0);
                 m.ground.on_ground = true;
                 let velocity = Vec3::new(0.2, 0.0, -0.1);
-                m.velocity = velocity;
+                m.core.velocity = velocity;
                 m.extra.set_main_hand(Some("minecraft:chorus_fruit".into()));
                 // Past the 600 ticks `Fox.aiStep` waits before it finishes the item.
                 m.extra.ints[TICKS_SINCE_EATEN] = 601;
                 let mut events = Vec::new();
                 ai_step(&mut m, w, &mut events);
-                assert_ne!(m.position, Vec3::new(0.5, 1.0, 0.5), "the fruit moved it");
+                assert_ne!(
+                    m.core.position,
+                    Vec3::new(0.5, 1.0, 0.5),
+                    "the fruit moved it"
+                );
                 // `Entity.randomTeleport` drops the drawn height by one per
                 // step until the block below it is ground: just above the stone.
                 assert!(
-                    (1.0..2.0).contains(&m.position.y),
+                    (1.0..2.0).contains(&m.core.position.y),
                     "it stands on the stone floor, got {}",
-                    m.position.y
+                    m.core.position.y
                 );
-                assert_eq!(m.velocity, velocity, "randomTeleport preserves motion");
+                assert_eq!(m.core.velocity, velocity, "randomTeleport preserves motion");
                 let entity = events
                     .iter()
                     .position(|e| matches!(e, MobEvent::EntityEvent { event: 46, .. }))
@@ -2066,7 +2080,7 @@ mod consume_tests {
                     panic!("the eat game event: {events:?}");
                 };
                 assert!(
-                    matches!(&events[eat], MobEvent::GameEvent { at, source: 1, .. } if *at == [m.position.x, m.position.y, m.position.z]),
+                    matches!(&events[eat], MobEvent::GameEvent { at, source: 1, .. } if *at == [m.core.position.x, m.core.position.y, m.core.position.z]),
                     "at its feet, from itself: {:?}",
                     events[eat]
                 );
@@ -2421,7 +2435,7 @@ mod defend_tests {
                 );
                 // Out of the follow range the goal stops (`TargetGoal.stop`), and
                 // `Fox.setTarget(null)` ends the defence.
-                fox.position = Vec3::new(0.5, 64.0, 400.0);
+                fox.core.position = Vec3::new(0.5, 64.0, 400.0);
                 targets.tick(&mut fox, &mut cx);
                 fox.ai.targets = targets;
                 assert!(!flag(&fox, DEFENDING), "the stopped goal ends the defence");
@@ -2463,7 +2477,7 @@ mod pounce_turn_tests {
                     for jump in [false, true] {
                         let kind = Arc::new(types.types["minecraft:fox"].clone());
                         let mut m = Mob::new(1, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
-                        m.velocity = Vec3::new(v[0], v[1], v[2]);
+                        m.core.velocity = Vec3::new(v[0], v[1], v[2]);
                         m.head_pitch = pitch;
                         m.ai.jumping = jump;
                         let mut test_level = crate::health::TestLevel::new(0);

@@ -704,7 +704,7 @@ mod growing_plant_pair_tests {
     #[test]
     #[ignore = "daily"]
     fn growing_plant_pair_resolves_both_halves_and_falls_back_to_the_original_block() {
-        let Some(f) = fixture() else { return };
+        let f = fixture();
         let b = &f.behaviours;
         let mut level = TestLevel::new(b);
         let mut ticks = super::super::Ticks::new(0);

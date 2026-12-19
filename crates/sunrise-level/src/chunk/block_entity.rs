@@ -208,8 +208,8 @@ pub struct Skull {
 }
 /// `SkullBlockRenderer.getPlayerSkin` of a head's profile: its skin's URL
 /// with the `skins/<sha1>` sprite it downloads to, and the
-/// `DefaultPlayerSkin` drawn until that sprite is there (steve for a
-/// profile with no id).
+/// `DefaultPlayerSkin.get` of the partial profile's id drawn until that
+/// sprite is there.
 #[derive(Clone, Debug)]
 pub struct SkullSkin {
     pub download: Option<(String, String)>,

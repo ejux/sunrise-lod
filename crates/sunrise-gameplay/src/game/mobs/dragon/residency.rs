@@ -10,6 +10,12 @@ impl crate::game::ServerGame<'_> {
     /// Physical retirement must forget sidecar data before IDs can be reused,
     /// not merely unregister the attachment index when the parts are dropped.
     pub fn discard_resident_dragon(&mut self) {
+        self.forget_dragon_sidecars_before_discard();
+        self.common.entities.dragon.discard();
+    }
+
+    #[inline(always)]
+    fn forget_dragon_sidecars_before_discard(&mut self) {
         if let Some(id) = self
             .common
             .entities
@@ -21,11 +27,8 @@ impl crate::game::ServerGame<'_> {
             for part in 0..8 {
                 self.forget_entity(dragon_part_id(id, part));
             }
-            // The parent's own sidecars go with it too, its `noPhysics` write
-            // included; the parts above are its separate entity ids.
             self.forget_entity(id);
         }
-        self.common.entities.dragon.discard();
     }
 
     /// The dragon the level holds and the index (`getSubEntities` order) of
@@ -63,5 +66,34 @@ impl crate::game::ServerGame<'_> {
             &mut self.server.next_entity,
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod departure_order_tests {
+    use super::*;
+    use crate::game::native_entity_refs::tests::with_resident_game;
+
+    #[test]
+    #[ignore = "daily"]
+    fn dragon_discard_forgets_part_sidecars_while_the_dragon_is_present() {
+        with_resident_game(|game| {
+            let mut dragon = Dragon::new(Vec3::ZERO, 0.0, 0);
+            dragon.id = 100;
+            game.replace_resident_dragon(dragon);
+            let ids = (0..8).map(|part| dragon_part_id(100, part)).chain([100]);
+            for id in ids.clone() {
+                game.common.persist.no_physics.insert(id, true);
+                game.common.persist.uuids.insert(id, [0, 0, 0, id as i32]);
+            }
+
+            game.discard_resident_dragon();
+
+            assert!(game.common.entities.dragon.as_ref().is_none());
+            for id in ids {
+                assert!(!game.common.persist.no_physics.contains_key(&id));
+                assert!(!game.common.persist.uuids.contains_key(&id));
+            }
+        });
     }
 }

@@ -25,7 +25,7 @@ impl ItemEntity {
         let mut scene = crate::collisions::EntityCollisions {
             blocks: scene,
             entities: entity_boxes,
-            border: border.map(|b| (b, [self.position.x, self.position.z])),
+            border: border.map(|b| (b, [self.core.position.x, self.core.position.z])),
         };
         let inner = self.bounds().deflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
         !crate::collisions::no_collision_with_context(&mut scene, inner, self.collision_context())
@@ -69,7 +69,7 @@ mod tests {
         assert!(!inside(&held, &[]), "the same spot, with no entity there");
         // Dropped from above, the item comes to rest on the box's top.
         let mut item = falling_item(20.5, 12.0, 20.5, 0.0, 0.0, 0.0);
-        item.id = 1;
+        item.core.id = 1;
         for _ in 0..80 {
             item.tick(
                 &world,
@@ -83,7 +83,10 @@ mod tests {
                 None,
             );
         }
-        assert!((item.position.y - 9.0).abs() < 1.0e-6, "rests on the box");
+        assert!(
+            (item.core.position.y - 9.0).abs() < 1.0e-6,
+            "rests on the box"
+        );
         assert!(!inside(&item, &ghast), "resting on top is not inside");
     }
 
@@ -106,7 +109,7 @@ mod tests {
         let world = World::test_scene_with_placements(&assets, &[], 3).unwrap();
         let context = crate::test_resources::server_loop_context();
         let mut item = falling_item(20.5, 40.0, 20.5, 1.0, 0.0, 0.0);
-        item.id = 2;
+        item.core.id = 2;
         item.stuck = Vec3::new(0.5, 0.5, 0.5);
         let moved = |item: &mut ItemEntity, no_physics: bool| {
             item.tick_move_before_block_effects(
@@ -126,18 +129,18 @@ mod tests {
         // the velocity it was left with (gravity's -0.04 aside, applied
         // before the move in both orders).
         let _ = moved(&mut item, true);
-        assert_eq!(item.position.x, 21.5, "no physics: straight through");
+        assert_eq!(item.core.position.x, 21.5, "no physics: straight through");
         assert_eq!(
             item.stuck,
             Vec3::new(0.5, 0.5, 0.5),
             "no physics: the multiplier stays pending"
         );
         assert_eq!(
-            item.velocity.x, 1.0,
+            item.core.velocity.x, 1.0,
             "no physics: the velocity is untouched"
         );
         assert_eq!(
-            item.velocity.z, 0.0,
+            item.core.velocity.z, 0.0,
             "no physics: the velocity is untouched"
         );
         // The next move with physics consumes it: half the wanted move, and
@@ -148,6 +151,10 @@ mod tests {
             Vec3::ZERO,
             "physics: the multiplier is consumed"
         );
-        assert_eq!(item.velocity, Vec3::ZERO, "physics: the velocity stops");
+        assert_eq!(
+            item.core.velocity,
+            Vec3::ZERO,
+            "physics: the velocity stops"
+        );
     }
 }

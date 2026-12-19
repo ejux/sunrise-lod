@@ -162,14 +162,14 @@ fn a_horse_falls_through_vines_at_full_speed() {
             m.ground.on_ground = false;
             let mut drops = Vec::new();
             while !m.ground.on_ground && drops.len() < 200 {
-                let before = m.position.y;
+                let before = m.core.position.y;
                 m.travel(
                     w,
                     &mut crate::health::TestLevel::new(0).level(),
                     Vec3::ZERO,
                     &mut Vec::new(),
                 );
-                drops.push(before - m.position.y);
+                drops.push(before - m.core.position.y);
             }
             out = Some(drops);
         });
@@ -214,7 +214,7 @@ fn a_horse_pressed_into_a_ladder_gains_no_height() {
                 m.ground.on_ground = true;
                 // The speed its move control would ask for this tick.
                 m.ai.speed = 0.3;
-                let start = m.position.y;
+                let start = m.core.position.y;
                 let mut pressed = false;
                 for _ in 0..10 {
                     m.travel(
@@ -225,7 +225,7 @@ fn a_horse_pressed_into_a_ladder_gains_no_height() {
                     );
                     pressed |= m.ground.horizontal_collision;
                 }
-                (pressed, m.position.y - start)
+                (pressed, m.core.position.y - start)
             };
             let (cow_pressed, cow_rise) = climbed("minecraft:cow");
             assert!(cow_pressed, "the cow reached the wall");

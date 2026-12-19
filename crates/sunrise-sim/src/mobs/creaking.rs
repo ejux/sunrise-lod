@@ -167,9 +167,9 @@ pub fn on_attack(m: &mut Mob, events: &mut Vec<MobEvent>) {
 /// `Level.broadcastEntityEvent` for a creaking (guests run `entity_event`).
 fn broadcast(m: &Mob, event: i8, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
 }
 /// `Creaking.handleEntityEvent` on a client: 66 the invulnerability flash,
@@ -191,8 +191,10 @@ fn protected(m: &Mob, w: &MobWorld) -> bool {
     }
     match w.world.block_entities.get(&(x, y, z)) {
         Some(BlockEntity::CreakingHeart(h)) => match h.creaking {
-            Some((Some(id), _)) => id == m.id,
-            Some((None, uuid)) => w.who_lookup.and_then(|level| level.mob_uuid(m.id)) == Some(uuid),
+            Some((Some(id), _)) => id == m.core.id,
+            Some((None, uuid)) => {
+                w.who_lookup.and_then(|level| level.mob_uuid(m.core.id)) == Some(uuid)
+            }
             None => false,
         },
         _ => false,
@@ -260,15 +262,15 @@ pub fn stop_in_place(m: &mut Mob) {
     m.ai.yya = 0.0;
     m.ai.zza = 0.0;
     m.ai.speed = 0.0;
-    m.velocity = sunrise_core::geometry::Vec3::ZERO;
+    m.core.velocity = sunrise_core::geometry::Vec3::ZERO;
     m.extra.leash_spin = 0.0;
 }
 /// `Entity.gameEvent(GameEvent.ENTITY_ACTION)` at the creaking.
 fn entity_action(m: &Mob, events: &mut Vec<MobEvent>) {
     events.push(MobEvent::GameEvent {
         event: "minecraft:entity_action",
-        at: [m.position.x, m.position.y, m.position.z],
-        source: m.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
+        source: m.core.id,
         state: sunrise_world::registry::BlockStateId(0),
     });
 }
@@ -308,23 +310,27 @@ fn looked_at_by(m: &Mob, w: &MobWorld) -> bool {
     };
     let look = normalize(p.look);
     let eye = m.eye_y();
-    [eye, m.position.y + 0.5, (eye + m.position.y) / 2.0]
-        .into_iter()
-        .any(|y| {
-            let d = normalize([
-                m.position.x - p.position.x,
-                y - p.eye[1],
-                m.position.z - p.position.z,
-            ]);
-            let dot = look[0] * d[0] + look[1] * d[1] + look[2] * d[2];
-            if dot <= 0.5 {
-                return false;
-            }
-            // Player.hasLineOfSight(this, VISUAL, NONE, y).
-            let from = Vec3::new(p.position.x, p.eye[1], p.position.z);
-            let to = Vec3::new(m.position.x, y, m.position.z);
-            to.distance(from) <= 128.0 && w.visual_clear_between(from, to)
-        })
+    [
+        eye,
+        m.core.position.y + 0.5,
+        (eye + m.core.position.y) / 2.0,
+    ]
+    .into_iter()
+    .any(|y| {
+        let d = normalize([
+            m.core.position.x - p.position.x,
+            y - p.eye[1],
+            m.core.position.z - p.position.z,
+        ]);
+        let dot = look[0] * d[0] + look[1] * d[1] + look[2] * d[2];
+        if dot <= 0.5 {
+            return false;
+        }
+        // Player.hasLineOfSight(this, VISUAL, NONE, y).
+        let from = Vec3::new(p.position.x, p.eye[1], p.position.z);
+        let to = Vec3::new(m.core.position.x, y, m.core.position.z);
+        to.distance(from) <= 128.0 && w.visual_clear_between(from, to)
+    })
 }
 /// `Vec3.normalize`.
 fn normalize(v: [f64; 3]) -> [f64; 3] {
@@ -355,7 +361,7 @@ fn check_can_move(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) -> bool
             potential = true;
             // GAZE_DISGUISE_EQUIPMENT (or a mod's `gaze_disguise`) hides the player once the
             // creaking is awake; a dormant one doesn't ask.
-            if (!active || !super::ai::gaze_disguised(m.id, p, w)) && looked_at_by(m, w) {
+            if (!active || !super::ai::gaze_disguised(m.core.id, p, w)) && looked_at_by(m, w) {
                 if active {
                     return false;
                 }
@@ -507,7 +513,7 @@ mod tests {
     #[test]
     fn activating_and_deactivating_post_entity_action() {
         let mut m = creaking();
-        let id = m.id;
+        let id = m.core.id;
         let action = |events: &[MobEvent]| {
             events.iter().any(|e| {
                 matches!(e, MobEvent::GameEvent { event, source, .. }
@@ -571,7 +577,7 @@ mod tests {
                     let mut world = world.clone();
                     world.mob_hooks = Some(&hook);
                     let mut m = creaking();
-                    m.id = 2;
+                    m.core.id = 2;
                     let previous = (!activating).then_some(Who::Player);
                     monster_brain::set_attack_target(&mut m, previous);
                     let expected = match outcome {
@@ -717,6 +723,7 @@ mod tests {
                     attacker: Some(Who::Mob(5)),
                     from: None,
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 assert!(
@@ -766,6 +773,7 @@ mod tests {
                     attacker,
                     from: None,
                     direct: None,
+                    direct_on_fire: false,
                     attacker_species: None,
                 };
                 assert!(
@@ -794,6 +802,7 @@ mod tests {
             attacker: Some(Who::Player),
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(m.damage(
@@ -831,8 +840,10 @@ mod tests {
             m.extra.ints[INVULNERABLE] = 0;
             m.extra.counter = 0;
             m.ai.last_hurt_by_player = timer;
-            let mut memory: std::collections::HashMap<u32, u128> =
-                remembered.map(|uuid| (m.id, uuid)).into_iter().collect();
+            let mut memory: std::collections::HashMap<u32, u128> = remembered
+                .map(|uuid| (m.core.id, uuid))
+                .into_iter()
+                .collect();
             let players = crate::health::PlayerResolver {
                 in_place: Some(crate::lan::playerdata::uuid_ints(present)),
                 hub: None,

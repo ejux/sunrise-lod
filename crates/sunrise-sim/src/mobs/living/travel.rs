@@ -53,10 +53,10 @@ impl Mob {
         let Some(route) = self.travel_route(w) else {
             return ControlFlow::Continue(());
         };
-        let mut velocity = self.velocity;
+        let mut velocity = self.core.velocity;
         if !crate::travel_gate::decide_controlled(
             w.loop_context,
-            self.id,
+            self.core.id,
             &self.kind.id,
             || route.mode(),
             &mut input,
@@ -73,7 +73,7 @@ impl Mob {
             && super::super::camel::refuse_to_move(self)
         {
             let vertical = Vec3::new(0.0, 1.0, 0.0);
-            self.set_velocity(self.velocity.multiply(vertical));
+            self.set_velocity(self.core.velocity.multiply(vertical));
             input = input.multiply(vertical);
         }
         match route {
@@ -141,9 +141,9 @@ impl Mob {
             _ => {
                 // shouldTravelInFluid: not where the fluid at its feet holds it up.
                 let (x, y, z) = (
-                    self.position.x.floor() as i32,
-                    self.position.y.floor() as i32,
-                    self.position.z.floor() as i32,
+                    self.core.position.x.floor() as i32,
+                    self.core.position.y.floor() as i32,
+                    self.core.position.z.floor() as i32,
                 );
                 let stands_on_fluid =
                     self.kind.flags.lava_walker && w.fluid(x, y, z) == Fluid::Lava;
@@ -206,12 +206,15 @@ mod tests {
                         (4, "minecraft:shulker", 0.0, 1.0),
                     ] {
                         let mut mob = Mob::new(id, Arc::new(types.types[name].clone()), at, 0.0);
-                        mob.velocity = Vec3::new(1.0, 0.0, 0.0);
+                        mob.core.velocity = Vec3::new(1.0, 0.0, 0.0);
                         mob.travel(w, &mut test_level.level(), Vec3::ZERO, &mut Vec::new());
-                        assert_eq!(mob.position.x, at.x + dx, "{name} displacement");
-                        assert_eq!(mob.velocity.x, vx, "{name} drag");
+                        assert_eq!(mob.core.position.x, at.x + dx, "{name} displacement");
+                        assert_eq!(mob.core.velocity.x, vx, "{name} drag");
                         if name == "minecraft:allay" {
-                            assert_eq!(mob.velocity.y, 0.0, "allay flight does not apply gravity");
+                            assert_eq!(
+                                mob.core.velocity.y, 0.0,
+                                "allay flight does not apply gravity"
+                            );
                         }
                     }
                 }),
@@ -287,10 +290,10 @@ mod tests {
                         );
                         mob.fluids.in_lava = true;
                         mob.fluids.lava = 1.0;
-                        mob.velocity = start;
+                        mob.core.velocity = start;
                         let mut test_level = crate::health::TestLevel::new(0);
                         mob.travel(w, &mut test_level.level(), Vec3::ZERO, &mut Vec::new());
-                        left = Some((mob.velocity, mob.position.x));
+                        left = Some((mob.core.velocity, mob.core.position.x));
                     }
                 ),
                 "prepared resources are required"

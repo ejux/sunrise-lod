@@ -53,3 +53,45 @@ fn a_client_summary_counts_frames_not_ticks() {
     );
     assert!(out.lines().last().unwrap().contains("h:frame_ms_p95"));
 }
+
+#[test]
+fn a_hidden_span_does_not_widen_the_cpu_columns() {
+    let summarize_with_hidden_cpu = |cpu_unmeasured| {
+        let mut fields = vec![start(CLIENT, Kind::Client), string(1, "render")];
+        let mut spans = Vec::new();
+        for index in 0..21 {
+            let id = index + 2;
+            let hidden = index == 20;
+            let name = if hidden {
+                "hidden".to_owned()
+            } else {
+                format!("phase_{index}")
+            };
+            fields.push(string(id, &name));
+            spans.push(SpanTotal {
+                name: id,
+                wall_ms: if hidden { 1.0 } else { 2.0 },
+                cpu_ms: if hidden && cpu_unmeasured { 0.0 } else { 1.0 },
+                seen: 1,
+                cpu_unmeasured: hidden && cpu_unmeasured,
+                ..Default::default()
+            });
+        }
+        fields.push(Field::Spans(SpanSummary {
+            side: CLIENT,
+            thread: 1,
+            unit: Unit::Frame as i32,
+            count: 1,
+            spans,
+            wall_ms_total: 41.0,
+            ..Default::default()
+        }));
+        fields.push(stop(CLIENT, 1.0));
+        let capture = read_capture(&write_capture(&fields).bytes).unwrap();
+        summarize(&capture, "run.hzperf", &SummaryOptions::default()).unwrap()
+    };
+    let measured = summarize_with_hidden_cpu(false);
+    let unmeasured = summarize_with_hidden_cpu(true);
+    assert!(!measured.contains("[s:hidden]"));
+    assert_eq!(measured, unmeasured);
+}

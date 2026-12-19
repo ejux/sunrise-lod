@@ -1,12 +1,13 @@
-use crate::game::dragon_common::FightWho;
+use crate::game::dragon_common::{Breath, FightWho};
 use sunrise_core::{geometry::Vec3, nbt::Tag, random::LegacyRandom};
 use sunrise_game_data::text::Text;
 use sunrise_items::items::ItemStack;
 use sunrise_level::{
+    brewing::PotionContents,
     effects::PlayerEffects,
     particle_options::{ParticleOptions, ParticleType},
 };
-use sunrise_sim::mobs::Who;
+use sunrise_sim::{entity_nbt, mobs::Who};
 
 /// Per-cloud settings; natural lingering clouds keep their creation defaults.
 pub struct CloudSettings {
@@ -53,13 +54,8 @@ pub struct CloudParticle {
 
 /// A potion-bearing `AreaEffectCloud`: its effects, settings and recent victims.
 pub struct PotionCloud {
+    pub contents: PotionContents,
     pub settings: CloudSettings,
-    pub effects: Vec<(&'static str, i32, i32)>,
-    /// The effects above that were added hidden (`MobEffectInstance.isVisible` false: no
-    /// particles); the instances the cloud applies are copies and keep that.
-    pub hidden: Vec<&'static str>,
-    /// The effects above that were ambient (`MobEffectInstance.isAmbient`).
-    pub ambient: Vec<&'static str>,
     /// `AreaEffectCloud.radiusPerTick`: natural clouds use `-radius / duration`.
     pub radius_per_tick: f32,
     /// The potion's colour (`PotionContents.getColor`).
@@ -76,6 +72,94 @@ pub struct PotionCloud {
     pub owner: Option<Who>,
     /// On a server, the guest (by connection) who threw it.
     pub guest: Option<u32>,
+}
+
+/// `AreaEffectCloud.addAdditionalSaveData` on the live cloud, shared by
+/// chunk persistence and command reads. Raw NBT supplies unmodeled fields.
+pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
+    let [x, y, z] = c.at;
+    let [vx, vy, vz] = c.motion;
+    let mut tag = entity_nbt::entity_base_tag(
+        "minecraft:area_effect_cloud",
+        Vec3::new(x, y, z),
+        Vec3::new(vx, vy, vz),
+        // The cloud never turns, so keep its loaded rotation.
+        raw.map_or([0.0; 2], entity_nbt::loaded_rotation),
+        uuid,
+        raw,
+    );
+    let Tag::Compound(map) = &mut tag else {
+        unreachable!("entity_base_tag always writes a compound");
+    };
+    let potion = c.potion.as_ref();
+    let settings = potion.map(|p| &p.settings);
+    for (key, value) in [
+        (
+            "fall_distance",
+            Tag::Double(if c.fall_distance == 0.0 {
+                0
+            } else {
+                c.fall_distance.to_bits()
+            }),
+        ),
+        ("Fire", Tag::Short(c.fire_ticks as i16)),
+        ("Age", Tag::Int(c.age)),
+        ("Duration", Tag::Int(c.duration)),
+        ("WaitTime", Tag::Int(settings.map_or(20, |s| s.wait_time))),
+        (
+            "ReapplicationDelay",
+            Tag::Int(settings.map_or(REAPPLICATION_DELAY, |s| s.reapplication_delay)),
+        ),
+        (
+            "DurationOnUse",
+            Tag::Int(settings.map_or(0, |s| s.duration_on_use)),
+        ),
+        (
+            "RadiusOnUse",
+            Tag::Float(settings.map_or(0.0, |s| s.radius_on_use).to_bits()),
+        ),
+        (
+            "RadiusPerTick",
+            Tag::Float(potion.map_or(0.0, |p| p.radius_per_tick).to_bits()),
+        ),
+        ("Radius", Tag::Float(c.radius.to_bits())),
+    ] {
+        map.insert(key.into(), value);
+    }
+
+    if let Some(potion) = potion {
+        map.remove(&"custom_particle".into());
+        if let Some(particle) = &potion.custom_particle {
+            let saved = match &particle.options.typed_particle {
+                Some((value, _)) => match mod_api::__private::encode_particle_map(value) {
+                    Ok(fields) => Some(Tag::Compound(fields)),
+                    Err(error) => {
+                        log::warn!(
+                            "Cannot save cloud particle {:?}: {error}",
+                            particle.options.mod_particle
+                        );
+                        None
+                    }
+                },
+                None => particle.vanilla_tag.clone(),
+            };
+            if let Some(saved) = saved {
+                map.insert("custom_particle".into(), saved);
+            }
+        }
+
+        map.remove(&"potion_contents".into());
+        if let Some(contents) = potion.contents.to_nbt() {
+            map.insert("potion_contents".into(), contents);
+        }
+    }
+    let scale = settings.map_or(1.0, |s| s.duration_scale);
+    if scale != 1.0 {
+        map.insert("potion_duration_scale".into(), Tag::Float(scale.to_bits()));
+    } else {
+        map.remove(&"potion_duration_scale".into());
+    }
+    tag
 }
 
 /// What a player's body was last given for its effects and enchantments:
@@ -114,7 +198,7 @@ pub(in crate::game) const LINGERING_WAIT: i32 = 10;
 pub(in crate::game) const REAPPLICATION_DELAY: i32 = 20;
 
 /// The entity type of a thrown potion or bottle.
-fn thrown_kind(stack: &ItemStack) -> &'static str {
+pub(in crate::game) fn thrown_kind(stack: &ItemStack) -> &'static str {
     match &*stack.item {
         "minecraft:lingering_potion" => "minecraft:lingering_potion",
         "minecraft:experience_bottle" => "minecraft:experience_bottle",
@@ -135,6 +219,21 @@ impl CloudSettings {
 }
 
 impl PotionCloud {
+    pub fn new(contents: PotionContents, settings: CloudSettings, radius_per_tick: f32) -> Self {
+        let color = contents.color();
+        Self {
+            contents,
+            settings,
+            radius_per_tick,
+            color,
+            custom_particle: None,
+            victims: Vec::new(),
+            source: Text::translate("entity.minecraft.area_effect_cloud", &[]),
+            owner: None,
+            guest: None,
+        }
+    }
+
     /// `AreaEffectCloud.updateParticle`: the custom particle when one is set,
     /// else an entity effect in the potion's colour.
     pub fn particle(&self) -> ParticleOptions {

@@ -170,6 +170,17 @@ pub enum Effect {
 }
 
 impl Journal {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.guests.is_empty()
+            && self.windows.is_empty()
+            && self.mobs.is_empty()
+            && self.sequences.is_none()
+            && self.active.is_none()
+            && self.correct_on_abort.is_empty()
+            && self.refused_clicks.is_empty()
+    }
+
     pub fn merge(&mut self, child: Self) {
         for (conn, kept) in child.guests {
             self.guests.entry(conn).or_insert(kept);

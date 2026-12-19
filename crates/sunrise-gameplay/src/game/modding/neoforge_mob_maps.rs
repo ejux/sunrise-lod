@@ -35,6 +35,26 @@ struct Loader<'a, 'p> {
     snapshot: &'a mut NeoForgeMobMaps,
 }
 impl Loader<'_, '_> {
+    fn encode_values<T>(
+        &self,
+        values: &BTreeMap<String, T>,
+        encode: impl Fn(&T) -> Tag,
+    ) -> BTreeMap<String, Tag> {
+        let field = self.definition.kind.field();
+        values
+            .iter()
+            .map(|(id, value)| {
+                let tag = if matches!(self.definition.kind, Kind::MonsterRoomMobs) {
+                    // NeoForge `MonsterRoomMob.WEIGHT_CODEC` encodes the scalar int weight
+                    // directly for both stored and synced representations.
+                    encode(value)
+                } else {
+                    Tag::compound([(field, encode(value))])
+                };
+                (id.clone(), tag)
+            })
+            .collect()
+    }
     fn install_and_encode<T>(
         &mut self,
         values: BTreeMap<String, T>,
@@ -42,11 +62,7 @@ impl Loader<'_, '_> {
         install: impl FnOnce(&mut NeoForgeMobMaps, BTreeMap<String, T>),
         encode: impl Fn(&T) -> Tag,
     ) -> BTreeMap<String, Tag> {
-        let field = self.definition.kind.field();
-        let encoded = values
-            .iter()
-            .map(|(id, value)| (id.clone(), Tag::compound([(field, encode(value))])))
-            .collect();
+        let encoded = self.encode_values(&values, encode);
         if applied {
             install(self.snapshot, values);
         }
@@ -79,15 +95,16 @@ impl Loader<'_, '_> {
         );
         Ok(self.install_and_encode(values, applied, install, encode))
     }
-    fn merge_number<T: Clone>(
+    fn merge_number<T: Clone + PartialEq>(
         &mut self,
         codec: impl Fn(&serde_json::value::RawValue) -> Result<T, String>,
-        install: impl FnOnce(&mut NeoForgeMobMaps, BTreeMap<String, T>),
+        install: impl FnOnce(&mut NeoForgeMobMaps, BTreeMap<String, T>) -> Result<(), String>,
         encode: impl Fn(&T) -> Tag,
+        install_only_if_changed: bool,
     ) -> Result<BTreeMap<String, Tag>, String> {
         let definition = self.definition;
         let field = definition.kind.field();
-        let base = builtin::vanilla_layer(definition.kind)
+        let base: BTreeMap<String, T> = builtin::vanilla_layer(definition.kind)
             .into_iter()
             .map(|(id, raw)| {
                 let number = serde_json::value::RawValue::from_string(raw[field].to_string())
@@ -101,7 +118,7 @@ impl Loader<'_, '_> {
         let (values, applied) = super::data_map_files::load_numeric(
             &self.id,
             definition.registry,
-            base,
+            base.clone(),
             self.overlay,
             move |tag| tags.members(tag),
             super::data_map_files::NumberCodec {
@@ -110,7 +127,16 @@ impl Loader<'_, '_> {
             },
             |id| (self.known)(definition.registry, id),
         );
-        Ok(self.install_and_encode(values, applied, install, encode))
+        let should_install = if install_only_if_changed {
+            values != base
+        } else {
+            applied
+        };
+        let encoded = self.encode_values(&values, encode);
+        if should_install {
+            install(self.snapshot, values)?;
+        }
+        Ok(encoded)
     }
 }
 pub(in crate::game::server_side) fn load<'a>(
@@ -133,8 +159,18 @@ pub(in crate::game::server_side) fn load<'a>(
         let encoded = match definition.kind {
             Kind::VillagerDistances => loader.merge_number(
                 builtin::decode_distance,
-                NeoForgeMobMaps::set_distances,
+                |s, v| {
+                    s.set_distances(v);
+                    Ok(())
+                },
                 |value| Tag::Float(value.to_bits()),
+                false,
+            ),
+            Kind::MonsterRoomMobs => loader.merge_number(
+                builtin::decode_monster_room_weight,
+                NeoForgeMobMaps::set_monster_room_mobs,
+                |value| Tag::Int(*value),
+                true,
             ),
             Kind::ParrotImitations => loader.merge(
                 |value| builtin::decode_sound(value, |id| known("minecraft:sound_event", id)),
@@ -167,8 +203,12 @@ pub(in crate::game::server_side) fn load<'a>(
             }
             Kind::VibrationFrequencies => loader.merge_number(
                 builtin::decode_frequency,
-                NeoForgeMobMaps::set_frequencies,
+                |s, v| {
+                    s.set_frequencies(v);
+                    Ok(())
+                },
                 |value| Tag::Int(*value),
+                false,
             ),
             Kind::VillagerCompostables => loader.merge(
                 builtin::decode_compostable,
@@ -191,6 +231,11 @@ impl ServerGame<'_> {
             return;
         }
         let snapshot = self.mob_map_snapshot();
+        self.common
+            .res
+            .behaviours()
+            .monster_room_mobs()
+            .publish(snapshot.monster_room_mobs());
         for terrain in self
             .common
             .end
@@ -346,6 +391,163 @@ mod tests {
         assert_eq!(
             loaded.snapshot.parrot_imitation("minecraft:zombie"),
             Some("entity.parrot.imitate.zombie")
+        );
+    }
+
+    #[test]
+    fn monster_room_mobs_keeps_vanilla_when_unchanged_and_overrides_when_modified() {
+        // Re-declaring the exact built-in entries (or adding then removing an entry)
+        // leaves the merged map equal to the built-in seed, so monster_room_mobs stays None.
+        let unchanged_files = vec![(
+            "data_maps/neoforge:entity_type/monster_room_mobs".to_owned(),
+            vec![
+                serde_json::to_vec(&json!({"values": {"minecraft:creeper": 50}})).unwrap(),
+                serde_json::to_vec(&json!({"values": {"minecraft:zombie": {"weight": 200}}, "remove": ["minecraft:creeper"]})).unwrap(),
+            ],
+        )];
+        let unchanged = load(
+            &sunrise_world::loot::PackOverlay {
+                files: &unchanged_files,
+                ..sunrise_world::loot::PackOverlay::default()
+            },
+            |_| None,
+            |_, id| id.starts_with("minecraft:"),
+        )
+        .unwrap();
+        assert!(unchanged.snapshot.monster_room_mobs().is_none());
+        let values = &unchanged
+            .values
+            .iter()
+            .find(|(definition, _)| definition.id == "neoforge:monster_room_mobs")
+            .unwrap()
+            .1;
+        assert_eq!(values.get("minecraft:zombie"), Some(&Tag::Int(200)));
+        assert_eq!(values.get("minecraft:skeleton"), Some(&Tag::Int(100)));
+        assert_eq!(values.get("minecraft:spider"), Some(&Tag::Int(100)));
+
+        // Overriding with a valid layer (both bare int and {"weight": N}) installs the
+        // weighted table; a negative weight in a later layer refuses that layer atomically.
+        let modified_files = vec![(
+            "data_maps/neoforge:entity_type/monster_room_mobs".to_owned(),
+            vec![
+                serde_json::to_vec(&json!({
+                    "replace": true,
+                    "values": {
+                        "minecraft:creeper": 75,
+                        "minecraft:blaze": {"weight": 25}
+                    }
+                }))
+                .unwrap(),
+                serde_json::to_vec(&json!({
+                    "replace": true,
+                    "values": {"minecraft:zombie": -1}
+                }))
+                .unwrap(),
+            ],
+        )];
+        let modified = load(
+            &sunrise_world::loot::PackOverlay {
+                files: &modified_files,
+                ..sunrise_world::loot::PackOverlay::default()
+            },
+            |_| None,
+            |_, id| id.starts_with("minecraft:"),
+        )
+        .unwrap();
+        let table = modified
+            .snapshot
+            .monster_room_mobs()
+            .expect("modified map installs weighted table");
+        assert_eq!(
+            table.entries(),
+            &[
+                ("minecraft:blaze".to_owned(), 25),
+                ("minecraft:creeper".to_owned(), 75),
+            ]
+        );
+    }
+
+    #[test]
+    fn monster_room_mobs_refuses_overflow_empty_or_all_zero_and_allows_over_8192_entries() {
+        let run = |layers: &[serde_json::Value]| {
+            let files = vec![(
+                "data_maps/neoforge:entity_type/monster_room_mobs".to_owned(),
+                layers
+                    .iter()
+                    .map(|v| serde_json::to_vec(v).unwrap())
+                    .collect(),
+            )];
+            load(
+                &sunrise_world::loot::PackOverlay {
+                    files: &files,
+                    ..sunrise_world::loot::PackOverlay::default()
+                },
+                |_| None,
+                |_, _| true,
+            )
+        };
+
+        // 1. Overflow across layers (sum > i32::MAX) is refused before publishing.
+        let Err(overflow_err) = run(&[
+            json!({"replace": true, "values": {"minecraft:zombie": i32::MAX - 10}}),
+            json!({"values": {"minecraft:skeleton": 100}}),
+        ]) else {
+            panic!("an overflowing table must be refused");
+        };
+        assert!(
+            overflow_err.contains("neoforge:monster_room_mobs")
+                && overflow_err.contains("2147483647"),
+            "expected overflow refusal, got: {overflow_err}"
+        );
+
+        // 2. Empty table is refused at load.
+        let Err(empty_err) = run(&[json!({"replace": true, "values": {}})]) else {
+            panic!("an empty table must be refused");
+        };
+        assert!(
+            empty_err.contains("neoforge:monster_room_mobs") && empty_err.contains("empty"),
+            "expected empty refusal, got: {empty_err}"
+        );
+
+        // 3. All-zero table is refused at load.
+        let Err(zero_err) = run(&[json!({"replace": true, "values": {"minecraft:zombie": 0}})])
+        else {
+            panic!("an all-zero table must be refused");
+        };
+        assert!(
+            zero_err.contains("neoforge:monster_room_mobs") && zero_err.contains("empty"),
+            "expected all-zero refusal, got: {zero_err}"
+        );
+
+        // 4. More than 8192 entries are accepted (no artificial 8192 cap).
+        let mut many = serde_json::Map::new();
+        for i in 0..8200 {
+            many.insert(format!("mod:mob_{i:05}"), json!(1));
+        }
+        let large = run(&[json!({"replace": true, "values": Value::Object(many)})]).unwrap();
+        assert_eq!(
+            large.snapshot.monster_room_mobs().unwrap().entries().len(),
+            8200
+        );
+
+        // 5. Staging refusal through production `load` keeps the previously published holder intact.
+        let holder = sunrise_world::worldgen::cave::MonsterRoomMobs::default();
+        let initial =
+            run(&[json!({"replace": true, "values": {"minecraft:creeper": 100}})]).unwrap();
+        holder.publish(initial.snapshot.monster_room_mobs());
+        for bad_layers in [
+            vec![json!({"replace": true, "values": {}})],
+            vec![json!({"replace": true, "values": {"minecraft:zombie": 0}})],
+        ] {
+            let staged = run(&bad_layers);
+            assert!(staged.is_err());
+            if let Ok(loaded) = staged {
+                holder.publish(loaded.snapshot.monster_room_mobs());
+            }
+        }
+        assert_eq!(
+            holder.current().unwrap().entries(),
+            &[("minecraft:creeper".to_owned(), 100)]
         );
     }
 }

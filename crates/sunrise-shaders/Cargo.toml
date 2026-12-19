@@ -9,6 +9,8 @@ description = "Shader packs (the shaders/ folder format): reading packs, their .
 [dependencies]
 sunrise-core = { path = "../sunrise-core" }
 sunrise-glsl = { path = "../sunrise-glsl" }
+# The bounds a program's GLSL keeps to before naga parses it.
+sunrise-mod-pipeline = { path = "../sunrise-mod-pipeline" }
 naga = { version = "30.0.1", features = ["glsl-in"] }
 half = "2"
 png = "0.18"

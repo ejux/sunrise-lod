@@ -15,7 +15,7 @@ impl ServerGame<'_> {
     /// another player or none.
     pub fn orb_target(&mut self, i: usize, followed: &[OrbCandidate]) -> Option<[f64; 3]> {
         let o = &self.common.entities.orbs[i];
-        let (id, at, join) = (o.id, o.position, o.join);
+        let (id, at, join) = (o.core.id, o.core.position, o.core.join);
         let distance = |feet: &[f64; 3]| -> f64 {
             (feet[0] - at.x).powi(2) + (feet[1] - at.y).powi(2) + (feet[2] - at.z).powi(2)
         };

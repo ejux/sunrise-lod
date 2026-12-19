@@ -102,7 +102,24 @@ pub fn block_entity_type_listens(hook: HookId, id: &str) -> bool {
     has_part_hook(hook)
         && parts(hook, "block entity routing")
             .for_hook(hook)
-            .is_some_and(|table| !table.block_entity_kind(|| Some(id)).is_empty())
+            .is_some_and(|table| {
+                let key = resolved_block_entity_types()
+                    .get()
+                    .unwrap_or(&requested_keys().block_entity_types)
+                    .slots
+                    .get(id)
+                    .copied()
+                    .map(crate::BlockEntityTypeKey);
+                !table.block_entity_kind_key(key).is_empty()
+            })
+}
+
+/// Whether this block has a block entity Part subscribing to `hook`.
+pub fn block_entity_block_listens(hook: HookId, block: &str) -> bool {
+    has_part_hook(hook)
+        && parts(hook, "block entity routing")
+            .for_hook(hook)
+            .is_some_and(|table| !table.block_entity(|| Some(block)).is_empty())
 }
 
 impl HookParts {
@@ -112,11 +129,12 @@ impl HookParts {
     ) -> &[Attached<dyn BlockEntityPart>] {
         attached(&self.block_entities, id)
     }
-    pub(crate) fn block_entity_kind<'k>(
+    pub(crate) fn block_entity_kind_key(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        key: Option<crate::BlockEntityTypeKey>,
     ) -> &[Attached<dyn BlockEntityPart>] {
-        attached(&self.block_entity_kinds, id)
+        key.and_then(|key| self.block_entity_kind_keys.get(key.0 as usize))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -155,17 +173,25 @@ pub struct BlockProviders<T: ?Sized + 'static> {
 impl<T: ?Sized + 'static> BlockProviders<T> {
     pub(crate) fn at(key: &CapabilityKey<T>, site: BlockCapabilitySite) -> Option<Self> {
         let tables = &installed()?.keys;
-        let entity = providers_at(
-            &tables.capabilities,
-            key.name,
-            site.kind
-                .and_then(crate::content::registry_keys::block_entity_type_name),
-        );
-        let block = providers_at(
-            &tables.block_capabilities,
-            key.name,
-            crate::content::registry_keys::block_id(site.state.block()),
-        );
+        let entity = if tables.capabilities.is_empty() {
+            &[]
+        } else {
+            providers_at(
+                &tables.capabilities,
+                key.name,
+                site.kind
+                    .and_then(crate::content::registry_keys::block_entity_type_name),
+            )
+        };
+        let block = if tables.block_capabilities.is_empty() {
+            &[]
+        } else {
+            providers_at(
+                &tables.block_capabilities,
+                key.name,
+                crate::content::registry_keys::block_id(site.state.block()),
+            )
+        };
         if entity.is_empty() && block.is_empty() {
             return None;
         }
@@ -210,21 +236,20 @@ impl<T: ?Sized + 'static> BlockProviders<T> {
         })
     }
 
-    pub(crate) fn present(&self, view: &dyn LevelHost) -> bool {
-        !matches!(
-            self.resolve(self.site.builtin_items, false, |provider| {
-                let mut found = false;
-                provider.provide(
-                    view,
-                    self.site.at,
-                    self.site.state,
-                    self.site.entity,
-                    &mut BlockCapabilityOffer::presence(&mut found),
-                );
-                found.then_some(())
-            }),
-            Answer::Nobody
-        )
+    /// Who answers first in [`LevelRef::capability`]'s order, the game's slot answering when
+    /// `game`, asking each provider for presence only, so no handler is constructed.
+    pub(crate) fn presence(&self, view: &dyn LevelHost, game: bool) -> Answer<()> {
+        self.resolve(game, false, |provider| {
+            let mut found = false;
+            provider.provide(
+                view,
+                self.site.at,
+                self.site.state,
+                self.site.entity,
+                &mut BlockCapabilityOffer::presence(&mut found),
+            );
+            found.then_some(())
+        })
     }
 
     fn resolve<R>(

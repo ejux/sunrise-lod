@@ -283,7 +283,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == cause.entity.0 && !m.removed);
+                .any(|m| m.core.id == cause.entity.0 && !m.removed);
         }
         let acting = self
             .server
@@ -315,7 +315,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == cause.entity.0)
+                .any(|m| m.core.id == cause.entity.0)
             && !self
                 .server
                 .combat
@@ -470,7 +470,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .any(|m| m.id == id && !m.removed);
+                        .any(|m| m.core.id == id && !m.removed);
                 }
             }
         }
@@ -498,7 +498,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == *id && !m.removed)
+                .any(|m| m.core.id == *id && !m.removed)
                 .then_some(Who::Mob(*id));
         }
         if let Some(id) = self.server.combat.0.explosion_owner {
@@ -507,7 +507,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && !m.removed)
+                .any(|m| m.core.id == id && !m.removed)
                 .then_some(Who::Mob(id));
         }
         // The exploding mob itself: `Explosion.getIndirectSourceEntity` names
@@ -1198,7 +1198,7 @@ impl crate::game::ServerGame<'_> {
                     .0
                     .explosion_owner
                     .or(exploding)
-                    .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+                    .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
                     .map(|m| m.species())
             });
         // `ServerExplosion.hurtEntities`: every entity in reach, on the walk. Each
@@ -1324,7 +1324,7 @@ impl crate::game::ServerGame<'_> {
                 match handle {
                     _ if !hurts => {}
                     EntityHandle::Mob(i) => {
-                        let victim = self.common.entities.mobs[i].id;
+                        let victim = self.common.entities.mobs[i].core.id;
                         let hurtable = teams_allow(self, self.mob_team(victim));
                         // The exploding mob is the damage source's entity, so
                         // victims it kills drop its charged-creeper loot
@@ -1366,6 +1366,7 @@ impl crate::game::ServerGame<'_> {
                                 }),
                             from: Some(center),
                             direct: None,
+                            direct_on_fire: false,
                             attacker_species: cause.map(sunrise_sim::mobs::species::vanilla_id),
                         };
                         // The blast damage source's direct entity (`getDirectEntity`): the primed
@@ -1439,7 +1440,7 @@ impl crate::game::ServerGame<'_> {
                     // blast with a source entity under `mobGriefing` off never
                     // reaches here (`items_ignore`).
                     EntityHandle::Item(i) => {
-                        let id = self.common.entities.dropped[i].id as i32;
+                        let id = self.common.entities.dropped[i].core.id as i32;
                         let blocked = blocked_damage!(id, "minecraft:item");
                         let Some(EntityHandle::Item(i)) =
                             self.refresh_entity_handle(entity, handle)
@@ -1457,7 +1458,7 @@ impl crate::game::ServerGame<'_> {
                             item.health = (item.health as f32 - amount) as i32;
                             destroyed = item.health <= 0;
                             if destroyed {
-                                let at = item.position;
+                                let at = item.core.position;
                                 // Health was already reduced above. Fire `ItemStack.onDestroyed`
                                 // with the original intact stack before spilling and discarding.
                                 let spilled = self.destroy_item_entity_drops(i, damage_type);
@@ -1468,7 +1469,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     // `ExperienceOrb.hurtServer` takes the damage off their 5 health.
                     EntityHandle::Orb(i) => {
-                        let id = self.common.entities.orbs[i].id as i32;
+                        let id = self.common.entities.orbs[i].core.id as i32;
                         if !blocked_damage!(id, "minecraft:experience_orb") {
                             let Some(EntityHandle::Orb(i)) =
                                 self.refresh_entity_handle(entity, handle)
@@ -1508,6 +1509,17 @@ impl crate::game::ServerGame<'_> {
                             };
                             self.hurt_boat(i, amount, false);
                         }
+                    }
+                    EntityHandle::General(_) => {
+                        let source = sunrise_sim::health::HurtSource {
+                            damage_type,
+                            causing: attacker.as_ref().map_or(0, |(id, _)| *id as i32),
+                            direct: blast_direct_id,
+                            position: Some(center),
+                            direct_type: blast_attack.direct_type.as_deref(),
+                        };
+                        let creative = self.creative_damage_source_id(source.causing);
+                        self.hurt_general_row_by(entity, amount, source, creative);
                     }
                     // `hurtServer` does nothing to the rest.
                     _ => {}
@@ -1644,7 +1656,12 @@ impl crate::game::ServerGame<'_> {
         }
         if self.common.entities.paintings.iter().any(|p| p.id == id)
             || self.common.entities.cushions.iter().any(|c| c.id == id)
-            || self.common.entities.armor_stands.iter().any(|a| a.id == id)
+            || self
+                .common
+                .entities
+                .armor_stands
+                .iter()
+                .any(|a| a.core.id == id)
         {
             self.explosion_breaks_decorations(center, diameter, interaction);
         }
@@ -1762,13 +1779,13 @@ impl crate::game::ServerGame<'_> {
         let mut i = 0;
         while i < self.common.entities.armor_stands.len() {
             let a = &self.common.entities.armor_stands[i];
-            let p = a.position;
+            let p = a.core.position;
             if !super::armor_stands::spared_by_blast(a)
-                && !self.target_removed(&super::commands::Target::Stand(a.id))
-                && self.server.combat.0.visits(a.id)
+                && !self.target_removed(&super::commands::Target::Stand(a.core.id))
+                && self.server.combat.0.visits(a.core.id)
                 && blast_reaches(center, diameter, [p.x, p.y, p.z])
             {
-                let id = a.id;
+                let id = a.core.id;
                 let source = sunrise_sim::health::HurtSource {
                     damage_type,
                     causing: causing as i32,
@@ -1797,7 +1814,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .get(i)
-                    .is_some_and(|stand| stand.id == id)
+                    .is_some_and(|stand| stand.core.id == id)
                 {
                     Some(i)
                 } else {
@@ -1805,7 +1822,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .armor_stands
                         .iter()
-                        .position(|stand| stand.id == id)
+                        .position(|stand| stand.core.id == id)
                 };
                 if let Some(index) = index {
                     self.break_armor_stand_by_anything(index, damage_type, causing);
@@ -1817,7 +1834,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .get(i)
-                    .is_some_and(|stand| stand.id == id)
+                    .is_some_and(|stand| stand.core.id == id)
                 {
                     i += 1;
                 }
@@ -2389,7 +2406,7 @@ impl crate::game::ServerGame<'_> {
                 sunrise_items::item_data::parse_stack(&case.stack)?.ok_or("empty fixture stack")?;
             self.spawn_item(stack, [0.0, 100.0, 0.0], [0.0; 3], 0);
             self.common.entities.dropped[0].health = case.health;
-            let original = self.common.entities.dropped[0].id;
+            let original = self.common.entities.dropped[0].core.id;
             if case.sibling {
                 self.spawn_item(
                     ItemStack::new("minecraft:dirt", 1),
@@ -2401,7 +2418,7 @@ impl crate::game::ServerGame<'_> {
             let mut steps = Vec::new();
             for distance in case.distances {
                 for item in &mut self.common.entities.dropped {
-                    item.position = Vec3::new(distance, 100.0, 0.0);
+                    item.core.position = Vec3::new(distance, 100.0, 0.0);
                 }
                 self.explosion_hurt_entities(
                     [0.0, 100.0, 0.0],
@@ -2425,7 +2442,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .any(|item| item.id == original)
+                    .any(|item| item.core.id == original)
                 {
                     break;
                 }
@@ -2655,10 +2672,10 @@ pub mod tests {
                     assert_eq!(join.pos, pos);
                     assert_eq!(join.level_draw, draw);
                     assert_eq!(join.seed, seeds[2 * i + 1]);
-                    assert_eq!(join.id, item.id);
+                    assert_eq!(join.id, item.core.id);
                     let uuid =
                         sunrise_sim::save::insecure_uuid(&mut LegacyRandom::new(seeds[2 * i]));
-                    assert_eq!(game.persist.uuids.get(&item.id), Some(&uuid));
+                    assert_eq!(game.persist.uuids.get(&item.core.id), Some(&uuid));
                 }
                 assert_eq!(game.world.random.next_int(), 357_425_922);
             });
@@ -2775,8 +2792,8 @@ pub mod tests {
                                 (&*item.stack.item, item.stack.count),
                                 ("minecraft:emerald", 3)
                             );
-                            assert_eq!(item.position, Vec3::new(7.0, 80.0, 7.0));
-                            assert_eq!(item.velocity, Vec3::new(0.1, 0.2, 0.3));
+                            assert_eq!(item.core.position, Vec3::new(7.0, 80.0, 7.0));
+                            assert_eq!(item.core.velocity, Vec3::new(0.1, 0.2, 0.3));
                             assert_eq!(item.pickup_delay, 42);
                             assert_eq!(
                                 game.entities
@@ -2916,7 +2933,7 @@ pub mod tests {
             Mob::new(id, std::sync::Arc::new(kind), Vec3::ZERO, 0.0)
         };
         let pushed = |m: &Mob| {
-            assert_eq!(m.velocity, Vec3::new(0.5, 0.25, -0.5));
+            assert_eq!(m.core.velocity, Vec3::new(0.5, 0.25, -0.5));
             assert!(m.needs_sync);
         };
         // An ordinary mob is hurt and pushed.

@@ -21,14 +21,14 @@ impl ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
             })
             .map(|m| {
                 let species = m.species();
                 let sound = RiddenSound {
-                    id: m.id,
+                    id: m.core.id,
                     // Vec3.length.
-                    speed: m.velocity.length(),
+                    speed: m.core.velocity.length(),
                     silent: m.silent,
                     // Entity.isUnderWater: wasEyeInWater && isInWater.
                     underwater: m.was_eye_in_water && m.fluids.in_water,
@@ -82,10 +82,10 @@ impl ClientGame<'_> {
             }
             let is_bee = species == Species::Bee;
             let sound = MobSound {
-                id: m.id,
-                position: [m.position.x, m.position.y, m.position.z],
+                id: m.core.id,
+                position: [m.core.position.x, m.core.position.y, m.core.position.z],
                 // Vec3.horizontalDistance.
-                speed: sunrise_core::geometry::length(m.velocity.x, m.velocity.z),
+                speed: sunrise_core::geometry::length(m.core.velocity.x, m.core.velocity.z),
                 baby: m.is_baby(),
                 // NeutralMob.isAngry: the anger end time is ahead.
                 angry: is_bee
@@ -122,7 +122,7 @@ impl ClientGame<'_> {
     /// for every guardian attack event, even while an earlier one plays.
     pub(in crate::game::client_side) fn start_guardian_sound(&mut self, id: u32) {
         let Some(m) = self.common.entities.mobs.iter().find(|m| {
-            m.id == id
+            m.core.id == id
                 && !m.removed
                 && matches!(m.species(), Species::Guardian | Species::ElderGuardian)
         }) else {
@@ -130,7 +130,7 @@ impl ClientGame<'_> {
         };
         let sound = MobSound {
             id,
-            position: [m.position.x, m.position.y, m.position.z],
+            position: [m.core.position.x, m.core.position.y, m.core.position.z],
             speed: 0.0,
             baby: false,
             angry: false,
@@ -151,7 +151,7 @@ impl ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && m.species() == Species::Sniffer)
+            .find(|m| m.core.id == id && m.species() == Species::Sniffer)
         else {
             return;
         };

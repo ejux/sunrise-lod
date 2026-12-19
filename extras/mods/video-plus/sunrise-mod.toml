@@ -1,0 +1,9 @@
+id = "sunrise_video_plus"
+name = "Video+"
+version = "0.1.0"
+description = "Extended graphics, performance, upscaling, culling, and HDR settings."
+authors = ["The Sunrise contributors"]
+license = "PolyForm Shield 1.0.0"
+side = "client"
+builtin = true
+default_enabled = true

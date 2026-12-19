@@ -59,7 +59,7 @@ pub fn register(m: &mut Mob) {
         1,
         NearestTarget::player(true).when(|m, w| {
             w.selected_player()
-                .is_some_and(|p| p.position.distance_squared(m.position) > 9.0)
+                .is_some_and(|p| p.position.distance_squared(m.core.position) > 9.0)
         }),
     );
     m.ai.targets.add(
@@ -95,7 +95,7 @@ impl Goal for GuardianAttack {
         self.can_use(m, cx)
             && (is_elder(m)
                 || m.target_info(cx.w)
-                    .is_some_and(|t| t.position.distance_squared(m.position) > 9.0))
+                    .is_some_and(|t| t.position.distance_squared(m.core.position) > 9.0))
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -128,9 +128,9 @@ impl Goal for GuardianAttack {
             // Entity event 21: the attack sound loop starts on the clients.
             if !m.silent {
                 cx.events.push(MobEvent::EntityEvent {
-                    mob: m.id,
+                    mob: m.core.id,
                     event: 21,
-                    at: [m.position.x, m.position.y, m.position.z],
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
                 });
             }
         } else if self.attack_time >= attack_duration(m) {
@@ -139,7 +139,7 @@ impl Goal for GuardianAttack {
             let magic = 1.0
                 + if cx.w.difficulty.hard { 2.0 } else { 0.0 }
                 + if is_elder(m) { 2.0 } else { 0.0 };
-            let from = [m.position.x, m.position.y, m.position.z];
+            let from = [m.core.position.x, m.core.position.y, m.core.position.z];
             match who {
                 Who::Player => cx
                     .events
@@ -154,9 +154,10 @@ impl Goal for GuardianAttack {
                     amount: magic,
                     source: Damage {
                         kind: DamageKind::Magic,
-                        attacker: Some(Who::Mob(m.id)),
+                        attacker: Some(Who::Mob(m.core.id)),
                         from: Some(from),
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: Some(crate::mobs::species::vanilla_id(m.species())),
                     },
                 }),
@@ -176,7 +177,11 @@ pub fn move_control(m: &mut Mob) {
         return;
     }
     let [wx, wy, wz] = m.ai.mov.wanted;
-    let d = Vec3::new(wx - m.position.x, wy - m.position.y, wz - m.position.z);
+    let d = Vec3::new(
+        wx - m.core.position.x,
+        wy - m.core.position.y,
+        wz - m.core.position.z,
+    );
     let length = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
     let (xd, yd, zd) = (d.x / length, d.y / length, d.z / length);
     let y_rot = (d.z.atan2(d.x).to_degrees() as f32) - 90.0;
@@ -185,22 +190,22 @@ pub fn move_control(m: &mut Mob) {
     let target = (m.ai.mov.speed_modifier * m.movement_speed()) as f32;
     let speed = m.ai.speed + (target - m.ai.speed) * 0.125;
     m.set_speed(speed);
-    let t = f64::from(m.age as i32 + m.id as i32);
+    let t = f64::from(m.age as i32 + m.core.id as i32);
     let push = (t * 0.5).sin() * 0.05;
     let (cos, sin) = (
         f64::from(m.yaw.to_radians().mcos()),
         f64::from(m.yaw.to_radians().msin()),
     );
     let y_push = (t * 0.75).sin() * 0.05;
-    m.velocity = m.velocity.add_vector(Vec3::new(
+    m.core.velocity = m.core.velocity.add_vector(Vec3::new(
         push * cos,
         y_push * (sin + cos) * 0.25 + f64::from(speed) * yd * 0.1,
         push * sin,
     ));
     let new_look = [
-        m.position.x + xd * 2.0,
+        m.core.position.x + xd * 2.0,
         m.eye_y() + yd / length,
-        m.position.z + zd * 2.0,
+        m.core.position.z + zd * 2.0,
     ];
     let old = if m.ai.look.cooldown > 0 {
         m.ai.look.wanted
@@ -236,9 +241,13 @@ pub(super) fn travel(
         pause,
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
-            m.set_velocity(m.velocity.scale(0.9));
+            m.set_velocity(m.core.velocity.scale(0.9));
             if !m.extra.flag2 && m.ai.target.is_none() {
-                m.set_velocity(m.velocity.with_component(Axis::Y, m.velocity.y - 0.005));
+                m.set_velocity(
+                    m.core
+                        .velocity
+                        .with_component(Axis::Y, m.core.velocity.y - 0.005),
+                );
             }
         },
     )
@@ -283,7 +292,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     } else if m.ground.on_ground {
         let r = &mut m.random;
         let (x, z) = (r.next_float(), r.next_float());
-        m.velocity = m.velocity.add_vector(flop_kick(x, z));
+        m.core.velocity = m.core.velocity.add_vector(flop_kick(x, z));
         m.yaw = m.random.next_float() * 360.0;
         m.ground.on_ground = false;
         if !m.silent {
@@ -294,7 +303,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             };
             events.push(MobEvent::Sound(
                 flop,
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 1.0,
                 1.0,
             ));
@@ -334,7 +343,7 @@ pub fn hurt_server(m: &mut Mob, d: &Damage) {
     {
         return;
     }
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     match d.attacker {
         Some(Who::Player) => m.outbox.push(MobEvent::DamagePlayer {
             amount: 2.0,
@@ -347,9 +356,10 @@ pub fn hurt_server(m: &mut Mob, d: &Damage) {
             amount: 2.0,
             source: Damage {
                 kind: DamageKind::Thorns,
-                attacker: Some(Who::Mob(m.id)),
+                attacker: Some(Who::Mob(m.core.id)),
                 from: Some(from),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: Some(crate::mobs::species::vanilla_id(m.species())),
             },
         }),
@@ -363,7 +373,7 @@ pub fn look_at(m: &mut Mob, look: [f64; 3]) {
     let yaw = m.head_yaw.to_radians();
     let pitch = m.head_pitch.to_radians();
     let view = [-yaw.msin() * pitch.mcos(), yaw.mcos() * pitch.mcos()];
-    let d = [m.position.x - look[0], m.position.z - look[2]];
+    let d = [m.core.position.x - look[0], m.core.position.z - look[2]];
     let len = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-9);
     let (dx, dz) = ((d[0] / len) as f32, (d[1] / len) as f32);
     // Vec3.yRot(pi / 2) of the direction from the target.
@@ -379,18 +389,18 @@ pub fn elder_curse_param(silent: bool) -> f32 {
 /// `ElderGuardian.customServerAiStep`: every minute, mining fatigue III for
 /// players within 50 blocks; a home within 16 blocks.
 pub fn elder_server_ai_step(m: &mut Mob, cx: &mut Cx) {
-    if (m.age as i64 + i64::from(m.id)) % 1200 == 0 {
+    if (m.age as i64 + i64::from(m.core.id)) % 1200 == 0 {
         cx.events.push(MobEvent::ElderCurse {
-            at: [m.position.x, m.position.y, m.position.z],
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
             silent: m.silent,
         });
     }
     if m.ai.home.is_none() {
         m.ai.home = Some((
             [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ],
             16,
         ));
@@ -579,7 +589,12 @@ mod tests {
                 mob.silent = true;
                 ai_step(&mut mob, w, &mut Vec::new());
                 assert_eq!(
-                    [mob.velocity.x, mob.velocity.y, mob.velocity.z].map(f64::to_bits),
+                    [
+                        mob.core.velocity.x,
+                        mob.core.velocity.y,
+                        mob.core.velocity.z
+                    ]
+                    .map(f64::to_bits),
                     [
                         0x3fc7_4d72_0000_0000,
                         0x3fe0_0000_0000_0000,
@@ -630,7 +645,7 @@ mod tests {
                     return;
                 };
                 assert!(
-                    !mob.ground.on_ground && mob.velocity.y > 0.0,
+                    !mob.ground.on_ground && mob.core.velocity.y > 0.0,
                     "{kind} flops"
                 );
                 let sounds: Vec<_> = events

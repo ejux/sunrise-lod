@@ -73,8 +73,8 @@ impl Mob {
     ) {
         self.hurt_paused = true;
         level.pause_mob_hurt(PausedMobHurt {
-            victim: self.id,
-            join: self.join,
+            victim: self.core.id,
+            join: self.core.join,
             attack: level.attack().clone(),
             lent_attacker: level.lent_attacker(),
             action,

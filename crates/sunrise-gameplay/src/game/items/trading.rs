@@ -201,13 +201,13 @@ impl ServerGame<'_> {
             .as_ref()
             .is_none_or(|t| t.unset);
         if unset {
-            self.journal_merchant_mob(self.common.entities.mobs[index].id);
+            self.journal_merchant_mob(self.common.entities.mobs[index].core.id);
             let m = &self.common.entities.mobs[index];
             let variant = format!(
                 "minecraft:{}",
                 VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
             );
-            let origin = [m.position.x, m.position.y, m.position.z];
+            let origin = [m.core.position.x, m.core.position.y, m.core.position.z];
             let offers = if species == Species::WanderingTrader {
                 let mut v = Vec::new();
                 for set in ["buying", "uncommon", "common"] {
@@ -305,9 +305,9 @@ impl ServerGame<'_> {
             VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
         );
         session.take_mob_clock(m);
-        session.origin = [m.position.x, m.position.y, m.position.z];
+        session.origin = [m.core.position.x, m.core.position.y, m.core.position.z];
         let (id, name) = (
-            m.id,
+            m.core.id,
             m.custom_name.as_ref().map(|plain| {
                 m.custom_name_text
                     .clone()
@@ -354,7 +354,13 @@ impl ServerGame<'_> {
         }
         let Some(id) = state.mob else { return };
         let professions = self.stations().professions.clone();
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         m.extra.flag2 = false;
@@ -422,7 +428,7 @@ impl ServerGame<'_> {
     pub(in crate::game) fn merchant_sync_in(session: &mut merchant::Session, mob: Option<&Mob>) {
         if let Some(m) = mob {
             session.take_mob_clock(m);
-            session.origin = [m.position.x, m.position.y, m.position.z];
+            session.origin = [m.core.position.x, m.core.position.y, m.core.position.z];
         }
     }
     /// After a menu click: the session back to the station, its random to
@@ -436,7 +442,7 @@ impl ServerGame<'_> {
             .and_then(|s| s.merchant.as_ref())
             .and_then(|m| m.mob);
         if mob
-            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id))
+            .and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id))
             .is_some_and(|m| {
                 m.species() == Species::Villager
                     && self
@@ -483,9 +489,13 @@ impl ServerGame<'_> {
             self.journal_merchant_mob(id);
         }
         let mut silent = false;
-        if let Some(m) =
-            mob.and_then(|id| self.common.entities.mobs.iter_mut().find(|m| m.id == id))
-        {
+        if let Some(m) = mob.and_then(|id| {
+            self.common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+        }) {
             session.give_mob_clock(m);
             silent = m.silent;
             if villager {
@@ -582,7 +592,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
             {
                 let _ = self.native_trade_with_villager(id, &kind, offer);
@@ -605,7 +615,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| self.mob_entity(m))
             {
                 self.trigger_trade(&villager, result);

@@ -53,21 +53,21 @@ impl Mob {
         if let Some((c, _)) = self.ai.home
             && h > 1.0
         {
-            if self.position.x > f64::from(c[0]) {
+            if self.core.position.x > f64::from(c[0]) {
                 xt -= self.random.next_double() * h / 2.0;
             } else {
                 xt += self.random.next_double() * h / 2.0;
             }
-            if self.position.z > f64::from(c[2]) {
+            if self.core.position.z > f64::from(c[2]) {
                 zt -= self.random.next_double() * h / 2.0;
             } else {
                 zt += self.random.next_double() * h / 2.0;
             }
         }
         [
-            (xt + self.position.x).floor() as i32,
-            (f64::from(d[1]) + self.position.y).floor() as i32,
-            (zt + self.position.z).floor() as i32,
+            (xt + self.core.position.x).floor() as i32,
+            (f64::from(d[1]) + self.core.position.y).floor() as i32,
+            (zt + self.core.position.z).floor() as i32,
         ]
     }
     /// `GoalUtils.isRestricted(mobRestricted(mob, h), mob, pos)`: a mob
@@ -79,9 +79,9 @@ impl Mob {
         let near = {
             let d = |i: usize, v: f64| f64::from(c[i]) + 0.5 - v;
             let (x, y, z) = (
-                d(0, self.position.x),
-                d(1, self.position.y),
-                d(2, self.position.z),
+                d(0, self.core.position.x),
+                d(1, self.core.position.y),
+                d(2, self.core.position.z),
             );
             let reach = f64::from(r) + h + 1.0;
             x * x + y * y + z * z < reach * reach
@@ -135,7 +135,10 @@ impl Mob {
         v: i32,
         away: [f64; 3],
     ) -> Option<[f64; 3]> {
-        let (xd, zd) = (self.position.x - away[0], self.position.z - away[2]);
+        let (xd, zd) = (
+            self.core.position.x - away[0],
+            self.core.position.z - away[2],
+        );
         self.pick_best(w, |m| {
             let d = m.random_direction_within(
                 0.0,
@@ -159,7 +162,7 @@ impl Mob {
         to: [f64; 3],
         max_rad: f64,
     ) -> Option<[f64; 3]> {
-        let (xd, zd) = (to[0] - self.position.x, to[2] - self.position.z);
+        let (xd, zd) = (to[0] - self.core.position.x, to[2] - self.core.position.z);
         self.pick_best(w, |m| {
             let d = m.random_direction_within(0.0, f64::from(h), v, 0, xd, zd, max_rad)?;
             let p = m.toward(f64::from(h), d);
@@ -181,7 +184,11 @@ impl Mob {
     pub fn victim(&self) -> crate::health::Victim {
         let view = sunrise_world::view_direction::view_vector(self.head_pitch, self.head_yaw);
         crate::health::Victim {
-            position: [self.position.x, self.position.y, self.position.z],
+            position: [
+                self.core.position.x,
+                self.core.position.y,
+                self.core.position.z,
+            ],
             view: [view.x, view.y, view.z],
         }
     }
@@ -268,7 +275,7 @@ impl Mob {
         to: [f64; 3],
         max_rad: f64,
     ) -> Option<[f64; 3]> {
-        let (xd, zd) = (to[0] - self.position.x, to[2] - self.position.z);
+        let (xd, zd) = (to[0] - self.core.position.x, to[2] - self.core.position.z);
         self.pick_best(w, |m| {
             let p = m.air_and_water_pos(w, h, v, fly_height, xd, zd, max_rad)?;
             (w.fluid(p[0], p[1], p[2]) != crate::blocks::Fluid::Water).then_some(p)
@@ -388,7 +395,10 @@ impl Mob {
         v: i32,
         away: [f64; 3],
     ) -> Option<[f64; 3]> {
-        let (mut xd, mut zd) = (self.position.x - away[0], self.position.z - away[2]);
+        let (mut xd, mut zd) = (
+            self.core.position.x - away[0],
+            self.core.position.z - away[2],
+        );
         if xd == 0.0 && zd == 0.0 {
             xd = self.random.next_double() - 0.5;
             zd = self.random.next_double() - 0.5;
@@ -404,7 +414,7 @@ impl Mob {
         v: i32,
         to: [f64; 3],
     ) -> Option<[f64; 3]> {
-        let (xd, zd) = (to[0] - self.position.x, to[2] - self.position.z);
+        let (xd, zd) = (to[0] - self.core.position.x, to[2] - self.core.position.z);
         self.land_pos_in_direction(w, 0.0, f64::from(h), v, xd, zd)
     }
     /// `LandRandomPos.getPosInDirection`: ten tries within a quarter turn
@@ -450,9 +460,9 @@ impl Mob {
         let Some(t) = w.target_info(who).filter(|_| !super::ravager::blind(self)) else {
             return false;
         };
-        let eye = Vec3::new(self.position.x, self.eye_y(), self.position.z);
+        let eye = Vec3::new(self.core.position.x, self.eye_y(), self.core.position.z);
         let v = w.line_of_sight_for(
-            Some(self.position.y),
+            Some(self.core.position.y),
             eye,
             Vec3::new(t.position.x, t.eye_y, t.position.z),
         );
@@ -680,7 +690,7 @@ impl Mob {
             return false;
         }
         // TargetingConditions.isCombat: never an ally.
-        if p.creative || p.allies.contains(&self.id) {
+        if p.creative || p.allies.contains(&self.core.id) {
             return false;
         }
         self.player_in_range(w, range, check_sight, true)
@@ -694,7 +704,7 @@ impl Mob {
         if self.spares_players(w) {
             return false;
         }
-        if p.creative || p.allies.contains(&self.id) {
+        if p.creative || p.allies.contains(&self.core.id) {
             return false;
         }
         self.player_in_range(w, range, true, false)
@@ -729,7 +739,7 @@ impl Mob {
         if range > 0.0 {
             // LivingEntity.getVisibilityPercent
             let visibility = if scale {
-                w.player_visibility(p, self.id, p.visibility_percent(self.species()))
+                w.player_visibility(p, self.core.id, p.visibility_percent(self.species()))
             } else {
                 1.0
             };
@@ -794,7 +804,7 @@ impl Goal for Tempt {
             return false;
         };
         let range =
-            cx.w.player_visibility(p, m.id, p.visibility_percent(m.species()));
+            cx.w.player_visibility(p, m.core.id, p.visibility_percent(m.species()));
         p.alive
             && !p.spectator
             && (self.wants(&p.main_hand) || self.wants(&p.off_hand))
@@ -902,7 +912,7 @@ impl Goal for Breed {
         if species == Species::Turtle && super::turtle::has_egg(m) {
             return false;
         }
-        let id = m.id;
+        let id = m.core.id;
         // Horses and donkeys breed together (AbstractHorse.canParent: tame).
         // Sniffer.canMate: calm states only.
         let sniffer = species == Species::Sniffer;
@@ -927,7 +937,7 @@ impl Goal for Breed {
             return false;
         }
         self.partner =
-            cx.w.nearby(m.position, 8.0, move |s| {
+            cx.w.nearby(m.core.position, 8.0, move |s| {
                 let same = s.species == species
                     || llama && super::llama::is_llama(s.species)
                     || !llama && equine && matches!(s.species, Species::Horse | Species::Donkey);
@@ -1001,7 +1011,7 @@ impl Goal for Breed {
                 super::frog::set_pregnant(m, true);
             }
             cx.events.push(MobEvent::Breed {
-                parent: m.id,
+                parent: m.core.id,
                 partner: p.id,
                 equine,
                 parent_variant,
@@ -1039,7 +1049,7 @@ impl Goal for FollowParent {
             return false;
         }
         let species = m.species();
-        let pos = m.position;
+        let pos = m.core.position;
         let mut best: Option<(u32, f64)> = None;
         // Every position in range puts the box's bottom face in this area.
         let area = Aabb::new(
@@ -1203,10 +1213,14 @@ impl Goal for FollowMob {
                 // `distSqr <= stopDistance` (not squared, as vanilla writes it):
                 // too close, so it moves away from the mob.
                 if d <= self.stop {
-                    let (dx, dz) = (at.x - m.position.x, at.z - m.position.z);
+                    let (dx, dz) = (at.x - m.core.position.x, at.z - m.core.position.z);
                     m.nav_move_to(
                         cx.w,
-                        [m.position.x - dx, m.position.y, m.position.z - dz],
+                        [
+                            m.core.position.x - dx,
+                            m.core.position.y,
+                            m.core.position.z - dz,
+                        ],
                         self.speed,
                     );
                 }
@@ -1240,9 +1254,9 @@ impl Goal for RestrictSun {
 /// see and the mob likes.
 pub fn hide_pos(m: &mut Mob, w: &MobWorld) -> Option<[f64; 3]> {
     let (bx, by, bz) = (
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
     for _ in 0..10 {
         let p = [
@@ -1290,9 +1304,9 @@ impl Goal for FleeSun {
             return false;
         }
         let (bx, by, bz) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         if !cx.w.can_see_sky(bx, by, bz) {
             return false;
@@ -1332,9 +1346,9 @@ impl Goal for EatBlock {
             return false;
         }
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         let here = cx.w.block_name(x, y, z).to_owned();
         cx.w.has_tag("minecraft:edible_for_sheep", &here)
@@ -1346,9 +1360,9 @@ impl Goal for EatBlock {
         m.extra.anim_ticks = 40;
         // EatBlockGoal.start: broadcastEntityEvent 10, so the head goes down
         // on every client.
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         cx.events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event: 10,
             at,
         });
@@ -1367,16 +1381,16 @@ impl Goal for EatBlock {
         self.tick = (self.tick - 1).max(0);
         if self.tick == reduced(4) {
             let (x, y, z) = (
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             );
             let here = cx.w.block_name(x, y, z).to_owned();
             // EatBlockGoal.tick: both halves of the world change sit behind
             // MOB_GRIEFING (`ifeq 89`, `ifeq 182` in the bytecode); `Mob.ate`
             // runs either way, so a sheep still sheds its wool and ages up.
             if cx.w.has_tag("minecraft:edible_for_sheep", &here) {
-                if cx.w.can_grief(m.id) {
+                if cx.w.can_grief(m.core.id) {
                     cx.events.push(MobEvent::BreakBlock {
                         pos: [x, y, z],
                         by: None,
@@ -1387,9 +1401,9 @@ impl Goal for EatBlock {
                 super::ai::ate(m, cx.events);
             } else if cx.w.block_name(x, y - 1, z) == "minecraft:grass_block" {
                 // The particles and the dirt `setBlock` are the same gate.
-                if cx.w.can_grief(m.id) {
+                if cx.w.can_grief(m.core.id) {
                     cx.events.push(MobEvent::SetBlockName {
-                        mob: Some(m.id),
+                        mob: Some(m.core.id),
                         pos: [x, y - 1, z],
                         name: "minecraft:dirt",
                         effect: true,
@@ -1426,9 +1440,9 @@ impl BreathAir {
     }
     fn find_air(m: &mut Mob, cx: &mut Cx) {
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         let d = Self::air_position([x, y, z], |[x, y, z]| {
             let s = cx.w.world.block(x, y, z);
@@ -1439,7 +1453,7 @@ impl BreathAir {
                     .data
                     .pathfindable(s, super::data::PathComputationType::Land)
         })
-        .unwrap_or([x, (m.position.y + 8.0).floor() as i32, z]);
+        .unwrap_or([x, (m.core.position.y + 8.0).floor() as i32, z]);
         m.nav_move_to(
             cx.w,
             [f64::from(d[0]), f64::from(d[1] + 1), f64::from(d[2])],
@@ -1525,9 +1539,9 @@ impl Goal for TryFindWater {
             return false;
         }
         let (bx, by, bz) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         for _ in 0..10 {
             let p = [
@@ -1554,9 +1568,9 @@ impl Goal for TryFindWater {
 /// The block a mob stands in (`blockPosition`).
 fn block_of(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// `MoveToBlockGoal`'s shared state: search, walk to and stay at a block.
@@ -1702,9 +1716,9 @@ impl MoveToBlock {
             f64::from(self.block[1] + 1) + 0.5,
             f64::from(self.block[2]) + 0.5,
         ];
-        let d2 = (m.position.x - t[0]).powi(2)
-            + (m.position.y - t[1]).powi(2)
-            + (m.position.z - t[2]).powi(2);
+        let d2 = (m.core.position.x - t[0]).powi(2)
+            + (m.core.position.y - t[1]).powi(2)
+            + (m.core.position.z - t[2]).powi(2);
         if d2 >= accepted * accepted {
             self.reached = false;
             self.try_ticks += 1;
@@ -1807,6 +1821,11 @@ mod breeding_variant_tests {
     #[test]
     #[ignore = "daily"]
     fn variant_and_experience_are_drawn_in_order_before_later_goal_work() {
+        // A wolf's voice is drawn from the world's sound-variant table, so its case lends the
+        // prepared tables; with none, no voice is drawn and XP would come one draw early (#7034).
+        let tables = crate::mobs::variants::VariantTables::load_prepared(
+            &crate::prepared_test_root::prepared_root(&[&["data/minecraft/wolf_sound_variant"]]),
+        );
         assert!(with_test_world(&[], |world, types| {
             for id in [
                 "minecraft:pig",
@@ -1824,7 +1843,7 @@ mod breeding_variant_tests {
                 {
                     let world = MobWorld {
                         side: crate::motion::dry_side(),
-                        variant_tables: None,
+                        variant_tables: (id == "minecraft:wolf").then_some(&tables),
                         goal_host: None,
                         asks_baby_spawn: ask_mods,
                         mob_drops,
@@ -2900,7 +2919,7 @@ mod melee_range_tests {
     #[test]
     fn a_riders_attack_box_takes_its_vehicles_width() {
         let mut rider = mob_holding("minecraft:iron_sword", None);
-        let at = rider.position;
+        let at = rider.core.position;
         let horse = Aabb::new(
             Vec3::new(at.x - 0.7, at.y - 1.0, at.z - 0.7),
             Vec3::new(at.x + 0.7, at.y + 0.6, at.z + 0.7),

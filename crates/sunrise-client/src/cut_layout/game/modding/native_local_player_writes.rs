@@ -30,10 +30,11 @@ mod tests {
             if host.local_player() != Some(event.player) {
                 return;
             }
+            let local = event.player.entity();
             let wrote = vec![
-                host.set_local_player_velocity(self.velocity),
-                host.set_local_player_on_ground(true),
-                host.set_local_player_velocity([f64::NAN, 0.0, 0.0]),
+                local.set_delta_movement(host, self.velocity).is_ok(),
+                local.set_on_ground(host, true).is_ok(),
+                local.set_delta_movement(host, [f64::NAN, 0.0, 0.0]).is_ok(),
             ];
             self.saw.lock().unwrap().push((wrote, self.velocity));
         }
@@ -164,7 +165,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .position(|mob| mob.id == 43)
+                    .position(|mob| mob.core.id == 43)
                     .unwrap();
                 let mount = &mut game.common.entities.mobs[index];
                 mount.previous_body_yaw = 35.0;
@@ -184,9 +185,9 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .position(|mob| mob.id == 43)
+                    .position(|mob| mob.core.id == 43)
                     .unwrap();
-                game.common.entities.mobs[index].position.z += 3.0;
+                game.common.entities.mobs[index].core.position.z += 3.0;
                 game.tick_remote_player(false, false).unwrap();
                 assert_eq!(game.player.as_ref().unwrap().position.z, before + 3.0);
                 // No horizontal movement in the rider's own tick. A turn toward the
@@ -229,7 +230,7 @@ mod tests {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|stand| stand.id == 45)
+                    .find(|stand| stand.core.id == 45)
                     .unwrap();
                 assert_eq!((stand.yaw, stand.previous_yaw), (0.0, 0.0));
 
@@ -403,10 +404,11 @@ mod tests {
         mod_platform::testing::with_mods(mods, || {
             with_client_game(|game| {
                 loaded_client(game);
+                let local = game.local_player().unwrap().entity();
                 // The write itself sets the flag, either way, before any tick can overwrite it.
                 for flag in [true, false, true] {
                     game.player.as_mut().unwrap().ground.on_ground = !flag;
-                    assert!(game.set_local_player_on_ground(flag));
+                    assert_eq!(game.entity_set_on_ground(local, flag), Ok(()));
                     assert_eq!(game.player.as_ref().unwrap().ground.on_ground, flag);
                 }
                 let before = game.player.as_ref().unwrap().position;
@@ -436,7 +438,13 @@ mod tests {
                 if let HostSide::Client(host) = host
                     && host.local_player() == Some(event.player)
                 {
-                    *self.0.lock().unwrap() = host.move_local_player_by([3.0, 0.0, 0.0]).unwrap();
+                    *self.0.lock().unwrap() = Some(
+                        event
+                            .player
+                            .entity()
+                            .move_by(host, [3.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement)
+                            .unwrap(),
+                    );
                 }
             }
         }
@@ -480,15 +488,15 @@ mod tests {
 
         with_client_game(|game| {
             loaded_client(game);
-            let local = game.local_player().unwrap();
-            let stale = mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(
-                    mod_api::WorldEpoch::new(local.entity().epoch().get() + 1),
-                    local.entity().id(),
-                ),
-                local.uuid(),
+            let local = game.local_player().unwrap().entity();
+            let stale = mod_api::EntityRef::new(
+                mod_api::WorldEpoch::new(local.epoch().get() + 1),
+                local.id(),
             );
-            assert_eq!(stale.reset_fall_distance(game), Ok(false));
+            assert_eq!(
+                stale.reset_fall_distance(game as &mut dyn ClientHost),
+                Err(mod_api::MoveWriteError::Stale)
+            );
             let stone = game
                 .pack
                 .assets
@@ -507,18 +515,19 @@ mod tests {
                 let health = player.health.health();
                 let host: &mut dyn ClientHost = game;
                 assert_eq!(
-                    host.move_local_player_by([0.0, -5.0, 0.0]),
-                    Ok(Some([0.0, -5.0, 0.0]))
+                    local.move_by(host, [0.0, -5.0, 0.0], mod_api::MoveCause::SelfMovement),
+                    Ok([0.0, -5.0, 0.0])
                 );
                 assert_eq!(game.player.as_ref().unwrap().fall_distance, 5.0);
                 if reset {
-                    assert_eq!(local.reset_fall_distance(game), Ok(true));
+                    let host: &mut dyn ClientHost = game;
+                    assert_eq!(local.reset_fall_distance(host), Ok(()));
                     assert_eq!(game.player.as_ref().unwrap().fall_distance, 0.0);
                 }
                 let host: &mut dyn ClientHost = game;
                 assert_eq!(
-                    host.move_local_player_by([0.0, -2.0, 0.0]),
-                    Ok(Some([0.0, -1.0, 0.0]))
+                    local.move_by(host, [0.0, -2.0, 0.0], mod_api::MoveCause::SelfMovement),
+                    Ok([0.0, -1.0, 0.0])
                 );
                 let player = game.player.as_ref().unwrap();
                 assert!(player.ground.on_ground);
@@ -545,7 +554,10 @@ mod tests {
                 }
             }
             game.player = None;
-            assert_eq!(local.reset_fall_distance(game), Ok(false));
+            assert_eq!(
+                local.reset_fall_distance(game as &mut dyn ClientHost),
+                Err(mod_api::MoveWriteError::Unavailable)
+            );
         });
     }
 
@@ -563,6 +575,7 @@ mod tests {
             let start = game.player.as_ref().unwrap().position;
             let player_id = game.own_entity_id() as u32;
             let level = game.client_collider_level().unwrap();
+            let local = game.local_player().unwrap().entity();
             let mut sweep = |min: Vec3, size: Vec3, sneaking: bool, exempt: bool| {
                 let player = game.player.as_mut().unwrap();
                 player.position = start;
@@ -583,7 +596,8 @@ mod tests {
                         },
                     }]),
                 );
-                game.move_local_player_by([2.0, 0.0, 0.0]).unwrap().unwrap()
+                game.entity_move_by(local, [2.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement)
+                    .unwrap()
             };
 
             let wall = Vec3::new(1.5, 63.0, 0.0);
@@ -613,16 +627,17 @@ mod tests {
                 if let HostSide::Client(host) = host
                     && host.local_player() == Some(event.player)
                 {
-                    assert!(host.set_local_player_on_ground(true));
+                    let local = event.player.entity();
+                    assert_eq!(local.set_on_ground(host, true), Ok(()));
                     assert_eq!(
-                        host.move_local_player_by([16.0, 0.0, 0.0]),
-                        Ok(Some([16.0, 0.0, 0.0]))
+                        local.move_by(host, [16.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                        Ok([16.0, 0.0, 0.0])
                     );
                     assert_eq!(self.0.lock().unwrap().len(), 1);
-                    assert_eq!(event.player.entity().on_ground(host), Some(false));
+                    assert_eq!(local.on_ground(host), Some(false));
                     assert_eq!(
-                        host.move_local_player_by([-16.0, 0.0, 0.0]),
-                        Ok(Some([-16.0, 0.0, 0.0]))
+                        local.move_by(host, [-16.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                        Ok([-16.0, 0.0, 0.0])
                     );
                     assert_eq!(self.0.lock().unwrap().len(), 2);
                 }
@@ -642,8 +657,8 @@ mod tests {
                         mod_api::EntityResidency::InPlace
                     );
                     assert_eq!(
-                        player.reset_fall_distance(host),
-                        Err(mod_api::LevelWriteError::Unavailable),
+                        player.entity().reset_fall_distance(host),
+                        Err(mod_api::MoveWriteError::Unavailable),
                     );
                     assert!(host.client_executor().is_none());
                     self.0.lock().unwrap().push((
@@ -684,11 +699,22 @@ mod tests {
     #[ignore = "daily"]
     fn with_no_player_of_its_own_both_writes_answer_false() {
         with_client_game(|game| {
+            loaded_client(game);
+            let local = game.local_player().unwrap().entity();
             game.player = None;
-            assert!(!game.set_local_player_velocity([0.0; 3]));
-            assert!(!game.set_local_player_on_ground(true));
+            assert_eq!(
+                game.entity_set_delta_movement(local, [0.0; 3]),
+                Err(mod_api::MoveWriteError::Unavailable)
+            );
+            assert_eq!(
+                game.entity_set_on_ground(local, true),
+                Err(mod_api::MoveWriteError::Unavailable)
+            );
             assert!(!game.start_local_player_gliding());
-            assert_eq!(game.move_local_player_by([1.0, 0.0, 0.0]), Ok(None));
+            assert_eq!(
+                game.entity_move_by(local, [1.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                Err(mod_api::MoveWriteError::Unavailable)
+            );
         });
     }
 
@@ -821,19 +847,34 @@ mod tests {
     fn local_displacements_refuse_bad_deltas_and_players_held_in_place() {
         crate::game::server_side::native_entity_refs::tests::with_client_game(|game| {
             loaded_client(game);
+            let local = game.local_player().unwrap().entity();
             let before = game.player.as_ref().unwrap().position;
-            for x in [f64::NAN, f64::INFINITY, -f64::INFINITY, 64.5, -64.5] {
-                assert_eq!(game.move_local_player_by([x, 0.0, 0.0]), Ok(None));
+            for x in [f64::NAN, f64::INFINITY, -f64::INFINITY] {
+                assert_eq!(
+                    game.entity_move_by(local, [x, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                    Err(mod_api::MoveWriteError::NotFinite)
+                );
             }
+            assert_eq!(game.player.as_ref().unwrap().position, before);
+            // Non-vanilla caps and riding/sleeping/dead gates are removed: vanilla Entity.move
+            // accepts finite deltas without refusing those states.
             game.riding = Some(43);
-            assert_eq!(game.move_local_player_by([1.0, 0.0, 0.0]), Ok(None));
+            assert_eq!(
+                game.entity_move_by(local, [1.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                Ok([1.0, 0.0, 0.0])
+            );
             game.riding = None;
             game.sleeping = Some([0, 64, 0]);
-            assert_eq!(game.move_local_player_by([1.0, 0.0, 0.0]), Ok(None));
+            assert_eq!(
+                game.entity_move_by(local, [-1.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                Ok([-1.0, 0.0, 0.0])
+            );
             game.sleeping = None;
             game.client.screen = sunrise_gameplay_common::game::Screen::Dead;
-            assert_eq!(game.move_local_player_by([1.0, 0.0, 0.0]), Ok(None));
-            assert_eq!(game.player.as_ref().unwrap().position, before);
+            assert_eq!(
+                game.entity_move_by(local, [65.0, 0.0, 0.0], mod_api::MoveCause::SelfMovement),
+                Ok([65.0, 0.0, 0.0])
+            );
         });
     }
 

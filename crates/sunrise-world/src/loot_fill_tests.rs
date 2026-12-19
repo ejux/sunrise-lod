@@ -237,3 +237,40 @@ fn one_stack_lands_in_the_last_shuffled_slot() {
         assert_eq!(random.next_long(), expected.next_long(), "seed {seed}");
     }
 }
+
+/// LootPool.addRandomItems draws `rolls` before `bonusRolls`, then adds
+/// floor(bonus * luck). With both providers random, the expected count comes from
+/// an independent LegacyRandom: nextInt(5) + 1 for uniform 1..5 rolls, then
+/// nextFloat() * 3 for uniform 0..3 bonus. The single entry draws nothing.
+#[test]
+fn pool_draws_rolls_before_bonus_rolls() {
+    let data = fixture_with(serde_json::json!([{
+        "rolls": {"type": "minecraft:uniform", "min": 1, "max": 5},
+        "bonus_rolls": {"type": "minecraft:uniform", "min": 0.0, "max": 3.0},
+        "entries": [{"type": "minecraft:item", "name": "minecraft:emerald"}]
+    }]));
+    for seed in [0_i64, 1, 2, 3, 37, 42, -7, 12345] {
+        let mut expected = LegacyRandom::new(seed);
+        let rolls = expected.next_int_bound(5).unwrap() + 1;
+        let bonus = expected.next_float() * 3.0;
+        let want = rolls + (bonus * 1.0).floor() as i32;
+        let mut random = LegacyRandom::new(seed);
+        let stacks = data
+            .roll_container_with(
+                "minecraft:test",
+                &mut random,
+                ContainerLootContext {
+                    luck: 1.0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            stacks.iter().map(|s| s.count).sum::<i32>(),
+            want,
+            "seed {seed}"
+        );
+        assert!(stacks.iter().all(|s| s.item == "minecraft:emerald"));
+        assert_eq!(random.next_long(), expected.next_long(), "seed {seed}");
+    }
+}

@@ -36,7 +36,7 @@ pub(crate) mod tests {
             stack.data_mut().custom_name =
                 Some(sunrise_core::nbt::Tag::String("Named pick".into()));
             game.spawn_item(stack.clone(), [0.0; 3], [0.0; 3], 0);
-            let entity = game.entity(game.entities.dropped[0].id).unwrap();
+            let entity = game.entity(game.entities.dropped[0].core.id).unwrap();
             let item = game.item_entity(entity).unwrap();
             assert_eq!(item.entity(), entity);
             assert_eq!(

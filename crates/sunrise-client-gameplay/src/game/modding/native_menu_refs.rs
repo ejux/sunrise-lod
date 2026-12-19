@@ -2,7 +2,9 @@
 use crate::game::ClientGame;
 use mod_api::__private::game::*;
 use mod_api::{DragKind, LevelReadError, MenuClick, MenuRef, MouseButton, PlayerRef, SwapWith};
+use sunrise_gameplay_common::game::transactions::{After, TransactionsGameExt as _};
 use sunrise_items::items::ItemStack;
+use sunrise_protocol::packets::play::{ContainerClose, Serverbound};
 use sunrise_sim::menu::Input;
 
 impl ClientGame<'_> {
@@ -67,9 +69,29 @@ impl ClientGame<'_> {
         {
             return false;
         }
-        self.close_container_client();
-        self.set_screen(super::Screen::Playing);
-        self.capture(true);
+        if !self.has_level_transaction() {
+            self.close_container_client();
+            self.set_screen(super::Screen::Playing);
+            self.capture(true);
+            return true;
+        }
+
+        // The validated handle carries the player/level identity, window (including
+        // the player's inventory at window 0), and generation of this opening.
+        let packet = Serverbound::ContainerClose(ContainerClose {
+            container: menu.fields().window,
+        });
+        let canceled = self.client_packet_send_canceled(&packet);
+        let prepared = self
+            .client
+            .remote
+            .as_ref()
+            .filter(|remote| !canceled && remote.joined && remote.reconfiguring.is_none())
+            .and_then(|remote| {
+                let (_, generation) = remote.session.hold_incarnation()?;
+                remote.session.prepare_held_play(packet, generation).ok()
+            });
+        self.after_commit(After::ClientMenuClose { menu, prepared });
         true
     }
 
@@ -85,6 +107,45 @@ impl ClientGame<'_> {
         !self.common.is_logical_server()
             && self.native_client_menu_name(menu).is_some()
             && self.remote_button_click(button)
+    }
+
+    /// Number of slots currently accepted into the local player's open container or creative
+    /// screen's active quick-craft drag (`AbstractContainerScreen.isQuickCrafting` /
+    /// `quickCraftSlots.size()`). `None` when no quick-craft drag is active or unavailable.
+    pub(in crate::game) fn menu_quick_craft_slot_count(&self, menu: MenuRef) -> Option<usize> {
+        if self.common.is_logical_server()
+            || !matches!(
+                self.client.screen,
+                super::Screen::Inventory | super::Screen::Creative
+            )
+            || !self.screen_hooks_open()
+            || self.native_client_menu_name(menu).is_none()
+        {
+            return None;
+        }
+        self.client.inv_drag.as_ref().map(|(_, slots)| slots.len())
+    }
+
+    /// Abandon the open container or creative screen's active quick-craft gesture without moving
+    /// items or sending a click, leaving the physical release to normal cleanup without
+    /// committing the drag or picking up another slot.
+    pub(in crate::game) fn menu_cancel_quick_craft(&mut self, menu: MenuRef) -> bool {
+        if self.common.is_logical_server()
+            || !matches!(
+                self.client.screen,
+                super::Screen::Inventory | super::Screen::Creative
+            )
+            || !self.screen_hooks_open()
+            || self.native_client_menu_name(menu).is_none()
+        {
+            return false;
+        }
+        if self.client.inv_drag.take().is_some() {
+            self.client.inv_clicks.skip_release();
+            true
+        } else {
+            false
+        }
     }
 
     pub(in crate::game) fn menu_slot_boxes(&self, menu: MenuRef) -> Option<Vec<Option<[f32; 4]>>> {
@@ -220,6 +281,22 @@ impl ClientGame<'_> {
             player,
             window,
             remote.menu.generation,
+        ))
+    }
+
+    pub(in crate::game) fn menu_opening(&self, menu: MenuRef) -> Option<mod_api::MenuOpening> {
+        self.native_client_menu_name(menu)?;
+        let remote = self.client.remote.as_ref()?;
+        let window = menu.fields().window;
+        if window == 0
+            || remote.registries.menu_extra_revision
+                < sunrise_protocol::menu_extra::OPENING_REVISION
+        {
+            return None;
+        }
+        Some(mod_api::__private::game::menu_opening(
+            window,
+            remote.menu.opening?,
         ))
     }
 
@@ -1143,6 +1220,113 @@ pub mod tests {
         );
         g.placed = true;
         g
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "daily"]
+    fn quick_craft_slot_count_and_cancel_cover_takeover_split_and_next_click() {
+        use mod_api::prelude::{MenusClientBackend, MenusClientBackendMut};
+        sunrise_gameplay_common::game::in_own_process(
+            "game::client_side::native_menu_refs::tests::quick_craft_slot_count_and_cancel_cover_takeover_split_and_next_click",
+            || {
+                with_panel(0, |game, _| {
+                    let _window = offscreen_window(game);
+                    let batch = window_batch(game);
+                    game.client.screen = super::super::Screen::Inventory;
+                    let player = game.local_player().unwrap();
+                    let menu = game.player_container_menu(player).unwrap();
+                    let stale = mod_api::__private::game::menu_ref(
+                        player,
+                        menu.fields().window,
+                        menu.fields().generation + 1,
+                    );
+
+                    // No active drag: count is None and cancel is a no-op.
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        None
+                    );
+                    assert!(!MenusClientBackendMut::menu_cancel_quick_craft(game, menu));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, stale),
+                        None
+                    );
+                    assert!(!MenusClientBackendMut::menu_cancel_quick_craft(game, stale));
+
+                    let move_to_slot = |game: &mut crate::game::ClientGame<'_>, slot: usize| {
+                        let (ox, oy) = game.inventory_origin(&batch);
+                        let (x, y) = game.slot_position(slot);
+                        game.client.cursor = (ox + x + 8.0, oy + y + 8.0);
+                    };
+
+                    // 1. Takeover before the second accepted slot:
+                    // Press LMB with carried stack over slot 9 -> 1 accepted slot -> cancel -> release does not commit.
+                    let stone = ItemStack::new("minecraft:stone", 10);
+                    game.common.carried = Some(stone.clone());
+                    move_to_slot(game, 9);
+                    assert!(game.inventory_press(false));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        Some(1)
+                    );
+                    assert!(!MenusClientBackendMut::menu_cancel_quick_craft(game, stale));
+                    assert!(MenusClientBackendMut::menu_cancel_quick_craft(game, menu));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        None
+                    );
+                    assert!(!MenusClientBackendMut::menu_cancel_quick_craft(game, menu));
+                    // Physical release reaches normal cleanup and is swallowed without moving items.
+                    assert!(game.inventory_mouse_release(false));
+                    assert_eq!(game.common.carried, Some(stone.clone()));
+                    assert_eq!(game.common.inventory[9], None);
+
+                    // 2. Next independent click after cancellation works cleanly:
+                    // Press & release LMB over slot 10 places the carried stack there.
+                    move_to_slot(game, 10);
+                    assert!(game.inventory_press(false));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        Some(1)
+                    );
+                    assert!(!game.inventory_mouse_release(false));
+                    assert_eq!(game.common.carried, None);
+                    assert_eq!(game.common.inventory[10], Some(stone.clone()));
+
+                    // 3. Ordinary splitting after the second accepted slot:
+                    // Carry 10 stone, press on slot 11 (1 slot), drag to slot 12 (2 slots), release -> 5 each.
+                    game.common.inventory[10] = None;
+                    game.common.carried = Some(stone);
+                    move_to_slot(game, 11);
+                    assert!(game.inventory_press(false));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        Some(1)
+                    );
+                    move_to_slot(game, 12);
+                    assert!(game.inventory_drag_move());
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        Some(2)
+                    );
+                    assert!(!game.inventory_mouse_release(false));
+                    assert_eq!(
+                        MenusClientBackend::menu_quick_craft_slot_count(&*game, menu),
+                        None
+                    );
+                    assert_eq!(game.common.carried, None);
+                    assert_eq!(
+                        game.common.inventory[11],
+                        Some(ItemStack::new("minecraft:stone", 5))
+                    );
+                    assert_eq!(
+                        game.common.inventory[12],
+                        Some(ItemStack::new("minecraft:stone", 5))
+                    );
+                });
+            },
+        );
     }
 }
 

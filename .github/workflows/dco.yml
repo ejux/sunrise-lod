@@ -13,11 +13,9 @@ concurrency:
 
 jobs:
   dco:
-    # Mirrored upstream PRs, ari-fork merges and rollups (which merge those moved PRs unchanged) carry MIT commits their
-    # authors never submitted here, so they skip it.
+    # Mirrored upstream PRs and rollups carry MIT commits their authors never submitted here.
     if: >-
       !((startsWith(github.event.pull_request.head.ref, 'upstream/pr-')
-         || startsWith(github.event.pull_request.head.ref, 'sync/arismoko-')
          || startsWith(github.event.pull_request.head.ref, 'sunrise-review-rollup-'))
         && github.event.pull_request.head.repo.full_name == github.repository)
     # It runs no code of the pull request and nothing gates on it, so it stays on GitHub's runners: Dyna's are counted

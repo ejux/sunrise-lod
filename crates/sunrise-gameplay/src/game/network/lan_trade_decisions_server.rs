@@ -122,7 +122,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
+            .find(|m| m.core.id == mob)
             .is_some_and(|m| {
                 opaque_villager(
                     &self.stations().professions,
@@ -355,7 +355,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == mob)
+                        .find(|m| m.core.id == mob)
                         .map(sunrise_gameplay_common::game::native_hooks::mob_kind);
                     let Some(kind) = kind else {
                         return Reply::Failed;
@@ -485,7 +485,7 @@ pub(in crate::game) fn rollback_trade_journal(
             variant,
             villager,
         } = *kept;
-        if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = game.entities.mobs.iter_mut().find(|m| m.core.id == id) {
             m.random = random;
             m.ambient_timer = timer;
             m.extra.trade = trade;
@@ -522,7 +522,7 @@ impl TakeReads {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == mob && m.alive() && !m.removed)
+                .any(|m| m.core.id == mob && m.alive() && !m.removed)
             && guest.menu_generation == self.hub_generation
             && guest.creative() == self.creative
             && self.map_id.is_none_or(|id| game.peek_map_id() == id)

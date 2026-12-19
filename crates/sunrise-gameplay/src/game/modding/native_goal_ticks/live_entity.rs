@@ -293,7 +293,7 @@ impl GoalCx<'_, '_> {
             return None;
         }
         let mob = self.entity_mob(entity)?;
-        let from = [mob.position.x, mob.eye_y(), mob.position.z];
+        let from = [mob.core.position.x, mob.eye_y(), mob.core.position.z];
         // LivingEntity.getViewYRot(1.0F) is head yaw, not body yaw.
         let v = sunrise_world::view_direction::view_vector(mob.head_pitch, mob.head_yaw);
         let look = [v.x, v.y, v.z];

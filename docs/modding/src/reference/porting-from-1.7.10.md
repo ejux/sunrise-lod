@@ -93,7 +93,7 @@ original code or code whose licence allows its use may be read and used
   read, copied or adapted when its licence allows it. GPL, LGPL, AGPL, MPL, EPL, the Creative Commons licences,
   PolyForm, custom or source-available terms and all-rights-reserved projects are off limits even to read, so use
   their public documentation, their own data files and their observed behaviour. The mod porting pipeline is
-  stricter: it reads no Minecraft mod's code at all.
+  stricter: of all Minecraft mods, it reads only MIT-licensed ones' code.
 - **Name and behaviour are facts; expression is not.** Reproducing "a tank holds 16 buckets" is fine.
   Reproducing the original's source layout, identifiers or comments is not.
 - **Keep the original's assets external.** `cargo sunrise-mod use-jar` records an exact jar as a passive `assets/`

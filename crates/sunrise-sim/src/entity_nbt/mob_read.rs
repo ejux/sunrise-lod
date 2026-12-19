@@ -14,7 +14,7 @@ fn mob_from_nbt_at(
     } else {
         Mob::remote_with_random(id, kind, position, yaw, random)
     };
-    m.velocity = motion(tag);
+    m.core.velocity = motion(tag);
     m.head_pitch = pitch;
     // LivingEntity.readAdditionalSaveData: `setSharedFlag(7, getBooleanOr(FallFlying, false))`.
     m.extra.fall_flying = flag(tag, "FallFlying");
@@ -284,30 +284,21 @@ fn mob_from_nbt_at(
     // entry of an effect winning.
     if let Some(Tag::List(effects)) = tag.get("active_effects") {
         for e in effects {
-            let Some(def) = text(e.get("id")).and_then(|id| crate::brewing::effect(&id)) else {
+            let Some(instance) = crate::effects::EffectInstance::from_nbt(e) else {
                 continue;
             };
-            let effect = crate::brewing::namespaced(def.id);
-            let duration = number(e.get("duration")).unwrap_or(0) as i32;
-            let amplifier = effect_amplifier(e);
-            // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
-            let particles = number(e.get("show_particles")) != Some(0);
-            let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
-            stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
-            m.load_effect(stored);
+            let effect = instance.id;
+            m.load_effect(crate::mobs::StoredEffect::from_instance(effect, &instance));
             m.extra.effect_chains.retain(|e| e.id != effect);
-            if let Some(hidden) = e.get("hidden_effect") {
-                m.extra
-                    .effect_chains
-                    .push(hidden_effect_from_nbt(effect, hidden));
+            if let Some(hidden) = instance.hidden {
+                m.extra.effect_chains.push(*hidden);
             }
             m.extra.hidden_effects.retain(|h| *h != effect);
-            if !particles {
+            if !instance.visible {
                 m.extra.hidden_effects.push(effect);
             }
-            // Details.CODEC: `ambient` defaults to false.
             m.extra.ambient_effects.retain(|h| *h != effect);
-            if number(e.get("ambient")).is_some_and(|a| a != 0) {
+            if instance.ambient {
                 m.extra.ambient_effects.push(effect);
             }
         }
@@ -647,9 +638,9 @@ fn mob_from_nbt_at(
         m.extra.home = Some(match tag.get("home_pos") {
             Some(Tag::IntArray(home)) if home.len() == 3 => [home[0], home[1], home[2]],
             _ => [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ],
         });
     }
@@ -762,19 +753,19 @@ fn mob_from_nbt_at(
     }
     if m.species() == crate::mobs::Species::Shulker {
         // `Shulker.setDeltaMovement` ignores the loaded `Motion`.
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
         m.extra.variant3 = (number(tag.get("AttachFace")).unwrap_or(0) as i8 % 6).unsigned_abs();
         m.extra.counter = number(tag.get("Peek")).map_or(0, |v| v as i8 as i32);
         m.extra.color = number(tag.get("Color")).map_or(16, |v| v as i8 as u8);
         m.anim.v[0] = m.extra.counter as f32 * 0.01;
         m.anim.vo[0] = m.anim.v[0];
         // Shulker.setPos: square on its block.
-        m.position = sunrise_core::geometry::Vec3::new(
-            m.position.x.floor() + 0.5,
-            (m.position.y + 0.5).floor(),
-            m.position.z.floor() + 0.5,
+        m.core.position = sunrise_core::geometry::Vec3::new(
+            m.core.position.x.floor() + 0.5,
+            (m.core.position.y + 0.5).floor(),
+            m.core.position.z.floor() + 0.5,
         );
-        m.previous = m.position;
+        m.previous = m.core.position;
     }
     if matches!(
         m.species(),

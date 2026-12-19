@@ -68,6 +68,7 @@ pub struct TerrainRegion<'r, B: TerrainBlockStates> {
     next_tick_order: i64,
     block_queries: Option<RegionBlockQueries>,
     world_seed: Option<i64>,
+    level_key: Option<sunrise_core::level_key::LevelKey>,
     /// `schedule_block_tick`'s recent states and their blocks' default states
     /// (the registry resolves those by name).
     tick_defaults: Vec<(BlockStateId, BlockStateId)>,
@@ -174,6 +175,7 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
             next_tick_order: 0,
             block_queries: None,
             world_seed: None,
+            level_key: None,
             tick_defaults: Vec::new(),
             min_y,
             height,
@@ -204,6 +206,11 @@ impl<'r, B: TerrainBlockStates> TerrainRegion<'r, B> {
     /// Supply the world seed (WorldGenLevel.getSeed) for seed-derived features.
     pub fn with_world_seed(mut self, seed: i64) -> Self {
         self.world_seed = Some(seed);
+        self
+    }
+    /// Supply the level being decorated (`WorldGenLevel.getLevel().dimension()`).
+    pub fn with_level_key(mut self, level: Option<sunrise_core::level_key::LevelKey>) -> Self {
+        self.level_key = level;
         self
     }
     /// Supply the owning world's current time and region-local next tick order.
@@ -444,6 +451,9 @@ impl<B: TerrainBlockStates> PlacementContext for TerrainRegion<'_, B> {
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.world_seed.ok_or(PlacementQueryError::Unavailable)
     }
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        self.level_key.ok_or(PlacementQueryError::Unavailable)
+    }
 
     fn mark_postprocessing(&mut self, [x, y, z]: [i32; 3]) -> Result<(), PlacementQueryError> {
         self.chunk_mut(x >> 4, z >> 4)?.mark_postprocessing(x, y, z);
@@ -664,6 +674,9 @@ where
     }
     fn world_seed(&mut self) -> Result<i64, PlacementQueryError> {
         self.region.world_seed()
+    }
+    fn level_key(&mut self) -> Result<sunrise_core::level_key::LevelKey, PlacementQueryError> {
+        self.region.level_key()
     }
 
     fn mark_postprocessing(&mut self, position: [i32; 3]) -> Result<(), PlacementQueryError> {

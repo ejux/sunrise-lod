@@ -12,7 +12,8 @@ pub(crate) mod native_entity_tests;
 #[cfg(test)]
 pub(crate) mod no_gravity_data_tests;
 
-#[cfg(test)]
+// It holds the camera effects' parity fixture (tools/test_camera_effects_parity.py).
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) mod camera_view_tests;
 #[cfg(test)]
 pub(crate) mod effect_blend_tests;
@@ -140,6 +141,10 @@ pub(crate) mod tests {
         include!("damage_sound_tests.rs");
     }
     #[cfg(test)]
+    pub(crate) mod data_map_sync_tests {
+        include!("data_map_sync_tests.rs");
+    }
+    #[cfg(test)]
     pub(crate) mod dig_abort_tests {
         include!("dig_abort_tests.rs");
     }
@@ -209,6 +214,10 @@ pub(crate) mod tests {
     #[cfg(test)]
     pub(crate) mod player_sleep_tests {
         include!("player_sleep_tests.rs");
+    }
+    #[cfg(test)]
+    pub(crate) mod unsupported_plant_break_tests {
+        include!("unsupported_plant_break_tests.rs");
     }
     #[cfg(test)]
     pub(crate) mod predicted_block_notice_tests {

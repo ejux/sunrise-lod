@@ -35,6 +35,10 @@ impl ClientGame<'_> {
             // The recipient's own initial sync does not come from an entity pairing.
             _ => None,
         };
+        let codec_context =
+            sunrise_gameplay_common::game::side_ops::modapi::ModapiSideGameExt::side_attachment_codec_context(
+                self,
+            );
         let remote = self.client.remote.as_mut().unwrap();
         let map = remote.attachments.entry(message.holder).or_default();
         if message.replace {
@@ -44,7 +48,9 @@ impl ClientGame<'_> {
             map.apply_sync(change);
         }
         if let Holder::Entity(id) = message.holder {
-            remote.general.attachments_arrived(id as i32, map);
+            remote
+                .general
+                .attachments_arrived(id as i32, map, codec_context);
         }
         self.bind_remote_attachment_with_player(message.holder, foreign_player);
     }

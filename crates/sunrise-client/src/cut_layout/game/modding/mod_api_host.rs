@@ -38,14 +38,14 @@ mod attachment_membership_tests {
         with_game(|game| {
             game.reset_entity_residency();
             macro_rules! summon {
-                ($name:literal, $($field:tt).+) => {{
+                ($name:literal, $($field:tt).+ $(; $core:ident)?) => {{
                     game.summon_with_nbt(concat!("minecraft:", $name), [0.5, 70.0, 0.5], "{}").unwrap();
                     game.lan_assign_ids();
-                    let id = game$(.$field)+.last().unwrap().id;
+                    let id = game$(.$field)+.last().unwrap().$($core .)?id;
                     assert_membership(game, id);
                 }};
             }
-            summon!("pig", entities.mobs);
+            summon!("pig", entities.mobs; core);
             summon!("item_frame", entities.item_frames);
             summon!("painting", entities.paintings);
             for name in ["marker", "leash_knot"] {
@@ -70,7 +70,7 @@ mod attachment_membership_tests {
             assert_membership(game, id);
             let fence = [0, 70, 0];
             game.tie_knot(fence);
-            let mob = game.entities.mobs[0].id;
+            let mob = game.entities.mobs[0].core.id;
             assert!(game.set_leash(
                 Target::Mob(mob),
                 sunrise_sim::mobs::leash::Holder::Knot(fence),
@@ -169,7 +169,7 @@ mod attachment_membership_tests {
                     id: 420,
                     pos: [0, 64, 0],
                     facing: 2,
-                    variant: "minecraft:kebab".into(),
+                    variant: Some("minecraft:kebab".into()),
                     asset: None,
                     width: 1,
                     height: 1,

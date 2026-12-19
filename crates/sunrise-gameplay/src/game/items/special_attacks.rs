@@ -73,7 +73,7 @@ impl crate::game::ServerGame<'_> {
             .is_some_and(|s| s.enchantment_level("minecraft:fire_aspect") > 0);
         let area = self.common.entities.carts[i].bounds();
         // Player.attack's full damage against the cart's entity type.
-        let id = self.common.entities.carts[i].id as i32;
+        let id = self.common.entities.carts[i].core.id as i32;
         let kind = self.common.entities.carts[i].kind.id();
         let (damage, scale, _, magic) = self.melee_damage(kind, false, Some(id as u32));
         let sweep = self.sweep_before_hit(kind, false);

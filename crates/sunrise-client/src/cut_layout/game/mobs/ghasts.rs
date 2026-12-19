@@ -132,8 +132,8 @@ pub(crate) mod item_collision_tests {
                 game.entities
                     .dropped
                     .iter()
-                    .find(|d| (d.position.x - x).abs() < 0.5)
-                    .map(|d| d.position.y)
+                    .find(|d| (d.core.position.x - x).abs() < 0.5)
+                    .map(|d| d.core.position.y)
                     .unwrap()
             };
             assert_eq!(rest(4.5), 200.0, "through the minecart to the stone");

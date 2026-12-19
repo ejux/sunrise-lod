@@ -3,9 +3,13 @@
 //! other living entities' effects for it (`ClientPacketListener.handleUpdateMobEffect`).
 #![cfg(feature = "client")]
 use crate::game::server_side::native_entity_refs::tests::with_client_game;
+#[cfg(test)]
 use std::sync::Arc;
-use sunrise_client::{gfx::pack_uniforms::ViewEntity, level_loading::Reason, options_file::V};
+#[cfg(test)]
+use sunrise_client::gfx::pack_uniforms::ViewEntity;
+use sunrise_client::{level_loading::Reason, options_file::V};
 use sunrise_core::geometry::Vec3;
+#[cfg(test)]
 use sunrise_level::chunk::Chunk;
 use sunrise_protocol::{
     connection::Pipe,
@@ -89,6 +93,7 @@ pub(crate) fn registry_id(
     remote.builtin.get(registry).unwrap().id(name).unwrap()
 }
 
+#[cfg(test)]
 pub(crate) fn update(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
@@ -123,6 +128,7 @@ pub(crate) fn set_camera(game: &mut sunrise_client_gameplay::game::ClientGame<'_
 }
 
 /// The view's values but its light, read at the partial tick 0.25.
+#[cfg(test)]
 pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> ViewEntity {
     ViewEntity {
         eye_light: [0; 2],
@@ -132,19 +138,20 @@ pub(crate) fn view(game: &sunrise_client_gameplay::game::ClientGame<'_>) -> View
 
 /// The effects the client keeps for the entity `id` (a mob, another player or an armor stand),
 /// `None` when the level holds no such entity or it has none.
+#[cfg(test)]
 pub(crate) fn kept(
     game: &sunrise_client_gameplay::game::ClientGame<'_>,
     id: i32,
 ) -> Option<Vec<(&'static str, i32)>> {
     let id = id as u32;
-    let list = match game.entities.mobs.iter().find(|m| m.id == id) {
+    let list = match game.entities.mobs.iter().find(|m| m.core.id == id) {
         Some(m) => &m.extra.client_effects.list,
         None => {
             &game
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)?
+                .find(|a| a.core.id == id)?
                 .client_effects
                 .list
         }
@@ -152,6 +159,7 @@ pub(crate) fn kept(
     (!list.is_empty()).then(|| list.iter().map(|e| (e.id, e.duration)).collect())
 }
 
+#[cfg(test)]
 pub(crate) const PLAYER_VIEW: ViewEntity = ViewEntity {
     living: true,
     blindness: 1.0,
@@ -239,6 +247,7 @@ fn other_entities_effects_go_with_the_entity() {
 }
 
 /// Puts `light` (`sky << 4 | block`) at one block, every other block of its section dark.
+#[cfg(test)]
 pub(crate) fn set_light(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
     at: glam::IVec3,
@@ -470,7 +479,7 @@ fn effects_count_down_on_the_ticks_their_entity_ticks() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == PIG as u32)
+            .find(|m| m.core.id == PIG as u32)
             .unwrap();
         assert!(pig.fluids.in_water);
         game.tick_remote_entities(true);
@@ -486,10 +495,14 @@ fn a_driven_mounts_effects_count_down_in_its_own_tick() {
     const HORSE: i32 = 37;
     with_spectator(|game| {
         add(game, HORSE, "minecraft:horse", [3.0, 64.0, 3.0]);
-        let horse = game.entities.mobs.iter_mut().find(|m| m.id == HORSE as u32);
+        let horse = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == HORSE as u32);
         horse.unwrap().extra.set_saddled(true);
         ride(game, HORSE, vec![OWN]);
-        assert_eq!(game.driven_mount().map(|m| m.id), Some(HORSE as u32));
+        assert_eq!(game.driven_mount().map(|m| m.core.id), Some(HORSE as u32));
         update(game, HORSE, "minecraft:speed", 100, 0);
         assert!(game.remote_ride(sunrise_sim::sprint::Keys::default()));
         assert_eq!(kept(game, HORSE), Some(vec![("speed", 99)]));
@@ -567,10 +580,13 @@ fn a_canceled_tick_counts_no_effect_down() {
     });
 }
 
+#[cfg(test)]
 pub(crate) const FRAME_NAME: &str = "cut_layout::game::client_side::remote_client::camera_view_tests::the_frame_reads_the_eye_light_in_first_and_third_person";
+#[cfg(test)]
 pub(crate) const FRAME_CASE: &str = "SUNRISE_CAMERA_VIEW_FRAME_CASE";
 
 /// What a game's frame gives the pack: its camera, its `eyePosition` and the view's light.
+#[cfg(test)]
 pub(crate) fn framed(
     game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
 ) -> (glam::DVec3, glam::DVec3, [i32; 2]) {

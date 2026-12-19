@@ -15,6 +15,7 @@ use sunrise_items::{
 };
 use sunrise_level::{chunk::Chunk, containers::BlockEntity};
 use sunrise_sim::{
+    blocks::BlockFacts,
     mobs::{
         Mob, Species,
         spawner::{SpawnDataExt, SpawnerExt},
@@ -57,16 +58,43 @@ pub(in crate::game::server_side) fn record_events(events: &[sunrise_world::level
 }
 
 /// The `S` line for a level event whose sound `LevelEventHandler` plays on the
-/// client (`playLocalSound`), so Sunrise plays it unshared and never captures
-/// it: the lava fizz (1501, #7652) and `ComposterBlock.handleFill` (1500,
-/// `data > 0` = success, #9069).
-pub(in crate::game::server_side) fn event_sound(line: &str) -> Option<String> {
+/// client: the server sends only the event, and the client plays the sound
+/// (`game_client.rs`), so the server never captures it. These are the events a
+/// dispenser, dropper or crafter can cause: the dispenser's dispense, fail and
+/// launch sounds (1000-1002), a firework (1004), a fire charge (1018), the
+/// crafter (1049, 1050), a wind charge (1051), bone meal (1505), the lava fizz
+/// (1501), `ComposterBlock.handleFill` (1500, `data > 0` = success), a fire put
+/// out (1009) and a block broken (2001, its sound type's break sound).
+pub(in crate::game::server_side) fn event_sound(line: &str, facts: &BlockFacts) -> Option<String> {
     let mut parts = line.strip_prefix("L ")?.split(' ');
     let (id, pos, data) = (parts.next()?, parts.next()?, parts.next()?);
+    let data = data.parse::<i32>().ok()?;
     let sound = match id {
+        "1000" => "minecraft:block.dispenser.dispense",
+        "1001" => "minecraft:block.dispenser.fail",
+        "1002" => "minecraft:block.dispenser.launch",
+        "1004" => "minecraft:entity.firework_rocket.shoot",
+        "1018" => "minecraft:entity.blaze.shoot",
+        "1049" => "minecraft:block.crafter.craft",
+        "1050" => "minecraft:block.crafter.fail",
+        "1051" => "minecraft:entity.wind_charge.throw",
+        "1505" => "minecraft:item.bone_meal.use",
         "1501" => "minecraft:block.lava.extinguish",
-        "1500" if data.parse::<i32>().ok()? > 0 => "minecraft:block.composter.fill_success",
+        "1500" if data > 0 => "minecraft:block.composter.fill_success",
         "1500" => "minecraft:block.composter.fill",
+        "1009" if data == 0 => "minecraft:block.fire.extinguish",
+        "1009" if data == 1 => "minecraft:block.generic.extinguish_fire",
+        "2001" => {
+            let state = BlockStateId(u32::try_from(data).ok()?);
+            if facts.is_air(state) {
+                return None;
+            }
+            let sound = facts.get(state).sounds.break_sound.as_str();
+            return Some(format!(
+                "S {pos} {}",
+                sunrise_sim::mobs::entity_sounds::full_id(sound)
+            ));
+        }
         _ => return None,
     };
     Some(format!("S {pos} {sound}"))
@@ -304,7 +332,13 @@ impl crate::game::ServerGame<'_> {
                 Some(Target::Mob(h)) => sunrise_sim::mobs::leash::Holder::Mob(*h),
                 _ => continue,
             };
-            if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == *id) {
+            if let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == *id)
+            {
                 m.extra.leash = Some(holder);
             }
         }
@@ -313,16 +347,22 @@ impl crate::game::ServerGame<'_> {
         self.common.world.block_log = Some(Vec::new());
         self.start_audio_capture();
         LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
-        let old_mobs: Vec<u32> = self.common.entities.mobs.iter().map(|m| m.id).collect();
+        let old_mobs: Vec<u32> = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .map(|m| m.core.id)
+            .collect();
         let old_stands: Vec<u32> = self
             .common
             .entities
             .armor_stands
             .iter()
-            .map(|s| s.id)
+            .map(|s| s.core.id)
             .collect();
-        let old_vehicles: Vec<u32> = (self.common.entities.boats.iter().map(|b| b.id))
-            .chain(self.common.entities.carts.iter().map(|c| c.id))
+        let old_vehicles: Vec<u32> = (self.common.entities.boats.iter().map(|b| b.core.id))
+            .chain(self.common.entities.carts.iter().map(|c| c.core.id))
             .collect();
 
         let pos = &case["pos"];
@@ -498,6 +538,59 @@ impl crate::game::ServerGame<'_> {
                 s.spawn_delay as i16
             ));
         }
+        // A command block's flags, as the oracle prints `CommandBlockEntity`'s.
+        let mut commands: Vec<_> = self
+            .common
+            .world
+            .block_entities
+            .iter()
+            .filter_map(|(p, e)| match e {
+                BlockEntity::CommandBlock(c) => Some((*p, c)),
+                _ => None,
+            })
+            .collect();
+        commands.sort_unstable_by_key(|c| c.0);
+        for (p, c) in commands {
+            out.push(format!(
+                "command_block {},{},{} auto={} powered={} condition_met={} track_output={} command={}",
+                p.0, p.1, p.2, c.auto, c.powered, c.condition_met, c.track_output, c.command
+            ));
+        }
+        // The block ticks left pending, for the cases that ask (`VanillaBlockUpdateOracle.pending`).
+        // The oracle level has tick containers for chunks -3..=3 only
+        // (`VanillaBlockUpdateOracle.build`) and `fixture_reset` loads -2..=2, so this window
+        // lists every tick either side can hold.
+        if case["pending"].as_bool().unwrap_or(false) {
+            let time = self.common.world.game_time;
+            let table = &self.common.res.behaviours().table;
+            let mut rows = Vec::new();
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    let chunk = sunrise_core::position::ChunkPos::new(x, z);
+                    for t in self
+                        .common
+                        .block_ticks
+                        .blocks
+                        .chunk(chunk)
+                        .map_or(&[][..], |c| c.queued())
+                    {
+                        let block = sunrise_world::level::BlockId(t.kind.0 as u16);
+                        rows.push(format!(
+                            "bt {},{},{} {} {} {}",
+                            t.pos.x,
+                            t.pos.y,
+                            t.pos.z,
+                            table.info(block).name,
+                            t.trigger_tick - time,
+                            t.priority as i32
+                        ));
+                    }
+                }
+            }
+            // Sorted as the oracle sorts its rows.
+            rows.sort();
+            out.extend(rows);
+        }
         self.fixture_entities(&old_mobs, &old_stands, &old_vehicles, &mut out);
         if case["pickup_delay"].as_bool().unwrap_or(false) {
             for item in &self.common.entities.dropped {
@@ -514,7 +607,7 @@ impl crate::game::ServerGame<'_> {
         }
         // Each level event's sound right after the event, as the oracle frames its log.
         for line in LOG.with(|log| log.borrow_mut().take()).unwrap_or_default() {
-            let sound = event_sound(&line);
+            let sound = event_sound(&line, self.common.res.facts());
             out.push(line);
             out.extend(sound);
         }
@@ -577,7 +670,7 @@ impl crate::game::ServerGame<'_> {
             from,
             None,
         );
-        arrow.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.0, 1.0);
+        arrow.core.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.0, 1.0);
         arrow.arrow.as_mut().unwrap().pierce = u8::from(op["pierce"].as_bool().unwrap_or(false));
         self.projectile_hit(
             &arrow,
@@ -743,12 +836,40 @@ impl crate::game::ServerGame<'_> {
             inside: false,
         });
         self.server.chat_capture = Some(Vec::new());
+        self.server.use_failed = false;
+        // A case's `game_master`: the oracle's player is an operator at game master level, or none.
+        let permission = self.common.ui.registries.permission;
+        if let Some(game_master) = op["game_master"].as_bool() {
+            self.common.ui.registries.permission = if game_master { 2 } else { 0 };
+        }
         let used = self.use_item_as_player();
+        self.common.ui.registries.permission = permission;
         self.server.forced_hit = None;
         let messages = self.server.chat_capture.take().unwrap_or_default();
-        used?;
+        // The hand whose click ended `startUseItem` and whether it failed, which the
+        // oracle prints when the case asks (`result`): the only trace of a block's
+        // SUCCESS against its PASS to an item whose `useOn` then fails.
+        let ended = match used? {
+            Some(hand) => format!(
+                "ended {} {}",
+                if matches!(hand, sunrise_sim::first_person_sim::Hand::Main) {
+                    "main"
+                } else {
+                    "off"
+                },
+                if self.server.use_failed {
+                    "fail"
+                } else {
+                    "success"
+                }
+            ),
+            None => "ended -".to_owned(),
+        };
         self.server_process_level_events()?;
         let mut out = Vec::new();
+        if op["result"].as_bool().unwrap_or(false) {
+            out.push(ended);
+        }
         for m in messages {
             let key = m.component()["translate"]
                 .as_str()
@@ -894,18 +1015,18 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == id)
+                    .position(|m| m.core.id == id)
                     .ok_or("the target is gone")?;
                 let kind = self.common.entities.mobs[index].kind.id.clone();
                 let bonus = self.smash_damage_bonus(&kind, Some(id));
-                let join = self.common.entities.mobs[index].join;
+                let join = self.common.entities.mobs[index].core.join;
                 let (hurt, _) = self.hurt_by_player(index, base + bonus, source);
                 let index = self
                     .common
                     .mob_index
                     .find(&self.common.entities.mobs, id)
                     .filter(|&i| {
-                        self.common.entities.mobs[i].join == join
+                        self.common.entities.mobs[i].core.join == join
                             && !self.common.entities.mobs[i].removed
                     })
                     .ok_or("the target is gone")?;
@@ -926,7 +1047,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .position(|s| s.id == id)
+                    .position(|s| s.core.id == id)
                     .ok_or("the target is gone")?;
                 let bonus = self.smash_damage_bonus("minecraft:armor_stand", Some(id));
                 (bonus, self.hit_armor_stand(index, |_, _, _| {}))
@@ -981,8 +1102,9 @@ impl crate::game::ServerGame<'_> {
         ));
         for (i, t) in targets.iter().enumerate() {
             let (health, v) = match *t {
-                Target::Mob(id) => match self.common.entities.mobs.iter().find(|m| m.id == id) {
-                    Some(m) => (num(f64::from(m.health)), m.velocity),
+                Target::Mob(id) => match self.common.entities.mobs.iter().find(|m| m.core.id == id)
+                {
+                    Some(m) => (num(f64::from(m.health)), m.core.velocity),
                     None => continue,
                 },
                 Target::Stand(id) => match self
@@ -990,9 +1112,9 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)
+                    .find(|s| s.core.id == id)
                 {
-                    Some(s) => ("-".to_owned(), s.velocity),
+                    Some(s) => ("-".to_owned(), s.core.velocity),
                     None => {
                         out.push(format!("V {i} gone"));
                         continue;
@@ -1009,7 +1131,7 @@ impl crate::game::ServerGame<'_> {
         }
         // What the first target wears, worn by its Thorns.
         if let Some(&Target::Mob(id)) = targets.first()
-            && let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id)
+            && let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id)
         {
             use sunrise_sim::mobs::finalize as f;
             for (slot, name) in [
@@ -1277,7 +1399,7 @@ impl crate::game::ServerGame<'_> {
         let mut events = Vec::new();
         let w = self.mob_world_base(&[]);
         sunrise_sim::mobs::villager::stop_sleeping(&mut villager, &w, &mut events);
-        let p = villager.position;
+        let p = villager.core.position;
         Ok(format!(
             "wake {} {} {} {}",
             num(p.x),
@@ -1422,14 +1544,14 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map(|b| &b.items),
             Target::Cart(id) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map(|c| &c.items),
             Target::Mob(_) | Target::Stand(_) => None,
         };
@@ -1464,11 +1586,11 @@ impl crate::game::ServerGame<'_> {
     ) -> String {
         let mut line = format!("T {index} ");
         match *target {
-            Target::Boat(id) => match self.common.entities.boats.iter().find(|b| b.id == id) {
+            Target::Boat(id) => match self.common.entities.boats.iter().find(|b| b.core.id == id) {
                 Some(b) => line.push_str(&b.entity_type()),
                 None => line.push_str("removed"),
             },
-            Target::Cart(id) => match self.common.entities.carts.iter().find(|c| c.id == id) {
+            Target::Cart(id) => match self.common.entities.carts.iter().find(|c| c.core.id == id) {
                 Some(c) => line.push_str(c.kind.id()),
                 None => line.push_str("removed"),
             },
@@ -1479,7 +1601,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)
+                    .find(|s| s.core.id == id)
                 else {
                     line.push_str(" removed");
                     return line;
@@ -1498,7 +1620,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+                let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                     return line + "removed";
                 };
                 line.push_str(&m.kind.id);
@@ -1532,7 +1654,7 @@ impl crate::game::ServerGame<'_> {
                                 .entities
                                 .mobs
                                 .iter()
-                                .position(|o| o.id == id)
+                                .position(|o| o.core.id == id)
                                 .unwrap_or(0),
                         ),
                     ),
@@ -1593,9 +1715,9 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| !old_mobs.contains(&m.id))
+            .filter(|m| !old_mobs.contains(&m.core.id))
         {
-            let (p, v) = (m.position, m.velocity);
+            let (p, v) = (m.core.position, m.core.velocity);
             out.push(line(&m.kind.id, [p.x, p.y, p.z], [v.x, v.y, v.z], ""));
         }
         if let Some(d) = self.common.entities.dragon.as_ref() {
@@ -1612,9 +1734,9 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .filter(|s| !old_stands.contains(&s.id))
+            .filter(|s| !old_stands.contains(&s.core.id))
         {
-            let (p, v) = (s.position, s.velocity);
+            let (p, v) = (s.core.position, s.core.velocity);
             out.push(line(
                 "minecraft:armor_stand",
                 [p.x, p.y, p.z],
@@ -1623,7 +1745,7 @@ impl crate::game::ServerGame<'_> {
             ));
         }
         for d in &self.common.entities.dropped {
-            let (p, v) = (d.position, d.velocity);
+            let (p, v) = (d.core.position, d.core.velocity);
             out.push(line(
                 "minecraft:item",
                 [p.x, p.y, p.z],
@@ -1647,7 +1769,7 @@ impl crate::game::ServerGame<'_> {
                 ProjectileKind::ExperienceBottle => "minecraft:experience_bottle",
                 _ => "minecraft:unknown_projectile",
             };
-            let (p, v) = (shot.position, shot.velocity);
+            let (p, v) = (shot.core.position, shot.core.velocity);
             out.push(line(kind, [p.x, p.y, p.z], [v.x, v.y, v.z], ""));
         }
         for (kind, p, v) in self.common.potions.thrown_entities() {
@@ -1662,7 +1784,7 @@ impl crate::game::ServerGame<'_> {
             ));
         }
         for t in &self.common.entities.tnts {
-            let (p, v) = (t.position, t.velocity);
+            let (p, v) = (t.core.position, t.core.velocity);
             out.push(line(
                 "minecraft:tnt",
                 [p.x, p.y, p.z],
@@ -1675,16 +1797,16 @@ impl crate::game::ServerGame<'_> {
             .entities
             .boats
             .iter()
-            .filter(|b| !old_vehicles.contains(&b.id))
+            .filter(|b| !old_vehicles.contains(&b.core.id))
         {
             let kind = b.entity_type();
-            let (p, v) = (b.position, b.velocity);
+            let (p, v) = (b.core.position, b.core.velocity);
             out.push(line(&kind, [p.x, p.y, p.z], [v.x, v.y, v.z], ""));
         }
         // A merged orb prints once per count, as the oracle does: whether orbs
         // merge depends on entity ids, which differ from vanilla's.
         for o in &self.common.entities.orbs {
-            let (p, v) = (o.position, o.velocity);
+            let (p, v) = (o.core.position, o.core.velocity);
             for _ in 0..o.count.max(1) {
                 out.push(line(
                     "minecraft:experience_orb",
@@ -1699,9 +1821,9 @@ impl crate::game::ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .filter(|c| !old_vehicles.contains(&c.id))
+            .filter(|c| !old_vehicles.contains(&c.core.id))
         {
-            let (p, v) = (c.position, c.velocity);
+            let (p, v) = (c.core.position, c.core.velocity);
             out.push(line(c.kind.id(), [p.x, p.y, p.z], [v.x, v.y, v.z], ""));
         }
         for c in &self.common.entities.crystals {

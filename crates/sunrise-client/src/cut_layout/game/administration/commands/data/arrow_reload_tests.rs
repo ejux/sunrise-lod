@@ -3,7 +3,8 @@
 //! resident entity.
 use crate::game::resource_load::load_resources;
 use crate::settings::Settings;
-use sunrise_core::nbt::Tag;
+use sunrise_core::{geometry::Vec3, nbt::Tag};
+use sunrise_gameplay::game::entity_residency::SlotAccess;
 use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_sim::entities::arrows::Pickup;
 use sunrise_sim::projectiles::ProjectileKind;
@@ -69,7 +70,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
 
     let uuid = [5007, 1, 2, 3];
     game.load_arrow(stuck("minecraft:arrow", uuid), Some(uuid), None);
-    let id = game.entities.projectiles.last().unwrap().id;
+    let id = game.entities.projectiles.last().unwrap().core.id;
     merge(
         &mut game,
         Target::Projectile(id),
@@ -82,7 +83,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
         ]),
     );
     let p = game.entities.projectiles.last().unwrap();
-    assert_eq!(p.id, id);
+    assert_eq!(p.core.id, id);
     let a = p.arrow.as_ref().unwrap();
     // The merged keys are read...
     assert_eq!((a.life, a.pickup, a.pierce), (0, Pickup::Allowed, 3));
@@ -103,7 +104,7 @@ fn a_merge_reloads_an_arrows_own_save_data() {
     // A spectral arrow stays one: `/data`'s compound has no `id` to read it from.
     let uuid = [5007, 4, 5, 6];
     game.load_arrow(stuck("minecraft:spectral_arrow", uuid), Some(uuid), None);
-    let id = game.entities.projectiles.last().unwrap().id;
+    let id = game.entities.projectiles.last().unwrap().core.id;
     merge(
         &mut game,
         Target::Projectile(id),
@@ -123,17 +124,50 @@ fn a_merge_reloads_an_arrows_own_save_data() {
     assert_eq!(&*a.pickup_item.item, "minecraft:spectral_arrow");
 
     // A thrown trident's despawn counter resets the same way.
+    game.reset_entity_residency();
     let uuid = [5007, 7, 8, 9];
     game.load_trident(stuck("minecraft:trident", uuid), Some(uuid));
-    let id = game.entities.tridents.iter().last().unwrap().id;
+    let (id, join) = {
+        let t = game.entities.tridents.last().unwrap();
+        (t.core.id, t.core.join)
+    };
+    assert!(join.is_joined());
+    let pos = [9.5_f64, 202.0, 4.5];
+    let motion = [0.25_f64, 0.0, -0.5];
     merge(
         &mut game,
         Target::Trident(id),
-        Tag::compound([("life", Tag::Short(0))]),
+        Tag::compound([
+            ("life", Tag::Short(0)),
+            (
+                "Pos",
+                Tag::List(pos.map(|v| Tag::Double(v.to_bits())).into()),
+            ),
+            (
+                "Motion",
+                Tag::List(motion.map(|v| Tag::Double(v.to_bits())).into()),
+            ),
+        ]),
     );
-    let t = game.entities.tridents.iter().find(|t| t.id == id).unwrap();
+    let t = game
+        .entities
+        .tridents
+        .iter()
+        .find(|t| t.core.id == id)
+        .unwrap();
+    assert_eq!(t.core.join, join);
+    assert_eq!(t.core.position, Vec3::new(pos[0], pos[1], pos[2]));
+    assert_eq!(t.core.velocity, Vec3::new(motion[0], motion[1], motion[2]));
     assert_eq!(t.life, 0);
     assert!(t.in_ground);
+    assert_eq!(
+        game.with_resident_slot(
+            &mod_api::DimensionKey::OVERWORLD,
+            id.try_into().unwrap(),
+            |_| ()
+        ),
+        SlotAccess::Done(())
+    );
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

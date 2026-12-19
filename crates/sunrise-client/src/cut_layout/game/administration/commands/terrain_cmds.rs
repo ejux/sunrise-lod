@@ -389,14 +389,19 @@ pub(crate) mod loot_kill_target_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| game.persist.uuid_of(m.id) == Some([36, 0, 0, n]))
+                .find(|m| game.persist.uuid_of(m.core.id) == Some([36, 0, 0, n]))
                 .unwrap();
             assert_eq!(mob.kind.id, "minecraft:sheep");
             assert_eq!(mob.health, 8.0);
             assert!(mob.no_ai && mob.no_gravity);
             assert_eq!(mob.extra.color, color);
             assert_eq!(mob.extra.sheared, sheared);
-            let before = (mob.id, mob.position, mob.velocity, mob.health);
+            let before = (
+                mob.core.id,
+                mob.core.position,
+                mob.core.velocity,
+                mob.health,
+            );
             let x = 2 + n * 3;
             assert!(game.run_command(&format!(
                 "setblock {x} 200 8 chest[facing=north,type=single,waterlogged=false] strict"
@@ -430,10 +435,18 @@ pub(crate) mod loot_kill_target_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == before.0)
+                .find(|m| m.core.id == before.0)
                 .unwrap();
-            assert_eq!((mob.id, mob.position, mob.velocity, mob.health), before);
-            assert_eq!(game.persist.uuid_of(mob.id), Some([36, 0, 0, n]));
+            assert_eq!(
+                (
+                    mob.core.id,
+                    mob.core.position,
+                    mob.core.velocity,
+                    mob.health
+                ),
+                before
+            );
+            assert_eq!(game.persist.uuid_of(mob.core.id), Some([36, 0, 0, n]));
             assert_eq!((mob.extra.color, mob.extra.sheared), (color, sheared));
         }
         assert_eq!(game.world.game_time, clock);

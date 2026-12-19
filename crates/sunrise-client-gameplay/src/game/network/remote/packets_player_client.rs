@@ -179,7 +179,7 @@ impl crate::game::ClientGame<'_> {
         }
         // Configuration's tags, over the block ids the parts just bound.
         self.install_remote_tags();
-        self.refresh_face_visibility_tags();
+        self.refresh_tag_meshing();
         self.refresh_render_visibility();
         self.client.test_highlights.clear();
         // handleLogin: `debugSubscriber.clear()`.
@@ -572,6 +572,17 @@ impl crate::game::ClientGame<'_> {
     }
     /// `C::Respawn`: its arms of `apply_packet`, guard and order kept.
     pub(in crate::game::client_side) fn apply_respawn_packet(&mut self, p: play::Respawn) {
+        // handleRespawn: `oldPlayer.closeContainer()` when a container is open, before the new
+        // player: the `ServerboundContainerClose` for its window, then the client-side close
+        // (#6603).
+        if self
+            .client
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.menu.as_ref().is_some_and(|m| m.0 != 0))
+        {
+            self.close_container_client();
+        }
         self.reset_client_item_use();
         // The new LocalPlayer copies reduced debug info through its setter.
         self.client.debug_entries.0.invalidate();
@@ -674,8 +685,8 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .map(|m| m.id)
-            .chain(self.common.entities.boats.iter().map(|b| b.id))
+            .map(|m| m.core.id)
+            .chain(self.common.entities.boats.iter().map(|b| b.core.id))
             .collect();
         if let Some(r) = self.client.remote.as_mut() {
             r.ticked_before_player = before;
@@ -768,6 +779,9 @@ impl crate::game::ClientGame<'_> {
             && self.common.player.is_some()
         {
             self.close_dialogs();
+            // Death closes nothing: a stock container screen under it goes as vanilla's
+            // `AbstractContainerScreen.removed()` does, sending nothing, and its menu stays
+            // open until `handleRespawn` closes it (#6603).
             self.set_screen(Screen::Dead);
             self.client.chat_ui.death_time = 0;
             self.client.chat_ui.death_confirm = None;

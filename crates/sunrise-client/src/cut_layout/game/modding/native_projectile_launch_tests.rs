@@ -46,19 +46,19 @@ fn owner_launch_sets_owner_before_insertion_and_uses_projectile_random() {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == shot.entity().id())
+            .find(|p| p.core.id == shot.entity().id())
             .unwrap();
         assert_eq!(projectile.item.as_ref().unwrap().count, 1);
         assert_eq!(stack.count, 64);
-        assert_eq!(projectile.position.y, eye[1] - 0.10000000149011612);
+        assert_eq!(projectile.core.position.y, eye[1] - 0.10000000149011612);
         // Computed with an independent implementation of the documented
         // java.util.Random algorithm, not from the game's output: seed 1234,
         // four next(32) advances for the UUID's two nextLong calls, then
         // twelve advances for the shot's six nextDouble calls. The following
         // double uses advances 17 and 18. Include the owner's inherited motion.
-        assert!((projectile.velocity.x - 0.2103198363925326).abs() < 1e-12);
-        assert!((projectile.velocity.y - 0.3034130508130313).abs() < 1e-12);
-        assert!((projectile.velocity.z - 1.093012354329919).abs() < 1e-12);
+        assert!((projectile.core.velocity.x - 0.2103198363925326).abs() < 1e-12);
+        assert!((projectile.core.velocity.y - 0.3034130508130313).abs() < 1e-12);
+        assert!((projectile.core.velocity.z - 1.093012354329919).abs() < 1e-12);
         let mut random = projectile.random.0.clone();
         assert_eq!(random.next_double(), 0.9468595742485053);
         assert_eq!(game.world.random.next_long(), level_before.next_long());
@@ -84,7 +84,7 @@ fn owner_launch_sets_owner_before_insertion_and_uses_projectile_random() {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == shot.entity().id())
+            .find(|p| p.core.id == shot.entity().id())
             .unwrap();
         assert_eq!(projectile.fire_ticks, 2000);
         assert_eq!(enchanted.count, 64);
@@ -97,7 +97,7 @@ fn owner_launch_sets_owner_before_insertion_and_uses_projectile_random() {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == shot.entity().id())
+            .find(|p| p.core.id == shot.entity().id())
             .unwrap();
         match &projectile.kind {
             sunrise_sim::projectiles::ProjectileKind::Potion(stack, false) => {

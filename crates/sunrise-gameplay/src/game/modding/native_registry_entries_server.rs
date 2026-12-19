@@ -22,6 +22,57 @@ impl ServerGame<'_> {
             })
     }
 
+    pub(in crate::game) fn server_attachment_codec_context(
+        &self,
+    ) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        let sync = self
+            .server
+            .lan
+            .as_ref()
+            .map(|host| host.hub.lan.shared.sync());
+        self.server_attachment_codec_context_with_sync(sync)
+    }
+
+    pub(in crate::game) fn server_attachment_codec_context_with_sync(
+        &self,
+        sync: Option<Arc<SyncData>>,
+    ) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        use sunrise_gameplay_common::game::native_registry_entries::{
+            CodecNetworkRegistries, CodecRegistrySnapshot, LazyServerSync,
+            codec_context_from_snapshot,
+        };
+        let items = self
+            .server
+            .world_tables
+            .0
+            .as_ref()
+            .map(|tables| tables.items.clone())
+            .unwrap_or_else(|| self.common.res.shared_items());
+        let lazy = sync.is_none().then(|| {
+            LazyServerSync::new(
+                self.common.options.resources.clone(),
+                self.common.res.core.item_data.clone(),
+                items.clone(),
+            )
+        });
+        codec_context_from_snapshot(Arc::new(CodecRegistrySnapshot {
+            is_client: false,
+            block_registry: self.common.pack.assets.registry,
+            block_registries: Arc::clone(&self.common.pack.block_registries),
+            datapacks: self.common.mods.datapack_registries.clone(),
+            rules: self.common.level.rule_registry.clone(),
+            live_features: self.common.res.behaviours().live_features(),
+            generator: self.registry_generator_data(),
+            network: CodecNetworkRegistries::Server { sync, lazy, items },
+        }))
+    }
+
+    pub(in crate::game) fn attachment_codec_context(
+        &self,
+    ) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.server_attachment_codec_context()
+    }
+
     pub(in crate::game) fn registry_generator_data(
         &self,
     ) -> Option<Arc<sunrise_world::worldgen::generator::GeneratorData>> {

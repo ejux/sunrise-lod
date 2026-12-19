@@ -6,8 +6,10 @@
 use std::sync::Arc;
 use sunrise_core::position::ChunkPos;
 use sunrise_level::chunk::Chunk;
+#[cfg(test)]
 use sunrise_sim::mobs::Who;
 
+#[cfg(test)]
 pub(crate) const PIG: &str = "00000251-0000-0000-0000-000000000001";
 
 pub(crate) fn game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
@@ -34,6 +36,7 @@ pub(crate) fn game(test: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>
 }
 
 /// Runs `command`: whether it succeeded and what it said.
+#[cfg(test)]
 pub(crate) fn run(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
     command: &str,
@@ -50,6 +53,7 @@ pub(crate) fn run(
 }
 
 /// The `entity_die` events posted while `f` runs.
+#[cfg(test)]
 pub(crate) fn deaths(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
     f: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>),
@@ -76,14 +80,14 @@ fn a_killed_stand_keeps_its_source_in_the_sensor() {
         assert!(
             game.run_command("summon armor_stand 6.5 100 8.5 {NoGravity:1b,UUID:[I;593,0,0,2]}")
         );
-        let stand = game.entities.armor_stands.last().unwrap().id;
+        let stand = game.entities.armor_stands.last().unwrap().core.id;
         assert!(game.run_command("kill 00000251-0000-0000-0000-000000000002"));
         assert!(
             !game
                 .entities
                 .armor_stands
                 .iter()
-                .any(|entity| entity.id == stand)
+                .any(|entity| entity.core.id == stand)
         );
         let Some(sunrise_level::containers::BlockEntity::Sculk(sensor)) =
             game.world.block_entities.get(&(8, 100, 8))
@@ -109,6 +113,7 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
             .iter()
             .find(|m| m.species() == sunrise_sim::mobs::Species::Pig)
             .unwrap()
+            .core
             .id;
         let time = game.world.game_time;
         let (_, said) = run(game, "data get block 8 100 8 listener");
@@ -137,7 +142,7 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .health,
             0.0
@@ -154,7 +159,10 @@ fn a_killed_mob_posts_its_death_before_the_command_returns() {
         let later = deaths(game, |g| g.tick_creature_entities().unwrap());
         assert_eq!(later, [], "no next-tick duplicate");
         assert!(
-            game.entities.mobs.iter().any(|m| m.id == pig && !m.removed),
+            game.entities
+                .mobs
+                .iter()
+                .any(|m| m.core.id == pig && !m.removed),
             "the body stays"
         );
         // The rest of the death still runs once: the pig's loot is on the ground.

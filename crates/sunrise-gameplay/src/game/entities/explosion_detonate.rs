@@ -101,16 +101,40 @@ impl ServerGame<'_> {
     /// the dragon and its parts, hooks, players) answer None: their own
     /// passes and the player walk read the list for them.
     pub(in crate::game::server_side) fn blast_handle(&self, id: u32) -> Option<EntityHandle> {
-        if let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Mob(i));
         }
-        if let Some(i) = self.common.entities.dropped.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .dropped
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Item(i));
         }
-        if let Some(i) = self.common.entities.boats.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .boats
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Boat(i));
         }
-        if let Some(i) = self.common.entities.carts.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .carts
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Cart(i));
         }
         if let Some(i) = self
@@ -118,17 +142,35 @@ impl ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .position(|m| m.id == id)
+            .position(|m| m.core.id == id)
         {
             return Some(EntityHandle::ArmorStand(i));
         }
-        if let Some(i) = self.common.entities.tnts.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .tnts
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Tnt(i));
         }
-        if let Some(i) = self.common.entities.falling.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Falling(i));
         }
-        if let Some(i) = self.common.entities.orbs.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .orbs
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Orb(i));
         }
         if let Some(i) = self
@@ -136,11 +178,17 @@ impl ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|m| m.id == id)
+            .position(|m| m.core.id == id)
         {
             return Some(EntityHandle::Projectile(i));
         }
-        if let Some(i) = self.common.entities.rockets.iter().position(|m| m.id == id) {
+        if let Some(i) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .position(|m| m.core.id == id)
+        {
             return Some(EntityHandle::Rocket(i));
         }
         if let Some(i) = self
@@ -148,7 +196,7 @@ impl ServerGame<'_> {
             .entities
             .tridents
             .iter()
-            .position(|m| m.id == id)
+            .position(|m| m.core.id == id)
         {
             return Some(EntityHandle::Trident(i));
         }
@@ -158,7 +206,7 @@ impl ServerGame<'_> {
             .general
             .rows
             .iter()
-            .position(|m| m.id == id)
+            .position(|m| m.core.id == id)
         {
             return Some(EntityHandle::General(i));
         }

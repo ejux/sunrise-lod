@@ -51,7 +51,7 @@ mod tests {
 
     fn mob<'a>(game: &'a sunrise_gameplay::game::ServerGame<'_>, handle: MobRef) -> &'a Mob {
         let id = handle.entity().id();
-        game.entities.mobs.iter().find(|m| m.id == id).unwrap()
+        game.entities.mobs.iter().find(|m| m.core.id == id).unwrap()
     }
 
     fn mob_mut<'a>(
@@ -59,7 +59,11 @@ mod tests {
         handle: MobRef,
     ) -> &'a mut Mob {
         let id = handle.entity().id();
-        game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap()
+        game.entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap()
     }
 
     fn tick(game: &mut sunrise_gameplay::game::ServerGame<'_>, ticks: u32) {
@@ -170,9 +174,9 @@ mod tests {
             tick(game, 1);
             assert_eq!(pig.is_done(game), Some(false), "the resume keeps the path");
             assert_eq!(mob(game, pig).ai.nav.target_pos, target);
-            let x = mob(game, pig).position.x;
+            let x = mob(game, pig).core.position.x;
             tick(game, 20);
-            assert!(mob(game, pig).position.x > x + 0.5, "and walks it");
+            assert!(mob(game, pig).core.position.x > x + 0.5, "and walks it");
         });
     }
 
@@ -310,7 +314,11 @@ mod tests {
                 );
             }
             let m = mob(game, allay);
-            assert!(m.position.y < 67.5, "did not climb: {}", m.position.y);
+            assert!(
+                m.core.position.y < 67.5,
+                "did not climb: {}",
+                m.core.position.y
+            );
             assert!(m.ai.mov.has_wanted(), "the move target is kept");
             assert_eq!(m.ai.mov.wanted, wanted);
             let state = m.extra.allay.as_ref().unwrap();
@@ -389,7 +397,12 @@ mod tests {
             );
             assert_eq!(pig.set_ai_paused(game, true), Ok(()));
             let reload = |game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32| {
-                let index = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+                let index = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)
+                    .unwrap();
                 let saved = game.mob_tree_nbt(index);
                 game.entities.mobs.remove(index);
                 game.forget_entity(id);

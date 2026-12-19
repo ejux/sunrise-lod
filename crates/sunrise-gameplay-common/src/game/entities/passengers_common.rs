@@ -24,22 +24,22 @@ impl crate::game::CommonGame<'_> {
 
     /// A vehicle whose `seat_*_mobs` pass places its mob riders itself.
     pub fn seats_own_riders(&self, vehicle: u32) -> bool {
-        self.entities.boats.iter().any(|b| b.id == vehicle)
-            || self.entities.carts.iter().any(|c| c.id == vehicle)
+        self.entities.boats.iter().any(|b| b.core.id == vehicle)
+            || self.entities.carts.iter().any(|c| c.core.id == vehicle)
             || self.entities.cushions.iter().any(|c| c.id == vehicle)
             || self
                 .entities
                 .tnts
                 .iter()
-                .any(|t| t.id == vehicle && t.id != 0)
+                .any(|t| t.core.id == vehicle && t.core.id != 0)
     }
 
     /// `Entity.positionRider` for mobs riding primed TNT.
     pub fn seat_tnt_mobs(&mut self, riders: &Riders) {
         for i in 0..self.entities.tnts.len() {
             let (id, pos, prev) = (
-                self.entities.tnts[i].id,
-                self.entities.tnts[i].position,
+                self.entities.tnts[i].core.id,
+                self.entities.tnts[i].core.position,
                 self.entities.tnts[i].previous,
             );
             let Some(js) = riders.get(&id).filter(|_| id != 0) else {
@@ -51,12 +51,12 @@ impl crate::game::CommonGame<'_> {
                 // Primed TNT's box is 0.98 wide.
                 let offset = riders::vehicle_attachment(m, 0.98);
                 m.seated(id, offset, tnt_box);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, tnt_seat(pos, offset));
                 m.previous = tnt_seat(prev, offset);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }
@@ -73,11 +73,11 @@ impl crate::game::CommonGame<'_> {
                 // Cushion's box is 1 wide.
                 let offset = riders::vehicle_attachment(m, 1.0);
                 let at = Vec3::new(c.position.x, c.position.y + 0.25 - offset, c.position.z);
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::snap_to(m, at);
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
             }
         }
@@ -92,7 +92,7 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         order_of: impl Fn(&Self, u32) -> Vec<u32>,
     ) {
         for i in 0..self.entities.boats.len() {
-            let id = self.entities.boats[i].id;
+            let id = self.entities.boats[i].core.id;
             let mobs: Vec<usize> = riding
                 .get(&id)
                 .into_iter()
@@ -121,8 +121,11 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     let animal = is_animal(m.species());
                     // AbstractBoat's box is 1.375 wide.
                     let offset = riders::vehicle_attachment(m, 1.375);
-                    let index = order.iter().position(|&rider| rider == m.id).unwrap_or(n);
-                    let turn = match (animal && full, m.id.is_multiple_of(2)) {
+                    let index = order
+                        .iter()
+                        .position(|&rider| rider == m.core.id)
+                        .unwrap_or(n);
+                    let turn = match (animal && full, m.core.id.is_multiple_of(2)) {
                         (false, _) => 0.0,
                         (true, true) => 90.0,
                         (true, false) => 270.0,
@@ -144,12 +147,12 @@ pub trait PassengersCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 let m = &mut self.entities.mobs[j];
                 m.seated(id, offset, boat_box);
                 m.fluids.boat = Some((id, ridden));
+                m.extra.passenger = true;
                 sunrise_sim::mobs::living::teleports::set_pos(m, at);
                 m.previous = previous;
-                m.velocity = Vec3::ZERO;
+                m.core.velocity = Vec3::ZERO;
                 m.fall_distance = 0.0;
                 m.ground.on_ground = false;
-                m.extra.passenger = true;
                 m.ai.nav.stop();
                 let Some((body, previous_body)) = facing else {
                     continue;

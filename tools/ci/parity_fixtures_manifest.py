@@ -2,9 +2,10 @@
 """Writes crates/sunrise-parity-fixtures/Cargo.toml from crates/sunrise-client/Cargo.toml (#4896).
 
 The `sunrise-parity-fixtures` program compiles the parity fixtures through its thin `src/main.rs` wrapper
-over the gameplay crates and `sunrise-client`, with every dependency optional behind `fixtures` / `client-defaults`
-so a workspace build that doesn't ask for `fixtures` builds and unifies nothing from it. `client-defaults` forwards
-`sunrise-client`'s default features.
+over the gameplay crates and `sunrise-client`, with every dependency optional behind `fixtures` / `client`
+so a workspace build that doesn't ask for `fixtures` builds and unifies nothing from it. `fixtures` is the server
+gameplay's fixtures; `client` adds the client's, built with the vanilla game's sunrise-client features
+(tools/lab.py VANILLA_FEATURES): no extras.
 
 Usage: parity_fixtures_manifest.py [--check]   (--check: fail when the manifest isn't what this writes)
 """
@@ -13,6 +14,9 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
+
 CLIENT = ROOT / "crates/sunrise-client/Cargo.toml"
 MANIFEST = ROOT / "crates/sunrise-parity-fixtures/Cargo.toml"
 
@@ -35,15 +39,14 @@ def table(rows):
 
 
 def render():
-    client = tomllib.loads(CLIENT.read_text(encoding="utf-8"))
-    package = client["package"]
-    client_defaults = [
+    package = tomllib.loads(CLIENT.read_text(encoding="utf-8"))["package"]
+    client = [
         "fixtures",
         "dep:sunrise-client-gameplay",
         "dep:sunrise-client",
         "sunrise-client-gameplay/parity-fixtures",
         "sunrise-client/parity-fixtures",
-        *(f"sunrise-client/{name}" for name in client.get("features", {}).get("default", [])),
+        *(f"sunrise-client/{name}" for name in lab.VANILLA_FEATURES.split(",")),
     ]
     dependencies = {
         "mod_platform": {"package": "sunrise-mod-api", "path": "../sunrise-mod-api", "features": ["engine-test-platform"], "optional": True},
@@ -53,7 +56,7 @@ def render():
         "sunrise-gameplay-common": {"path": "../sunrise-gameplay-common", "optional": True, "default-features": False},
     }
     features = {
-        "client-defaults": client_defaults,
+        "client": client,
         "fixtures": [
             "dep:mod_platform",
             "dep:sunrise-gameplay-common",

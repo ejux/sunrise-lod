@@ -38,7 +38,12 @@ struct Skillet {
 impl SpecialModelRenderer for Skillet {
     type Argument = bool;
 
-    fn extract_argument(&self, _host: &dyn ClientHost, stack: &SpecialModelStack<'_>) -> bool {
+    fn extract_argument(
+        &self,
+        _host: &dyn ClientHost,
+        stack: &SpecialModelStack<'_>,
+        _context: &SpecialModelContext,
+    ) -> bool {
         stack.count() > 1
     }
 
@@ -124,12 +129,13 @@ substitutes the missing texture sprite when a sprite is absent while preserving
 tint indices and light emissions over 15 still fail the bake. Keep the resulting geometry leases
 on the renderer. Do not look up or rebake models during `submit`.
 
-`extract_argument` runs for each draw, even for an unchanged stack. It gets a `ClientHost` and a
-borrowed `SpecialModelStack`: `item()`, `count()` and `get(&descriptor)` read only what you need.
+`extract_argument` runs for each draw, even for an unchanged stack. It gets a `ClientHost`, a
+borrowed `SpecialModelStack` (`item()`, `count()` and `get(&descriptor)` read only what you need),
+and `&SpecialModelContext` (the display context, optional level game time, partial tick, and
+optional typed `holder: Option<EntityRef>`, which is `None` for GUI and other ownerless previews).
 Component reads include item defaults unless the stack overrides or removes them. If a bundle
 selects the item, this is the selected stack, not the bundle. `submit` receives the argument and
-the actual `SpecialModelContext`, with the display context, optional level game time and partial
-tick. The game does not cache the renderer's draw output.
+the same `SpecialModelContext`. The game does not cache the renderer's draw output.
 
 ## Submit geometry and nested stacks
 

@@ -444,6 +444,7 @@ vocab! {
         TimelineCapped = "WARNING_CODE_TIMELINE_CAPPED",
         GpuUnavailable = "WARNING_CODE_GPU_UNAVAILABLE",
         RttimeWallOnly = "WARNING_CODE_RTTIME_WALL_ONLY",
+        SamplerUnavailable = "WARNING_CODE_SAMPLER_UNAVAILABLE",
     }
 }
 mirror!(
@@ -456,7 +457,8 @@ mirror!(
         ServerPartIncomplete,
         TimelineCapped,
         GpuUnavailable,
-        RttimeWallOnly
+        RttimeWallOnly,
+        SamplerUnavailable
     }
 );
 

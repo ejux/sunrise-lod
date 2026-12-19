@@ -67,7 +67,7 @@ fn a_walk_target_stands_a_sitting_camel_up_and_then_it_walks() {
         m.age += 40;
         assert!(sitting(&m) && !in_transition(&m), "a settled sitting camel");
         events.clear();
-        let before = m.position.x;
+        let before = m.core.position.x;
         // The tempt goal starts on a selector tick, then its next tick asks
         // for a walk target.
         let mut ticks = 0;
@@ -83,12 +83,12 @@ fn a_walk_target_stands_a_sitting_camel_up_and_then_it_walks() {
         while pose_time(&m) < 51 {
             crate::mobs::ai::tick(&mut m, &world, &mut lr.level(), &mut events);
         }
-        let held = (m.position.x - before).abs();
+        let held = (m.core.position.x - before).abs();
         // ...then it walks toward the player.
         for _ in 0..25 {
             crate::mobs::ai::tick(&mut m, &world, &mut lr.level(), &mut events);
         }
-        let walked = m.position.x - before;
+        let walked = m.core.position.x - before;
         outcome = Some((stood, sound, held, walked));
     });
     if !ran {

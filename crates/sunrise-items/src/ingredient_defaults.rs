@@ -73,10 +73,11 @@ impl Items {
                 "minecraft:damage_type".into(),
                 sunrise_game_data::registries::RegistryIds { ids, tags: names },
             );
-        Arc::make_mut(&mut self.enchantments).damage_tags = tags
-            .iter()
-            .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
-            .collect();
+        Arc::make_mut(&mut self.enchantments).damage_tags = Arc::new(
+            tags.iter()
+                .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
+                .collect(),
+        );
         self.set_tags(TagRegistry::DamageType, tags);
     }
 }

@@ -33,10 +33,11 @@ impl ServerGame<'_> {
         }
         for i in 0..self.common.entities.mobs.len() {
             let m = &self.common.entities.mobs[i];
-            let (id, pose, vanilla, previous) = (m.id, m.pose(), m.vanilla_dims(), m.size_answer);
+            let (id, pose, vanilla, previous) =
+                (m.core.id, m.pose(), m.vanilla_dims(), m.size_answer);
             if let Some(answer) = self.ask_entity_size(id, pose, vanilla, previous)
                 && let Some(m) = self.common.entities.mobs.get_mut(i)
-                && m.id == id
+                && m.core.id == id
             {
                 m.size_answer = Some(answer);
             }
@@ -175,7 +176,12 @@ pub(in crate::game) mod tests {
                         sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                     )
                     .unwrap();
-                let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+                let i = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)
+                    .unwrap();
                 let vanilla = game.entities.mobs[i].vanilla_dims();
                 game.native_mob_sizes();
                 let grown = [vanilla[0] * 2.0, vanilla[1] * 2.0, vanilla[2]];
@@ -227,7 +233,12 @@ pub(in crate::game) mod tests {
                         sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                     )
                     .unwrap();
-                let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+                let i = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)
+                    .unwrap();
                 let vanilla = game.entities.mobs[i].vanilla_dims();
                 let default_dims = game.entities.mobs[i].dims();
                 for invalid in [
@@ -324,7 +335,12 @@ pub(in crate::game) mod tests {
                             sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                         )
                         .unwrap();
-                    let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+                    let i = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .position(|m| m.core.id == id)
+                        .unwrap();
                     let vanilla = game.entities.mobs[i].vanilla_dims();
                     for answer in [[0.0; 3], [1e-30; 3], [1e-45; 3], vanilla] {
                         *size.lock().unwrap() = answer;
@@ -345,7 +361,12 @@ pub(in crate::game) mod tests {
                             sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                         )
                         .unwrap();
-                    let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+                    let i = game
+                        .entities
+                        .mobs
+                        .iter()
+                        .position(|m| m.core.id == id)
+                        .unwrap();
                     game.entities.mobs[i].extra.model_scale = 0.0625;
                     *size.lock().unwrap() = game.entities.mobs[i].vanilla_dims();
                     game.native_mob_sizes();
@@ -787,8 +808,8 @@ pub(in crate::game) mod tests {
             game.tick_remote_entities(true);
             assert_eq!(seen.lock().unwrap().sizes.len(), 2, "the answer holds");
             let [width, height, _] = doubled(scaled);
-            let m = game.entities.mobs.iter().find(|m| m.id == 31).unwrap();
-            let p = m.position;
+            let m = game.entities.mobs.iter().find(|m| m.core.id == 31).unwrap();
+            let p = m.core.position;
             let half = f64::from(width) / 2.0;
             let min = [p.x - half, p.y, p.z - half];
             let max = [p.x + half, p.y + f64::from(height), p.z + half];
@@ -828,7 +849,7 @@ pub(in crate::game) mod tests {
                 assert_eq!(seen.sizes.len(), before + 1, "one call per lid move");
                 let (_, pose, _, vanilla) = *seen.sizes.last().unwrap();
                 assert_eq!(pose, Pose::Standing);
-                let m = game.entities.mobs.iter().find(|m| m.id == 51).unwrap();
+                let m = game.entities.mobs.iter().find(|m| m.core.id == 51).unwrap();
                 assert_eq!(m.vanilla_dims(), vanilla);
                 assert_eq!(m.height(), vanilla[1] * 2.0, "the lid's answer is applied");
                 heights.push(vanilla[1]);
@@ -900,14 +921,14 @@ pub(in crate::game) mod tests {
                 [0.0; 3],
                 0,
             );
-            let item = game.entities.dropped.last().unwrap().id;
+            let item = game.entities.dropped.last().unwrap().core.id;
             let stand_at = Vec3::new(2.5, 70.0, 6.5);
             game.entities
                 .armor_stands
                 .push(ArmorStand::new(9004, stand_at, 0.0));
             let shot_at = Vec3::new(2.5, 70.0, 2.5);
             let mut shot = Projectile::new(ProjectileKind::Snowball, shot_at, None);
-            shot.id = 9003;
+            shot.core.id = 9003;
             game.entities.projectiles.push(shot);
             for (id, kind) in [
                 (9005, "minecraft:leash_knot"),
@@ -954,7 +975,7 @@ pub(in crate::game) mod tests {
             );
             let cart_box = made_box(cart_at, doubled(cart));
             assert_eq!(corners(game.entities.carts[0].bounds()), cart_box);
-            let item_at = game.entities.dropped.last().unwrap().position;
+            let item_at = game.entities.dropped.last().unwrap().core.position;
             assert_eq!(
                 corners(game.entities.dropped.last().unwrap().bounds()),
                 made_box(item_at, doubled(item_size))
@@ -1009,7 +1030,7 @@ pub(in crate::game) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .health;
             game.common
@@ -1019,8 +1040,7 @@ pub(in crate::game) mod tests {
                     size_answer: None,
                     attachment_lifetime: Default::default(),
                     rotation: [0.0; 2],
-                    join: Default::default(),
-                    id: 9101,
+                    core: sunrise_sim::entity_core::EntityCore::new(9101, at, Vec3::ZERO),
                     blocks_building: true,
                     state: game
                         .pack
@@ -1029,9 +1049,7 @@ pub(in crate::game) mod tests {
                         .default_state("minecraft:anvil")
                         .unwrap(),
                     start_pos: sunrise_core::position::BlockPos::containing(at),
-                    position: at,
                     previous: at,
-                    velocity: Vec3::ZERO,
                     age: 1,
                     no_gravity: false,
                     portal: Default::default(),
@@ -1052,7 +1070,7 @@ pub(in crate::game) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .health;
             assert!(hurt < health, "{hurt} < {health}");
@@ -1080,14 +1098,24 @@ pub(in crate::game) mod tests {
                     sunrise_gameplay_common::game::creatures::SpawnSite::Plain,
                 )
                 .unwrap();
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             sunrise_sim::mobs::finalize::set_baby(&mut game.entities.mobs[i], true);
             let calf = game.entities.mobs[i].vanilla_dims();
             // One tick from growing up (`AgeableMob.aiStep`: ++age).
             game.entities.mobs[i].extra.age = -1;
             game.native_mob_sizes();
             game.tick_creature_entities().unwrap();
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             assert!(
                 !game.entities.mobs[i].is_baby(),
                 "the calf grew up in its tick"

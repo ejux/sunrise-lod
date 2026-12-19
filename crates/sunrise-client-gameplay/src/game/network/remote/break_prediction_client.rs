@@ -98,7 +98,7 @@ impl crate::game::ClientGame<'_> {
                 && chunk.section_index(y).is_some()
             {
                 prediction.state = chunk.block(x & 15, y, z & 15);
-                prediction.group = Some(ReceivedGroup(chunk.connection_group(x & 15, y, z & 15)));
+                prediction.group = Some(ReceivedGroup(chunk.connection_cell(x & 15, y, z & 15)));
                 prediction.removed_entity = None;
             }
         }

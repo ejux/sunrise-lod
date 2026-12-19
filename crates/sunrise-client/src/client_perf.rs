@@ -97,7 +97,19 @@ impl ClientPerf {
 
     /// Seconds since the game began, the clock every other time here is on.
     pub fn now(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64()
+        self.at(Instant::now())
+    }
+
+    /// An instant on the same clock as the capture origin.
+    pub fn at(&self, instant: Instant) -> f64 {
+        instant.saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    /// Whether the interval starting here belongs to the current capture or to ordinary history.
+    pub fn includes_frame(&self, started: f64) -> bool {
+        self.perf
+            .capture_origin()
+            .is_none_or(|origin| started >= origin)
     }
 
     pub fn capturing(&self) -> bool {
@@ -123,14 +135,15 @@ impl ClientPerf {
         detail: Option<TickDetail>,
         world: impl FnOnce() -> WorldCounts,
     ) {
-        self.frame_with_gpu(t, wall_ms, Some(cpu_ms), gpu_ms, detail, world, || None);
+        self.frame_with_gpu(t, t, wall_ms, Some(cpu_ms), gpu_ms, detail, world, || None);
     }
 
-    /// [`ClientPerf::frame`], where `gpu` is asked for the pass timings only when this frame ends the capture's window.
+    /// Books a redraw interval only if it starts within the active capture, and asks for `gpu` only when its window ends.
     #[allow(clippy::too_many_arguments)]
     pub fn frame_with_gpu(
         &mut self,
         t: f64,
+        started: f64,
         wall_ms: f32,
         cpu_ms: Option<f32>,
         gpu_ms: Option<f32>,
@@ -138,15 +151,23 @@ impl ClientPerf {
         world: impl FnOnce() -> WorldCounts,
         gpu: impl FnOnce() -> Option<GpuReadout>,
     ) {
-        self.cpu_ms.extend(cpu_ms);
-        self.gpu_ms.extend(gpu_ms);
-        if self.perf.gauges_due(t) {
+        if self.includes_frame(started) {
+            self.cpu_ms.extend(cpu_ms);
+            self.gpu_ms.extend(gpu_ms);
+            if self.perf.gauges_due(t) {
+                self.perf
+                    .set_frame_medians(median(&mut self.cpu_ms), median(&mut self.gpu_ms));
+            }
+            let detail = detail.or_else(|| {
+                cpu_ms.map(|cpu_ms| TickDetail {
+                    cpu_ms: Some(cpu_ms),
+                    spans: Vec::new(),
+                })
+            });
+            let connection = self.connection.as_deref();
             self.perf
-                .set_frame_medians(median(&mut self.cpu_ms), median(&mut self.gpu_ms));
+                .tick(t, wall_ms, detail, world, || wire_of(connection));
         }
-        let connection = self.connection.as_deref();
-        self.perf
-            .tick(t, wall_ms, detail, world, || wire_of(connection));
         if let Some((end, reason)) = self.window
             && t >= end
         {

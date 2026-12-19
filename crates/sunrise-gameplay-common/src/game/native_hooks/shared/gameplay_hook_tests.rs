@@ -47,6 +47,7 @@ fn the_damage_hook_names_the_source() {
             attacker,
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         let attack = Attack {
@@ -74,6 +75,7 @@ fn the_damage_hook_names_the_source() {
             attacker: zombie,
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         let attack = Attack {

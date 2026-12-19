@@ -964,6 +964,18 @@ pub mod tests {
             HookId::BlockEntityTick,
             "test:press"
         ));
+        assert!(mod_vocab::__private::block_entity_block_listens(
+            HookId::BlockEntityViewDistance,
+            "test:press"
+        ));
+        assert!(!mod_vocab::__private::block_entity_block_listens(
+            HookId::BlockEntityViewDistance,
+            "doubler:press_entity"
+        ));
+        assert!(!mod_vocab::__private::block_entity_block_listens(
+            HookId::BlockEntitySubmit,
+            "test:press"
+        ));
         let tick = |kind: &str| {
             let kind = mod_vocab::__private::block_entity_type_key(kind).unwrap();
             dispatch_block_entity_tick(kind, BlockEntityScope::new(&mut Unused));

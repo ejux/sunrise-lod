@@ -158,9 +158,9 @@ pub(crate) mod conduit_target_tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == watched)
+                .find(|m| m.core.id == watched)
                 .unwrap();
-            (m.position, m.eye_y())
+            (m.core.position, m.eye_y())
         };
         assert_eq!(target.eye_y, eye_y);
         let mut anims = sunrise_client::block_entity_anim::Conduit::default();

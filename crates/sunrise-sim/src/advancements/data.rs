@@ -213,18 +213,31 @@ pub(super) fn parse_with(
             .filter_map(|s| s.as_str().map(str::to_owned))
             .collect()
     };
+    let rewards = Rewards {
+        recipes: strings(&r["recipes"]),
+        experience: r["experience"].as_i64().unwrap_or(0) as i32,
+        loot: strings(&r["loot"]),
+        function: r["function"].as_str().map(|id| full(id).into_owned()),
+    };
+    // `AdvancementRewards.CODEC`: loot tables (a `#tag` names a tag), recipes and the function are
+    // identifiers, and an invalid one refuses the file, so `ServerHost::advancement` can read them.
+    let reward_ids = rewards
+        .loot
+        .iter()
+        .map(|id| ("loot", id.strip_prefix('#').unwrap_or(id)))
+        .chain(rewards.recipes.iter().map(|id| ("recipes", id.as_str())))
+        .chain(rewards.function.iter().map(|id| ("function", id.as_str())));
+    for (field, reward) in reward_ids {
+        sunrise_core::identifier::Identifier::parse(reward)
+            .map_err(|_| format!("rewards.{field}: invalid identifier {reward}"))?;
+    }
     Ok(Advancement {
         id: id.to_owned(),
         parent,
         display,
         criteria,
         requirements,
-        rewards: Rewards {
-            recipes: strings(&r["recipes"]),
-            experience: r["experience"].as_i64().unwrap_or(0) as i32,
-            loot: strings(&r["loot"]),
-            function: r["function"].as_str().map(|id| full(id).into_owned()),
-        },
+        rewards,
     })
 }
 

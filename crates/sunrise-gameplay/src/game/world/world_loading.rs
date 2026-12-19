@@ -210,9 +210,6 @@ impl WorldRequest {
             }),
             creative,
             day_time: 0,
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
             rule_registry,
             ..Level::default()
         });
@@ -366,7 +363,6 @@ impl PreparedWorld {
             #[cfg(test)]
             self.stem_order,
         );
-        Dim::set_extra(shapes.extra.iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
         // rather than letting the flat-generator fallback swallow a selected pack's codec error.
         overrides.validate_fill_layers(pack.assets.registry)?;

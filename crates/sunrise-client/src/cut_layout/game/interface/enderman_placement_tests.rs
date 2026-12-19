@@ -344,7 +344,12 @@ fn a_placement_listener_discarding_the_enderman_refuses_the_attempt() {
             };
             game.handle_mob_events(vec![attempt.clone()]).unwrap();
             assert_eq!(heard.load(Ordering::SeqCst), 1);
-            let mob = game.entities.mobs.iter().find(|m| m.id == 325).unwrap();
+            let mob = game
+                .entities
+                .mobs
+                .iter()
+                .find(|m| m.core.id == 325)
+                .unwrap();
             // Discard does not set health to zero: alive() alone is not enough.
             assert!(mob.alive());
             assert!(mob.removed);

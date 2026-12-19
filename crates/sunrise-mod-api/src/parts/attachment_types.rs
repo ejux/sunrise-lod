@@ -115,8 +115,20 @@ mod tests {
 
     fn u32_codec() -> crate::AttachmentCodec<u32> {
         crate::AttachmentCodec {
-            encode: |n| Ok([("n".into(), crate::Tag::Long(i64::from(*n)))].into()),
-            decode: |saved| match saved.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), crate::Tag::Long(i64::from(*n)))].into())),
+            decode: |saved, _| match saved.get(&"n".into()) {
+                Some(crate::Tag::Long(n)) => {
+                    u32::try_from(*n).map_err(|_| crate::AttachmentError::Decode)
+                }
+                _ => Err(crate::AttachmentError::Decode),
+            },
+        }
+    }
+
+    fn u32_sync_codec() -> crate::AttachmentSyncCodec<u32> {
+        crate::AttachmentSyncCodec {
+            encode: |n, _, _| Ok(Some([("n".into(), crate::Tag::Long(i64::from(*n)))].into())),
+            decode: |saved, _| match saved.get(&"n".into()) {
                 Some(crate::Tag::Long(n)) => {
                     u32::try_from(*n).map_err(|_| crate::AttachmentError::Decode)
                 }
@@ -149,7 +161,7 @@ mod tests {
         let mut registrar = PartRegistrar::new("a");
         let sync_only = reg(&mut registrar)
             .register_attachment_type(
-                crate::AttachmentDescriptor::new("a:sync_only", || 7u32).sync(u32_codec()),
+                crate::AttachmentDescriptor::new("a:sync_only", || 7u32).sync(u32_sync_codec()),
             )
             .expect("sync without persistence codec must be accepted");
         assert!(sync_only.is_synced());
@@ -176,7 +188,7 @@ mod tests {
         registrar.mod_id = "c";
         assert_eq!(
             reg(&mut registrar).register_attachment_type(
-                crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_codec())
+                crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_sync_codec())
             ),
             Err("package c attachment a:mana: already declared by package b".into())
         );
@@ -193,7 +205,7 @@ mod tests {
                 let mut bad = PartRegistrar::new("b");
                 reg(&mut bad)
                     .register_attachment_type(
-                        crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_codec()),
+                        crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_sync_codec()),
                     )
                     .unwrap();
                 assert_eq!(
@@ -208,7 +220,7 @@ mod tests {
         let mut registrar = PartRegistrar::new("b");
         reg(&mut registrar)
             .register_attachment_type(
-                crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_codec()),
+                crate::AttachmentDescriptor::new("a:mana", || 5u32).sync(u32_sync_codec()),
             )
             .unwrap();
         super::super::install_registrar(registrar, &crate::parts::tests::rule_schema()).unwrap();
@@ -242,7 +254,7 @@ mod tests {
                 reg(&mut bad)
                     .register_attachment_type(
                         crate::AttachmentDescriptor::new("test_pkg:mana", || 0u32)
-                            .sync(u32_codec()),
+                            .sync(u32_sync_codec()),
                     )
                     .unwrap();
                 assert_eq!(
@@ -450,7 +462,7 @@ mod tests {
         let mut registrar = PartRegistrar::new("test_pkg");
         reg(&mut registrar)
             .register_attachment_type(
-                crate::AttachmentDescriptor::new("test_pkg:mana", || 0u32).sync(u32_codec()),
+                crate::AttachmentDescriptor::new("test_pkg:mana", || 0u32).sync(u32_sync_codec()),
             )
             .unwrap();
         super::super::install_registrar(registrar, &crate::parts::tests::rule_schema()).unwrap();
@@ -481,7 +493,7 @@ mod tests {
                 .register_attachment_type(
                     crate::AttachmentDescriptor::new("a:mana", || 37u32)
                         .serialize(u32_codec())
-                        .sync(u32_codec()),
+                        .sync(u32_sync_codec()),
                 )
                 .unwrap();
         }
@@ -567,7 +579,7 @@ mod tests {
                 reg(&mut conflict)
                     .register_attachment_type(
                         crate::AttachmentDescriptor::new("test_pkg:mana", || 0u32)
-                            .sync(u32_codec()),
+                            .sync(u32_sync_codec()),
                     )
                     .unwrap();
                 assert_eq!(
@@ -591,7 +603,7 @@ mod tests {
                 reg(&mut stale_registrar)
                     .register_attachment_type(
                         crate::AttachmentDescriptor::new("test_pkg:mana", || 0u32)
-                            .sync(u32_codec()),
+                            .sync(u32_sync_codec()),
                     )
                     .unwrap();
                 let stale_key = crate::testing::registered_attachment_fixture(
@@ -624,7 +636,7 @@ mod tests {
         let mut registrar = PartRegistrar::new("a");
         reg(&mut registrar)
             .register_attachment_type(
-                crate::AttachmentDescriptor::new("a:mana", || 0u32).sync(u32_codec()),
+                crate::AttachmentDescriptor::new("a:mana", || 0u32).sync(u32_sync_codec()),
             )
             .unwrap();
         registrar.mod_id = "b";
@@ -664,7 +676,8 @@ mod tests {
             let mut bad = PartRegistrar::new("host");
             reg(&mut bad)
                 .register_attachment_type(
-                    crate::AttachmentDescriptor::new("srv_runes:synced", || 0u32).sync(u32_codec()),
+                    crate::AttachmentDescriptor::new("srv_runes:synced", || 0u32)
+                        .sync(u32_sync_codec()),
                 )
                 .unwrap();
             let errors = super::super::install_registrar(bad, &crate::parts::tests::rule_schema())
@@ -680,7 +693,8 @@ mod tests {
             let mut good = PartRegistrar::new("host");
             reg(&mut good)
                 .register_attachment_type(
-                    crate::AttachmentDescriptor::new("runes:charge", || 0u32).sync(u32_codec()),
+                    crate::AttachmentDescriptor::new("runes:charge", || 0u32)
+                        .sync(u32_sync_codec()),
                 )
                 .unwrap();
             reg(&mut good)
@@ -698,7 +712,8 @@ mod tests {
             let mut duplicate = PartRegistrar::new("host");
             reg(&mut duplicate)
                 .register_attachment_type(
-                    crate::AttachmentDescriptor::new("runes:charge", || 0u32).sync(u32_codec()),
+                    crate::AttachmentDescriptor::new("runes:charge", || 0u32)
+                        .sync(u32_sync_codec()),
                 )
                 .unwrap();
             duplicate.mod_id = "other";

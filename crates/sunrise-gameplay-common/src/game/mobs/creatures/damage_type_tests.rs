@@ -13,6 +13,7 @@ fn named_damage_keeps_its_registry_id_with_or_without_an_attacker() {
                 attacker,
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             }),
             "example:fan_fire"
@@ -29,6 +30,7 @@ fn a_creeper_blast_is_a_player_explosion() {
         attacker,
         from: Some([0.0; 3]),
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     let creeper = blast(Some(Who::Mob(7)));

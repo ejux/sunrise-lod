@@ -154,3 +154,10 @@ file, the order is vanilla's.
 A client joined to a server lists its stonecutter recipes in the order the
 server sent them, and its buttons number those entries, whatever packs the client
 has itself.
+
+## Shaped recipe mirroring
+
+A `minecraft:crafting_shaped` recipe matches both its written pattern and the
+horizontally mirrored one by default. Set `"mirrored": false` on the recipe to
+match only the written orientation; the key defaults to `true`. Vanilla ignores
+the key and still mirrors the pattern, so opting out is a Sunrise extension.

@@ -337,6 +337,8 @@ impl ServerGame<'_> {
         let tickers = this.world.block_entity_tickers();
         let mut last_chunk = (i32::MIN, i32::MIN);
         let mut last_chunk_ticking = false;
+        // The sampler's id of the last kind's ticker name: a kind always has the same name.
+        let mut named: Option<(TickedKind, u16)> = None;
         for ticker in tickers.iter().copied() {
             let pos = ticker.0;
             let chunk = (pos.0 >> 4, pos.2 >> 4);
@@ -350,23 +352,26 @@ impl ServerGame<'_> {
             if !chunk_ticking {
                 continue;
             }
-            // Ticks before this one can remove it (`TickingBlockEntity.isRemoved`).
-            let live = this.world.block_entities.is_live(ticker);
             let inside = this.border.contains(f64::from(pos.0), f64::from(pos.2));
             if this.world.block_entities.is_asleep(&pos) {
                 // A sleeping hopper's slot still passes: its cooldown and
                 // `tickedGameTime` advance as vanilla's do, without a transfer
                 // attempt, but only where its ticker would run. The published
                 // loop therefore does not visit it.
-                if live && inside && this.world.block_entities.is_hopper_asleep(&pos) {
+                if inside
+                    && this.world.block_entities.is_live(ticker)
+                    && this.world.block_entities.is_hopper_asleep(&pos)
+                {
                     this.tick_sleeping_hopper(pos);
                 }
                 continue;
             }
-            if !live || !inside {
+            if !inside {
                 continue;
             }
-            let Some(entity) = this.world.block_entities.get(&pos) else {
+            // Ticks before this one can remove it (`TickingBlockEntity.isRemoved`): one read of the
+            // slot and the block entity.
+            let Some((entity, _)) = this.world.block_entities.live_entity(ticker) else {
                 continue;
             };
             let Some((kind, mod_type)) = TickedKind::with_type(entity) else {
@@ -376,6 +381,14 @@ impl ServerGame<'_> {
             {
                 continue;
             }
+            let entity_id = match named {
+                Some((named_kind, id)) if named_kind == kind => id,
+                _ => {
+                    let id = sunrise_threads::work::entity_id(ticker_name(entity));
+                    named = Some((kind, id));
+                    id
+                }
+            };
             match slot.before(&mut BlockEntityTick {
                 game: this,
                 pos,
@@ -389,20 +402,17 @@ impl ServerGame<'_> {
             // `before` had the game: the entity it was asked about may be gone, another kind or a
             // mod's of another type.
             if S::RECHECK
-                && (!this.world.block_entities.is_live(ticker)
-                    || this
-                        .world
-                        .block_entities
-                        .get(&pos)
-                        .and_then(TickedKind::with_type)
-                        != Some((kind, mod_type)))
+                && this
+                    .world
+                    .block_entities
+                    .live_entity(ticker)
+                    .and_then(|(entity, _)| TickedKind::with_type(entity))
+                    != Some((kind, mod_type))
             {
                 continue;
             }
             sunrise_threads::work::set_chunk(chunk.0, chunk.1);
-            sunrise_threads::work::set_entity(sunrise_threads::work::entity_id(
-                this.world.block_entities.get(&pos).map_or("", ticker_name),
-            ));
+            sunrise_threads::work::set_entity(entity_id);
             match kind {
                 TickedKind::Hopper => this.tick_hopper(pos),
                 TickedKind::Crafter => this.tick_crafter(pos),

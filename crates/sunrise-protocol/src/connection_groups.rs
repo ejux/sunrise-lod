@@ -1,7 +1,7 @@
-//! The optional clientbound group data for one section. The associated vanilla
+//! The optional clientbound group and appearance data for one section. The associated vanilla
 //! column or block update comes first in the same bundle. For a column these
-//! sections describe its complete sparse group map; for a block update an
-//! entry's `None` clears that cell.
+//! sections describe its complete sparse cell map; for a block update an
+//! entry with neither a group nor an appearance clears that cell.
 use crate::{
     Error, Result,
     buf::{Codec, Reader, SectionPos},
@@ -9,7 +9,7 @@ use crate::{
 use sunrise_core::vanilla_bytes::Writer;
 
 pub const CHANNEL: &str = "sunrise:connection_groups";
-pub const VERSION: &str = "2";
+pub const VERSION: &str = "3";
 const CELLS: usize = 16 * 16 * 16;
 
 /// The 12-bit relative position in a `SectionBlocksUpdate`.
@@ -35,10 +35,19 @@ impl Cell {
     }
 }
 
+/// A published appearance: the block state id a connected texture reads in place of the cell's
+/// own, and the sides (one `Direction` ordinal bit each) it is presented toward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Appearance {
+    pub state: u32,
+    pub faces: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub cell: Cell,
     pub group: Option<u64>,
+    pub appearance: Option<Appearance>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +57,7 @@ pub struct Section {
 }
 
 impl Section {
-    /// Worst case is 11 bytes per cell, well under the Play payload limit.
+    /// Worst case is 18 bytes per cell, well under the Play payload limit.
     pub fn encode(&self) -> Result<Vec<u8>> {
         if self.entries.len() > CELLS {
             return Err(Error::new("connection groups: too many section entries"));
@@ -62,6 +71,11 @@ impl Section {
             if let Some(group) = entry.group {
                 w.i64(group as i64);
             }
+            w.bool(entry.appearance.is_some());
+            if let Some(appearance) = entry.appearance {
+                w.varint(appearance.state as i32);
+                w.u8(appearance.faces);
+            }
         }
         Ok(w.data)
     }
@@ -70,7 +84,7 @@ impl Section {
         let mut r = Reader::new(data);
         let pos = SectionPos::read(&mut r)?;
         let count = r.count(CELLS)?;
-        let mut entries = Vec::with_capacity(count.min(r.remaining() / 3));
+        let mut entries = Vec::with_capacity(count.min(r.remaining() / 4));
         let mut seen = [0_u64; CELLS / 64];
         for _ in 0..count {
             let cell = r.u16()?;
@@ -88,9 +102,21 @@ impl Section {
             } else {
                 None
             };
+            let appearance = if r.bool()? {
+                let state = r.varint()?;
+                let state = u32::try_from(state)
+                    .map_err(|_| Error::new("connection groups: negative appearance state"))?;
+                Some(Appearance {
+                    state,
+                    faces: r.u8()?,
+                })
+            } else {
+                None
+            };
             entries.push(Entry {
                 cell: Cell(cell),
                 group,
+                appearance,
             });
         }
         if r.remaining() != 0 {
@@ -105,7 +131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn section_preserves_zero_and_clears_and_rejects_repeated_cells() {
+    fn section_preserves_zero_appearances_and_clears_and_rejects_repeated_cells() {
         let pos = [-1, -4, 2];
         let mut section = Section {
             pos,
@@ -113,10 +139,25 @@ mod tests {
                 Entry {
                     cell: Cell::of([-1, -64, 47]),
                     group: Some(0),
+                    appearance: None,
                 },
                 Entry {
                     cell: Cell::of([-16, -49, 32]),
                     group: None,
+                    appearance: None,
+                },
+                Entry {
+                    cell: Cell::of([3, -50, 33]),
+                    group: Some(u64::MAX),
+                    appearance: Some(Appearance {
+                        state: 70_000,
+                        faces: 0b10_0101,
+                    }),
+                },
+                Entry {
+                    cell: Cell::of([4, -50, 33]),
+                    group: None,
+                    appearance: Some(Appearance { state: 0, faces: 0 }),
                 },
             ],
         };

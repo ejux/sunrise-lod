@@ -14,7 +14,8 @@ pub trait Hooks {
     /// Calls within each group keep their order. An empty slot takes the
     /// position draws of `Containers.dropItemStack` without spawning anything.
     /// Nothing from a panicking Part is applied. The level host permits reads
-    /// and random draws, not arbitrary writes. Update flag 256 skips the call.
+    /// and random draws, not arbitrary writes; its `dimension()` names the dimension
+    /// the block is removed in. Update flag 256 skips the call.
     #[notes = r#"- `pre_remove_side_effects` is the server's `BlockEntity.preRemoveSideEffects`: the block is being
   replaced or broken with side effects (not under flag 256). Read the outgoing row via `event.entity`
   and its attachments with `key.get_in(host, Holder::BlockEntity(pos), read)`. Submit effects with `event.effects`.
@@ -24,6 +25,8 @@ pub trait Hooks {
   or `Some([vx, vy, vz])` for explicit velocity. A non-finite motion returns `NonFiniteMotion` and, like an invalid
   stack or position, refuses only that call.
   A Part that contributes nothing does not cause removal effects; contributions from a panicking Part are discarded.
+  The event carries no dimension: the level host's `dimension()` returns `Some(DimensionKey)` for the level the block
+  is removed in (comparable with `DimensionKey::OVERWORLD` or a key kept from a `Host`).
   A ticking or menu-hook block entity can be removed through the Host; don't drop its contents separately in that callback."#]
     #[hook(
         side = "server",

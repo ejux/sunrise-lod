@@ -5,12 +5,14 @@
 use super::commands::Target;
 #[cfg(test)]
 use super::commands::{data::summon_position_ok, place_summoned};
+use crate::game::server_side::lan_entities::candidate_entity_id;
 use mod_api::{EntityRef, LevelRef, LevelWriteError};
 use sunrise_core::geometry::Vec3;
 use sunrise_core::nbt::Compound;
 #[cfg(test)]
 use sunrise_core::nbt::Tag;
 use sunrise_gameplay_common::game::commands_common::target_id;
+use sunrise_gameplay_common::game::native_hooks::entity_leave_level::GameHooks as _;
 
 /// The id of a summoned stack's root: its command target's, else `first`,
 /// the first id handed out, when an entity no command target stands for
@@ -58,7 +60,7 @@ impl crate::game::ServerGame<'_> {
                 if !game.common.world.chunks.contains_key(&chunk) {
                     return Ok(None);
                 }
-                let first = game.server.next_entity + 1;
+                let first = candidate_entity_id(game.server.next_entity);
                 let deferred = (
                     game.common.entities.tnts.len(),
                     game.common.entities.falling.len(),
@@ -71,7 +73,7 @@ impl crate::game::ServerGame<'_> {
                 // Target variant. Select the newly appended root, never an older waiting entity.
                 let root = match kind {
                     "minecraft:tnt" if deferred.0 < game.common.entities.tnts.len() => {
-                        Some(super::entity_residency::assign_resident_id!(
+                        Some(super::entity_residency::assign_resident_core_id!(
                             game.common.entities.tnts,
                             deferred.0,
                             e,
@@ -82,7 +84,7 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:falling_block"
                         if deferred.1 < game.common.entities.falling.len() =>
                     {
-                        Some(super::entity_residency::assign_resident_id!(
+                        Some(super::entity_residency::assign_resident_core_id!(
                             game.common.entities.falling,
                             deferred.1,
                             f,
@@ -93,7 +95,7 @@ impl crate::game::ServerGame<'_> {
                     "minecraft:firework_rocket"
                         if deferred.2 < game.common.entities.rockets.len() =>
                     {
-                        Some(super::entity_residency::assign_resident_id!(
+                        Some(super::entity_residency::assign_resident_core_id!(
                             game.common.entities.rockets,
                             deferred.2,
                             e,
@@ -109,7 +111,7 @@ impl crate::game::ServerGame<'_> {
                 // there.
                 let id = root.or_else(|| {
                     root_id(target, first, |id| {
-                        game.common.entities.orbs.iter().any(|o| o.id == id)
+                        game.common.entities.orbs.iter().any(|o| o.core.id == id)
                             || game.common.entities.crystals.iter().any(|c| c.id == id)
                             || game.common.entities.cushions.iter().any(|c| c.id == id)
                     })
@@ -242,17 +244,7 @@ impl crate::game::ServerGame<'_> {
                 },
             )
         {
-            // What an earlier held flush of this level told is constructed already; with a toss
-            // still asked it may have stopped short, so then everything since the mark is looked at.
-            let mut mark = self.common.persist.joined_seq;
-            if self.common.native_lifecycle.held_joins.is_empty() {
-                mark = mark.max(held_before);
-            }
-            while let Some((slot, id, seq)) = self.next_unannounced(mark, &[], None) {
-                mark = seq;
-                let kind = self.slot_kind_and_position(slot).0.into_owned();
-                self.construct_joining(id, &kind);
-            }
+            self.construct_held_join_batch(held_before);
             return true;
         }
         let latest = sunrise_sim::join_seq::JoinSeq::latest();
@@ -277,6 +269,20 @@ impl crate::game::ServerGame<'_> {
         kept
     }
 
+    #[inline(always)]
+    fn construct_held_join_batch(&mut self, held_before: sunrise_sim::join_seq::JoinSeq) {
+        // A held toss may have stopped construction before the prior batch ceiling.
+        let mut mark = self.common.persist.joined_seq;
+        if self.common.native_lifecycle.held_joins.is_empty() {
+            mark = mark.max(held_before);
+        }
+        while let Some((slot, id, seq)) = self.next_unannounced(mark, &[], None) {
+            mark = seq;
+            let kind = self.slot_kind_and_position(slot).0.into_owned();
+            self.construct_joining(id, &kind);
+        }
+    }
+
     /// The shared `PersistentEntitySectionManager.addEntity` boundary, for a fresh
     /// row or for a row waiting in a batch. NeoForge asks `EntityJoinLevelEvent`
     /// before filing the entity in its section.
@@ -285,8 +291,12 @@ impl crate::game::ServerGame<'_> {
         let kind = kind.into_owned();
         let mut canceled = false;
         let dimension = self.common.dim.id();
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.push(id);
         let admission = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.construct_joining(id, &kind);
+            #[cfg(test)]
+            super::resident_walk_tests::probe_batch_admission(self, id);
             // No lifecycle epoch means no mod is loaded to hear it.
             if let Some(epoch) = self.common.native_lifecycle.epoch() {
                 self.native_entity_join_level(
@@ -304,6 +314,8 @@ impl crate::game::ServerGame<'_> {
                 escaping_fault::reach(At::Admission, id);
             }
         }));
+        #[cfg(any(test, feature = "state-digest"))]
+        self.common.native_lifecycle.membership_admissions.pop();
         let spawn = self
             .common
             .native_lifecycle
@@ -317,17 +329,7 @@ impl crate::game::ServerGame<'_> {
                     .remove(index)
             });
         if canceled || admission.is_err() {
-            // A listener may have written other rows before unwinding. Retire this
-            // admission only, and do not use an index that may now name another row.
-            if let Some(slot) = self.refresh_join_slot(id, slot) {
-                let retained = admission.is_ok()
-                    && matches!(slot, Slot::Walk(super::entity::EntityHandle::Mob(index))
-                        if self.detach_natural_candidate(id, index));
-                if !retained {
-                    self.discard_slot(slot, id);
-                }
-            }
-            self.forget_entity(id);
+            self.retire_refused_join(slot, id, &admission);
             if let Err(payload) = admission {
                 std::panic::resume_unwind(payload);
             }
@@ -336,14 +338,18 @@ impl crate::game::ServerGame<'_> {
         }
         if self.refresh_join_slot(id, slot).is_some() {
             // A teleported candidate already went through admission in its destination.
-            self.remember_join(id, kind);
-            // `addEntity` files it under its section, untold.
-            self.entity_section_joined(id, [at.x, at.y, at.z]);
+            self.file_admitted_join(id, kind, at);
             if let Some((id, item, count, position)) = spawn {
                 self.native_item_spawn(id, &item, count, position);
             }
         }
         true
+    }
+
+    #[inline(always)]
+    fn file_admitted_join(&mut self, id: u32, kind: String, at: Vec3) {
+        self.remember_join(id, kind);
+        self.entity_section_joined(id, [at.x, at.y, at.z]);
     }
 
     /// `Entity.<init>` comes before `addFreshEntity`: an entity that started on a path that
@@ -365,32 +371,32 @@ impl crate::game::ServerGame<'_> {
 
     pub fn assign_pending_join_ids(&mut self) {
         self.assign_dragon_and_crystal_ids();
-        use super::entity_residency::assign_resident_ids;
-        assign_resident_ids!(
+        use super::entity_residency::assign_resident_core_ids;
+        assign_resident_core_ids!(
             self.common.entities.tnts,
             t,
             &mut self.server.next_entity,
             None
         );
-        assign_resident_ids!(
+        assign_resident_core_ids!(
             self.common.entities.falling,
             f,
             &mut self.server.next_entity,
             Some(&f.attachment_lifetime)
         );
-        assign_resident_ids!(
+        assign_resident_core_ids!(
             self.common.entities.projectiles,
             p,
             &mut self.server.next_entity,
             Some(&p.attachment_lifetime)
         );
-        assign_resident_ids!(
+        assign_resident_core_ids!(
             self.common.entities.tridents,
             t,
             &mut self.server.next_entity,
             None
         );
-        assign_resident_ids!(
+        assign_resident_core_ids!(
             self.common.entities.rockets,
             r,
             &mut self.server.next_entity,
@@ -583,6 +589,20 @@ impl crate::game::ServerGame<'_> {
         };
         apart.map(Slot::Apart)
     }
+    #[inline(always)]
+    fn retire_refused_join(&mut self, slot: Slot, id: u32, admission: &std::thread::Result<()>) {
+        // A listener may have changed which row occupies the original index.
+        if let Some(slot) = self.refresh_join_slot(id, slot) {
+            let retained = admission.is_ok()
+                && matches!(slot, Slot::Walk(super::entity::EntityHandle::Mob(index))
+                    if self.detach_natural_candidate(id, index));
+            if !retained {
+                self.discard_slot(slot, id);
+            }
+        }
+        self.forget_entity(id);
+    }
+
     /// Takes the entity out of the level, before it ever ticked.
     fn discard_slot(&mut self, slot: Slot, id: u32) {
         match slot {
@@ -808,7 +828,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .map(|mob| mob.id)
+                    .map(|mob| mob.core.id)
                     .collect::<Vec<_>>(),
                 [existing.id()]
             );
@@ -859,7 +879,7 @@ mod tests {
                     .parked_mobs(Dim::Overworld)
                     .unwrap()
                     .iter()
-                    .any(|mob| mob.id == pig.id())
+                    .any(|mob| mob.core.id == pig.id())
             );
 
             let stale_epoch = mod_api::WorldEpoch::new(
@@ -878,6 +898,60 @@ mod tests {
 
             game.enter_command_level(Dim::Overworld).unwrap();
             assert_eq!(game.entity(pig.id()), Some(pig));
+        });
+    }
+}
+
+#[cfg(test)]
+mod departure_order_tests {
+    use super::*;
+    use crate::game::{
+        native_entity_refs::tests::with_resident_game, natural_spawning::NaturalAdmission,
+    };
+    use sunrise_sim::mobs::Mob;
+
+    #[test]
+    #[ignore = "daily"]
+    fn refused_join_detaches_a_vetoed_candidate_before_forgetting_and_drops_a_panicking_one() {
+        with_resident_game(|game| {
+            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            for admission in [
+                Ok(()),
+                Err(Box::new("join panicked") as Box<dyn std::any::Any + Send>),
+            ] {
+                let id = game.take_entity_id();
+                game.common
+                    .entities
+                    .mobs
+                    .push(Mob::new(id, kind.clone(), Vec3::ZERO, 0.0));
+                game.server.natural_admission = Some(NaturalAdmission::Placed {
+                    level: game.common.dim,
+                    id,
+                    join: game.common.entities.mobs[0].core.join,
+                });
+                game.common.persist.raw.insert(
+                    id,
+                    Tag::compound([("Tags", Tag::List(vec![Tag::String("candidate".into())]))]),
+                );
+
+                game.retire_refused_join(
+                    Slot::Walk(super::super::entity::EntityHandle::Mob(0)),
+                    id,
+                    &admission,
+                );
+
+                match &game.server.natural_admission {
+                    Some(NaturalAdmission::Detached(mob)) if admission.is_ok() => {
+                        assert_eq!(mob.extra.spawn_tags, ["candidate"]);
+                    }
+                    Some(NaturalAdmission::Placed { id: candidate, .. }) if admission.is_err() => {
+                        assert_eq!(*candidate, id);
+                    }
+                    _ => panic!("wrong natural candidate ownership after refusal"),
+                }
+                assert!(game.common.entities.mobs.is_empty());
+                assert!(!game.common.persist.raw.contains_key(&id));
+            }
         });
     }
 }

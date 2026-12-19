@@ -79,13 +79,19 @@ impl ClientGame<'_> {
             // for effects, not an authoritative pre-break stack for the hook.
             return;
         }
-        let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id as u32) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == id as u32)
+        else {
             return;
         };
         let Some(stack) = m.item_by_slot(slot) else {
             return;
         };
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         let (eye, pitch, yaw, silent) = (m.eye_height(), m.head_pitch, m.yaw, m.silent);
         if !silent {
             self.break_sound_at(&stack, at);

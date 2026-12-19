@@ -34,8 +34,9 @@ fn pending_pushes_deliver_once_and_do_not_cross_world_reset() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
+                .core
                 .velocity
         };
 

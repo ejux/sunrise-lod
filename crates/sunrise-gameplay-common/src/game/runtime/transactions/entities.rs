@@ -49,6 +49,18 @@ pub struct EntityJournal {
     pub anon: Vec<KeptAnon>,
 }
 
+impl EntityJournal {
+    /// Whether this journal recorded no entity arrivals, removals, announcements, or anon writes.
+    #[inline]
+    pub fn is_empty_for_commit(&self) -> bool {
+        self.arrivals.is_empty()
+            && self.removals.is_empty()
+            && self.mob_removed.is_empty()
+            && self.announcements.is_empty()
+            && self.anon.is_empty()
+    }
+}
+
 /// A removal waiting for the root commit.
 pub enum Removal {
     /// The mob is marked already; a killed one's effects that act on removal wait.
@@ -136,11 +148,12 @@ pub fn is_committing(commits: &[Committing], dimension: Dim) -> bool {
 /// whatever other levels' transactions are open inside it (a command run `in` another level can
 /// open one). What happens in a level with none open (a command run `in` it from another
 /// level's transaction) is not journaled.
-pub fn open_in(transactions: &mut [Level], dimension: Dim) -> Option<&mut Level> {
+pub fn open_in(transactions: &mut [Box<Level>], dimension: Dim) -> Option<&mut Level> {
     transactions
         .iter_mut()
         .rev()
         .find(|level| level.dimension == Some(dimension))
+        .map(Box::as_mut)
 }
 
 impl EntityJournal {
@@ -188,14 +201,6 @@ impl EntityJournal {
 }
 
 impl crate::game::CommonGame<'_> {
-    /// The journal a transaction opening now starts with.
-    pub(in crate::game) fn entity_journal_open(&self) -> EntityJournal {
-        EntityJournal {
-            mark: JoinSeq::upcoming(),
-            potions: self.potions.thrown.len(),
-            ..EntityJournal::default()
-        }
-    }
     /// Holds `announcement` for the root commit when a transaction is open in the level the game
     /// is in, or for the end of the commit being told in it: true when it waits.
     pub fn hold_announcement(&mut self, announcement: Announcement) -> bool {
@@ -255,7 +260,7 @@ impl crate::game::CommonGame<'_> {
         };
         match target {
             Target::Mob(id) => {
-                for mob in self.entities.mobs.iter_mut().filter(|m| m.id == id) {
+                for mob in self.entities.mobs.iter_mut().filter(|m| m.core.id == id) {
                     level.lifetimes.mob_removed.entry(id).or_insert(mob.removed);
                     mob.removed = true;
                 }

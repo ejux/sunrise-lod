@@ -23,7 +23,7 @@ impl crate::game::ClientGame<'_> {
         self.client
             .remote
             .as_ref()
-            .and_then(|r| r.stepped.get(&(m.id as i32)))
+            .and_then(|r| r.stepped.get(&(m.core.id as i32)))
             .map_or(at, |h| h.heading(at))
     }
     /// `Entity.commonTick` for the mount this client drives, `mobs[i]`: an
@@ -36,7 +36,7 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         i: usize,
     ) -> Option<(Vec3, f32, f32)> {
-        let id = self.common.entities.mobs[i].id as i32;
+        let id = self.common.entities.mobs[i].core.id as i32;
         let handler = self
             .client
             .remote
@@ -52,11 +52,11 @@ impl crate::game::ClientGame<'_> {
             let bounds = m.bounds_at(Vec3::new(to[0], to[1], to[2]));
             scene.unobstructed(bounds).unwrap_or(false)
         });
-        let before = (m.position, m.yaw, m.head_pitch);
+        let before = (m.core.position, m.yaw, m.head_pitch);
         let at = handler.interpolate()?;
         place_interpolated(m, at);
         // A step that crosses a section is filed where it happens.
-        let to = m.position;
+        let to = m.core.position;
         if to != before.0 {
             let from = before.0;
             self.entity_section_step(id as u32, [from.x, from.y, from.z], [to.x, to.y, to.z]);
@@ -74,7 +74,7 @@ impl crate::game::ClientGame<'_> {
         let Some(r) = self.client.remote.as_mut() else {
             return;
         };
-        let handler = r.stepped.entry(m.id as i32).or_insert_with(|| {
+        let handler = r.stepped.entry(m.core.id as i32).or_insert_with(|| {
             let interval = sunrise_sim::lan::tracking::settings(&m.kind.id).1;
             SteppedInterpolation::new(interval as i32)
         });
@@ -115,67 +115,76 @@ impl crate::game::ClientGame<'_> {
             .get_mut(&mut self.common.entities.mobs, id as u32)
         {
             // Squid.aiStep derives its body pitch and roll from network motion.
-            m.velocity = v;
+            m.core.velocity = v;
         } else if let Some(d) = self
             .common
             .entities
             .dropped
             .iter_mut()
-            .find(|d| d.id == id as u32)
+            .find(|d| d.core.id == id as u32)
         {
-            d.velocity = v;
+            d.core.velocity = v;
         } else if let Some(i) = self
             .common
             .entities
             .falling
             .iter()
-            .rposition(|f| f.id == id as u32)
+            .rposition(|f| f.core.id == id as u32)
         {
-            self.common.entities.falling.update(i, |f| f.velocity = v);
+            self.common
+                .entities
+                .falling
+                .update(i, |f| f.core.velocity = v);
         } else if let Some(t) = self
             .common
             .entities
             .tnts
             .iter_mut()
             .rev()
-            .find(|t| t.id == id as u32)
+            .find(|t| t.core.id == id as u32)
         {
-            t.velocity = v;
+            t.core.velocity = v;
         } else if let Some(o) = self
             .common
             .entities
             .orbs
             .iter_mut()
-            .find(|o| o.id == id as u32)
+            .find(|o| o.core.id == id as u32)
         {
-            o.velocity = v;
+            o.core.velocity = v;
         } else if let Some(i) = self
             .common
             .entities
             .carts
             .iter()
-            .position(|c| c.id == id as u32)
+            .position(|c| c.core.id == id as u32)
         {
-            self.common.entities.carts.update(i, |c| c.velocity = v);
+            self.common
+                .entities
+                .carts
+                .update(i, |c| c.core.velocity = v);
         } else if let Some(i) = self
             .common
             .entities
             .boats
             .iter()
-            .position(|b| b.id == id as u32)
+            .position(|b| b.core.id == id as u32)
         {
             // Entity.lerpMotion: the boat the player drives floats on from the server's motion
             // (`tick_remote_boat_bubbles` drops it again on a boat nobody here drives).
-            self.common.entities.boats.update(i, |b| b.velocity = v);
+            self.common
+                .entities
+                .boats
+                .update(i, |b| b.core.velocity = v);
         } else if let Some(i) = self
             .common
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == id as u32)
+            .position(|p| p.core.id == id as u32)
         {
             self.common.entities.projectiles.update(i, |p| {
-                p.velocity = v;
+                p.core.velocity = v;
                 // AbstractArrow.lerpMotion: the stuck timer restarts, and an
                 // arrow the server set moving leaves the block it was stuck in.
                 if let Some(st) = p.arrow.as_mut() {
@@ -191,9 +200,9 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter_mut()
-            .find(|t| t.id == id as u32)
+            .find(|t| t.core.id == id as u32)
         {
-            t.velocity = v;
+            t.core.velocity = v;
             // AbstractArrow.lerpMotion (ThrownTrident keeps it): `life`
             // restarts, and a trident set moving leaves its block.
             t.in_ground_time = 0;
@@ -205,9 +214,9 @@ impl crate::game::ClientGame<'_> {
             .entities
             .rockets
             .iter_mut()
-            .find(|r| r.id == id as u32)
+            .find(|r| r.core.id == id as u32)
         {
-            r.velocity = v;
+            r.core.velocity = v;
         } else if self.remote_hook_motion(id as u32, v) {
         } else if let Some(p) = self
             .client
@@ -245,7 +254,7 @@ impl crate::game::ClientGame<'_> {
             .dragon
             .as_ref()
             .is_some_and(|d| d.id as i32 == id);
-        let driven = self.driven_mount().is_some_and(|m| m.id as i32 == id)
+        let driven = self.driven_mount().is_some_and(|m| m.core.id as i32 == id)
             || u32::try_from(id).is_ok_and(|id| self.controls_boat(id));
         let mob = self
             .common
@@ -264,7 +273,7 @@ impl crate::game::ClientGame<'_> {
             .or(tracked)
             .or_else(|| {
                 mob.as_ref()
-                    .map(|m| [m.position.x, m.position.y, m.position.z])
+                    .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
             })
             .unwrap_or([0.0; 3]);
         if self.client.remote.is_some() {
@@ -338,7 +347,7 @@ impl crate::game::ClientGame<'_> {
                     }
                     // LivingEntity SteppedInterpolationHandler over its type's update interval.
                     let entity = PosRot {
-                        position: [m.position.x, m.position.y, m.position.z],
+                        position: [m.core.position.x, m.core.position.y, m.core.position.z],
                         yaw: m.yaw,
                         pitch: m.head_pitch,
                     };
@@ -356,7 +365,7 @@ impl crate::game::ClientGame<'_> {
                             m.previous_yaw = old.yaw;
                             m.previous_head_pitch = (old.pitch % 360.0).clamp(-90.0, 90.0);
                         } else {
-                            m.previous = m.position;
+                            m.previous = m.core.position;
                             m.previous_yaw = m.yaw;
                             m.previous_head_pitch = m.head_pitch;
                         }
@@ -377,10 +386,10 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id as u32)
+                    .find(|a| a.core.id == id as u32)
                 {
                     let entity = PosRot {
-                        position: [a.position.x, a.position.y, a.position.z],
+                        position: [a.core.position.x, a.core.position.y, a.core.position.z],
                         yaw: a.yaw,
                         pitch: a.pitch,
                     };
@@ -435,11 +444,11 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .position(|p| p.id == id as u32)
+                .position(|p| p.core.id == id as u32)
             {
                 self.common.entities.projectiles.update(i, |p| {
                     if path.is_some() {
-                        p.position = Vec3::new(position[0], position[1], position[2]);
+                        p.core.position = Vec3::new(position[0], position[1], position[2]);
                     }
                     if let Some((yaw, pitch)) = rotation {
                         p.yaw = yaw;
@@ -474,10 +483,10 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter_mut()
-                .find(|t| t.id == id as u32)
+                .find(|t| t.core.id == id as u32)
             {
                 if path.is_some() {
-                    t.position = Vec3::new(position[0], position[1], position[2]);
+                    t.core.position = Vec3::new(position[0], position[1], position[2]);
                 }
                 if let Some((yaw, pitch)) = rotation {
                     t.yaw = yaw;
@@ -492,9 +501,9 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .rockets
                     .iter_mut()
-                    .find(|f| f.id == id as u32)
+                    .find(|f| f.core.id == id as u32)
             {
-                f.position = Vec3::new(position[0], position[1], position[2]);
+                f.core.position = Vec3::new(position[0], position[1], position[2]);
                 return;
             }
             if let Some(p) = self
@@ -515,9 +524,9 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == id as u32)
+                .find(|d| d.core.id == id as u32)
             {
-                d.position = at;
+                d.core.position = at;
                 d.ground.on_ground = on_ground;
                 return;
             }
@@ -526,9 +535,12 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .rposition(|f| f.id == id as u32)
+                .rposition(|f| f.core.id == id as u32)
             {
-                self.common.entities.falling.update(i, |f| f.position = at);
+                self.common
+                    .entities
+                    .falling
+                    .update(i, |f| f.core.position = at);
                 return;
             }
             if let Some(t) = self
@@ -537,9 +549,9 @@ impl crate::game::ClientGame<'_> {
                 .tnts
                 .iter_mut()
                 .rev()
-                .find(|t| t.id == id as u32)
+                .find(|t| t.core.id == id as u32)
             {
-                t.position = at;
+                t.core.position = at;
                 t.ground.on_ground = on_ground;
                 return;
             }
@@ -552,7 +564,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|o| o.id == id as u32)
+                .find(|o| o.core.id == id as u32)
             {
                 o.ground.on_ground = on_ground;
                 if let Some(r) = self.client.remote.as_mut() {
@@ -580,11 +592,11 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .position(|c| c.id == id as u32)
+                    .position(|c| c.core.id == id as u32)
                 {
                     self.common.entities.carts.update(i, |c| {
                         if path.is_some() {
-                            c.position = at;
+                            c.core.position = at;
                         }
                         if let Some((yaw, pitch)) = rotation {
                             c.yaw = yaw;
@@ -619,6 +631,78 @@ impl crate::game::ClientGame<'_> {
         self.turn_remote_projectile(id, rotation);
     }
 
+    /// Vanilla `Entity.canSimulateMovement` on a client: the local player, a vehicle the local
+    /// player is driving (`AUTHORITATIVE_SIDE`), and every `SERVER_AND_CLIENT` body (items,
+    /// experience orbs, primed TNT, falling blocks, projectiles, tridents, rockets, fishing
+    /// hooks, thrown potions, and a dying ender dragon).
+    pub(in crate::game) fn client_can_simulate_movement(&self, entity_id: u32) -> bool {
+        let id = entity_id as i32;
+        let Some(remote) = self.client.remote.as_ref() else {
+            return false;
+        };
+        if id == remote.entity_id {
+            return true;
+        }
+        self.driven_mount().is_some_and(|m| m.core.id == entity_id)
+            || self.controls_boat(entity_id)
+            || self
+                .common
+                .entities
+                .dropped
+                .iter()
+                .any(|d| d.core.id == entity_id)
+            || remote.pending_items.contains_key(&id)
+            || self
+                .common
+                .entities
+                .tnts
+                .iter()
+                .any(|t| t.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .falling
+                .iter()
+                .any(|f| f.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .orbs
+                .iter()
+                .any(|o| o.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .projectiles
+                .iter()
+                .any(|p| p.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .tridents
+                .iter()
+                .any(|t| t.core.id == entity_id)
+            || self
+                .common
+                .entities
+                .rockets
+                .iter()
+                .any(|f| f.core.id == entity_id)
+            || self
+                .common
+                .hook
+                .as_ref()
+                .is_some_and(|h| h.id() == entity_id)
+            || self.client.remote_hooks.iter().any(|h| h.id() == entity_id)
+            || self.common.potions.has_thrown(entity_id)
+            || self
+                .common
+                .entities
+                .dragon
+                .as_ref()
+                .is_some_and(|d| d.id == entity_id && (d.death_time > 0 || !d.alive()))
+    }
+
     /// `Entity.moveOrInterpolateTo` for a client mod (`EntityRef::interpolate_to`):
     /// routes to the family's own interpolation handler, falling back to a direct
     /// set for families without one. Refuses bodies the client simulates
@@ -642,63 +726,10 @@ impl crate::game::ClientGame<'_> {
             return false;
         };
         let entity_id = entity.id();
-        if id == remote.entity_id || self.resident_dragon_part(entity_id).is_some() {
-            return false;
-        }
-        if remote.tracked_entity(id).is_none() {
-            return false;
-        }
-        // Vanilla `Entity.canSimulateMovement`: refuse vehicles driven by the
-        // local player (`AUTHORITATIVE_SIDE`) and every `SERVER_AND_CLIENT` body.
-        let simulated = self.driven_mount().is_some_and(|m| m.id == entity_id)
-            || self.controls_boat(entity_id)
-            || self
-                .common
-                .entities
-                .dropped
-                .iter()
-                .any(|d| d.id == entity_id)
-            || remote.pending_items.contains_key(&id)
-            || self.common.entities.tnts.iter().any(|t| t.id == entity_id)
-            || self
-                .common
-                .entities
-                .falling
-                .iter()
-                .any(|f| f.id == entity_id)
-            || self.common.entities.orbs.iter().any(|o| o.id == entity_id)
-            || self
-                .common
-                .entities
-                .projectiles
-                .iter()
-                .any(|p| p.id == entity_id)
-            || self
-                .common
-                .entities
-                .tridents
-                .iter()
-                .any(|t| t.id == entity_id)
-            || self
-                .common
-                .entities
-                .rockets
-                .iter()
-                .any(|f| f.id == entity_id)
-            || self
-                .common
-                .hook
-                .as_ref()
-                .is_some_and(|h| h.id() == entity_id)
-            || self.client.remote_hooks.iter().any(|h| h.id() == entity_id)
-            || self.common.potions.has_thrown(entity_id)
-            || self
-                .common
-                .entities
-                .dragon
-                .as_ref()
-                .is_some_and(|d| d.id == entity_id && (d.death_time > 0 || !d.alive()));
-        if simulated {
+        if self.resident_dragon_part(entity_id).is_some()
+            || self.client_can_simulate_movement(entity_id)
+            || remote.tracked_entity(id).is_none()
+        {
             return false;
         }
         let on_ground = self.entity_on_ground(entity).unwrap_or(false);

@@ -17,8 +17,8 @@ static PROJECTILE_VALUE: AttachmentType<i32> = AttachmentType {
     name: "value",
     default: || 0,
     codec: Some(AttachmentCodec {
-        encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-        decode: |tag| match tag.get(&"n".into()) {
+        encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+        decode: |tag, _| match tag.get(&"n".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
         },
@@ -109,8 +109,15 @@ fn saved_spit_and_bullet_query_before_access_and_round_trip() {
 }
 
 fn projectile_descriptor() -> AttachmentDescriptor<i32> {
-    AttachmentDescriptor::new("saved_projectile:value", PROJECTILE_VALUE.default)
-        .serialize(PROJECTILE_VALUE.codec.unwrap())
+    AttachmentDescriptor::new("saved_projectile:value", PROJECTILE_VALUE.default).serialize(
+        mod_api::AttachmentCodec {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
+                Some(Tag::Int(n)) => Ok(*n),
+                _ => Err(AttachmentError::Decode),
+            },
+        },
+    )
 }
 
 fn saved_entity_descriptor() -> AttachmentDescriptor<i32> {
@@ -311,11 +318,11 @@ fn saved_binding_family_first_stores_publish_to_queries() {
             let index = game.attachment_indexes[&Dim::Overworld].clone();
             let key = ("saved_entity".into(), "value".into());
             macro_rules! family {
-            ($kind:literal, $nbt:literal, $($field:ident).+) => {{
+            ($kind:literal, $nbt:literal, $($field:ident).+ $(; $core:ident)?) => {{
                 game.summon_with_nbt(concat!("minecraft:", $kind), [0.5, 70.0, 0.5], $nbt)
                     .unwrap();
                 game.lan_assign_ids();
-                let id = game$(.$field)+.last().unwrap().id;
+                let id = game$(.$field)+.last().unwrap().$($core .)?id;
                 let holder = Holder::Entity(id);
                 let entity = game.entity(id).unwrap();
                 assert!(
@@ -344,19 +351,19 @@ fn saved_binding_family_first_stores_publish_to_queries() {
             family!(
                 "item",
                 r#"{Item:{id:"minecraft:stone",count:1}}"#,
-                entities.dropped
+                entities.dropped; core
             );
-            family!("experience_orb", "{Value:1s}", entities.orbs);
-            family!("arrow", "{}", entities.projectiles);
-            family!("armor_stand", "{}", entities.armor_stands);
+            family!("experience_orb", "{Value:1s}", entities.orbs; core);
+            family!("arrow", "{}", entities.projectiles; core);
+            family!("armor_stand", "{}", entities.armor_stands; core);
             family!("item_frame", "{Facing:3b}", entities.item_frames);
-            family!("oak_boat", "{}", entities.boats);
-            family!("minecart", "{}", entities.carts);
+            family!("oak_boat", "{}", entities.boats; core);
+            family!("minecart", "{}", entities.carts; core);
             // The gate stays narrow: a family without saved binding stores without publishing.
             game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
                 .unwrap();
             game.lan_assign_ids();
-            let id = game.entities.tnts[0].id;
+            let id = game.entities.tnts[0].core.id;
             value_key.set(game, Holder::Entity(id), 9).unwrap();
             assert!(
                 game.query(value_key)

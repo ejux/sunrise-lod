@@ -769,7 +769,7 @@ pub(crate) mod tests {
             assert_eq!(game.living_gliding_ticks(living), Some(0));
             // A mob uses the same adapter with its own, not the player's flag.
             let mob = cow(game, 20);
-            game.entities.mobs[0].position = Vec3::new(3.0, 64.0, 5.0);
+            game.entities.mobs[0].core.position = Vec3::new(3.0, 64.0, 5.0);
             assert_eq!(game.living_is_climbing(mob), Some(true));
             game.entities.mobs[0].extra.fall_flying = true;
             assert_eq!(game.living_is_climbing(mob), Some(false));
@@ -901,7 +901,10 @@ pub(crate) mod tests {
                         ),
                         before
                     );
-                    assert_eq!(game.entities.mobs[0].position, Vec3::new(3.0, 64.0, 5.0));
+                    assert_eq!(
+                        game.entities.mobs[0].core.position,
+                        Vec3::new(3.0, 64.0, 5.0)
+                    );
                     assert_eq!(game.living_sleeping_pos(living), None);
                     assert_eq!(balance.drain_balanced(), 0, "rejected bed opened a pass");
                 }
@@ -914,7 +917,10 @@ pub(crate) mod tests {
                 },
             );
                 assert_eq!(game.living_sleeping_pos(living), Some([5, 64, 5]));
-                assert_eq!(game.entities.mobs[0].position, Vec3::new(5.5, 64.6875, 5.5));
+                assert_eq!(
+                    game.entities.mobs[0].core.position,
+                    Vec3::new(5.5, 64.6875, 5.5)
+                );
                 assert_eq!(
                     game.pack
                         .assets
@@ -969,7 +975,7 @@ pub(crate) mod tests {
                 state("minecraft:stone"),
             );
             let at = |game: &sunrise_gameplay::game::ServerGame<'_>, id: u32| {
-                let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
                 mob.on_climbable(&game.mob_world_base(&[]))
             };
             let even = cow(game, 20);
@@ -1221,7 +1227,7 @@ pub(crate) mod tests {
                     game.world.set(5, 64, 5, trapdoor).unwrap();
                     // The flag a mod reads, the cow's own climbing and the player's motion agree.
                     assert_eq!(game.living_is_climbing(living), Some(climbs));
-                    let mob = game.entities.mobs.iter().find(|m| m.id == 40).unwrap();
+                    let mob = game.entities.mobs.iter().find(|m| m.core.id == 40).unwrap();
                     assert_eq!(mob.on_climbable(&game.mob_world_base(&[])), climbs);
                     let remembered = climbs.then_some(BlockPos::new(5, 64, 5));
                     assert_eq!(player_climbs(game, 41), (climbs, remembered));

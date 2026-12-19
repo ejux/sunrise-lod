@@ -77,7 +77,7 @@ impl crate::game::ClientGame<'_> {
                 .carts
                 .iter()
                 .map(|c| {
-                    let p = c.position;
+                    let p = c.core.position;
                     (
                         [p.x - 0.49, p.y, p.z - 0.49],
                         [p.x + 0.49, p.y + 0.7, p.z + 0.49],
@@ -90,8 +90,14 @@ impl crate::game::ClientGame<'_> {
                 .projectiles
                 .iter()
                 .filter(|p| p.arrow.is_some())
-                .map(|p| p.position)
-                .chain(self.common.entities.tridents.iter().map(|t| t.position))
+                .map(|p| p.core.position)
+                .chain(
+                    self.common
+                        .entities
+                        .tridents
+                        .iter()
+                        .map(|t| t.core.position),
+                )
                 .map(|at| {
                     let b = sunrise_sim::entities::arrows::arrow_bounds(at);
                     (b.min_position().components(), b.max_position().components())
@@ -203,6 +209,7 @@ impl crate::game::ClientGame<'_> {
             api_level,
             part_state_index: self.common.attachment_indexes.get(&self.common.dim),
             attachment_query_scopes: &self.common.transactions.attachment_query_scopes,
+            attachment_decode_context: self.side_attachment_codec_context(),
             command_block_transition: None,
             positions: sunrise_gameplay_common::game::piston_carry_common::PositionState {
                 gateways: &mut scratch_gateways,
@@ -621,7 +628,7 @@ impl crate::game::ClientGame<'_> {
                 dimension,
                 kind: Kind::Projectile,
             },
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
         );
         self.common.entities.dragon.bind_residency_specialized(
             &journal,
@@ -675,6 +682,7 @@ impl crate::game::ClientGame<'_> {
         self.common.entity_attachments.remove_collider(id);
         self.common.persist.raw.remove(&id);
         self.common.persist.no_physics.remove(&id);
+        self.common.persist.piston_movement.remove(&id);
     }
 
     /// The reach of the block entity a block state holds (see [`Self::block_entity_reach_entry`]).
@@ -704,15 +712,20 @@ impl crate::game::ClientGame<'_> {
             {
                 continue;
             }
-            if let Some(resolved) = native_entity_renderers::experience_orb_renderer() {
+            let resolved = native_entity_renderers::experience_orb_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers(
+                    "minecraft:experience_orb",
+                )
+            {
                 let [width, height, eye_height] = o
                     .size_answer
                     .filter(|s| s.vanilla == sunrise_sim::entities::ExperienceOrb::DIMENSIONS)
                     .and_then(|s| s.size)
                     .unwrap_or(sunrise_sim::entities::ExperienceOrb::DIMENSIONS);
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
-                        id: o.id,
+                        id: o.core.id,
                         partial,
                         age: o.age as f32 + partial,
                         yaw: o.rotation[0],
@@ -728,30 +741,41 @@ impl crate::game::ClientGame<'_> {
                         painting: None,
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                );
-                let packed = o.render_light(i32::from(light));
-                let block = [
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                ];
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:experience_orb",
-                    glam::DVec3::from_array(at) - camera,
-                    Some(glam::DVec3::from_array(at)),
-                    block,
-                    packed,
-                    out,
-                ) {
-                    continue;
+                    None,
+                    (o.core.id != 0).then_some(o.core.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(
+                        o.core.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.core.position.z.floor() as i32,
+                    );
+                    let packed = o.render_light(i32::from(light));
+                    let block = [
+                        o.core.position.x.floor() as i32,
+                        o.light_probe_y().floor() as i32,
+                        o.core.position.z.floor() as i32,
+                    ];
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:experience_orb",
+                        glam::DVec3::from_array(at) - camera,
+                        Some(glam::DVec3::from_array(at)),
+                        camera,
+                        None,
+                        block,
+                        packed,
+                        out,
+                    ) {
+                        continue;
+                    }
                 }
             }
             let Some(r) = sprite else {
@@ -765,9 +789,9 @@ impl crate::game::ClientGame<'_> {
             let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
             let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
             let light = self.common.world.light(
-                o.position.x.floor() as i32,
+                o.core.position.x.floor() as i32,
                 o.light_probe_y().floor() as i32,
-                o.position.z.floor() as i32,
+                o.core.position.z.floor() as i32,
             );
             let packed = o.render_light(i32::from(light));
             let s = sunrise_sim::entities::ORB_QUAD_SCALE;

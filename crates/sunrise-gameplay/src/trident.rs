@@ -50,11 +50,11 @@ mod tests {
         let mut t = ThrownTrident::remote(1, Vec3::ZERO, 0.0, 0.0);
         t.turn_towards_movement();
         assert_eq!((t.yaw, t.pitch), (0.0, 0.0));
-        t.velocity = Vec3::new(0.0, -0.05, 0.0);
+        t.core.velocity = Vec3::new(0.0, -0.05, 0.0);
         t.turn_towards_movement();
         assert_eq!((t.yaw, t.pitch), (0.0, -17.999998));
         let mut up = ThrownTrident::remote(2, Vec3::ZERO, 0.0, 0.0);
-        up.velocity = Vec3::new(0.0, 0.5, 0.0);
+        up.core.velocity = Vec3::new(0.0, 0.5, 0.0);
         up.turn_towards_movement();
         assert_eq!(up.pitch, 17.999998);
     }
@@ -242,11 +242,11 @@ mod tests {
         // The network id does not seed the projectile's independent entity random.
         t.random = sunrise_core::random::LegacyRandom::new(42);
         t.in_ground = true;
-        t.velocity = Vec3::new(1.0, 1.0, 1.0);
+        t.core.velocity = Vec3::new(1.0, 1.0, 1.0);
         t.start_falling();
         assert!(!t.in_ground);
         assert_eq!(
-            t.velocity,
+            t.core.velocity,
             Vec3::new(0.14551274478435516, 0.0109330415725708, 0.13664469122886658)
         );
     }
@@ -264,20 +264,20 @@ mod tests {
     fn piston_move_releases_a_stuck_trident_with_start_falling_velocity() {
         let mut trident = ThrownTrident::remote(1, Vec3::new(0.5, 100.0, 0.5), 0.0, 0.0);
         trident.in_ground = true;
-        trident.velocity = Vec3::new(1.0, -2.0, 3.0);
+        trident.core.velocity = Vec3::new(1.0, -2.0, 3.0);
         let mut random = trident.random.clone();
         let expected =
-            sunrise_sim::projectiles::start_falling_velocity(trident.velocity, &mut random);
+            sunrise_sim::projectiles::start_falling_velocity(trident.core.velocity, &mut random);
 
         trident.move_by_piston(Vec3::new(0.5, 0.0, 0.0));
         assert!(trident.piston_release_bounds().is_some());
         trident.release_after_piston(false);
         assert!(trident.in_ground);
-        assert_eq!(trident.velocity, Vec3::new(1.0, -2.0, 3.0));
+        assert_eq!(trident.core.velocity, Vec3::new(1.0, -2.0, 3.0));
 
         trident.release_after_piston(true);
         assert!(!trident.in_ground);
-        assert_eq!(trident.velocity, expected);
+        assert_eq!(trident.core.velocity, expected);
         assert!(trident.needs_sync);
         assert!(trident.piston_release_bounds().is_none());
     }

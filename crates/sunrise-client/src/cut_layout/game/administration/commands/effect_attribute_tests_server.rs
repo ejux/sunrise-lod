@@ -19,9 +19,9 @@ fn a_given_invisibility_hides_a_mobs_waypoint_and_a_loaded_one_does_not() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| game.persist.uuid_of(m.id) == Some([1988, 0, 0, n]))
+                .find(|m| game.persist.uuid_of(m.core.id) == Some([1988, 0, 0, n]))
                 .expect("the summoned zombie");
-            Target::Mob(m.id)
+            Target::Mob(m.core.id)
         };
         let (given, loaded) = (mob(game, 3), mob(game, 4));
         // A range write marks the entity for its next waypoint check.

@@ -33,7 +33,6 @@ Progress, and the end of a failed check's output, go to stderr (--verbose: all o
 """
 
 import argparse
-import datetime
 import hashlib
 import json
 import os
@@ -57,7 +56,7 @@ FLEET_SHARED = Path.home() / "code" / "sunrise-parity" / "shared-local" / "parit
 if "PARITY_SHARED" not in os.environ and not (ROOT / ".local" / "minecraft").exists() and FLEET_SHARED.is_dir():
     # A fleet worktree without vanilla data still knows each harness's dependencies.
     os.environ["PARITY_SHARED"] = str(FLEET_SHARED)
-from tools import parity, process_tree, release_train  # noqa: E402
+from tools import lab, parity, process_tree, release_train  # noqa: E402
 from tools.ci import check_launcher_mirrors as launcher_mirrors  # noqa: E402
 
 RBUILD = Path.home() / "fleet" / "rbuild"
@@ -442,17 +441,21 @@ def parity_summary(output):
 # CI's lint job (.github/workflows/dyna-ci.yml): collect warnings across the whole graph before rejecting them.
 CI_CLIPPY = "python3 tools/ci/check_warnings.py cargo clippy --keep-going --workspace --all-targets --locked"
 CI_CLIPPY_SERVER = "python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-client -p sunrise-game -p sunrise-mod-host --all-targets --locked --no-default-features"
+CI_CLIPPY_VANILLA = ("python3 tools/ci/check_warnings.py cargo clippy --keep-going -p sunrise-game --all-targets --locked "
+                     + " ".join(lab.VANILLA_GAME))
 
 
-# CI installs the current stable each run (rustup toolchain install stable), and Rust ships one every six weeks
-# since 1.85.0 on 2025-02-20: so CI's version follows from the date, without the network.
-RUST_TRAIN = (85, datetime.date(2025, 2, 20))
+# CI installs the Rust pinned here through tools/ci/rustup_install.sh, not the current stable.
+RUST_PIN = ROOT / "tools/ci/rust-version"
 
 
-def ci_rust(today):
-    """The minor version of the stable Rust CI runs on this date."""
-    minor, released = RUST_TRAIN
-    return minor + (today - released).days // 42
+def ci_rust(pin=RUST_PIN):
+    """The Rust CI runs, as (major, minor, patch), read from its pin; None when the pin is missing or unreadable."""
+    try:
+        match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?", pin.read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeError):
+        return None
+    return tuple(int(part or 0) for part in match.groups()) if match else None
 
 
 def rust_version():
@@ -465,12 +468,14 @@ def rust_version():
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def old_rust(version, today):
-    """A warning when this Rust is older than CI's: an older clippy flags lints CI's no longer does."""
-    if version is None or version[:1] != (1,) or version[1] >= ci_rust(today):
+def old_rust(version, ci):
+    """A warning when this Rust is older than CI's pinned one: an older clippy flags lints CI's no longer does."""
+    if version is None or ci is None or version >= ci:
         return None
-    return (f"{'.'.join(map(str, version))} is older than CI's stable (1.{ci_rust(today)}): clippy may flag lints "
-            "CI doesn't, update with `rustup update`")
+    pinned = ".".join(map(str, ci))
+    return (f"{'.'.join(map(str, version))} is older than CI's pinned Rust ({pinned}, tools/ci/rust-version): clippy "
+            f"may flag lints CI doesn't. Install with `rustup toolchain install {pinned}` and rerun with "
+            f"`RUSTUP_TOOLCHAIN={pinned} python3 tools/pr_ready.py --quick`")
 
 
 def mark_old_rust(steps, warning):
@@ -620,8 +625,9 @@ def plan(args, base, changed, crates_of, libraries, dependencies, merge_base=Non
     # unused import behind a feature passed here and failed in CI (#1895). Warm, the workspace run costs about what
     # the touched crates and their dependents did (14-32 s against 14-17 s on the Mac mini, 2026-10-26).
     clippy = CI_CLIPPY
-    if crates is None or "sunrise-client" in crates:
-        clippy = f'status=0\n{CI_CLIPPY} || status=$?\n{CI_CLIPPY_SERVER} || status=$?\nexit "$status"'
+    if crates is None or {"sunrise-client", "sunrise-game"} & set(crates):
+        clippy = (f'status=0\n{CI_CLIPPY} || status=$?\n{CI_CLIPPY_SERVER} || status=$?\n'
+                  f'{CI_CLIPPY_VANILLA} || status=$?\nexit "$status"')
     test_skip = None if crates is None or crates else "no crate touched"
     doc_crates = sorted(libraries if crates is None else libraries.intersection(crates))
     doc_selection = "--workspace" if crates is None else " ".join(f"-p {shlex.quote(c)}" for c in doc_crates)
@@ -1002,7 +1008,7 @@ def main():
     lock.status, lock.detail = ("fail", problem) if problem else ("pass", "unchanged" if not any(
         p.endswith("Cargo.lock") for p in changed) else "changes with a Cargo.toml")
     run_checks(steps, args.host, args.verbose)
-    warning = old_rust(rust_version(), datetime.date.today()) if args.host == "local" else None
+    warning = old_rust(rust_version(), ci_rust()) if args.host == "local" else None
     if warning and any(step.name.endswith("clippy") and step.skip is None for step in steps):
         print(f"pr_ready: Rust {warning}", file=sys.stderr)
     mark_old_rust(steps, warning)

@@ -9,21 +9,23 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 
-PARITY_MANUAL = "python3 tools/test_spawn_obstruction_parity.py --test-binary GAMEPLAY_TEST_BINARY"
-FIXTURE = "game::server_side::natural_spawning::spawn_obstruction_fixture::spawn_entity_obstruction"
+PARITY_MANUAL = "python3 tools/test_spawn_obstruction_parity.py --test-binary <sunrise-client-libtest-executable>"
+FIXTURE = "cut_layout::game::server_side::natural_spawning::spawn_obstruction_fixture::spawn_entity_obstruction"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test-binary", type=Path)
+    parser.add_argument("--test-binary", type=Path,
+                        help="the lib test executable of package sunrise-client (cargo test -p sunrise-client --lib "
+                             "--no-run), which holds the fixture; not sunrise-client-lib's")
     parser.add_argument("--reference-only", action="store_true")
     parser.add_argument("--resources", type=Path, default=lab.RESOURCES)
     parser.add_argument("--recording", type=Path, default=lab.LOCAL / "spawn-obstruction-parity")
     args = parser.parse_args()
     if not args.test_binary and not args.reference_only:
-        parser.error("pass the focused sunrise-client libtest binary or --reference-only")
+        parser.error("pass --test-binary (package sunrise-client's lib test executable) or --reference-only")
 
     work = args.recording.resolve()
     classes = work / "classes"
@@ -89,7 +91,11 @@ def main():
         path.mkdir(exist_ok=True)
     env = lab.game_env(**scratch, SUNRISE_TEST_RESOURCES=args.resources.resolve(),
                        SUNRISE_SPAWN_OBSTRUCTION_RECORDING=work / "rust.txt")
-    status = run("rust", [args.test_binary.resolve(), FIXTURE, "--exact", "--ignored"], env)
+    (work / "rust.txt").unlink(missing_ok=True)
+    command = [args.test_binary.resolve(), FIXTURE, "--exact", "--ignored"]
+    status = run("rust", command, env)
+    if not status:  # a failed test reports its differences below
+        oracle_harness.require_tests_ran(command, (work / "rust.log").read_text(encoding="utf-8", errors="replace"))
     rust = read_recording(work / "rust.txt")
     columns = {
         "batch": ("accepted", "yaw"),

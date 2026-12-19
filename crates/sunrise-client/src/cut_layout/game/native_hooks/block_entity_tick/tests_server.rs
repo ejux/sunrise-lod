@@ -60,7 +60,7 @@ fn replacement_and_item_stack_journals_close_in_their_own_dimensions() {
         }
         let replace = |game: &mut sunrise_gameplay::game::ServerGame<'_>, subject| {
             let item = game
-                .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                 .unwrap();
             let mut access = access(game, subject);
             let mut tick = BlockEntityScope::new(&mut access);

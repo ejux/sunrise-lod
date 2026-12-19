@@ -240,7 +240,11 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 .find(|(p, _)| *p == at)
                 .unwrap()
                 .1;
-            let saved = game.saved_moving_piston(at, &moving).unwrap();
+            let saved = game.saved_moving_piston(
+                at,
+                &moving,
+                sunrise_mod_runtime::attachments::CodecContext::empty(),
+            );
             game.world.block_entities.discard_carried(&to);
             let mut extras = sunrise_sim::save::ChunkExtras::default();
             extras.block_entities.push(saved);

@@ -51,6 +51,8 @@ pub mod exp_drop;
 #[path = "explosion_notice_containment_server.rs"]
 pub mod explosion_notice_containment;
 
+mod general_entity_hurt;
+
 #[path = "general_entity_tick_server.rs"]
 pub mod general_entity_tick;
 
@@ -108,7 +110,7 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let m = &self.common.entities.mobs[index];
-        let (entity, kind) = (m.id, mob_kind(m));
+        let (entity, kind) = (m.core.id, mob_kind(m));
         let mut cancel = false;
         self.native_animal_tame(tamer, tamer_entity_id, entity, &kind, &mut cancel);
         cancel
@@ -222,7 +224,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id as i32 == entity);
+            .position(|m| m.core.id as i32 == entity);
         // The Post record exists only for a Post subscriber, and names an attacker only if the hit
         // lent one: it carries the setup's decision.
         let lend_mob = original_lend
@@ -231,7 +233,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id as i32 == id)
+                    .position(|m| m.core.id as i32 == id)
             })
             .filter(|&index| Some(index) != victim_mob);
         // A parked guest the hit lent, lent again if its reads still answer from its record.
@@ -326,7 +328,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
+            .find(|m| m.core.id == mob)
             .map(|m| m.kind.id.clone());
         if self.place_canceled(mob, at, state, against, None) {
             return Ok(());
@@ -511,7 +513,7 @@ impl crate::game::ServerGame<'_> {
             self.common
                 .persist
                 .uuids
-                .get_or_insert_with(mob.id, sunrise_sim::save::random_uuid);
+                .get_or_insert_with(mob.core.id, sunrise_sim::save::random_uuid);
         }
         self.flush_pending_mob_parts();
         self.join_spawn_tags(from);
@@ -761,7 +763,7 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let mob = &self.common.entities.mobs[index];
-        let entity = mob.id;
+        let entity = mob.core.id;
         // MobTypes retains the canonical registry id for vanilla and content types alike.
         let kind = mob.kind.clone();
         sunrise_gameplay_common::game::api_values::with_stack_view(Some(stack), |view| {
@@ -810,7 +812,7 @@ impl crate::game::ServerGame<'_> {
     /// `entity_tame` for the pet at `index`, just tamed by its owner.
     pub(in crate::game) fn pet_tamed(&mut self, index: usize) {
         let m = &self.common.entities.mobs[index];
-        let (entity, kind) = (m.id, mob_kind(m));
+        let (entity, kind) = (m.core.id, mob_kind(m));
         let owner = m.extra.owner.map(sunrise_sim::lan::playerdata::ints_uuid);
         self.native_entity_tame(entity, &kind, owner);
     }

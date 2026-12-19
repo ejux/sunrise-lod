@@ -114,7 +114,12 @@ fn last_hurt_mob_follows_the_attacking_entity() {
                 game.entities.mobs[0].health = 0.0;
                 assert_eq!(breeze.last_hurt_mob(game), None);
                 game.tick_creature_entities().unwrap();
-                let breeze = game.entities.mobs.iter().find(|m| m.id == MOB).unwrap();
+                let breeze = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == MOB)
+                    .unwrap();
                 assert_eq!(breeze.last_hurt_mob, None, "the mob's base tick cleared it");
             }
             "melee" => {
@@ -207,7 +212,7 @@ fn last_hurt_mob_follows_the_attacking_entity() {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == WOLF)
+                        .find(|m| m.core.id == WOLF)
                         .unwrap()
                         .ai
                         .target
@@ -217,7 +222,12 @@ fn last_hurt_mob_follows_the_attacking_entity() {
                 for _ in 0..2 {
                     game.tick_creature_entities().unwrap();
                 }
-                let wolf = game.entities.mobs.iter().find(|m| m.id == WOLF).unwrap();
+                let wolf = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == WOLF)
+                    .unwrap();
                 assert_eq!(wolf.ai.target, Some(Who::Mob(PIG)));
             }
             case => panic!("unexpected fixture case {case}"),

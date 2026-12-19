@@ -19,7 +19,12 @@ pub(crate) fn use_on_wolf(
         location: [0.0, 0.5, 0.0],
     });
     game.interact_mob(target).unwrap();
-    let wolf = game.entities.mobs.iter().find(|m| m.id == WOLF).unwrap();
+    let wolf = game
+        .entities
+        .mobs
+        .iter()
+        .find(|m| m.core.id == WOLF)
+        .unwrap();
     let left = game.inventory[0].as_ref().map_or(0, |s| s.count);
     (wolf.extra.sitting, wolf.extra.color, left)
 }

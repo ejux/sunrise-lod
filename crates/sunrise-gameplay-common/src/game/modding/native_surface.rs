@@ -423,7 +423,14 @@ pub trait BoatFrictionGameExt<'g>: crate::game::SideGame<'g> {
             ),
             coefficient: &|id| facts.states.get(id.0 as usize).map(|facts| facts.friction),
         };
-        read_friction(level, Some((b.id, b.entity_type_name())), pos, state, own).unwrap_or(own)
+        read_friction(
+            level,
+            Some((b.core.id, b.entity_type_name())),
+            pos,
+            state,
+            own,
+        )
+        .unwrap_or(own)
     }
 }
 impl<'g, G: crate::game::SideGame<'g>> BoatFrictionGameExt<'g> for G {}

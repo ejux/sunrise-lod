@@ -120,7 +120,10 @@ pub(crate) mod tests {
             .unwrap();
             // The pig eases there (its SteppedInterpolationHandler) and reports the spot
             // it is going to.
-            assert_eq!(game.entities.mobs[0].position, Vec3::new(3.5, 64.0, 2.5));
+            assert_eq!(
+                game.entities.mobs[0].core.position,
+                Vec3::new(3.5, 64.0, 2.5)
+            );
             match game.remote_vehicle_packets().first() {
                 Some(play::Serverbound::MoveVehicle(p)) => assert_eq!(p.position, [3.5, 64.0, 6.5]),
                 other => panic!("{other:?}"),
@@ -132,7 +135,10 @@ pub(crate) mod tests {
                 pitch: 0.0,
             }))
             .unwrap();
-            assert_eq!(game.entities.mobs[0].position, Vec3::new(1.5, 64.0, 1.5));
+            assert_eq!(
+                game.entities.mobs[0].core.position,
+                Vec3::new(1.5, 64.0, 1.5)
+            );
             let mut answers = Vec::new();
             while let Ok((id, bytes)) = peer.recv() {
                 if let Ok(play::Serverbound::MoveVehicle(p)) = play::Serverbound::decode(id, &bytes)
@@ -237,7 +243,7 @@ pub(crate) mod tests {
             assert_eq!(packets.len(), usize::from(controlled), "{row}");
             if controlled {
                 assert!(matches!(packets[0], S::MoveVehicle(_)), "{row}");
-                let before = game.entities.mobs[0].position;
+                let before = game.entities.mobs[0].core.position;
                 assert!(game.remote_ride(Keys::default()));
                 let m = &game.entities.mobs[0];
                 assert_eq!(
@@ -245,11 +251,14 @@ pub(crate) mod tests {
                     row["forward"].as_f64().unwrap(),
                     "{row}"
                 );
-                assert!(m.position.z > before.z, "{row}: mount did not move forward");
+                assert!(
+                    m.core.position.z > before.z,
+                    "{row}: mount did not move forward"
+                );
                 match &game.remote_vehicle_packets()[0] {
                     S::MoveVehicle(p) => assert_eq!(
                         p.position,
-                        [m.position.x, m.position.y, m.position.z],
+                        [m.core.position.x, m.core.position.y, m.core.position.z],
                         "{row}"
                     ),
                     packet => panic!("wrong movement packet: {packet:?}"),
@@ -327,7 +336,7 @@ pub(crate) mod tests {
             );
             if controlled {
                 let mut server_mount = server.entities.mobs[0].clone();
-                let before = server_mount.position;
+                let before = server_mount.core.position;
                 let mut test_level = sunrise_sim::health::TestLevel::new(0);
                 *test_level.random() = (*server.world.random).clone();
                 let mut events = Vec::new();
@@ -337,7 +346,7 @@ pub(crate) mod tests {
                     &mut events,
                 );
                 assert_eq!(
-                    server_mount.position, before,
+                    server_mount.core.position, before,
                     "server traveled twice: {row}"
                 );
             }
@@ -531,7 +540,7 @@ pub(crate) mod tests {
         };
         (m.yaw, m.head_pitch, m.ground.on_ground) = (90.0, 10.0, true);
         let at = PosRot {
-            position: [m.position.x, m.position.y, m.position.z],
+            position: [m.core.position.x, m.core.position.y, m.core.position.z],
             yaw: m.yaw,
             pitch: m.head_pitch,
         };
@@ -562,7 +571,7 @@ mod plugin_seat_tests {
             let kind = game.res.mob_types().get("minecraft:horse").unwrap().clone();
             let mut horse_mob = Mob::new(7, kind, Vec3::new(8.5, 100.0, 8.5), 0.0);
             horse_mob.set_saddle(Some(ItemStack::new("minecraft:saddle", 1)));
-            let horse = horse_mob.id;
+            let horse = horse_mob.core.id;
             game.entities.mobs.push(horse_mob);
             game.riding = Some(horse);
             for shift in [true, false] {
@@ -570,7 +579,7 @@ mod plugin_seat_tests {
                     .entities
                     .mobs
                     .iter()
-                    .position(|m| m.id == horse)
+                    .position(|m| m.core.id == horse)
                     .unwrap();
                 // Exercise client prediction itself, not the server input assignment.
                 game.drive_mount(
@@ -662,7 +671,7 @@ mod plugin_seat_tests {
         game.entities.armor_stands[0].marker = true;
         game.entities.armor_stands[0].vehicle = Some(43);
         for at in [Vec3::new(5.0, 70.0, 6.0), Vec3::new(12.0, 72.0, -4.0)] {
-            game.entities.mobs[0].position = at;
+            game.entities.mobs[0].core.position = at;
             // No manual position_riders call: local ride must resolve the chain itself.
             game.remote_ride(Keys::default());
             let p = game.player.as_ref().unwrap().position;

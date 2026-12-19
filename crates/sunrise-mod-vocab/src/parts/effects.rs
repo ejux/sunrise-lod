@@ -1,10 +1,22 @@
 use super::*;
 
-type EffectParts = HashMap<Box<str>, Vec<Attached<dyn MobEffectPart>>>;
+type EffectParts = Vec<Vec<Attached<dyn MobEffectPart>>>;
 
 struct ResolvedEffects {
     ticks: EffectParts,
     added: EffectParts,
+}
+
+fn put_effect_parts(
+    table: &mut EffectParts,
+    key: crate::EffectKey,
+    parts: Vec<Attached<dyn MobEffectPart>>,
+) {
+    let slot = key.0 as usize;
+    if table.len() <= slot {
+        table.resize(slot + 1, Vec::new());
+    }
+    table[slot] = parts;
 }
 
 // no wire: the load-owned table contains process-local trait objects.
@@ -16,13 +28,11 @@ struct ResolvedEffects {
 pub struct ResolvedEffectTicks(OnceLock<ResolvedEffects>);
 
 impl HookParts {
-    pub(crate) fn effect<'k>(
-        &self,
-        id: impl FnOnce() -> Option<&'k str>,
-    ) -> &[Attached<dyn MobEffectPart>] {
+    pub(crate) fn effect_key(&self, key: crate::EffectKey) -> &[Attached<dyn MobEffectPart>] {
         installed()
             .and_then(|installed| installed.effect_ticks.0.get())
-            .map_or(&[], |resolved| attached(&resolved.added, id))
+            .and_then(|resolved| resolved.added.get(key.0 as usize))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -111,10 +121,6 @@ pub fn validate_effect_part_owners<'a>(
     let mut refused = Vec::new();
     let mut ticks = EffectParts::new();
     let mut added = EffectParts::new();
-    let subscribed_ticks = installed
-        .keys
-        .for_hook(HookId::ShouldApplyEffectTickThisTick);
-    let subscribed_added = installed.keys.for_hook(HookId::OnEffectAdded);
     for id in ids {
         let lost = |mod_id: &str| {
             optional_provider_lost(&installed.dependencies, &provider_admitted, mod_id, id)
@@ -137,23 +143,35 @@ pub fn validate_effect_part_owners<'a>(
                 refused.push(format!("mod {} attached {} to effect {id}, declared by package {owner}; declare {owner} as a dependency", part.mod_id, part.type_name));
             }
         }
-        if let Some(parts) = subscribed_ticks.and_then(|table| table.effects.get(id)) {
-            let mut parts: Vec<_> = parts
+        if let Some(key) = crate::content::registry_keys::effect_key(id) {
+            let mut tick_parts: Vec<_> = parts
                 .iter()
-                .filter(|part| !lost(part.mod_id))
-                .cloned()
+                .filter(|part| {
+                    part.part.effect_subscribed().iter().flatten().any(|hook| {
+                        *hook as usize == HookId::ShouldApplyEffectTickThisTick as usize
+                    })
+                })
+                .map(|part| (*part).clone())
                 .collect();
-            parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
-            ticks.insert(id.clone(), parts);
-        }
-        if let Some(parts) = subscribed_added.and_then(|table| table.effects.get(id)) {
-            let mut parts: Vec<_> = parts
+            if !tick_parts.is_empty() {
+                tick_parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
+                put_effect_parts(&mut ticks, key, tick_parts);
+            }
+            let mut added_parts: Vec<_> = parts
                 .iter()
-                .filter(|part| !lost(part.mod_id))
-                .cloned()
+                .filter(|part| {
+                    part.part
+                        .effect_subscribed()
+                        .iter()
+                        .flatten()
+                        .any(|hook| *hook as usize == HookId::OnEffectAdded as usize)
+                })
+                .map(|part| (*part).clone())
                 .collect();
-            parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
-            added.insert(id.clone(), parts);
+            if !added_parts.is_empty() {
+                added_parts.sort_by_key(|part| (part.mod_id != owner, part.mod_index, part.order));
+                put_effect_parts(&mut added, key, added_parts);
+            }
         }
     }
     if refused.is_empty() {
@@ -193,8 +211,10 @@ pub fn dispatch_mob_effect_tick<'a>(
     let Some(resolved) = installed().and_then(|installed| installed.effect_ticks.0.get()) else {
         return;
     };
-    let Some(attached) =
-        crate::content::registry_keys::effect_id(effect).and_then(|id| resolved.ticks.get(id))
+    let Some(attached) = resolved
+        .ticks
+        .get(effect.0 as usize)
+        .filter(|parts| !parts.is_empty())
     else {
         return;
     };

@@ -143,7 +143,7 @@ fn owner_launch_applies_the_supplied_stacks_effects() {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == shot.entity().id())
+            .find(|p| p.core.id == shot.entity().id())
             .unwrap();
         // Ignite(4): 80 ticks, once for the stack, not per item in it.
         assert_eq!(p.fire_ticks, 80);

@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use super::*;
-use crate::sampler::test_support::{cpu_count, cpu_hz, ensure, first_passing_run};
+use crate::sampler::test_support::{cpu_count, ensure, first_passing_run};
 use crate::sampler::{self, Config, Kind, Record};
 
 fn cpu_ns() -> u64 {
@@ -28,7 +28,6 @@ fn spin(cpu_ms: u64) {
 
 /// Runs `body` on a thread sampled at 1 kHz under `name`, returning its records.
 fn sampled(name: &'static str, body: fn()) -> Vec<Record> {
-    cpu_hz();
     let (ready, wait) = mpsc::channel();
     let (go, start) = mpsc::channel::<()>();
     let worker = thread::spawn(move || {

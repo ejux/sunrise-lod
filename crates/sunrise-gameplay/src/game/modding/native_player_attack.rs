@@ -207,7 +207,7 @@ pub(in crate::game) mod tests {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
     }
 
@@ -253,7 +253,7 @@ pub(in crate::game) mod tests {
             let zombie = mob(game, 5000);
             assert_eq!(zombie.health, 20.0 - damage * (1.0 - armor / 25.0));
             assert_eq!(zombie.fire_ticks, 80);
-            assert!(zombie.velocity.z > 0.0 && zombie.velocity.x == 0.0);
+            assert!(zombie.core.velocity.z > 0.0 && zombie.core.velocity.x == 0.0);
             let guest = game.server.lan.as_ref().unwrap().hub.guest(conn).unwrap();
             assert_eq!(guest.inventory[guest.selected].as_ref().unwrap().damage, 1);
             assert_eq!(player.attack_strength_ticker(game), Some(0));

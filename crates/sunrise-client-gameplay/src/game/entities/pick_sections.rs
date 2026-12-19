@@ -404,7 +404,12 @@ pub(in crate::game) fn visit_section_members(
     consider: &mut impl FnMut(u64, PickKind, u32, [f64; 3]),
 ) {
     for e in game.entities.mobs.iter().filter(|e| {
-        game.is_logical_server() || game.entities.dragon.as_ref().is_none_or(|d| d.id != e.id)
+        game.is_logical_server()
+            || game
+                .entities
+                .dragon
+                .as_ref()
+                .is_none_or(|d| d.id != e.core.id)
     }) {
         let p = e.position();
         consider(e.join_seq().get(), PickKind::Mob, e.id(), [p.x, p.y, p.z]);
@@ -719,7 +724,7 @@ impl crate::game::ClientGame<'_> {
             .mob_index
             .find_ref(&self.common.entities.mobs, id)
         {
-            let p = self.common.entities.mobs[i].position;
+            let p = self.common.entities.mobs[i].core.position;
             return Some((PickKind::Mob, [p.x, p.y, p.z]));
         }
         if let Some(b) = self.common.entities.boats.iter().find(|e| e.id() == id) {
@@ -822,7 +827,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| e.join_seq())
                 .or_else(|| {
                     self.client
@@ -837,7 +842,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| e.join_seq()),
             PickKind::LocalPlayer => Some(self.common.resident_entities.local_player.join()),
             PickKind::Dragon => self.common.entities.dragon.as_ref().map(|d| d.join),
@@ -962,8 +967,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .find(|e| e.id == id)
-                .map(|e| e.position.components())
+                .find(|e| e.core.id == id)
+                .map(|e| e.core.position.components())
                 .or_else(|| {
                     self.client
                         .remote
@@ -977,8 +982,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .orbs
                 .iter()
-                .find(|e| e.id == id)
-                .map(|e| e.position.components()),
+                .find(|e| e.core.id == id)
+                .map(|e| e.core.position.components()),
             PickKind::LocalPlayer => self
                 .client_section_player()
                 .filter(|p| p.entity_id as u32 == id)
@@ -995,7 +1000,7 @@ impl crate::game::ClientGame<'_> {
                 .mob_index
                 .find_ref(&self.common.entities.mobs, id)
                 .map(|i| {
-                    let p = self.common.entities.mobs[i].position;
+                    let p = self.common.entities.mobs[i].core.position;
                     [p.x, p.y, p.z]
                 }),
             PickKind::Boat => self
@@ -1154,18 +1159,18 @@ impl crate::game::ClientGame<'_> {
                     .common
                     .mob_index
                     .find_ref(&self.common.entities.mobs, id)?];
-                m.is_pickable().then(|| (m.id, m.bounds(), 0.0))
+                m.is_pickable().then(|| (m.core.id, m.bounds(), 0.0))
             }
             PickKind::Boat => self
                 .common
                 .entities
                 .boats
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| {
                     (
-                        e.id,
-                        self.client_copy_box(e.id, e.position, e.bounds()),
+                        e.core.id,
+                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
                         0.0,
                     )
                 }),
@@ -1174,11 +1179,11 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| {
                     (
-                        e.id,
-                        self.client_copy_box(e.id, e.position, e.bounds()),
+                        e.core.id,
+                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
                         0.0,
                     )
                 }),
@@ -1187,12 +1192,12 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .filter(|e| e.is_pickable())
                 .map(|e| {
                     (
-                        e.id,
-                        self.client_copy_box(e.id, e.position, e.bounds()),
+                        e.core.id,
+                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
                         0.0,
                     )
                 }),
@@ -1201,11 +1206,11 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tnts
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| {
                     (
-                        e.id,
-                        self.client_copy_box(e.id, e.position, e.bounds()),
+                        e.core.id,
+                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
                         0.0,
                     )
                 }),
@@ -1214,11 +1219,11 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| e.core.id == id)
                 .map(|e| {
                     (
-                        e.id,
-                        self.client_copy_box(e.id, e.position, e.bounds()),
+                        e.core.id,
+                        self.client_copy_box(e.core.id, e.core.position, e.bounds()),
                         0.0,
                     )
                 }),
@@ -1227,23 +1232,23 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .filter(|p| self.projectile_is_pickable(p))
                 .map(|p| {
-                    let bounds = self.client_copy_box(p.id, p.position, p.bounds());
-                    (p.id, bounds, self.projectile_pick_radius(p))
+                    let bounds = self.client_copy_box(p.core.id, p.core.position, p.bounds());
+                    (p.core.id, bounds, self.projectile_pick_radius(p))
                 }),
             PickKind::Trident => self
                 .common
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
+                .find(|t| t.core.id == id)
                 .filter(|t| self.trident_is_pickable(t))
                 .map(|t| {
                     (
-                        t.id,
-                        self.client_copy_box(t.id, t.position, t.bounds()),
+                        t.core.id,
+                        self.client_copy_box(t.core.id, t.core.position, t.bounds()),
                         1.0,
                     )
                 }),
@@ -1252,12 +1257,12 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .rockets
                 .iter()
-                .find(|r| r.id == id)
+                .find(|r| r.core.id == id)
                 .filter(|_| self.rocket_is_pickable())
                 .map(|r| {
                     (
-                        r.id,
-                        self.client_copy_box(r.id, r.position, r.bounds()),
+                        r.core.id,
+                        self.client_copy_box(r.core.id, r.core.position, r.bounds()),
                         1.0,
                     )
                 }),
@@ -1267,7 +1272,7 @@ impl crate::game::ClientGame<'_> {
                 .general
                 .row(id)
                 .filter(|r| r.is_pickable())
-                .map(|r| (r.id, r.bounds(), 0.0)),
+                .map(|r| (r.core.id, r.bounds(), 0.0)),
             PickKind::Painting => self
                 .common
                 .entities
@@ -1345,20 +1350,26 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.core.id == id)
         {
             return Some(a.bounds());
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|e| e.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|e| e.core.id == id) {
             return Some(b.bounds());
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|e| e.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|e| e.core.id == id) {
             return Some(c.bounds());
         }
-        if let Some(t) = self.common.entities.tnts.iter().find(|e| e.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|e| e.core.id == id) {
             return Some(t.bounds());
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|e| e.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|e| e.core.id == id)
+        {
             return Some(f.bounds());
         }
         if let Some(p) = self.common.entities.paintings.iter().find(|e| e.id == id) {
@@ -1373,13 +1384,31 @@ impl crate::game::ClientGame<'_> {
         if let Some(i) = self.client.interactions.get(&(id as i32)) {
             return Some(i.bounds());
         }
-        if let Some(p) = self.common.entities.projectiles.iter().find(|e| e.id == id) {
+        if let Some(p) = self
+            .common
+            .entities
+            .projectiles
+            .iter()
+            .find(|e| e.core.id == id)
+        {
             return Some(p.bounds());
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|e| e.id == id) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|e| e.core.id == id)
+        {
             return Some(t.bounds());
         }
-        if let Some(r) = self.common.entities.rockets.iter().find(|e| e.id == id) {
+        if let Some(r) = self
+            .common
+            .entities
+            .rockets
+            .iter()
+            .find(|e| e.core.id == id)
+        {
             return Some(r.bounds());
         }
         if let Some(c) = self.common.entities.crystals.iter().find(|e| e.id == id) {

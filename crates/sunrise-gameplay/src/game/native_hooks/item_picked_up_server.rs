@@ -54,7 +54,7 @@ impl crate::game::ServerGame<'_> {
         index: usize,
         notice: impl FnOnce(&mut Self) -> R,
     ) -> (R, bool, bool) {
-        let (id, join) = (items[index].id, items[index].join_seq());
+        let (id, join) = (items[index].core.id, items[index].join_seq());
         let lent = items.extract(join).expect("in its pass");
         self.common
             .entities
@@ -154,7 +154,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|d| d.id == id)
+            .find(|d| d.core.id == id)
             .map(|d| d.stack.count)
         else {
             return 0;
@@ -191,7 +191,7 @@ impl crate::game::ServerGame<'_> {
         }
         let own = self.common.level.ensure_player_uuid();
         let mut items = self.common.entities.dropped.lift();
-        let found = (0..items.len()).find(|&i| items[i].id == id);
+        let found = (0..items.len()).find(|&i| items[i].core.id == id);
         if let Some(mut index) = found {
             self.native_touch_item_entity(
                 PickupSlot::Lifted {
@@ -207,7 +207,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|d| d.id == id)
+            .find(|d| d.core.id == id)
             .map_or(0, |d| d.stack.count);
         before.saturating_sub(after)
     }
@@ -219,7 +219,7 @@ impl crate::game::ServerGame<'_> {
         let (id, captured, stack_revision) = match &mut slot {
             PickupSlot::Lifted { items, index } => {
                 let item = &items[**index];
-                let id = item.id;
+                let id = item.core.id;
                 if self.common.persist.removals.contains(&Target::Item(id))
                     || (!listens_pre
                         && !Self::pickup_decision(
@@ -239,7 +239,13 @@ impl crate::game::ServerGame<'_> {
                 if self.common.persist.removals.contains(&Target::Item(id)) {
                     return;
                 }
-                let Some(at) = self.common.entities.dropped.iter().position(|d| d.id == id) else {
+                let Some(at) = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter()
+                    .position(|d| d.core.id == id)
+                else {
                     return;
                 };
                 let item = &self.common.entities.dropped[at];
@@ -268,7 +274,7 @@ impl crate::game::ServerGame<'_> {
                     else {
                         return;
                     };
-                    let present = self.common.entities.dropped.iter().any(|d| d.id == id);
+                    let present = self.common.entities.dropped.iter().any(|d| d.core.id == id);
                     let removed =
                         !present || self.common.persist.removals.contains(&Target::Item(id));
                     (answer, present, removed)
@@ -295,7 +301,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == id)
+                    .find(|item| item.core.id == id)
                 else {
                     return;
                 };
@@ -344,8 +350,12 @@ impl crate::game::ServerGame<'_> {
                 match &mut slot {
                     PickupSlot::Lifted { items, index } => items[**index].stack = during,
                     PickupSlot::Resident { .. } => {
-                        if let Some(at) =
-                            self.common.entities.dropped.iter().position(|d| d.id == id)
+                        if let Some(at) = self
+                            .common
+                            .entities
+                            .dropped
+                            .iter()
+                            .position(|d| d.core.id == id)
                         {
                             self.common.entities.dropped[at].stack = during;
                         }
@@ -366,7 +376,7 @@ impl crate::game::ServerGame<'_> {
                     let told = self
                         .as_guest_here(*conn, |game| game.native_pickup_post(id, &captured, rest))
                         .unwrap_or_else(|| rest_before.clone());
-                    let present = self.common.entities.dropped.iter().any(|d| d.id == id);
+                    let present = self.common.entities.dropped.iter().any(|d| d.core.id == id);
                     let removed =
                         !present || self.common.persist.removals.contains(&Target::Item(id));
                     (told, present, removed)
@@ -422,7 +432,13 @@ impl crate::game::ServerGame<'_> {
                 }
                 PickupSlot::Resident { taken, .. } => {
                     let mut amount = before;
-                    if let Some(at) = self.common.entities.dropped.iter().position(|d| d.id == id) {
+                    if let Some(at) = self
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .position(|d| d.core.id == id)
+                    {
                         if keeps_replacement(&self.common.entities.dropped[at]) {
                             amount = 0;
                         } else {
@@ -439,7 +455,13 @@ impl crate::game::ServerGame<'_> {
             match &mut slot {
                 PickupSlot::Lifted { items, index } => items[**index].stack = rem.clone(),
                 PickupSlot::Resident { .. } => {
-                    if let Some(at) = self.common.entities.dropped.iter().position(|d| d.id == id) {
+                    if let Some(at) = self
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .position(|d| d.core.id == id)
+                    {
                         self.common.entities.dropped[at].stack = rem.clone();
                     }
                 }

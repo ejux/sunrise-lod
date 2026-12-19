@@ -40,7 +40,12 @@ impl HiveHost for GameHive<'_, '_> {
             return None;
         }
         let id = self.game.load_mob(tag.clone(), None)?;
-        let i = self.game.entities.mobs.iter().position(|m| m.id == id)?;
+        let i = self
+            .game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)?;
         Some(self.game.entities.mobs.remove(i))
     }
     fn add(&mut self, m: Mob) -> bool {

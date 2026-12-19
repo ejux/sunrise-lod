@@ -105,7 +105,7 @@ fn registered_angles_reach_local_remote_and_humanoid_before_species_animation() 
                     assert!(
                         (posed[0][3] - (-0.71 + bob_x)).abs() < 0.000005,
                         "id {} main left {} age {age} poses {:?} arms {:?}",
-                        mob.id,
+                        mob.core.id,
                         mob.main_arm_left(),
                         mob.extra.held_arm_pose,
                         posed

@@ -427,6 +427,8 @@ pub struct Hub {
     pub attachment_snapshots: Vec<AttachmentSnapshot>,
     /// Whether native mods can produce synced attachments.
     pub sync_attachments: bool,
+    /// Server's read-only attachment codec context for sync projection and player saves.
+    pub attachment_codec_context: sunrise_mod_runtime::attachments::SharedCodecContext,
     /// Criteria `CriteriaTriggers.TICK` granted to players, for the game to tell the mods.
     pub native_advancement_grants: Vec<TickGrants>,
     pub native_reload_pending: bool,
@@ -1120,6 +1122,7 @@ impl Hub {
             tracking_after_sounds: Vec::new(),
             attachment_snapshots: Vec::new(),
             sync_attachments: false,
+            attachment_codec_context: sunrise_mod_runtime::attachments::SharedCodecContext::empty(),
             native_advancement_grants: Vec::new(),
             native_reload_pending: false,
             mods_loaded: false,
@@ -1716,16 +1719,17 @@ impl Hub {
         if g.brand == "sunrise" {
             super::recipes::send_content(g);
             super::recipes::advertise_viewer_channels(g);
-            // If a `/reload` committed between configuration and placement, resend the current
-            // generation's tags before sending its data maps so client listeners never pair old
-            // tag membership with new data-map rows.
-            if g.sender.config_sync_generation != 0
-                && g.sender.config_sync_generation != self.sync.generation
-            {
-                g.send(&C::UpdateTags(self.sync.tags_for_brand(&g.brand)));
-            }
-            crate::data_map_net::sync_connection(&g.sender, &self.lan.shared.data_maps_known);
         }
+        // If a `/reload` committed between configuration and placement, resend the current
+        // generation's tags before sending its data maps so negotiated peers never pair old
+        // tag membership with new data-map rows.
+        if g.sender.known_data_maps.is_some()
+            && g.sender.config_sync_generation != 0
+            && g.sender.config_sync_generation != self.sync.generation
+        {
+            g.send(&C::UpdateTags(self.sync.tags_for_brand(&g.brand)));
+        }
+        crate::data_map_net::sync_connection(&g.sender);
         self.send_permission_level(i);
         Some(i)
     }
@@ -2311,61 +2315,6 @@ impl Hub {
         }
         self.teleport_relative(i, Some(position), relatives, [0.0; 3]);
     }
-
-    /// A displacement of the player by `by` to `target`, made on its server copy by the caller
-    /// (its body is at `target`; `Guest::position` is set here), told to its client as a
-    /// relative teleport: the client adds `by` to where it is now (`Relative.X/Y/Z`), keeps its motion and look
-    /// (`DELTA_*`, `ROTATE_DELTA`, `Y_ROT`, `X_ROT`), and nothing snaps back by what it
-    /// walked while the packet was on its way. On confirmation, the server snaps to the awaited
-    /// target, then validates the client's reported landing as an ordinary move. Until
-    /// confirmation, the server drops the position in the player's own reports as for any teleport.
-    ///
-    /// A player a moving collider carries stays carried when the target is still on the
-    /// collider as the server places it now, with the place on the collider re-derived from the
-    /// target; otherwise it lets go, and its next report that fits attaches it again. Either
-    /// way no report is counted against it. Nothing happens for a player the hub has no more.
-    pub fn displace(&mut self, conn: u32, target: [f64; 3], by: [f64; 3]) {
-        let Some(i) = self.guests.connection_index(conn) else {
-            return;
-        };
-        let carried = self.guests[i].on_collider;
-        self.guests.update(i, |g| g.above_ground_ticks = 0);
-        use play::relative::{DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA, X, X_ROT, Y, Y_ROT, Z};
-        let relatives = X | Y | Z | Y_ROT | X_ROT | DELTA_X | DELTA_Y | DELTA_Z | ROTATE_DELTA;
-        self.teleport_relative(i, Some(target), relatives, by);
-        self.keep_carried_at(i, carried, target);
-        self.note_displaced(i);
-    }
-
-    /// A development build's warning for a player displaced on 20 ticks in a row: each
-    /// pending confirmation drops that player's own movement reports, so a mod that moves a
-    /// player every tick holds it still. Once per streak, and nothing is built unless it fires.
-    #[cfg(debug_assertions)]
-    fn note_displaced(&mut self, i: usize) {
-        const STREAK: u32 = 20;
-        let ticks = self.ticks;
-        let streak = self.guests.update(i, |g| {
-            let (last, run) = g.displaced_streak;
-            let run = match ticks.checked_sub(last) {
-                Some(0) => run,
-                Some(1) => run + 1,
-                _ => 1,
-            };
-            g.displaced_streak = (ticks, run);
-            run
-        });
-        if streak == STREAK {
-            log::warn!(
-                "{} was moved by a mod on {STREAK} ticks in a row: each pending confirmation drops \
-                 the player's own movement reports, so it cannot walk; use a velocity push \
-                 (`entity_push`) or a client-side write for motion every tick",
-                self.guests[i].name
-            );
-        }
-    }
-
-    #[cfg(not(debug_assertions))]
-    fn note_displaced(&mut self, _: usize) {}
 
     /// ServerGamePacketListenerImpl.teleport with `relatives`: the rotation
     /// and motion they name are sent as zero changes, and a position axis it names
@@ -2983,7 +2932,8 @@ impl Hub {
             .filter(|&i| self.here(&self.guests[i]) && self.guests[i].body_present())
             .collect();
         let guest_states: Vec<_> = placed
-            .into_iter()
+            .iter()
+            .copied()
             .map(|i| {
                 let equipment = self.guest_equipment(i);
                 let g = &self.guests[i];
@@ -3006,6 +2956,12 @@ impl Hub {
                         .unwrap_or_default(),
                     self.player_effect_meta(g, modified_particles),
                 );
+                state.velocity = g
+                    .motion
+                    .as_ref()
+                    .map_or([0.0; 3], |m| [m.velocity.x, m.velocity.y, m.velocity.z]);
+                state.needs_sync = g.needs_sync;
+                state.sync_velocity = g.sync_velocity;
                 state.spectator = g.spectator();
                 state.watching = g.watching;
                 state.hidden = self.hidden.get(&g.uuid).copied();
@@ -3057,6 +3013,7 @@ impl Hub {
         let attachments: Option<&crate::lan::entity::InitialAttachmentLookup<'_>> =
             self.sync_attachments.then_some(&attachment_lookup);
         level.range_percent = Some(self.entity_range_percent);
+        level.attachment_codec_context = self.attachment_codec_context.clone();
         let (types, sync) = (&mut self.entity_types, &self.sync);
         drop(prepare_span);
         level.tick(&entities, &self.riding, &mut viewers, attachments, |kind| {
@@ -3094,6 +3051,25 @@ impl Hub {
         self.send_view_entities(views);
         drop(send_span);
         self.entities.insert(self.config.dimension.clone(), level);
+        // `ServerEntity.sendChanges`: a player marked `syncVelocity` also receives
+        // `ClientboundSetEntityMotionPacket` itself, then both velocity sync flags clear.
+        for i in placed {
+            let sync_vel = self.guests.update(i, |g| {
+                let sync = g.sync_velocity;
+                g.needs_sync = false;
+                g.sync_velocity = false;
+                sync.then(|| {
+                    let velocity = g
+                        .motion
+                        .as_ref()
+                        .map_or([0.0; 3], |m| [m.velocity.x, m.velocity.y, m.velocity.z]);
+                    (g.entity_id, velocity)
+                })
+            });
+            if let Some((id, velocity)) = sync_vel {
+                self.guests[i].send(&C::SetEntityMotion(play::SetEntityMotion { id, velocity }));
+            }
+        }
     }
 
     /// ServerPlayer.stopSleepInBed: the wake-up animation goes to the player
@@ -3405,15 +3381,10 @@ impl Hub {
     pub fn finish_reload_resources(&mut self, owners: &mut AdvancementOwners<'_>) {
         self.native_reload_pending = false;
         let sync = self.sync.clone();
-        // broadcastAll(ClientboundUpdateTagsPacket), then synced data maps.
+        // broadcastAll(ClientboundUpdateTagsPacket), then synced data maps for negotiated peers.
         for guest in self.online_players() {
             guest.send(&C::UpdateTags(sync.tags_for_brand(&guest.brand)));
-            if guest.brand == "sunrise" {
-                crate::data_map_net::sync_connection(
-                    &guest.sender,
-                    &self.lan.shared.data_maps_known,
-                );
-            }
+            crate::data_map_net::sync_connection(&guest.sender);
         }
         // For each player: ClientboundUpdateRecipesPacket, then sendInitialRecipeBook.
         for i in 0..self.guests.len() {
@@ -5261,6 +5232,8 @@ pub(super) mod tests {
                     links: Vec::new(),
                     asks_still_valid: true,
                     opening_item: None,
+                    block_openers: crate::lan::menu::Slots::Block(k)
+                        .block_openers(&*ctx.world, Some(k)),
                     opener_block: None,
                     removed: false,
                     slot_changed_seen: None,
@@ -7628,6 +7601,7 @@ pub(super) mod tests {
                 links: Vec::new(),
                 opening_item: None,
                 asks_still_valid: false,
+                block_openers: crate::lan::menu::Slots::Block(pos).block_openers(&world, Some(pos)),
                 opener_block: None,
                 removed: false,
                 slot_changed_seen: None,

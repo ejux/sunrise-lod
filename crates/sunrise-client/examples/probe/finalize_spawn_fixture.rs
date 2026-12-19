@@ -355,7 +355,7 @@ fn describe(
     let vehicle = m
         .extra
         .mount
-        .and_then(|v| all.iter().position(|o| o.id == v))
+        .and_then(|v| all.iter().position(|o| o.core.id == v))
         .map_or("-".to_owned(), |i| i.to_string());
     t.push(format!("veh={vehicle}"));
     if finalize::ageable(m.species()) {
@@ -586,8 +586,10 @@ pub fn main() -> sunrise_client::Result<()> {
         let chickens: usize = get("chickens", "0").parse().unwrap_or(0);
         for i in 0..chickens {
             if let Some(mut chicken) = level.create("minecraft:chicken", Reason::Load) {
-                chicken.position = Vec3::new(pos.x + i as f64, pos.y, pos.z);
-                level.chickens.push((chicken.id, chicken.bounds(), false));
+                chicken.core.position = Vec3::new(pos.x + i as f64, pos.y, pos.z);
+                level
+                    .chickens
+                    .push((chicken.core.id, chicken.bounds(), false));
                 all.push(chicken);
             }
         }
@@ -600,7 +602,7 @@ pub fn main() -> sunrise_client::Result<()> {
             let Some(mut mob) = level.create(&kind, reason) else {
                 break;
             };
-            mob.position = pos;
+            mob.core.position = pos;
             mob.previous = pos;
             let mut cx = Ctx {
                 level: &mut level,
@@ -615,12 +617,12 @@ pub fn main() -> sunrise_client::Result<()> {
             all.extend(created);
         }
         for (chicken, rider) in std::mem::take(&mut level.rides) {
-            if let Some(c) = all.iter_mut().find(|m| m.id == chicken) {
+            if let Some(c) = all.iter_mut().find(|m| m.core.id == chicken) {
                 c.extra.jockey = true;
                 c.extra.rider = Some(rider);
             }
         }
-        all.sort_by_key(|m| m.id);
+        all.sort_by_key(|m| m.core.id);
         let mut parts: Vec<String> = all.iter().map(|m| describe(m, &all, &variants)).collect();
         for m in &mut all {
             parts.push(format!("rng {}", m.random.next_long()));

@@ -9,7 +9,8 @@
 use crate::generated::HookId;
 use crate::runtime::discard_registration;
 use crate::{
-    ClientHost, Component, Identifier, ItemDisplayContext, ItemKey, ItemStack, RenderTypeRef,
+    ClientHost, Component, EntityRef, Identifier, ItemDisplayContext, ItemKey, ItemStack,
+    RenderTypeRef,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -73,7 +74,7 @@ impl SpecialModelFactory {
             let renderer = bake(config, context).map_err(|error| format!("bake: {error}"))?;
             Ok(BakedSpecialModelRenderer(Box::new(
                 move |host, stack, context, collector| {
-                    let argument = renderer.extract_argument(host, stack);
+                    let argument = renderer.extract_argument(host, stack, context);
                     renderer.submit(&argument, context, collector)
                 },
             )))
@@ -238,6 +239,10 @@ pub struct SpecialModelContext {
     /// How far the world is between its last tick and the next, in `[0, 1)`: the fraction the
     /// frame draws the world at.
     pub partial_tick: f32,
+    /// The entity holding or displaying this item, if any (living entity, item frame, dropped
+    /// item entity, thrown item, etc.). `None` for ownerless draws (GUI slots, block entities,
+    /// or outside a world); the engine never substitutes the local player for an ownerless draw.
+    pub holder: Option<EntityRef>,
 }
 
 impl SpecialModelContext {
@@ -248,11 +253,13 @@ impl SpecialModelContext {
         display: ItemDisplayContext,
         game_time: Option<i64>,
         partial_tick: f32,
+        holder: Option<EntityRef>,
     ) -> Self {
         Self {
             display,
             game_time,
             partial_tick,
+            holder,
         }
     }
 }
@@ -449,13 +456,16 @@ pub trait SpecialModelRenderer: Send + Sync + 'static {
     /// The typed value passed from extraction to submission during the same draw.
     type Argument;
 
-    /// Read the stack and host state needed by [`Self::submit`] as the registering mod. Read only
-    /// the components you need; the game does not build an owned stack or clone the component
-    /// patch for this call.
+    /// Read the stack, draw context and host state needed by [`Self::submit`] as the registering
+    /// mod. Read only the components you need; the game does not build an owned stack or clone the
+    /// component patch for this call. `context.holder` is `Some` when an actual entity holds or
+    /// displays the item and `None` for ownerless previews (GUI, block entities, or outside a
+    /// world).
     fn extract_argument(
         &self,
         host: &dyn ClientHost,
         stack: &SpecialModelStack<'_>,
+        context: &SpecialModelContext,
     ) -> Self::Argument;
 
     /// Submit the geometry and stacks for this draw in order. A refusal discards all submissions
@@ -596,7 +606,13 @@ mod tests {
     impl SpecialModelRenderer for Nothing {
         type Argument = ();
 
-        fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+        fn extract_argument(
+            &self,
+            _: &dyn ClientHost,
+            _: &SpecialModelStack<'_>,
+            _: &SpecialModelContext,
+        ) {
+        }
 
         fn submit(
             &self,

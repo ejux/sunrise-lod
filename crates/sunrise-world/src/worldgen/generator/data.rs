@@ -415,10 +415,30 @@ pub(in crate::worldgen) fn load_block_tags(
     )
 }
 
+/// Whether `id` is in the fluid registry: vanilla's five fluids and every world fluid a mod
+/// registered (`TagLoader.ElementLookup.fromFrozenRegistry` over `Registries.FLUID`).
+pub(in crate::worldgen) fn registered_fluid(id: &str) -> bool {
+    crate::fluid::FluidKind::from_name(id).is_some()
+}
+
+/// The fluid tags over the fluid registry (`registered_fluid`), as `TagLoader.loadPendingTags`
+/// builds them for the static `Registries.FLUID`: a tag may name a mod's registered fluid; a tag
+/// with a required entry the registry lacks is left out and reported in `warnings`; with no
+/// pack fluid tags, an unresolved prepared entry is an error.
 pub(in crate::worldgen) fn load_fluid_tags(
     dir: &Path,
     overrides: &WorldgenOverrides,
     warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<String>>, GeneratorError> {
+    load_fluid_tags_with(dir, overrides, warnings, registered_fluid)
+}
+
+/// [`load_fluid_tags`] with the registry as `known`, so a test can name its own fluids.
+pub(in crate::worldgen) fn load_fluid_tags_with(
+    dir: &Path,
+    overrides: &WorldgenOverrides,
+    warnings: &mut Vec<String>,
+    known: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Vec<String>>, GeneratorError> {
     let name = "fluid_tags";
     let raw = read_registry_bundle(dir, overrides, name)?.unwrap_or_default();
@@ -427,16 +447,7 @@ pub(in crate::worldgen) fn load_fluid_tags(
         &raw,
         overrides,
         name,
-        |id| {
-            matches!(
-                id,
-                "minecraft:water"
-                    | "minecraft:flowing_water"
-                    | "minecraft:lava"
-                    | "minecraft:flowing_lava"
-                    | "minecraft:empty"
-            )
-        },
+        known,
         |message| Err(resource(message)),
     )?;
     // Preserve the prepared-only fluid bundle's strict resolution policy.

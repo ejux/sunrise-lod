@@ -23,14 +23,14 @@ impl ClientGame<'_> {
         );
         for t in &self.common.entities.tnts[run] {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
-            if self.hides_as_camera(t.id) {
+            if self.hides_as_camera(t.core.id) {
                 continue;
             }
             // EntityRenderer.shouldRender.
             if !self.standing_entity_in_view(
                 camera,
                 super::entity_culling::at(t.previous),
-                super::entity_culling::at(t.position),
+                super::entity_culling::at(t.core.position),
                 alpha,
                 PrimedTnt::SIZE,
                 PrimedTnt::SIZE,
@@ -41,15 +41,18 @@ impl ClientGame<'_> {
             }
             self.mark_motion(
                 out.len(),
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(t.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(t.core.id),
             );
             let fuse = t.fuse as f32 - alpha as f32 + 1.0;
-            if let Some(resolved) = super::native_entity_renderers::tnt_renderer() {
+            let resolved = super::native_entity_renderers::tnt_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers("minecraft:tnt")
+            {
                 let partial = alpha as f32;
                 let at = glam::DVec3::new(
-                    t.previous.x + (t.position.x - t.previous.x) * alpha,
-                    t.previous.y + (t.position.y - t.previous.y) * alpha,
-                    t.previous.z + (t.position.z - t.previous.z) * alpha,
+                    t.previous.x + (t.core.position.x - t.previous.x) * alpha,
+                    t.previous.y + (t.core.position.y - t.previous.y) * alpha,
+                    t.previous.z + (t.core.position.z - t.previous.z) * alpha,
                 );
                 let vanilla = t.vanilla_dimensions().expect("primed TNT dimensions");
                 let [width, height, eye_height] = t
@@ -57,9 +60,9 @@ impl ClientGame<'_> {
                     .filter(|s| s.vanilla == vanilla)
                     .and_then(|s| s.size)
                     .unwrap_or(vanilla);
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
-                        id: t.id,
+                        id: t.core.id,
                         partial,
                         age: t.ticks as f32 + partial,
                         yaw: t.rotation[0],
@@ -74,30 +77,41 @@ impl ClientGame<'_> {
                         painting: None,
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(
-                    t.position.x.floor() as i32,
-                    (t.position.y + 0.5).floor() as i32,
-                    t.position.z.floor() as i32,
-                );
-                let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-                let block = [
-                    at.x.floor() as i32,
-                    at.y.floor() as i32,
-                    at.z.floor() as i32,
-                ];
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:tnt",
-                    at - camera,
-                    Some(at),
-                    block,
-                    packed,
-                    out,
-                ) {
-                    continue;
+                    None,
+                    (t.core.id != 0).then_some(t.core.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(
+                        t.core.position.x.floor() as i32,
+                        (t.core.position.y + 0.5).floor() as i32,
+                        t.core.position.z.floor() as i32,
+                    );
+                    let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+                    let block = [
+                        at.x.floor() as i32,
+                        at.y.floor() as i32,
+                        at.z.floor() as i32,
+                    ];
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:tnt",
+                        at - camera,
+                        Some(at),
+                        camera,
+                        None,
+                        block,
+                        packed,
+                        out,
+                    ) {
+                        continue;
+                    }
                 }
             }
             let scale = if fuse < 10.0 {
@@ -108,15 +122,15 @@ impl ClientGame<'_> {
             };
             let lit = fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0;
             let base = glam::DVec3::new(
-                t.previous.x + (t.position.x - t.previous.x) * alpha,
-                t.previous.y + (t.position.y - t.previous.y) * alpha + 0.5,
-                t.previous.z + (t.position.z - t.previous.z) * alpha,
+                t.previous.x + (t.core.position.x - t.previous.x) * alpha,
+                t.previous.y + (t.core.position.y - t.previous.y) * alpha + 0.5,
+                t.previous.z + (t.core.position.z - t.previous.z) * alpha,
             ) - camera;
             let o = base.as_vec3();
             let light = self.common.world.light(
-                t.position.x.floor() as i32,
-                (t.position.y + 0.5).floor() as i32,
-                t.position.z.floor() as i32,
+                t.core.position.x.floor() as i32,
+                (t.core.position.y + 0.5).floor() as i32,
+                t.core.position.z.floor() as i32,
             );
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             let v = |x: f32, y: f32, z: f32| o + glam::Vec3::new(x - 0.5, y - 0.5, z - 0.5) * scale;
@@ -246,12 +260,9 @@ mod physics_tests {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
-                join: Default::default(),
+                core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::new(1.5, 0.0, 0.0)),
                 no_gravity: false,
-                id: 0,
-                position: at,
                 previous: at,
-                velocity: Vec3::new(1.5, 0.0, 0.0),
                 fuse: 80,
                 ticks: 0,
                 ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -331,12 +342,9 @@ mod physics_tests {
                 size_answer: None,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
-                join: Default::default(),
+                core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::new(0.2, 0.0, 0.0)),
                 no_gravity: false,
-                id: 0,
-                position: at,
                 previous: at,
-                velocity: Vec3::new(0.2, 0.0, 0.0),
                 fuse: 80,
                 ticks: 0,
                 ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -361,7 +369,7 @@ mod physics_tests {
                 Some(&motion.blocks),
             )
             .unwrap();
-            after.push(tnt.velocity.x);
+            after.push(tnt.core.velocity.x);
         }
         let (stone, soul, honey) = (after[0], after[1], after[2]);
         assert!(stone > 0.0);
@@ -412,12 +420,9 @@ mod physics_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::ZERO),
             no_gravity: false,
-            id: 0,
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: Default::default(),
@@ -443,13 +448,13 @@ mod physics_tests {
         )
         .unwrap();
         assert_eq!(
-            tnt.position.x, at.x,
+            tnt.core.position.x, at.x,
             "current is applied after motion, not before"
         );
         assert!(
-            (tnt.velocity.x - 0.014).abs() < 1e-12,
+            (tnt.core.velocity.x - 0.014).abs() < 1e-12,
             "water must push primed TNT east: {:?}",
-            tnt.velocity
+            tnt.core.velocity
         );
         assert_eq!(tnt.fuse, 79);
         tnt.tick(
@@ -464,10 +469,10 @@ mod physics_tests {
             None,
         )
         .unwrap();
-        assert!((tnt.position.x - at.x - 0.014).abs() < 1e-12);
+        assert!((tnt.core.position.x - at.x - 0.014).abs() < 1e-12);
         assert!(tnt.ground.on_ground);
-        tnt.position = at;
-        tnt.velocity = Vec3::ZERO;
+        tnt.core.position = at;
+        tnt.core.velocity = Vec3::ZERO;
         tnt.fuse = 1;
         tnt.tick(
             &world,
@@ -483,12 +488,12 @@ mod physics_tests {
         .unwrap();
         assert_eq!(tnt.fuse, 0);
         assert_eq!(
-            tnt.velocity.x, 0.0,
+            tnt.core.velocity.x, 0.0,
             "expired TNT must not receive a current"
         );
         world.set(21, 4, 20, water).unwrap();
-        tnt.position = at;
-        tnt.velocity = Vec3::ZERO;
+        tnt.core.position = at;
+        tnt.core.velocity = Vec3::ZERO;
         tnt.fuse = 80;
         tnt.tick(
             &world,
@@ -503,7 +508,7 @@ mod physics_tests {
         )
         .unwrap();
         assert_eq!(
-            tnt.velocity.x, 0.0,
+            tnt.core.velocity.x, 0.0,
             "still water must not add horizontal motion"
         );
         world
@@ -515,7 +520,7 @@ mod physics_tests {
             )
             .unwrap();
         tnt.ground.on_ground = false;
-        tnt.velocity = Vec3::ZERO;
+        tnt.core.velocity = Vec3::ZERO;
         tnt.tick(
             &world,
             &collision,
@@ -529,7 +534,7 @@ mod physics_tests {
         )
         .unwrap();
         assert!(
-            tnt.position.y < at.y && tnt.velocity.y < 0.0,
+            tnt.core.position.y < at.y && tnt.core.velocity.y < 0.0,
             "TNT sinks; water does not add buoyancy"
         );
     }
@@ -580,12 +585,9 @@ mod physics_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::ZERO),
             no_gravity: false,
-            id: 0,
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: Default::default(),
@@ -613,21 +615,21 @@ mod physics_tests {
             .unwrap();
         }
         assert!(
-            tnt.velocity.y > 0.0,
+            tnt.core.velocity.y > 0.0,
             "soul sand lifts primed TNT, got {:?}",
-            tnt.velocity
+            tnt.core.velocity
         );
         assert!(
-            tnt.position.y > at.y,
+            tnt.core.position.y > at.y,
             "the column carries it up, got {}",
-            tnt.position.y
+            tnt.core.position.y
         );
         // Without the column the same TNT only falls.
         for y in 3..=8 {
             world.set(20, y, 20, water).unwrap();
         }
-        tnt.position = at;
-        tnt.velocity = Vec3::ZERO;
+        tnt.core.position = at;
+        tnt.core.velocity = Vec3::ZERO;
         tnt.ground.on_ground = false;
         for _ in 0..4 {
             tnt.tick(
@@ -644,9 +646,9 @@ mod physics_tests {
             .unwrap();
         }
         assert!(
-            tnt.position.y < at.y,
+            tnt.core.position.y < at.y,
             "water alone does not lift it, got {}",
-            tnt.position.y
+            tnt.core.position.y
         );
     }
 
@@ -694,12 +696,9 @@ mod physics_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(0, at, Vec3::ZERO),
             no_gravity: false,
-            id: 0,
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             fuse: 80,
             ticks: 0,
             ground: Default::default(),

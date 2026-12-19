@@ -548,9 +548,9 @@ impl crate::game::ServerGame<'_> {
             }
             packet => (packet, None),
         };
-        // A dead player acts no more, but the death screen still respawns and chats: its
-        // commands run as anyone's (ServerGamePacketListenerImpl.handleChatCommand doesn't
-        // look at the player's health).
+        // A dead player acts no more, but the death screen still respawns and chats, and
+        // `ServerGamePacketListenerImpl.handleContainerClose` closes without checking
+        // `isDeadOrDying` (`handleChatCommand` likewise doesn't look at health).
         if host.hub.guests[gi].dead
             && !matches!(
                 packet,
@@ -558,6 +558,7 @@ impl crate::game::ServerGame<'_> {
                     | S::ChatCommand(_)
                     | S::ChatCommandSigned(_)
                     | S::CustomClickAction(_)
+                    | S::ContainerClose(_)
             )
         {
             if let Some(receipt) = receipt {
@@ -609,11 +610,7 @@ impl crate::game::ServerGame<'_> {
                         return;
                     }
                     let context = &host.hub.loop_context;
-                    if !host
-                        .hub
-                        .guests
-                        .update(gi, |g| g.reaches_block(context, a.pos))
-                    {
+                    if !host.hub.guests[gi].within_interaction_range(context, a.pos, 1.0) {
                         return;
                     }
                     // ServerPlayerGameMode.handleBlockBreakAction: no dig starts
@@ -652,11 +649,18 @@ impl crate::game::ServerGame<'_> {
                     // attacks the block at once, so a tap released in the same tick
                     // still plays a note. The dig is marked begun for tick_mining.
                     let pos = a.pos;
+                    // The dig this START replaces, for an instant START to leave as it was. A
+                    // creative or restricted START leaves it alone, its mining record included.
+                    let previous = self.server.lan.as_ref().and_then(|host| {
+                        let play = host.play.get(&conn)?;
+                        Some((play.digging, play.destroy_pos))
+                    });
                     enum StartDig {
                         Creative,
                         Restricted,
                         Air,
-                        Accepted,
+                        /// With the mining record of the dig it replaces.
+                        Accepted(Option<Mining>),
                     }
                     let start = self.as_guest(conn, |g| {
                         if g.creative {
@@ -675,6 +679,7 @@ impl crate::game::ServerGame<'_> {
                             });
                             return StartDig::Air;
                         }
+                        let earlier = g.mining.take();
                         let _ = g.attack_block(pos);
                         g.mining = Some(Mining {
                             pos,
@@ -682,9 +687,9 @@ impl crate::game::ServerGame<'_> {
                             per_tick: 0.0,
                             ticks: 0,
                         });
-                        StartDig::Accepted
+                        StartDig::Accepted(earlier)
                     });
-                    if matches!(start, Some(StartDig::Accepted | StartDig::Air)) {
+                    if matches!(start, Some(StartDig::Accepted(_) | StartDig::Air)) {
                         let Some(host) = self.server.lan.as_mut() else {
                             return;
                         };
@@ -701,7 +706,7 @@ impl crate::game::ServerGame<'_> {
                     // ServerPlayerGameMode.handleBlockBreakAction writes `destroyPos`
                     // only for a dig that takes more than one hit: a creative START
                     // and an instant one leave no block behind for a later STOP.
-                    if matches!(start, Some(StartDig::Accepted)) {
+                    if let Some(StartDig::Accepted(earlier)) = start {
                         let one_hit = self
                             .as_guest(conn, |g| {
                                 let per_tick = g.destroy_progress(pos);
@@ -713,8 +718,24 @@ impl crate::game::ServerGame<'_> {
                             .unwrap_or(false);
                         if one_hit {
                             // Vanilla's START decides an instant break and destroys the
-                            // block now; the active dig's tick never breaks one.
-                            let _ = self.guest_destroy_at(gi, conn, pos);
+                            // block now; the active dig's tick never breaks one. It resets the
+                            // dig clock only: `isDestroyingBlock`, `destroyPos` and the delayed
+                            // target stay as an earlier dig left them (none, for a first
+                            // START), even when the destroy is refused (#7119).
+                            // `destroyAndAck` ("insta mine") breaks the block and sends no
+                            // crack packet: the observers never saw a crack to clear.
+                            let _ = self.as_guest_at(gi, conn, |g| {
+                                let _ = g.break_block(pos);
+                            });
+                            let (digging, destroy_pos) = previous.unwrap_or_default();
+                            // Outside the turn the guest's mining is `play.mining` (a turn
+                            // swaps it into `common.mining` and back).
+                            if let Some(host) = self.server.lan.as_mut()
+                                && let Some(play) = host.play.get_mut(&conn)
+                            {
+                                (play.digging, play.mining, play.destroy_pos) =
+                                    (digging, earlier, destroy_pos);
+                            }
                         } else {
                             if let Some(host) = self.server.lan.as_mut()
                                 && let Some(play) = host.play.get_mut(&conn)
@@ -732,11 +753,7 @@ impl crate::game::ServerGame<'_> {
                     };
                     host.hub.ack(conn, a.sequence);
                     let context = &host.hub.loop_context;
-                    if !host
-                        .hub
-                        .guests
-                        .update(gi, |g| g.reaches_block(context, a.pos))
-                    {
+                    if !host.hub.guests[gi].within_interaction_range(context, a.pos, 1.0) {
                         // Too far (handleBlockBreakAction's "too far"): the ack has the client
                         // undo its prediction, and the dig stays — `destroy_pos` and the ticks
                         // since its START stay, so a STOP for the same block after the guest

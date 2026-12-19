@@ -244,7 +244,7 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
                     guest.advancements = Default::default();
                 });
             let mut second = victim.clone();
-            second.id = 102;
+            second.core.id = 102;
             game.server.last_hurt_by_player.insert(
                 102,
                 sunrise_gameplay_common::game::combat_common::PlayerCredit(12),
@@ -264,7 +264,7 @@ fn wolf_owner_rejoining_receives_the_kill_statistic() {
                     .update(0, |guest| guest.dimension = value);
             }
             let mut third = victim.clone();
-            third.id = 103;
+            third.core.id = 103;
             game.resolve_player_responsible(101, Damage::mob(100, [0.0; 3]));
             let credit = game.server.last_hurt_by_player.remove(&101).unwrap();
             game.server.last_hurt_by_player.insert(103, credit);

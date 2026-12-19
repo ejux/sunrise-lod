@@ -35,6 +35,8 @@ impl crate::game::ClientGame<'_> {
         before_pack_cleanup: impl FnOnce(&mut crate::game::server_packs::ServerPackState),
     ) -> Result<()> {
         self.finish_perf();
+        // The last world's camera goes with the session: frames without a level extract none.
+        self.client.native_camera_frame = None;
         // The one boundary every network session passes when it closes here: the player leaving,
         // or this client ending it with a reason (a raw disconnect closed it already, with the
         // connection's or the server's).
@@ -71,6 +73,7 @@ impl crate::game::ClientGame<'_> {
             .as_mut()
             .and_then(|r| r.heard_level.take())
         {
+            self.notify_all_remote_entities_leave(&old);
             self.native_client_level_unload(&old);
         }
         self.client.packet_holds.borrow_mut().clear();
@@ -373,9 +376,17 @@ impl crate::game::ClientGame<'_> {
             self.clear_remote_projectiles();
             self.common.entities.dropped.clear();
             self.clear_client_level_particles();
-            if let Some(r) = self.client.remote.as_mut() {
-                r.heard_level = Some(spawn.dimension.clone());
+            let old_dim = self
+                .client
+                .remote
+                .as_mut()
+                .and_then(|r| r.heard_level.replace(spawn.dimension.clone()));
+            if let Some(old_dim) = old_dim {
+                self.notify_all_remote_entities_leave(&old_dim);
+            } else if let Some(r) = self.client.remote.as_mut() {
                 r.entities.clear();
+            }
+            if let Some(r) = self.client.remote.as_mut() {
                 r.synced_attributes.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
@@ -1012,6 +1023,8 @@ impl crate::game::ClientGame<'_> {
             client_data_maps: Default::default(),
             client_data_maps_received: false,
             biome_keys: None,
+            client_base_transformers: None,
+            client_effective_transformers: None,
             constructing_level: None,
             level_load: sunrise_client_render::level_loading::LevelLoadTracker::new(0),
             sent_info: init.sent_info,

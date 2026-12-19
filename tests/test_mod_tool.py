@@ -81,6 +81,19 @@ class ToolFoldersTests(unittest.TestCase):
         self.assertEqual(document["package_format"], int(number))
         self.assertEqual(document["schema"], 1)
 
+    def test_select_latest_dev_sdk_picks_newest_published_dev_release(self):
+        releases = [
+            {"tag_name": "mod-tool", "draft": False, "published_at": "2026-11-29T05:00:00Z"},
+            {"tag_name": "launcher@1.3.11", "draft": False, "published_at": "2026-11-28T15:35:27Z"},
+            {"tag_name": "dev-2026-11-28-fffffff", "draft": True, "published_at": "2026-11-28T12:00:00Z"},
+            {"tag_name": "dev-2026-11-25-ffb8601", "draft": False, "published_at": "2026-11-25T02:04:58Z"},
+            {"tag_name": "dev-2026-11-26-ba1f24e", "draft": False, "published_at": "2026-11-26T02:04:03Z"},
+            {"tag_name": "sdk-ba1f24e4ad41246b558230aa665539dc768b1287", "draft": False, "published_at": "2026-11-26T02:04:02Z"},
+        ]
+        self.assertEqual(mod_tool.select_latest_dev_sdk(releases), "dev-2026-11-26-ba1f24e")
+        with self.assertRaises(ValueError):
+            mod_tool.select_latest_dev_sdk([r for r in releases if not r["tag_name"].startswith("dev-") or r["draft"]])
+
 
 class WorkflowTests(unittest.TestCase):
     def load(self, name):
@@ -110,6 +123,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(checkout(mine)["with"], checkout(sdk)["with"])
         signing = lambda job: next(step for step in job["steps"] if step.get("name", "").startswith("Sign SHA256SUMS"))
         self.assertEqual(signing(mine)["run"].replace('"$TAG"', "TAG"), signing(sdk)["run"].replace('"$TAG"', "TAG"))
+
+    def test_build_checks_sample_native_mod_against_latest_dev_sdk_before_upload(self):
+        steps = self.load("mod-tool.yml")["jobs"]["build"]["steps"]
+        guard_index = next(
+            i for i, step in enumerate(steps)
+            if "latest-dev-sdk" in step.get("run", "")
+        )
+        upload_index = next(
+            i for i, step in enumerate(steps)
+            if step.get("uses", "").startswith("actions/upload-artifact")
+        )
+        self.assertLess(guard_index, upload_index)
+        guard = steps[guard_index]
+        self.assertIn("--template native --sunrise", guard["run"])
+        self.assertIn('"$tool" build', guard["run"])
 
 
 if __name__ == "__main__":

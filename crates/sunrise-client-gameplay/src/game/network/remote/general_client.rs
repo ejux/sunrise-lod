@@ -132,6 +132,10 @@ impl crate::game::ClientGame<'_> {
             }
             return;
         };
+        let codec_context =
+            sunrise_gameplay_common::game::side_ops::modapi::ModapiSideGameExt::side_attachment_codec_context(
+                self,
+            );
         let Some(r) = self.client.remote.as_mut() else {
             return;
         };
@@ -145,10 +149,16 @@ impl crate::game::ClientGame<'_> {
             .ok()
             .and_then(|id| r.attachments.get(&Holder::Entity(id)))
         {
-            Some(existing) => mod_api::__private::game::capture_entity_render_attachments(existing),
-            None => {
-                mod_api::__private::game::capture_entity_render_attachments(&Attachments::default())
+            Some(existing) => {
+                mod_api::__private::game::capture_entity_render_attachments_with_context(
+                    existing,
+                    codec_context,
+                )
             }
+            None => mod_api::__private::game::capture_entity_render_attachments_with_context(
+                &Attachments::default(),
+                codec_context,
+            ),
         };
         let row = RemoteGeneral::new(type_slot, uuid, position, rotation, render_attachments);
         self.common
@@ -172,7 +182,11 @@ impl crate::game::ClientGame<'_> {
 
     /// `ClientLevel.tickPassenger` for the general rows in an applied passenger
     /// list. Seat a nested general vehicle before its own general passengers.
-    pub fn position_remote_general_passengers(&mut self) {
+    pub(in crate::game) fn position_remote_general_passengers(
+        &mut self,
+        mob_index: &HashMap<u32, usize>,
+        mob_backed: bool,
+    ) {
         let Some(remote) = self.client.remote.as_mut() else {
             return;
         };
@@ -186,10 +200,13 @@ impl crate::game::ClientGame<'_> {
             if !remote.general.rows.contains_key(&id) {
                 return None;
             }
-            let depth = std::iter::successors(Some(seat.vehicle), |&v| remote.passenger_vehicle(v))
-                .take(remote.passenger_vehicles.len() + 1)
-                .count();
-            Some((depth, id, seat.vehicle, seat.index))
+            let (depth, has_mob_ancestor) =
+                std::iter::successors(Some(seat.vehicle), |&v| remote.passenger_vehicle(v))
+                    .take(remote.passenger_vehicles.len() + 1)
+                    .fold((0, false), |(depth, has_mob), ancestor| {
+                        (depth + 1, has_mob || mob_index.contains_key(&ancestor))
+                    });
+            (has_mob_ancestor == mob_backed).then_some((depth, id, seat.vehicle, seat.index))
         }));
         riders.sort_unstable();
         for &(_, id, vehicle, _) in &riders {
@@ -229,17 +246,29 @@ impl RemoteGeneral {
             render_attachments,
         }
     }
-    pub(in crate::game::client_side) fn publish_attachments(&mut self, attachments: &Attachments) {
+    pub(in crate::game::client_side) fn publish_attachments(
+        &mut self,
+        attachments: &Attachments,
+        decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
+    ) {
         self.render_attachments =
-            mod_api::__private::game::capture_entity_render_attachments(attachments);
+            mod_api::__private::game::capture_entity_render_attachments_with_context(
+                attachments,
+                decode_context,
+            );
     }
 }
 
 impl RemoteGenerals {
     /// Publish after the complete message has been applied.
-    pub fn attachments_arrived(&mut self, id: i32, attachments: &Attachments) {
+    pub fn attachments_arrived(
+        &mut self,
+        id: i32,
+        attachments: &Attachments,
+        decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
+    ) {
         if let Some(row) = self.rows.get_mut(&id) {
-            row.publish_attachments(attachments);
+            row.publish_attachments(attachments, decode_context);
         }
     }
     /// Forget every row: a world change or a respawn into another dimension.

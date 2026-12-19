@@ -2772,7 +2772,10 @@ pub struct RenderCapabilities {
     pub read_write_storage: Vec<RenderTargetFormat>,
     /// Whether the adapter runs compute shaders that use subgroup operations
     /// (`GL_KHR_shader_subgroup_*`). A [`crate::ComputePipeline`] that uses them is refused with
-    /// [`crate::ComputePipelineError::UnsupportedFeature`] without it.
+    /// [`crate::ComputePipelineError::UnsupportedFeature`] without it. A shader using
+    /// `subgroupBarrier()` also needs the adapter's subgroup barrier support, which DirectX 12
+    /// adapters lack, so it can be refused with [`crate::ComputePipelineError::UnsupportedFeature`]
+    /// even when `subgroup` is `true`.
     pub subgroup: bool,
     /// Whether an indirect draw's `first_instance` may be non-zero on this adapter
     /// (`INDIRECT_FIRST_INSTANCE`).

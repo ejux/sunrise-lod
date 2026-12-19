@@ -9,8 +9,13 @@ use sunrise_core::nbt::DISK_WRITE_NESTING_GUARD;
 
 fn value_codec() -> AttachmentCodec<i32> {
     AttachmentCodec {
-        encode: |value| Ok(Compound::from_iter([("value".into(), Tag::Int(*value))])),
-        decode: |tag| match tag.get(&"value".into()) {
+        encode: |value, _| {
+            Ok(Some(Compound::from_iter([(
+                "value".into(),
+                Tag::Int(*value),
+            )])))
+        },
+        decode: |tag, _| match tag.get(&"value".into()) {
             Some(Tag::Int(value)) => Ok(*value),
             _ => Err(AttachmentError::Decode),
         },
@@ -32,6 +37,21 @@ fn store(key: &AttachmentKey<i32>, value: i32) -> Attachments {
         .unwrap();
     store
 }
+fn disk_data(entries: Compound) -> ChunkDiskData {
+    ChunkDiskData::from_nbt(
+        entries,
+        sunrise_mod_runtime::attachments::SharedCodecContext::empty(),
+    )
+}
+
+fn capture(context: &ChunkDiskContext, store: &Attachments) -> Option<ChunkDiskJob> {
+    ChunkDiskJob::capture(
+        context,
+        store,
+        sunrise_mod_runtime::attachments::SharedCodecContext::empty(),
+    )
+}
+
 fn context(phase: ChunkDiskPhase) -> ChunkDiskContext {
     ChunkDiskContext::new(
         WorldEpoch::new(17),
@@ -124,9 +144,7 @@ fn host_borrows_the_captured_context() {
 fn capture_7_callback_8_live_9() {
     with_listener(|calls, value| {
         let mut live = store(&value, 7);
-        let job = ChunkDiskJob::capture(&context(ChunkDiskPhase::Save), &live)
-            .unwrap()
-            .unwrap();
+        let job = capture(&context(ChunkDiskPhase::Save), &live).unwrap();
         value
             .live()
             .unwrap()
@@ -150,9 +168,7 @@ fn capture_7_callback_8_live_9() {
 #[test]
 fn load_disk_8_callback_increment_publishes_9_once() {
     with_listener(|calls, value| {
-        let job = ChunkDiskJob::capture(&context(ChunkDiskPhase::Load), &store(&value, 8))
-            .unwrap()
-            .unwrap();
+        let job = capture(&context(ChunkDiskPhase::Load), &store(&value, 8)).unwrap();
         assert_eq!(read(&value, &run(&job)), 9);
         assert_eq!(read(&value, &run(&job)), 9);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -199,16 +215,12 @@ fn panicking_chunk_listener_restores_only_its_edits_and_poison_does_not_stop_oth
     .collect::<Vec<_>>();
     testing::with_dispatch(mods.into(), || {
         let original = store(&value, 7);
-        let first = ChunkDiskJob::capture(&context(ChunkDiskPhase::Save), &original)
-            .unwrap()
-            .unwrap();
+        let first = capture(&context(ChunkDiskPhase::Save), &original).unwrap();
         let entries = run(&first);
         assert_eq!(read(&value, &entries), 8);
         assert_eq!(read(&other, &entries), 18);
         assert_eq!(calls.load(Ordering::Relaxed), 3);
-        let second = ChunkDiskJob::capture(&context(ChunkDiskPhase::Save), &original)
-            .unwrap()
-            .unwrap();
+        let second = capture(&context(ChunkDiskPhase::Save), &original).unwrap();
         assert_eq!(run(&second), entries);
         assert_eq!(calls.load(Ordering::Relaxed), 5);
     });
@@ -219,8 +231,8 @@ fn codec_failure_is_local_to_its_typed_operation() {
     let (broken_record, broken) = crate::parts::registered_attachment_fixture(
         "disk_fixture",
         AttachmentDescriptor::new("disk_fixture:broken", || 0i32).serialize(AttachmentCodec {
-            encode: |_| Err(AttachmentError::Encode),
-            decode: |_| Ok(7),
+            encode: |_, _| Err(AttachmentError::Encode),
+            decode: |_, _| Ok(7),
         }),
     );
     let (good_record, good) = crate::parts::registered_attachment_fixture(
@@ -234,8 +246,10 @@ fn codec_failure_is_local_to_its_typed_operation() {
         )]),
         ..Default::default()
     });
-    let saved = store(&good, 7).try_to_nbt().unwrap();
-    let mut data = ChunkDiskData::from_nbt(saved);
+    let saved = store(&good, 7)
+        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+        .unwrap();
+    let mut data = disk_data(saved);
     // Propagating one refusal aborts the savepoint, including an earlier edit.
     assert!(
         data.transaction(|savepoint| {
@@ -268,16 +282,13 @@ fn opaque(value: Tag) -> Compound {
 fn attachment_capture_does_not_preencode_or_refuse_nbt() {
     // Values above the old ad hoc 65,536-byte and depth-64 caps pass through to the real disk writer.
     let large = opaque(Tag::ByteArray(vec![0; 70_000]));
-    assert_eq!(ChunkDiskData::from_nbt(large.clone()).finish(), large);
+    assert_eq!(disk_data(large.clone()).finish(), large);
     let mut deep = Tag::Int(1);
     for _ in 0..70 {
         deep = Tag::List(vec![deep]);
     }
     let deep_entries = opaque(deep);
-    assert_eq!(
-        ChunkDiskData::from_nbt(deep_entries.clone()).finish(),
-        deep_entries
-    );
+    assert_eq!(disk_data(deep_entries.clone()).finish(), deep_entries);
 
     // The callback boundary also retains the input that the ordinary writer may refuse.
     let mut too_deep = Tag::Int(1);
@@ -285,7 +296,7 @@ fn attachment_capture_does_not_preencode_or_refuse_nbt() {
         too_deep = Tag::List(vec![too_deep]);
     }
     let opaque = opaque(too_deep);
-    assert_eq!(ChunkDiskData::from_nbt(opaque.clone()).finish(), opaque);
+    assert_eq!(disk_data(opaque.clone()).finish(), opaque);
 }
 
 #[test]
@@ -294,28 +305,28 @@ fn disk_operations_use_only_persistence_codec_and_never_invoke_sync_codec() {
         "disk_fixture",
         AttachmentDescriptor::new("disk_fixture:dual", || 5i32)
             .serialize(value_codec())
-            .sync(AttachmentCodec {
-                encode: |_| Err(AttachmentError::Encode),
-                decode: |_| Err(AttachmentError::Decode),
+            .sync(AttachmentSyncCodec {
+                encode: |_, _, _| Err(AttachmentError::Encode),
+                decode: |_, _| Err(AttachmentError::Decode),
             }),
     );
-    let mut data = ChunkDiskData::from_nbt(Compound::new());
+    let mut data = disk_data(Compound::new());
     assert_eq!(data.get(&dual).unwrap(), 5);
     data.set(&dual, 12).unwrap();
     assert_eq!(data.get(&dual).unwrap(), 12);
     let saved = data.finish();
-    let mut reload = ChunkDiskData::from_nbt(saved);
+    let mut reload = disk_data(saved);
     assert_eq!(reload.get(&dual).unwrap(), 12);
     assert_eq!(reload.remove(&dual).unwrap(), Some(12));
     let after_remove = reload.finish();
-    let mut verify = ChunkDiskData::from_nbt(after_remove);
+    let mut verify = disk_data(after_remove);
     assert_eq!(verify.remove(&dual).unwrap(), None);
 }
 
 #[test]
 fn unknown_attachment_survives_typed_edit() {
     let value = install_value();
-    let mut data = ChunkDiskData::from_nbt(opaque(Tag::Int(7)));
+    let mut data = disk_data(opaque(Tag::Int(7)));
     data.set(&value, 8).unwrap();
     let result = data.finish();
     assert_eq!(
@@ -331,11 +342,7 @@ fn zero_subscribers_over_100_saves_creates_no_jobs_or_callbacks() {
         let snapshot = store(&value, 7);
         let context = context(ChunkDiskPhase::Save);
         for _ in 0..100 {
-            assert!(
-                ChunkDiskJob::capture(&context, &snapshot)
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(capture(&context, &snapshot).is_none());
         }
     });
 }
@@ -357,8 +364,10 @@ fn type_without_persistence_codec_refuses_locally_naming_type_and_capability() {
         )]),
         ..Default::default()
     });
-    let saved = store(&value, 7).try_to_nbt().unwrap();
-    let mut data = ChunkDiskData::from_nbt(saved);
+    let saved = store(&value, 7)
+        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+        .unwrap();
+    let mut data = disk_data(saved);
     let refusal = data.get(&unsaved).unwrap_err();
     assert_eq!(refusal.key, "disk_fixture:unsaved");
     assert_eq!(
@@ -373,7 +382,9 @@ fn type_without_persistence_codec_refuses_locally_naming_type_and_capability() {
 #[test]
 fn stale_key_refuses_locally_without_poisoning_unrelated_edits() {
     let stale = install_value();
-    let saved = store(&stale, 7).try_to_nbt().unwrap();
+    let saved = store(&stale, 7)
+        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+        .unwrap();
     let (fresh_record, fresh) = crate::parts::registered_attachment_fixture(
         "disk_fixture",
         AttachmentDescriptor::new("disk_fixture:value", || 0i32).serialize(value_codec()),
@@ -390,7 +401,7 @@ fn stale_key_refuses_locally_without_poisoning_unrelated_edits() {
         ..Default::default()
     });
 
-    let mut data = ChunkDiskData::from_nbt(saved);
+    let mut data = disk_data(saved);
     let refusal = data.get(&stale).unwrap_err();
     assert_eq!(refusal.key, "disk_fixture:value");
     assert_eq!(

@@ -11,9 +11,9 @@ use crate::{AttributeModifier, EntityRef, EquipmentSlot, Identifier, ItemStack, 
 pub enum UnspawnedMobError {
     /// The retained custom name exceeds the component boundary.
     Text(crate::text::TextFormError),
-    /// This mob's type has no such attribute, or the game keeps no mob behind this loan (the
-    /// ender dragon, which it stores apart from mobs, or a position check where the game creates
-    /// the mob later from saved data or the world generator).
+    /// This mob's type has no such attribute or cannot be a baby, or the game keeps no mob behind
+    /// this loan (the ender dragon, which it stores apart from mobs, or a position check where
+    /// the game creates the mob later from saved data or the world generator).
     Unsupported,
     /// The value is refused: an unknown attribute, a non-finite number, a modifier id the
     /// attribute already has, an empty or full tag list, invalid item data, an out-of-bounds
@@ -73,6 +73,11 @@ pub trait UnspawnedMobWrite: UnspawnedMobRead {
     fn add_tag(&mut self, tag: &str) -> Result<bool, UnspawnedMobError>;
     fn remove_tag(&mut self, tag: &str) -> Result<bool, UnspawnedMobError>;
     fn set_custom_name(&mut self, name: Option<Text>) -> Result<(), UnspawnedMobError>;
+    fn set_no_ai(&mut self, on: bool) -> Result<(), UnspawnedMobError>;
+    fn set_silent(&mut self, on: bool) -> Result<(), UnspawnedMobError>;
+    fn set_baby(&mut self, baby: bool) -> Result<(), UnspawnedMobError>;
+    fn set_health(&mut self, health: f32) -> Result<(), UnspawnedMobError>;
+    fn set_fire_ticks(&mut self, ticks: i32) -> Result<(), UnspawnedMobError>;
 }
 
 /// A read-only scoped borrow of a spawn candidate. `spawn_cluster_size` lends the mob after
@@ -249,6 +254,38 @@ impl<'a> UnspawnedMobEditor<'a> {
     /// before changing the mob's name.
     pub fn set_custom_name(&mut self, name: Option<Text>) -> Result<(), UnspawnedMobError> {
         self.inner.set_custom_name(name)
+    }
+
+    /// Turns the mob's AI off or on (`Mob.setNoAi`, saved as `NoAI`): with no AI it runs no
+    /// goals or brain and does not move by itself.
+    pub fn set_no_ai(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_no_ai(on)
+    }
+
+    /// Silences the mob or lets it make sounds again (`Entity.setSilent`, saved as `Silent`).
+    pub fn set_silent(&mut self, on: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_silent(on)
+    }
+
+    /// Makes the mob a baby or an adult (`Mob.setBaby`): an ageable mob through its age, and
+    /// zombies, piglins and zoglins through their own baby flag. A baby state is refused with
+    /// `Unsupported` for a mob that cannot be a baby; an adult one changes nothing there.
+    /// Finalization may still roll a baby afterwards.
+    pub fn set_baby(&mut self, baby: bool) -> Result<(), UnspawnedMobError> {
+        self.inner.set_baby(baby)
+    }
+
+    /// Sets the mob's health (`LivingEntity.setHealth`), kept between 0 and its max health as
+    /// it stands now; set the max health attribute first to raise it. A non-finite value is
+    /// refused with `Invalid`.
+    pub fn set_health(&mut self, health: f32) -> Result<(), UnspawnedMobError> {
+        self.inner.set_health(health)
+    }
+
+    /// Sets the ticks the mob has left to burn (`Entity.setRemainingFireTicks`, saved as
+    /// `Fire`): a positive count sets it on fire, unless it is fire immune; 0 puts it out.
+    pub fn set_fire_ticks(&mut self, ticks: i32) -> Result<(), UnspawnedMobError> {
+        self.inner.set_fire_ticks(ticks)
     }
 }
 

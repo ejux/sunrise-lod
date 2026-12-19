@@ -4,9 +4,15 @@
 //! vanilla. This is the vanilla half: its uniform blocks and samplers, where its includes live
 //! (26.3's `#include` and the older `#moj_import`, which pastes a file once, as
 //! `GlslPreprocessor` imported them), and the define its compiler gives every program.
+//!
+//! naga's GLSL front end recurses over the shape of the code with no limit of its own, and a
+//! stack overflow ends the process: each stage, its includes pasted and its directives run as
+//! naga will read it, is checked by the shader guard first ([`guard::refusal`]).
 
+use naga::ShaderStage;
 use naga::front::glsl::InterfaceLimits;
 use sunrise_glsl::{Error, Expanded, Glue, ImportError, Includes, Inputs, Stages, Translated};
+use sunrise_mod_pipeline::guard;
 
 /// Vanilla's uniform blocks (`shaders/include/*.glsl`) and their bindings in set 0.
 pub const BLOCKS: [(&str, u32); 4] = [
@@ -118,7 +124,36 @@ pub fn translate_core_at(
         defines: &defines,
         includes: &includes(&read),
     };
+    let stages = [
+        (
+            sources.vertex,
+            sources.vertex_file,
+            sources.vertex_dir,
+            ShaderStage::Vertex,
+        ),
+        (
+            sources.fragment,
+            sources.fragment_file,
+            sources.fragment_dir,
+            ShaderStage::Fragment,
+        ),
+    ];
+    for (text, file, dir, stage) in stages {
+        guarded_stage(text, file, dir, &inputs).map_err(|e| vec![e.with_stage(stage)])?;
+    }
     sunrise_glsl::translate(sources, &inputs, glue, provided)
+}
+
+/// The stage `text` (the file `file` in `dir`) as naga will read it, its includes pasted and its
+/// directives run under `inputs`' defines, refused where the shader guard refuses it.
+fn guarded_stage(text: &str, file: &str, dir: &str, inputs: &Inputs) -> Result<(), Error> {
+    let expanded =
+        sunrise_glsl::expand_includes(text, file, dir, inputs.includes, Some(inputs.defines))?;
+    let parsed = sunrise_glsl::run_directives(&expanded, inputs.defines)?;
+    match guard::refusal(parsed.text()) {
+        Some((at, message)) => Err(parsed.error_at(at, message)),
+        None => Ok(()),
+    }
 }
 
 /// Whether `device` can make `program`'s pipeline `pipeline`, drawing into `targets` (their
@@ -282,5 +317,68 @@ mod tests {
                 "minecraft:shaders/include/fog.glsl".into()
             ))
         );
+    }
+
+    /// naga's GLSL front end recurses once per term of an operator chain and once per level of
+    /// nesting, with no limit of its own, and a stack overflow ends the process: a pack's shader
+    /// that deep is refused before naga parses it, at the pack's line. Each runs on a 2 MiB
+    /// thread, so one the guard let through fails at once.
+    #[test]
+    fn shaders_too_deep_for_naga_are_refused() {
+        const VSH: &str = "#version 330\nlayout(location = 0) out vec2 texCoord;\n\
+            void main() {\n    vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n    \
+            gl_Position = vec4(uv * vec2(2, 2) + vec2(-1, -1), 0.0, 1);\n    texCoord = uv;\n}\n";
+        let translate = |statement: String| {
+            let fsh = format!(
+                "#version 330\nlayout(location = 0) in vec2 texCoord;\n\
+                 layout(location = 0) out vec4 fragColor;\nvoid main() {{\n    \
+                 float a = 0.5;\n    bool b = a > 0.0;\n    float x = 0.0;\n    {statement}\n    \
+                 fragColor = vec4(x);\n}}\n"
+            );
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let glue = &crate::gfx::core_lightmap::GLUE;
+                    translate_core_with(VSH, &fsh, &[], &|_| None, glue, &|_| true)
+                        .map(drop)
+                        .map_err(|errors| {
+                            let e = &errors[0];
+                            (e.file.clone(), e.line, e.stage, e.message.clone())
+                        })
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let fragment = "minecraft:shaders/core/core.fsh".to_owned();
+        let refused_at = |statement: String, line: u32| {
+            let (file, at, stage, message) = translate(statement).unwrap_err();
+            let expected = (&fragment, line, Some(ShaderStage::Fragment));
+            assert_eq!((&file, at, stage), expected, "{message}");
+        };
+        // #2546's case: a chain of 199 terms used 199 times through a `#define` is under the cap
+        // as written and 39 601 terms as naga reads it: refused at the line that uses it.
+        let define = format!(
+            "#define T a{}\n    x = T{};",
+            "+a".repeat(198),
+            "+T".repeat(198)
+        );
+        refused_at(define, 9);
+        for statement in [
+            format!("x = a{};", "+a".repeat(10_000)),
+            format!("x = {}a{};", "(".repeat(10_000), ")".repeat(10_000)),
+            format!("x = {}a;", "- ".repeat(10_000)),
+            format!("{}x = 1.0;", "if (b) ".repeat(10_000)),
+        ] {
+            refused_at(statement, 8);
+        }
+        // What the bounds let through still translates.
+        for statement in [
+            format!("x = a{};", "+a".repeat(150)),
+            format!("x = {}a{};", "(".repeat(190), ")".repeat(190)),
+            format!("{}x = 1.0;", "if (b) ".repeat(190)),
+        ] {
+            translate(statement).unwrap();
+        }
     }
 }

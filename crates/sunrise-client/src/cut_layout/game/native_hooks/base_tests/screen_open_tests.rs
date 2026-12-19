@@ -1245,3 +1245,238 @@ fn a_mod_screen_over_a_menu_goes_through_the_public_guard_and_mod_screen_open_re
         drop(event_loop);
     });
 }
+
+/// Ruling item 5 end-to-end `ClientGame` lifecycle test:
+/// 1) Video Settings with Video+ off keeps vanilla rows (incl. Graphics API) and mounts no Video+ button.
+/// 2) First click of the `Video+...` button on `video_settings` (before any draw) opens `video_plus` as a child.
+/// 3) Parent stack (`Options -> video_plus -> child_mod -> close -> video_plus`), vetoed child open,
+///    and replacement `mod_screen_open` clearing `screen_parent_stack`.
+/// 4) `HDR Calibration -> video_plus -> Video Settings` chain (including HDR refusal when inactive,
+///    vetoed Back keeping calibration open, and accepted Back popping once).
+/// 5) Deferred settings save on `Screen::Mod` removal (`mod_settings_dirty`).
+#[test]
+#[ignore = "daily"]
+fn child_screen_lifecycle_parent_stack_veto_hdr_chain_and_first_click() {
+    if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+        "cut_layout::game::native_hooks::base::screen_open_tests::child_screen_lifecycle_parent_stack_veto_hdr_chain_and_first_click",
+        "SUNRISE_CHILD_SCREEN_LIFECYCLE_CHILD",
+        &["window"],
+    ) {
+        return;
+    }
+    use crate::game::native_hooks::base::screen_widgets_tests::{
+        attach_offscreen_window, move_mouse, send_mouse_button,
+    };
+    use mod_api::client::widgets::Button;
+    use mod_api::prelude::ClientOptionsClientHost;
+    use mod_api::{RenderControlsChange, ScreenInitPostEvent, ScreenTarget, Text as ApiText};
+    use sunrise_client::options_ui::Page;
+    use winit::event::MouseButton;
+
+    // 1-5) Single offscreen window per process (`winit` forbids recreating `EventLoop`).
+    crate::game::server_side::native_entity_refs::tests::with_client_game(|game| {
+        let (event_loop, win_id) = attach_offscreen_window(game);
+
+        // 1) Video Settings with Video+ off: startup gate + vanilla Graphics API row intact, no Video+ button.
+        with_mods(Arc::from([]), || {
+            // The gate as a state function: with no provider mod, `gate_render_overrides(false)` gives
+            // the vanilla effective values and `true` restores the saved ones. This does not check that
+            // startup calls it before those settings are read.
+            let mut gated = sunrise_client::settings::Settings::default();
+            gated.set_render_distance(64);
+            gated.sunrise.workers = 6;
+            gated.sunrise.translucent_batching = false;
+            gated.sunrise.hdr_smooth_gradients = false;
+            gated.sunrise_saved = gated.sunrise.clone();
+            gated.gate_render_overrides(false);
+            assert_eq!(gated.render_distance, 32);
+            assert_eq!(gated.sunrise.workers, 0);
+            assert!(gated.sunrise.translucent_batching);
+            assert!(gated.sunrise.hdr_smooth_gradients);
+            gated.gate_render_overrides(true);
+            assert_eq!(gated.render_distance, 64);
+            assert_eq!(gated.sunrise.workers, 6);
+            assert!(!gated.sunrise.translucent_batching);
+            assert!(!gated.sunrise.hdr_smooth_gradients);
+
+            game.open_options_at(false, Page::Video);
+            assert_eq!(game.client.screen, Screen::Options);
+            assert_eq!(game.client.chat_ui.options.page(), Page::Video);
+            assert_eq!(
+                game.client.chat_ui.options.page().screen_id(),
+                "video_settings"
+            );
+            let widgets = game.screen_widgets().expect("options widgets");
+            assert!(
+                !widgets.children().iter().any(|c| c
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| format!("{m:?}").contains("Video+"))),
+                "no Video+ button should mount when Video+ is off"
+            );
+            assert!(
+                widgets.children().iter().any(|c| c
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| format!("{m:?}").contains("options.graphicsApi"))),
+                "vanilla Graphics API row must stay on Video Settings when Video+ is off; widgets={:?}",
+                widgets
+                    .children()
+                    .iter()
+                    .filter_map(|c| c.message.as_ref().map(|m| format!("{m:?}")))
+                    .collect::<Vec<_>>()
+            );
+        });
+
+        // 2-5) With a Video+-shaped mod active: first click, parent stack, veto, HDR chain, deferred save.
+        struct LifecycleMod {
+            answer: Arc<Mutex<Option<ScreenOpening>>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for LifecycleMod {
+            fn screen_opening(
+                &self,
+                _host: &dyn ClientHost,
+                _event: &mut ScreenOpeningEvent<'_>,
+            ) -> Option<ScreenOpening> {
+                self.answer.lock().unwrap().clone()
+            }
+            fn screen_init_post(
+                &self,
+                _host: &dyn ClientHost,
+                event: &mut ScreenInitPostEvent<'_>,
+            ) {
+                if event.screen.id == "video_settings" {
+                    event.widgets.add_button(Button::new(
+                        [20.0, 20.0, 98.0, 20.0],
+                        ApiText::literal("Video+..."),
+                        |_, host| {
+                            let _ = host.mod_screen_open_child("video_plus");
+                        },
+                    ));
+                }
+            }
+        }
+
+        let answer = Arc::new(Mutex::new(None));
+        let mods: Arc<[ModEntry]> = vec![ModEntry::new(
+            "video_plus",
+            Box::new(LifecycleMod {
+                answer: answer.clone(),
+            }),
+        )]
+        .into();
+
+        with_mods(mods, || {
+            game.set_screen(Screen::Playing);
+            // Open Video Settings directly (no draw before first click).
+            game.open_options_at(false, Page::Video);
+            game.settle_options_page();
+            assert_eq!(game.client.chat_ui.options.page(), Page::Video);
+            assert_eq!(
+                game.client.chat_ui.options.page().screen_id(),
+                "video_settings"
+            );
+
+            // First click on the mounted Video+... button (before any draw).
+            move_mouse(game, win_id, 50.0, 30.0);
+            send_mouse_button(game, win_id, MouseButton::Left, true);
+            send_mouse_button(game, win_id, MouseButton::Left, false);
+            assert_eq!(game.client.screen, Screen::Mod);
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+
+            // Deferred save while on Screen::Mod: apply_render_controls marks dirty instead of saving per step.
+            let mut change = RenderControlsChange::default();
+            change.sky = Some(false);
+            ClientOptionsClientHost::apply_render_controls(game, &change);
+            assert!(game.test_mod_settings_dirty());
+
+            // Vetoed child open leaves video_plus and stack intact.
+            *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+            assert!(!game.mod_screen_open_child("child_mod"));
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+            *answer.lock().unwrap() = None;
+
+            // Nested child open pushes Mod("video_plus"), close pops back to video_plus keeping [Options].
+            assert!(game.mod_screen_open_child("child_mod"));
+            assert_eq!(game.mod_screen(), Some("child_mod"));
+            assert_eq!(game.test_parent_stack_len(), 2);
+            game.close_mod_screen();
+            assert_eq!(game.client.screen, Screen::Mod);
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+
+            // HDR calibration refused when HDR output is inactive.
+            assert!(!game.open_vanilla_screen_child(ScreenTarget::HdrCalibration));
+            assert_eq!(game.client.screen, Screen::Mod);
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+
+            // Enable HDR output, open HDR calibration as child of video_plus.
+            game.client.chat_ui.options.set_test_hdr_active(true);
+            assert!(game.open_vanilla_screen_child(ScreenTarget::HdrCalibration));
+            assert_eq!(game.client.screen, Screen::Options);
+            assert_eq!(game.client.chat_ui.options.page(), Page::HdrCalibration);
+            // Transitioning off Screen::Mod flushed mod_settings_dirty.
+            assert!(!game.test_mod_settings_dirty());
+            assert_eq!(game.test_parent_stack_len(), 2);
+
+            // Vetoed Back from HDR calibration leaves calibration open and stack intact.
+            *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+            let _ = game.client.chat_ui.options.back(&mut game.client.settings);
+            game.settle_options_page();
+            assert_eq!(game.client.screen, Screen::Options);
+            assert_eq!(game.client.chat_ui.options.page(), Page::HdrCalibration);
+            assert_eq!(game.test_parent_stack_len(), 2);
+            *answer.lock().unwrap() = None;
+
+            // Accepted Back pops ONCE -> video_plus with [Options] still on stack.
+            let _ = game.client.chat_ui.options.back(&mut game.client.settings);
+            game.settle_options_page();
+            assert_eq!(game.client.screen, Screen::Mod);
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+
+            // Close video_plus -> returns to originating Video Settings.
+            game.close_mod_screen();
+            assert_eq!(game.client.screen, Screen::Options);
+            assert_eq!(game.client.chat_ui.options.page(), Page::Video);
+            assert_eq!(game.test_parent_stack_len(), 0);
+
+            // Keyboard activation of the mounted Video+... button (focus + Enter opens video_plus).
+            let vp_id = game
+                .screen_widgets()
+                .expect("video_settings widgets")
+                .children()
+                .iter()
+                .find(|c| {
+                    c.message
+                        .as_ref()
+                        .is_some_and(|m| format!("{m:?}").contains("Video+"))
+                })
+                .expect("Video+ button mounted")
+                .id;
+            assert!(game.screen_widgets().unwrap().set_initial_focus(vp_id));
+            crate::game::native_hooks::base::screen_widgets_tests::send_key_control(
+                game,
+                "key enter tap",
+            );
+            assert_eq!(game.client.screen, Screen::Mod);
+            assert_eq!(game.mod_screen(), Some("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+            game.close_mod_screen();
+            assert_eq!(game.client.screen, Screen::Options);
+            assert_eq!(game.client.chat_ui.options.page(), Page::Video);
+
+            // Replacement open (`mod_screen_open`) clears parent stack (base behaviour preserved).
+            assert!(game.mod_screen_open_child("video_plus"));
+            assert_eq!(game.test_parent_stack_len(), 1);
+            assert!(game.mod_screen_open("other_mod"));
+            assert_eq!(game.mod_screen(), Some("other_mod"));
+            assert_eq!(game.test_parent_stack_len(), 0);
+        });
+
+        drop(event_loop);
+    });
+}

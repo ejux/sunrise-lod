@@ -509,7 +509,6 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
             }
             self.renderer_for(
                 window.clone(),
-                &models.pack,
                 &models.client_pack,
                 &models.gui,
                 Some(device),

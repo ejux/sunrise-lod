@@ -233,6 +233,12 @@ impl<'a> BlockEntityClientScope<'a> {
         self.0.route_kind()
     }
 
+    // hidden: dispatch routes block-entity parts by registry slot when already resolved.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<crate::BlockEntityTypeKey> {
+        self.0.route_kind_key()
+    }
+
     /// Lend the client copy for `f`. Once `f` returns, you can use the Host
     /// and then ask for the view again. Each loan checks the client level,
     /// chunk residency and generation; removal or replacement returns `None`
@@ -272,6 +278,12 @@ impl<'a> BlockEntityClientReadScope<'a> {
     #[doc(hidden)]
     pub fn route_kind(&self) -> Option<&str> {
         self.0.route_kind()
+    }
+
+    // hidden: dispatch routes block-entity parts by registry slot when already resolved.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<crate::BlockEntityTypeKey> {
+        self.0.route_kind_key()
     }
 
     /// Lend the client copy for `f`. Returns `None` if the copy is no longer resident.
@@ -373,6 +385,9 @@ pub trait ResidentBlockEntityReadOnly {
 #[doc(hidden)]
 pub trait BlockEntityClientAccess {
     fn route_kind(&self) -> Option<&str>;
+    fn route_kind_key(&self) -> Option<crate::BlockEntityTypeKey> {
+        None
+    }
     fn with_view(&mut self, f: &mut dyn FnMut(BlockEntityReadView<'_>));
     fn host(&mut self) -> &mut dyn ClientHost;
 }
@@ -382,6 +397,9 @@ pub trait BlockEntityClientAccess {
 #[doc(hidden)]
 pub trait BlockEntityClientReadAccess {
     fn route_kind(&self) -> Option<&str>;
+    fn route_kind_key(&self) -> Option<crate::BlockEntityTypeKey> {
+        None
+    }
     fn with_view(&self, f: &mut dyn FnMut(BlockEntityReadView<'_>));
     fn host(&self) -> &dyn ClientHost;
 }

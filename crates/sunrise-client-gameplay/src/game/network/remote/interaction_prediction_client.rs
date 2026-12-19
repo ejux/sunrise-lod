@@ -279,7 +279,7 @@ impl crate::game::ClientGame<'_> {
                 .boats
                 .iter()
                 .enumerate()
-                .find(|(_, b)| b.id as i32 == hit.id)
+                .find(|(_, b)| b.core.id as i32 == hit.id)
                 .is_some_and(|(i, b)| {
                     boat_interact_passes(
                         b.chest,
@@ -293,15 +293,15 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id as i32 == hit.id)
+                .find(|c| c.core.id as i32 == hit.id)
                 .map(|c| {
-                    let ridden = self.common.riding == Some(c.id)
+                    let ridden = self.common.riding == Some(c.core.id)
                         || self
                             .common
                             .entities
                             .mobs
                             .iter()
-                            .any(|m| m.extra.mount == Some(c.id));
+                            .any(|m| m.extra.mount == Some(c.core.id));
                     (
                         c.kind.interact_passes(
                             sneaking,
@@ -347,13 +347,13 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tnts
                 .iter()
-                .any(|t| t.id as i32 == hit.id)
+                .any(|t| t.core.id as i32 == hit.id)
                 || self
                     .common
                     .entities
                     .falling
                     .iter()
-                    .any(|f| f.id as i32 == hit.id);
+                    .any(|f| f.core.id as i32 == hit.id);
             let passes = self
                 .client
                 .remote
@@ -381,7 +381,7 @@ impl crate::game::ClientGame<'_> {
             // a successful boarding click, not on SetPassengers (commands
             // can mount a player without this interaction).
             if let Some(i) = self.common.entities.carts.iter().position(|c| {
-                c.id as i32 == hit.id
+                c.core.id as i32 == hit.id
                     && c.kind == sunrise_gameplay_common::game::minecarts::CartKind::Rideable
             }) {
                 self.common
@@ -391,7 +391,7 @@ impl crate::game::ClientGame<'_> {
             }
             // MinecartCommandBlock.interact on the client: the editor opens.
             if self.common.entities.carts.iter().any(|c| {
-                c.id as i32 == hit.id
+                c.core.id as i32 == hit.id
                     && c.kind == sunrise_gameplay_common::game::minecarts::CartKind::CommandBlock
             }) {
                 self.open_cart_command_block(hit.id as u32);
@@ -408,7 +408,7 @@ impl crate::game::ClientGame<'_> {
         if let Some((i, distance, location)) = self.mob_hit()
             && self.before_block(distance)
         {
-            let id = self.common.entities.mobs[i].id as i32;
+            let id = self.common.entities.mobs[i].core.id as i32;
             self.send(interact_packet(id, location));
             if let Some(done) = self.entity_interaction(hand, id) {
                 return done;

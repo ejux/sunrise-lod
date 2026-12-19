@@ -360,10 +360,7 @@ class DynaRoutingTests(unittest.TestCase):
         self.assertNotIn("permissions", blocks["verify"])
         # verify-static only reads the pull request body: strictly read-only, no write privileges.
         self.assertEqual(blocks["verify-static"]["permissions"], {"contents": "read", "pull-requests": "read"})
-        # The watch for a dead pool runs off the pool, as one scheduled sweep, never as a job of each run.
         self.assertNotIn("pool-watch", blocks)
-        self.assertEqual([job["runs-on"] for job in workflow("dyna-pool-watch.yml")["jobs"].values()],
-                         ["ubuntu-latest"])
         self.assertEqual(gate["permissions"], {"contents": "read"})
 
     def test_split_jobs_are_independent_fail_closed_and_share_routing(self):
@@ -812,15 +809,23 @@ class DynaRoutingTests(unittest.TestCase):
             cargo = bin_dir / "cargo"
             cargo.write_text(f"#!/bin/sh\necho \"$*\" >> {calls}\n")
             cargo.chmod(0o755)
+            # The step reads the vanilla build from tools/lab.py: here the real one's definition.
+            from tools import lab
+            (tree / "tools" / "lab.py").write_text(
+                f"VANILLA_FEATURES = {lab.VANILLA_FEATURES!r}\nVANILLA_GAME = {lab.VANILLA_GAME!r}\n")
+            vanilla = " ".join(lab.VANILLA_GAME)
+            # The vanilla game and the client probe, as harnesses build them.
+            (tree / "tools" / "test_probe_parity.py").write_text(
+                "run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-client-lib', '--example', 'client_probe'])\n"
+                "run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client', "
+                "*lab.VANILLA_GAME])\n")
             # Two packages, one Cargo run each, as harnesses write them; a profile of its own builds elsewhere.
             (tree / "tools" / "test_lib_parity.py").write_text(
                 'run(["cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib", "x"])\n')
             (tree / "tools" / "test_game_parity.py").write_text(
                 "run(['cargo', 'test', '-p', 'sunrise-client', '--lib', 'y'])\n")
-            # sunrise-client's fixtures: their own binary, in each variant a harness asks lab for.
+            # sunrise-client's fixtures: their own binary, as lab builds it.
             (tree / "tools" / "test_fixture_parity.py").write_text("run([lab.parity_fixtures(), 'v'])\n")
-            (tree / "tools" / "test_vanilla_fixture_parity.py").write_text(
-                "run([lab.parity_fixtures(default_features=False), 'u'])\n")
             (tree / "tools" / "test_fast_parity.py").write_text(
                 'run(["cargo", "test", "--profile", "fast", "-p", "sunrise-world", "--lib", "z"])\n')
             # A package beside the client's, as dragon_contacts runs sunrise-gameplay's lib tests.
@@ -830,12 +835,14 @@ class DynaRoutingTests(unittest.TestCase):
                    "PARITY_LOG_DIR": temporary, "RUNNER_TEMP": temporary, "BUCKET": "1"}
             subprocess.run([BASH, "-e", "-c", script], cwd=tree, env=env, check=True)
             fixtures = "build --locked --profile test -p sunrise-parity-fixtures"
+            # The packages whose default features carry the extras build as the vanilla game does.
             self.assertEqual(calls.read_text().splitlines(), [
-                "test --locked --no-run -p sunrise-client --lib",
+                "build --profile fast -p sunrise-client-lib --example client_probe",
+                f"build --profile fast -p sunrise-game --bin sunrise-client {vanilla}",
+                f"test --locked --no-run -p sunrise-client --lib {vanilla}",
                 "test --locked --no-run -p sunrise-client-lib --lib",
                 "test --locked --no-run -p sunrise-gameplay --lib",
-                f"{fixtures} --features fixtures,client-defaults --bin sunrise-parity-fixtures",
-                f"{fixtures} --features fixtures --bin sunrise-parity-fixtures"])
+                f"{fixtures} --features fixtures,client --bin sunrise-parity-fixtures"])
             # A share builds only for the harnesses its plan gives it (a shard named NAME#N), and nothing for none.
             calls.unlink()
             (Path(temporary, "plan")).mkdir()

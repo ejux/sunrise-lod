@@ -143,7 +143,7 @@ fn check(current: Vec3, cells: &[([i32; 3], u32)], target: [i32; 3], face: u8) -
         world.set(p[0], p[1], p[2], BlockStateId(state)).unwrap();
     }
     let mut mob = super::tests::shulker();
-    mob.position = current;
+    mob.core.position = current;
     BlockSpace {
         world: &world,
         registry: &registry,

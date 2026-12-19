@@ -20,6 +20,7 @@ class RemoteOwnRocketTests(unittest.TestCase):
             rust_fn("follow_own_player", owner="sunrise-gameplay-common"),
             rust_fn("rocket_spark", owner="sunrise-client-gameplay"),
             rust_fn("remote_player_id", owner="sunrise-client-gameplay"),
+            rust_fn("with_lifted_rockets", owner="sunrise-client-gameplay"),
             rust_fn("tick_own_rockets", owner="sunrise-client-gameplay"),
         ])
         fixture = r'''
@@ -49,6 +50,8 @@ mod sunrise_world {
 mod sunrise_sim {
     pub mod join_seq { pub enum RestoreOrder { SurvivorsFirst } }
 }
+use sunrise_sim::join_seq::RestoreOrder;
+type JoinList<T> = Vec<T>;
 trait Lift: Default + Sized {
     fn lift(&mut self) -> Self { std::mem::take(self) }
     fn restore(&mut self, taken: Self, order: sunrise_sim::join_seq::RestoreOrder);
@@ -94,7 +97,9 @@ mod game {
 }
 struct Player { position: Vec3, velocity: Vec3, fall_flying: bool }
 #[derive(Default)]
-struct Rocket { id: u32, attached_to: Option<u32>, position: Vec3, velocity: Vec3 }
+struct Core { id: u32, position: Vec3, velocity: Vec3 }
+#[derive(Default)]
+struct Rocket { core: Core, attached_to: Option<u32> }
 struct EntityStore { rockets: Vec<Rocket> }
 struct CommonGame {
     clock: Clock, player: Option<Player>,
@@ -133,8 +138,8 @@ fn game(runs: bool) -> ClientGame {
             hotbar: rocket(), offhand: None, selected: 3,
             entities: EntityStore { rockets: vec![
                 Rocket { attached_to: Some(7), ..Rocket::default() },
-                Rocket { attached_to: Some(8), position: Vec3::new(1.0, 2.0, 3.0), ..Rocket::default() },
-                Rocket { attached_to: None, position: Vec3::new(4.0, 5.0, 6.0), ..Rocket::default() },
+                Rocket { attached_to: Some(8), core: Core { position: Vec3::new(1.0, 2.0, 3.0), ..Core::default() } },
+                Rocket { attached_to: None, core: Core { position: Vec3::new(4.0, 5.0, 6.0), ..Core::default() } },
             ] },
             yaw: 90.0, pitch: 0.0,
             world: World { random: sunrise_core::random::LegacyRandom(vec![3.0, -2.0, 3.0, -2.0]) },
@@ -155,7 +160,7 @@ fn hand(main_hand_left: bool, main: Option<ItemStack>, offhand: Option<ItemStack
     g.common.hotbar = main;
     g.common.offhand = offhand;
     g.tick_own_rockets();
-    at(g.common.entities.rockets[0].position)
+    at(g.common.entities.rockets[0].core.position)
 }
 fn main() {
     let mut g = game(true);
@@ -166,16 +171,16 @@ fn main() {
     assert_eq!(g.common.player.as_ref().unwrap().position, Vec3::new(10.0, 70.0, 20.0));
     // Facing west the right hand is north: half a block out at yaw + 80.
     let right = [10.0 - 0.0868, 70.0, 20.0 - 0.4924];
-    assert!(near(at(g.common.entities.rockets[0].position), right), "{:?}", g.common.entities.rockets[0].position);
-    assert!(near(at(g.common.entities.rockets[0].velocity), boosted));
+    assert!(near(at(g.common.entities.rockets[0].core.position), right), "{:?}", g.common.entities.rockets[0].core.position);
+    assert!(near(at(g.common.entities.rockets[0].core.velocity), boosted));
     // One firework spark at the rocket, drifting against the boosted motion
     // with a gaussian spread of 0.05 across it.
     let sparks = &g.client.particles.0.added;
     assert_eq!(sparks.len(), 1);
     assert!(near(sparks[0].0, right) && near(sparks[0].1, [0.15, 0.05, -0.1]), "{:?}", sparks);
     // Rockets of another entity, or free ones, tick with the other entities.
-    assert_eq!(g.common.entities.rockets[1].position, Vec3::new(1.0, 2.0, 3.0));
-    assert_eq!(g.common.entities.rockets[2].position, Vec3::new(4.0, 5.0, 6.0));
+    assert_eq!(g.common.entities.rockets[1].core.position, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(g.common.entities.rockets[2].core.position, Vec3::new(4.0, 5.0, 6.0));
 
     // The other arm: a left main arm, or a rocket only in the offhand.
     let left = [10.0 - 0.0868, 70.0, 20.0 + 0.4924];
@@ -189,7 +194,7 @@ fn main() {
     g.common.player.as_mut().unwrap().fall_flying = false;
     g.tick_own_rockets();
     assert_eq!(g.common.player.as_ref().unwrap().velocity, Vec3::new(0.0, -0.2, 1.0));
-    assert_eq!(g.common.entities.rockets[0].position, Vec3::new(10.0, 70.0, 20.0));
+    assert_eq!(g.common.entities.rockets[0].core.position, Vec3::new(10.0, 70.0, 20.0));
     assert_eq!(g.client.particles.0.added.len(), 1);
 
     // A frozen level ticks no entities.

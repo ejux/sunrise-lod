@@ -87,3 +87,17 @@ fn java_math_matches_native_engine_paths() {
     assert_eq!(api::round(-2.5), engine::round(-2.5));
     assert_eq!(api::round_f32(-2.5), engine::round_f32(-2.5));
 }
+
+#[test]
+fn mth_trig_has_vanillas_table_values() {
+    use crate::mth;
+    // Mth.DEG_TO_RAD and Mth.RAD_TO_DEG are float arithmetic on (float) Math.PI, which is not the
+    // float cast of the double quotient for 180 / PI: the constants vanilla's source states.
+    assert_eq!(mth::DEG_TO_RAD, 0.017_453_292_f32);
+    assert_eq!(mth::RAD_TO_DEG, 57.295_776_f32);
+    // Mth.sin(a) is SIN[(int) (a * 10430.378f) & 65535]: whole quarter turns land on exact entries.
+    assert_eq!(mth::sin(0.0), 0.0);
+    assert_eq!(mth::sin(std::f64::consts::FRAC_PI_2), 1.0);
+    assert_eq!(mth::cos(0.0), 1.0);
+    assert_eq!(mth::sin(-std::f64::consts::FRAC_PI_2), -1.0);
+}

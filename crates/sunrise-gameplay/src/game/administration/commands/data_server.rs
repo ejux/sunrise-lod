@@ -7,6 +7,7 @@ use sunrise_core::nbt::{Compound, Tag};
 #[allow(unused_imports)]
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::game::native_entity_base::owned;
+use sunrise_gameplay_common::game::potions_common::area_effect_cloud_to_nbt;
 #[allow(unused_imports)]
 use sunrise_level::containers::BlockEntity;
 #[allow(unused_imports)]
@@ -118,7 +119,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .map(|m| m.kind.id.clone());
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
                 if let Some(k) = kind {
@@ -139,7 +140,13 @@ impl crate::game::ServerGame<'_> {
                     .professions
                     .state_index(&new.extra.profession)
                     .is_none();
-                if let Some(slot) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(slot) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     // LivingEntity.readAdditionalSaveData only replaces a decoded
                     // Brain. A missing or unreadable memory map is not an empty map.
                     let unreadable_brain = !matches!(
@@ -149,7 +156,7 @@ impl crate::game::ServerGame<'_> {
                     let keep_liked_player =
                         unreadable_brain && slot.species() == sunrise_sim::mobs::Species::Allay;
                     // Runtime identity and lifetime stay on the resident owner.
-                    new.join = slot.join;
+                    new.core.join = slot.core.join;
                     new.random = slot.random.clone();
                     let old = sunrise_sim::join_seq::store_back(slot, new);
                     // Entity.load does not replace the live passenger graph or
@@ -221,7 +228,7 @@ impl crate::game::ServerGame<'_> {
                     // keeps: the next tick swaps the archetype modifiers.
                     slot.extra.adopted_body = old.extra.adopted_body;
                     slot.age = old.age;
-                    slot.previous = slot.position;
+                    slot.previous = slot.core.position;
                     // Wolf.readAdditionalSaveData initializes persistent anger at
                     // the live level clock, just as load_mob does on admission.
                     if slot.species() == sunrise_sim::mobs::Species::Wolf {
@@ -259,8 +266,14 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Item(id) => {
                 let mut new = entity_nbt::item_entity_from_nbt(&tag, id, 0.0).ok_or_else(stale)?;
-                if let Some(slot) = self.common.entities.dropped.iter_mut().find(|e| e.id == id) {
-                    new.join = slot.join;
+                if let Some(slot) = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter_mut()
+                    .find(|e| e.core.id == id)
+                {
+                    new.core.join = slot.core.join;
                     new.bob_offset = slot.bob_offset;
                     new.random = slot.random.clone();
                     new.synced_fire = slot.synced_fire;
@@ -296,14 +309,14 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 {
                     // Entity.load keeps the existing entity's firstTick state
                     // and its place in the level's join order.
                     new.first_tick = slot.first_tick;
                     new.random = slot.random.clone();
                     new.body_yaw = slot.body_yaw;
-                    new.join = slot.join;
+                    new.core.join = slot.core.join;
                     sunrise_sim::join_seq::store_back(slot, new);
                 }
                 self.merge_portal_cooldown(id, &tag);
@@ -353,12 +366,12 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .position(|b| b.id == id)
+                    .position(|b| b.core.id == id)
                     .ok_or_else(stale)?;
                 self.common.entities.boats.update(i, |b| {
-                    b.position = position;
+                    b.core.position = position;
                     b.previous = position;
-                    b.velocity = velocity;
+                    b.core.velocity = velocity;
                     b.yaw = yaw;
                     b.previous_yaw = yaw;
                     b.pitch = entity_nbt::rotation(&tag)[1];
@@ -393,13 +406,13 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .falling
                     .iter()
-                    .position(|f| f.id == id)
+                    .position(|f| f.core.id == id)
                     .ok_or_else(stale)?;
                 self.common.entities.falling.update(index, |falling| {
                     falling.state = state;
-                    falling.position = position;
+                    falling.core.position = position;
                     falling.previous = position;
-                    falling.velocity = velocity;
+                    falling.core.velocity = velocity;
                     falling.rotation = entity_nbt::loaded_rotation(&tag);
                     falling.age = age;
                     falling.no_gravity = no_gravity;
@@ -441,13 +454,13 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tnts
                     .iter_mut()
-                    .find(|tnt| tnt.id == id)
+                    .find(|tnt| tnt.core.id == id)
                     .ok_or_else(stale)?;
                 let fuse_changed = tnt.fuse != fuse;
                 let block_changed = effective(tnt.block_state) != effective(block_state);
-                tnt.position = position;
+                tnt.core.position = position;
                 tnt.previous = position;
-                tnt.velocity = entity_nbt::motion(&tag);
+                tnt.core.velocity = entity_nbt::motion(&tag);
                 tnt.rotation = entity_nbt::rotation(&tag);
                 tnt.fuse = fuse;
                 tnt.ground.on_ground = entity_nbt::flag(&tag, "OnGround");
@@ -478,12 +491,12 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .orbs
                     .iter_mut()
-                    .find(|o| o.id == id)
+                    .find(|o| o.core.id == id)
                     .ok_or_else(stale)?;
                 orb.rotation = new.rotation;
-                orb.position = new.position;
+                orb.core.position = new.core.position;
                 orb.previous = new.previous;
-                orb.velocity = new.velocity;
+                orb.core.velocity = new.core.velocity;
                 orb.value = new.value;
                 orb.age = new.age;
                 orb.ground.on_ground = new.ground.on_ground;
@@ -512,7 +525,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter_mut()
-                    .find(|trident| trident.id == id)
+                    .find(|trident| trident.core.id == id)
                     .ok_or_else(stale)?
                     .load_nbt(loaded, &tag, self.common.pack.assets.registry);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
@@ -526,7 +539,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .rockets
                     .iter_mut()
-                    .find(|r| r.id == id)
+                    .find(|r| r.core.id == id)
                     .ok_or_else(stale)?
                     .load_nbt(loaded);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
@@ -538,7 +551,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .position(|c| c.id == id)
+                    .position(|c| c.core.id == id)
                     .ok_or_else(stale)?;
                 let mut cart = self.common.entities.carts[i].clone();
                 cart.load(&tag).ok_or_else(stale)?;
@@ -557,10 +570,9 @@ impl crate::game::ServerGame<'_> {
                 // (`VariantUtils.readVariant(..).ifPresent`: an unknown or
                 // unreadable one keeps the painting's).
                 let uuid = self.uuid_for(id);
-                let (pos, facing) =
-                    entity_nbt::painting_placement_from_nbt(&tag).ok_or_else(stale)?;
-                let known = entity_nbt::painting_from_nbt(&tag)
-                    .and_then(|(_, _, v)| world_paintings!(self).get(&v?).cloned());
+                let (pos, facing, variant) =
+                    entity_nbt::painting_from_nbt(&tag).ok_or_else(stale)?;
+                let known = variant.and_then(|key| world_paintings!(self).get(&key).cloned());
                 let p = self
                     .common
                     .entities
@@ -570,7 +582,7 @@ impl crate::game::ServerGame<'_> {
                     .ok_or_else(stale)?;
                 (p.pos, p.facing) = (pos, facing);
                 if let Some(v) = known {
-                    (p.variant, p.width, p.height) = (v.id, v.width, v.height);
+                    (p.variant, p.asset, p.width, p.height) = (Some(v.id), None, v.width, v.height);
                 }
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
@@ -581,7 +593,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .position(|p| p.id == id)
+                    .position(|p| p.core.id == id)
                     .ok_or_else(stale)?;
                 if let Some(spectral) = self.common.entities.projectiles[index]
                     .arrow
@@ -606,10 +618,10 @@ impl crate::game::ServerGame<'_> {
                         });
                     self.common.entities.projectiles.update(index, |p| {
                         if let Some(pos) = entity_nbt::position(&tag) {
-                            p.position = pos;
+                            p.core.position = pos;
                             p.previous = pos;
                         }
-                        p.velocity = entity_nbt::motion(&tag);
+                        p.core.velocity = entity_nbt::motion(&tag);
                         let [yaw, pitch] = entity_nbt::rotation(&tag);
                         p.yaw = yaw;
                         p.pitch = pitch;
@@ -703,9 +715,7 @@ impl crate::game::ServerGame<'_> {
                             .expect("potion_cloud_from_nbt always reads potion contents");
                         if let Some(old) = old_potion {
                             if !has_contents {
-                                potion.effects = old.effects;
-                                potion.hidden = old.hidden;
-                                potion.ambient = old.ambient;
+                                potion.contents = old.contents;
                                 potion.color = old.color;
                             }
                             if !has_particle {
@@ -863,7 +873,12 @@ impl crate::game::ServerGame<'_> {
             Target::Mob(id) => {
                 // `saveWithoutId` writes the entity as saved, riders under
                 // `Passengers`: `/data get` reads the same tree persistence does (#1519).
-                let i = self.common.entities.mobs.iter().position(|m| m.id == id)?;
+                let i = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)?;
                 let mut tag = if include_id {
                     self.mob_tree_nbt(i)
                 } else {
@@ -891,7 +906,12 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Item(id) => {
                 let uuid = self.uuid_for(id);
-                let e = self.common.entities.dropped.iter().find(|e| e.id == id)?;
+                let e = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|e| e.core.id == id)?;
                 let mut tag = entity_nbt::item_entity_to_nbt(
                     e,
                     uuid,
@@ -908,7 +928,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?;
+                    .find(|a| a.core.id == id)?;
                 let mut tag = entity_nbt::armor_stand_tag(
                     a,
                     uuid,
@@ -941,7 +961,12 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Boat(id) => {
                 let uuid = self.uuid_for(id);
-                let i = self.common.entities.boats.iter().position(|b| b.id == id)?;
+                let i = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)?;
                 let b = &self.common.entities.boats[i];
                 let mut tag = b.to_nbt(
                     uuid,
@@ -957,7 +982,12 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Cart(id) => {
                 let uuid = self.uuid_for(id);
-                let c = self.common.entities.carts.iter().find(|c| c.id == id)?;
+                let c = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .find(|c| c.core.id == id)?;
                 let mut tag = c.to_nbt(
                     uuid,
                     self.common.persist.raw.get(&id),
@@ -986,7 +1016,7 @@ impl crate::game::ServerGame<'_> {
             Target::Orb(id) => {
                 let uuid = self.uuid_for(id);
                 let tag = entity_nbt::orb_to_nbt(
-                    self.common.entities.orbs.iter().find(|o| o.id == id)?,
+                    self.common.entities.orbs.iter().find(|o| o.core.id == id)?,
                     uuid,
                 );
                 // Entity.saveWithoutId: the live fire, air and portal cooldown.
@@ -1007,7 +1037,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .and_then(|p| match &p.kind {
                         sunrise_sim::projectiles::ProjectileKind::ShulkerBullet {
                             target: Some(who),
@@ -1021,7 +1051,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)?;
+                    .find(|p| p.core.id == id)?;
                 let owner = if p.owner == Some(sunrise_sim::mobs::Who::Player) {
                     player_uuid
                 } else {
@@ -1076,7 +1106,12 @@ impl crate::game::ServerGame<'_> {
                 crate::game::persist::with_raw(tag, self.common.persist.raw.get(&id))
             }
             Target::Tnt(id) => {
-                let i = self.common.entities.tnts.iter().position(|t| t.id == id)?;
+                let i = self
+                    .common
+                    .entities
+                    .tnts
+                    .iter()
+                    .position(|t| t.core.id == id)?;
                 self.tnt_nbt(i)
             }
             Target::Cushion(id) => {
@@ -1090,7 +1125,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .falling
                     .iter()
-                    .find(|f| f.id == id)?
+                    .find(|f| f.core.id == id)?
                     .clone();
                 let (uuid, raw) = match &f.saved {
                     Some(saved) => (saved.0, Some(&saved.1)),
@@ -1098,8 +1133,8 @@ impl crate::game::ServerGame<'_> {
                 };
                 let tag = entity_nbt::falling_block_to_nbt(
                     self.common.state_to_nbt(f.state),
-                    f.position,
-                    f.velocity,
+                    f.core.position,
+                    f.core.velocity,
                     f.age,
                     f.drop_item,
                     f.damage,
@@ -1117,7 +1152,12 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Rocket(id) => {
                 let uuid = self.uuid_for(id);
-                let r = self.common.entities.rockets.iter().find(|r| r.id == id)?;
+                let r = self
+                    .common
+                    .entities
+                    .rockets
+                    .iter()
+                    .find(|r| r.core.id == id)?;
                 r.to_nbt(
                     uuid,
                     player_uuid,
@@ -1127,101 +1167,22 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Cloud(id) => {
                 let uuid = self.uuid_for(id);
-                let c = self
+                let cloud = self
                     .common
                     .entities
                     .breath_clouds
                     .iter()
                     .find(|c| c.id == id)?;
-                let [x, y, z] = c.at;
-                let [yaw, pitch] = self
-                    .common
-                    .persist
-                    .raw
-                    .get(&id)
-                    .map_or([0.0; 2], entity_nbt::loaded_rotation);
-                // Read the live cloud, including its current radius and age;
-                // the raw compound alone does not contain generated clouds.
-                let mut tag = self.other_to_nbt(
-                    &super::OtherEntity {
-                        size_answer: None,
-                        attachment_lifetime: Default::default(),
-                        join: Default::default(),
-                        id,
-                        kind: "minecraft:area_effect_cloud".into(),
-                        display: None,
-                        interaction: None,
-                        knot_check: None,
-                        eye: None,
-                        position: sunrise_core::geometry::Vec3::new(x, y, z),
-                        yaw,
-                        pitch,
-                    },
-                    uuid,
-                );
-                // Entity.saveWithoutId's common fields, also for a cloud never saved.
-                crate::game::persist::write_static_entity_fields(&mut tag);
-                set_key(
-                    &mut tag,
-                    "Motion",
-                    Tag::List(
-                        c.motion
-                            .into_iter()
-                            .map(|v| Tag::Double(if v == 0.0 { 0 } else { v.to_bits() }))
-                            .collect(),
-                    ),
-                );
-                set_key(
-                    &mut tag,
-                    "fall_distance",
-                    Tag::Double(if c.fall_distance == 0.0 {
-                        0
-                    } else {
-                        c.fall_distance.to_bits()
-                    }),
-                );
-                set_key(&mut tag, "Fire", Tag::Short(c.fire_ticks as i16));
-                set_key(&mut tag, "Age", Tag::Int(c.age));
-                set_key(&mut tag, "Duration", Tag::Int(c.duration));
-                set_key(&mut tag, "Radius", Tag::Float(c.radius.to_bits()));
-                let wait = c.potion.as_ref().map_or(20, |p| p.settings.wait_time);
-                set_key(&mut tag, "WaitTime", Tag::Int(wait));
-                if let Some(p) = &c.potion {
-                    set_key(
-                        &mut tag,
-                        "ReapplicationDelay",
-                        Tag::Int(p.settings.reapplication_delay),
-                    );
-                    set_key(
-                        &mut tag,
-                        "DurationOnUse",
-                        Tag::Int(p.settings.duration_on_use),
-                    );
-                    set_key(
-                        &mut tag,
-                        "RadiusOnUse",
-                        Tag::Float(p.settings.radius_on_use.to_bits()),
-                    );
-                    set_key(
-                        &mut tag,
-                        "RadiusPerTick",
-                        Tag::Float(p.radius_per_tick.to_bits()),
-                    );
-                    if p.settings.duration_scale != 1.0 {
-                        set_key(
-                            &mut tag,
-                            "potion_duration_scale",
-                            Tag::Float(p.settings.duration_scale.to_bits()),
-                        );
-                    } else if let Tag::Compound(c) = &mut tag {
-                        c.remove(&"potion_duration_scale".into());
-                    }
-                }
-                tag
+                area_effect_cloud_to_nbt(cloud, uuid, self.common.persist.raw.get(&id))
             }
             Target::Trident(id) => {
                 let uuid = self.uuid_for(id);
-                let t = self.common.entities.tridents.iter().find(|t| t.id == id)?;
+                let t = self
+                    .common
+                    .entities
+                    .tridents
+                    .iter()
+                    .find(|t| t.core.id == id)?;
                 t.to_nbt(
                     uuid,
                     self.common.pack.assets.registry,
@@ -1482,53 +1443,75 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         tree: crate::game::persist::StagedEntityTree,
     ) -> Option<Target> {
+        self.spawn_staged_entity_from(tree, crate::game::persist::FreshTree::Command)
+    }
+
+    /// [`Self::spawn_staged_entity_from_nbt`] for what `origin` added, with only its
+    /// notifications.
+    pub(in crate::game::server_side) fn spawn_staged_entity_from(
+        &mut self,
+        tree: crate::game::persist::StagedEntityTree,
+        origin: crate::game::persist::FreshTree,
+    ) -> Option<Target> {
         let key = {
             let p = entity_nbt::position(tree.tag())?;
             ((p.x.floor() as i32) >> 4, (p.z.floor() as i32) >> 4)
         };
         let before = self.server.next_entity;
-        self.spawn_staged_entity_tree(key, tree);
+        self.spawn_fresh_entity_tree(key, tree, origin);
         if self.server.next_entity == before {
             return None;
         }
         // The root of the stack is the first entity spawned.
-        let id = before + 1;
+        let id = crate::game::server_side::lan_entities::candidate_entity_id(before);
         if self
             .common
             .entities
             .general
             .rows
             .iter()
-            .any(|row| row.id == id)
+            .any(|row| row.core.id == id)
         {
             Some(Target::General(id))
-        } else if self.common.entities.mobs.iter().any(|m| m.id == id) {
+        } else if self.common.entities.mobs.iter().any(|m| m.core.id == id) {
             Some(Target::Mob(id))
-        } else if self.common.entities.dropped.iter().any(|e| e.id == id) {
+        } else if self.common.entities.dropped.iter().any(|e| e.core.id == id) {
             Some(Target::Item(id))
-        } else if self.common.entities.armor_stands.iter().any(|a| a.id == id) {
+        } else if self
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .any(|a| a.core.id == id)
+        {
             Some(Target::Stand(id))
         } else if self.common.entities.item_frames.iter().any(|f| f.id == id) {
             Some(Target::Frame(id))
         } else if self.common.entities.paintings.iter().any(|p| p.id == id) {
             Some(Target::Painting(id))
-        } else if self.common.entities.boats.iter().any(|b| b.id == id) {
+        } else if self.common.entities.boats.iter().any(|b| b.core.id == id) {
             Some(Target::Boat(id))
-        } else if self.common.entities.carts.iter().any(|c| c.id == id) {
+        } else if self.common.entities.carts.iter().any(|c| c.core.id == id) {
             Some(Target::Cart(id))
         } else if self.server.others.0.iter().any(|o| o.id == id) {
             Some(Target::Other(id))
-        } else if self.common.entities.tnts.iter().any(|t| t.id == id) {
+        } else if self.common.entities.tnts.iter().any(|t| t.core.id == id) {
             Some(Target::Tnt(id))
         } else if self.common.entities.crystals.iter().any(|c| c.id == id) {
             Some(Target::Crystal(id))
         } else if self.common.entities.cushions.iter().any(|c| c.id == id) {
             Some(Target::Cushion(id))
-        } else if self.common.entities.falling.iter().any(|f| f.id == id) {
+        } else if self.common.entities.falling.iter().any(|f| f.core.id == id) {
             Some(Target::Falling(id))
-        } else if self.common.entities.rockets.iter().any(|r| r.id == id) {
+        } else if self.common.entities.rockets.iter().any(|r| r.core.id == id) {
             Some(Target::Rocket(id))
-        } else if self.common.entities.tridents.iter().any(|t| t.id == id) {
+        } else if self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .any(|t| t.core.id == id)
+        {
             Some(Target::Trident(id))
         } else if self
             .common
@@ -1540,9 +1523,15 @@ impl crate::game::ServerGame<'_> {
             Some(Target::Spawner(id))
         } else if self.common.entities.bolts.iter().any(|b| b.id == id) {
             Some(Target::Bolt(id))
-        } else if self.common.entities.projectiles.iter().any(|p| p.id == id) {
+        } else if self
+            .common
+            .entities
+            .projectiles
+            .iter()
+            .any(|p| p.core.id == id)
+        {
             Some(Target::Projectile(id))
-        } else if self.common.entities.orbs.iter().any(|o| o.id == id) {
+        } else if self.common.entities.orbs.iter().any(|o| o.core.id == id) {
             Some(Target::Orb(id))
         } else if self.common.entities.fangs.list.iter().any(|f| f.id == id) {
             Some(Target::Fangs(id))

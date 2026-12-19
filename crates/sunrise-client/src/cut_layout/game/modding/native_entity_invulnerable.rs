@@ -831,8 +831,8 @@ mod tests {
                 std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(6250, 0)),
             );
             game.spawn_item(stack(), [100000.5, 64.0, 0.5], [0.0; 3], 10);
-            let near = game.entity(game.entities.dropped[0].id).unwrap();
-            let far = game.entity(game.entities.dropped[1].id).unwrap();
+            let near = game.entity(game.entities.dropped[0].core.id).unwrap();
+            let far = game.entity(game.entities.dropped[1].core.id).unwrap();
             assert!(game.entity_set_invulnerable_time(near, 5));
             assert!(game.entity_set_invulnerable_time(far, 5));
             game.tick_items();

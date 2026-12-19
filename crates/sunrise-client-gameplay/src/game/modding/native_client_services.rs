@@ -249,4 +249,12 @@ mod tests {
             );
         });
     }
+    #[test]
+    fn a_nonwhite_argb_label_keeps_its_colour() {
+        // Opaque red: ARGB 0xFFFF0000 is ABGR 0xFF0000FF to a text painter.
+        assert_eq!(super::text_color(0xFFFF_0000), 0xFF00_00FF);
+        // Opaque teal-ish: ARGB 0xFF112233 keeps R and B swapped.
+        assert_eq!(super::text_color(0xFF11_2233), 0xFF33_2211);
+        assert_eq!(super::text_color(0xFFFF_FFFF), 0xFFFF_FFFF);
+    }
 }

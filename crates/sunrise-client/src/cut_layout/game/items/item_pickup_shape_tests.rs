@@ -123,7 +123,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                     game.entities
                         .dropped
                         .iter_mut()
-                        .find(|row| row.id == item.id())
+                        .find(|row| row.core.id == item.id())
                         .unwrap()
                         .thrower = Some(uuid);
                     ids.push(item.id());
@@ -137,7 +137,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                 let mut registrations =
                     crate::game::server_side::entity_server::taken_pass_tests::SlotIdentities::default();
                 for item in &mut game.entities.dropped {
-                    let id = item.id;
+                    let id = item.core.id;
                     registrations.observe_one(item, level.epoch(), id);
                 }
                 let mut table = EntityTable::new(Journal::default());
@@ -147,7 +147,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                         dimension: game.common.dim.key(),
                         kind: Kind::Item,
                     },
-                    |item| (item.id, item.join),
+                    |item| (item.core.id, item.core.join),
                 );
                 table.drain();
                 heard.lock().unwrap().clear();
@@ -187,7 +187,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                     game.entities
                         .dropped
                         .iter()
-                        .map(|item| (item.id, item.stack.count, item.pickup_delay))
+                        .map(|item| (item.core.id, item.stack.count, item.pickup_delay))
                         .collect::<Vec<_>>(),
                     [(ids[1], 2, 0), (ids[2], 2, 0)]
                 );
@@ -200,7 +200,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                     joins[1..]
                 );
                 for item in &mut game.entities.dropped {
-                    let id = item.id;
+                    let id = item.core.id;
                     registrations.observe_one(item, level.epoch(), id);
                 }
                 for (index, item) in game.entities.dropped.iter().enumerate() {
@@ -214,7 +214,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                     let result = table.entity_lookup(&game.dim.key(), id, |location| {
                         let index = game.entities.dropped.locate(location.join)?;
                         Some(SourceEntity {
-                            id: game.entities.dropped[index].id,
+                            id: game.entities.dropped[index].core.id,
                             value: index,
                         })
                     });
@@ -227,7 +227,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
 
                 // A pickup the full inventory refuses is not heard.
                 for item in &mut game.entities.dropped {
-                    if item.id == ids[1] {
+                    if item.core.id == ids[1] {
                         item.stack.count = 1;
                     }
                 }
@@ -245,7 +245,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                     game.entities
                         .dropped
                         .iter()
-                        .find(|item| item.id == ids[1])
+                        .find(|item| item.core.id == ids[1])
                         .unwrap()
                         .stack
                         .count,
@@ -273,7 +273,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                         .entities
                         .dropped
                         .iter()
-                        .map(|item| (item.id, item.join_seq(), item.stack.count))
+                        .map(|item| (item.core.id, item.join_seq(), item.stack.count))
                         .collect();
                     let mut round = game.native_tick_round();
                     game.tick_dropped_items(&mut round);
@@ -281,7 +281,7 @@ fn indexed_pickup_keeps_bound_survivors_and_processes_shifted_tail() {
                         game.entities
                             .dropped
                             .iter()
-                            .map(|item| (item.id, item.join_seq(), item.stack.count))
+                            .map(|item| (item.core.id, item.join_seq(), item.stack.count))
                             .collect::<Vec<_>>(),
                         before
                     );

@@ -100,7 +100,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
             };
             game.entities
                 .mobs
-                .bind_residency(&journal, owner, |mob| (mob.id, mob.join));
+                .bind_residency(&journal, owner, |mob| (mob.core.id, mob.core.join));
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             for id in [71, 72, 73, 74] {
                 let unloaded = id == 71 && case == Case::UnloadedRow;
@@ -134,7 +134,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 .entities
                 .mobs
                 .iter()
-                .map(|mob| (mob.id, mob.join))
+                .map(|mob| (mob.core.id, mob.core.join))
                 .collect();
             let (removed, expected) = joined.split_at(match case {
                 Case::UnloadedRow => 1,
@@ -234,7 +234,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 game.entities
                     .mobs
                     .iter()
-                    .map(|mob| (mob.id, mob.join))
+                    .map(|mob| (mob.core.id, mob.core.join))
                     .collect::<Vec<_>>(),
                 expected,
                 "mob listener lost or reordered original rows"
@@ -245,8 +245,8 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 let found = table.entity_lookup(&owner.dimension, id, |at| {
                     let mob = &game.entities.mobs[game.entities.mobs.locate(at.join)?];
                     Some(SourceEntity {
-                        id: mob.id,
-                        value: (mob.id, mob.join),
+                        id: mob.core.id,
+                        value: (mob.core.id, mob.core.join),
                     })
                 });
                 assert!(matches!(found, EntityLookup::Missing));
@@ -260,7 +260,7 @@ fn mob_despawn_listener_panic_preserves_owned_rows_and_lent_random() {
                 game.entities
                     .mobs
                     .iter()
-                    .map(|mob| (mob.id, mob.join))
+                    .map(|mob| (mob.core.id, mob.core.join))
                     .collect::<Vec<_>>(),
                 expected,
                 "failed listener answer leaked into the next despawn check"

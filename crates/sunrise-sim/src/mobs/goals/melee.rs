@@ -89,7 +89,7 @@ impl MeleeAttack {
         if self.can_perform_attack(m, who, t, cx.w) {
             self.reset_attack_cooldown(m);
             super::ai::do_hurt_target(m, who, cx);
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             cx.events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
         }
     }
@@ -274,19 +274,19 @@ impl Goal for LeapAtTarget {
     #[inline]
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
         let mut d = [
-            self.target[0] - m.position.x,
+            self.target[0] - m.core.position.x,
             0.0,
-            self.target[2] - m.position.z,
+            self.target[2] - m.core.position.z,
         ];
         let len_sq = d[0] * d[0] + d[2] * d[2];
         if len_sq > 1.0e-7 {
             let l = len_sq.sqrt();
             d = [
-                d[0] / l * 0.4 + m.velocity.x * 0.2,
+                d[0] / l * 0.4 + m.core.velocity.x * 0.2,
                 0.0,
-                d[2] / l * 0.4 + m.velocity.z * 0.2,
+                d[2] / l * 0.4 + m.core.velocity.z * 0.2,
             ];
         }
-        m.velocity = Vec3::new(d[0], f64::from(self.yd), d[2]);
+        m.core.velocity = Vec3::new(d[0], f64::from(self.yd), d[2]);
     }
 }

@@ -377,8 +377,8 @@ fn entity_units() {
 fn three_units_of_a_and_one_of_b_split_the_samples_three_to_one() {
     // CPU timers may deliver below the requested 1 kHz on tick-accounted kernels, and a loaded
     // runner can starve one run: judged on the first of five runs whose checks all hold.
-    let minimum = sampler::test_support::cpu_count(100);
     first_passing_run(|| {
+        let minimum = sampler::test_support::cpu_count(100);
         let c = convert(&profiled("perf-capture-entities", entity_units));
         let by = c.by_entity(false);
         // A starved run may hold no sample of one entity: that run is rejected, not a panic.
@@ -413,9 +413,9 @@ fn ticks_with_one_slow() {
 #[test]
 #[ignore = "daily"]
 fn only_the_slow_ticks_function_is_in_the_slow_weights() {
-    let slow_minimum = sampler::test_support::cpu_count(60);
-    let fast_minimum = sampler::test_support::cpu_count(20);
     first_passing_run(|| {
+        let slow_minimum = sampler::test_support::cpu_count(60);
+        let fast_minimum = sampler::test_support::cpu_count(20);
         let c = convert(&profiled("perf-capture-slow", ticks_with_one_slow));
         let w = c.samples.weights.as_ref().unwrap();
         let (mut slow, mut fast) = (0, 0);

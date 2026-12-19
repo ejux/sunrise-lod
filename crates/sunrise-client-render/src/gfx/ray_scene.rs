@@ -26,9 +26,12 @@ const STRIDE: u64 = std::mem::size_of::<TerrainVertex>() as u64;
 const FIRST_STORE: u64 = 1 << 20;
 /// Vertices the store holds at most: an instance's custom data holds its first quad in 24 bits.
 const MOST_STORE: u64 = 1 << 26;
-/// Chunks around the camera the TLAS spans, unless `SUNRISE_RT_CHUNKS` says otherwise. The
-/// #1180 spike's TLAS over every section cost 2-7 ms of CPU a frame at render distance 32.
+/// Chunks around the camera the TLAS spans, unless `SUNRISE_RT_CHUNKS` gives a value from
+/// 0 to `MOST_REACH`. The #1180 spike's TLAS over every section cost 2-7 ms of CPU a frame
+/// at render distance 32.
 const REACH: i32 = 8;
+/// Maximum reach accepted from `SUNRISE_RT_CHUNKS`, keeping `reach + 2` safe.
+const MOST_REACH: i32 = 64;
 
 /// The renderer's side: the calls gfx.rs makes, each one line there.
 impl Renderer {
@@ -104,10 +107,7 @@ impl RayScene {
         if !super::on(device) {
             return None;
         }
-        let reach = std::env::var("SUNRISE_RT_CHUNKS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(REACH);
+        let reach = reach_from(std::env::var("SUNRISE_RT_CHUNKS").ok().as_deref());
         // The unpack pass binds the store whole.
         let limits = device.limits();
         let bytes = limits
@@ -326,6 +326,14 @@ fn drop_released<B>(
 /// Whether section `key` is within `reach` chunks of column `column`, along x and z.
 fn within(key: &SectionKey, column: (i32, i32), reach: i32) -> bool {
     (key.0 - column.0).abs() <= reach && (key.2 - column.1).abs() <= reach
+}
+
+/// The BLAS reach from `SUNRISE_RT_CHUNKS`. Missing, invalid, or out-of-range values use `REACH`.
+fn reach_from(value: Option<&str>) -> i32 {
+    value
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|r| (0..=MOST_REACH).contains(r))
+        .unwrap_or(REACH)
 }
 
 /// A BLAS to build this frame.
@@ -678,6 +686,20 @@ mod tests {
         // Section 5 of column (3, -2), the world starting at y = -64, seen from column (2, -2).
         assert_eq!(instance_origin((3, 5, -2), -64, (2, -2)), [16.0, 16.0, 0.0]);
         assert_eq!(instance_origin((2, 0, -2), -64, (2, -2)), [0.0, -64.0, 0.0]);
+    }
+
+    #[test]
+    fn rt_chunks_env_is_bounded() {
+        assert_eq!(reach_from(None), 8);
+        assert_eq!(reach_from(Some("12")), 12);
+        // Reject values that could overflow the eviction reach or exclude every BLAS.
+        assert_eq!(reach_from(Some("2147483647")), 8);
+        assert_eq!(reach_from(Some("65")), 8);
+        assert_eq!(reach_from(Some("-1")), 8);
+        assert_eq!(reach_from(Some("far")), 8);
+        assert_eq!(reach_from(Some(" 3 ")), 3);
+        assert_eq!(reach_from(Some("0")), 0);
+        assert_eq!(reach_from(Some("64")), 64);
     }
 
     const A: SectionKey = (0, 0, 0);

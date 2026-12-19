@@ -139,9 +139,12 @@ use sunrise_core::nbt::Tag;
 
 fn index(game: &mut sunrise_gameplay::game::ServerGame<'_>, uuid: &str) -> usize {
     match game.target_with_uuid(sunrise_sim::save::uuid_from_text(uuid).unwrap()) {
-        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => {
-            game.entities.mobs.iter().position(|m| m.id == id).unwrap()
-        }
+        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     }
 }
@@ -165,7 +168,7 @@ fn the_saved_hurt_by_mob_follows_the_live_record_only() {
     let mut game = game(&mut resources);
     let victim = index(&mut game, VICTIM);
     let a_index = index(&mut game, A);
-    let a = game.entities.mobs[a_index].id;
+    let a = game.entities.mobs[a_index].core.id;
     // No record, no raw copy: nothing.
     assert_eq!(fields(&mut game, victim), (None, None), "no record");
     // A raw copy from a stale compound, no live record and no read-back
@@ -215,7 +218,7 @@ fn a_loaded_hurt_by_mob_is_read_back_and_ends_after_100_ticks() {
     let mut game = game(&mut resources);
     let echo = index(&mut game, ECHO);
     let a_index = index(&mut game, A);
-    let a = game.entities.mobs[a_index].id;
+    let a = game.entities.mobs[a_index].core.id;
     // Read back at once (vanilla: `last_hurt_by_mob` A, ticks 0 then 1).
     assert_eq!(
         fields(&mut game, echo),
@@ -318,7 +321,7 @@ fn a_loaded_hurt_by_mob_naming_the_mob_itself_resolves_and_ends_after_100_ticks(
     ));
     let named = Some(Tag::IntArray(vec![24724, 0, 0, 6]));
     let me = index(&mut game, SELF);
-    let id = game.entities.mobs[me].id;
+    let id = game.entities.mobs[me].core.id;
     assert_eq!(fields(&mut game, me), (named.clone(), Some(Tag::Int(3))));
     step(&mut game, 1);
     let me = index(&mut game, SELF);

@@ -50,7 +50,7 @@ impl CreditPlan {
 
 impl KnockbackCredit for CreditLoan<'_> {
     fn accepted_mob_hit(&mut self, mob: &mut Mob) {
-        assert_eq!(mob.id as i32, self.plan.victim);
+        assert_eq!(mob.core.id as i32, self.plan.victim);
         let interval = mob.ambient_interval();
         if let Some(hurt) = &mut self.plan.hurt_by
             && std::mem::take(&mut hurt.trade_feedback)
@@ -71,10 +71,10 @@ impl KnockbackCredit for CreditLoan<'_> {
             mob.ai.last_hurt_by_player = if responsibility.is_some() { 100 } else { 0 };
             match &responsibility {
                 Some((credit, _)) => {
-                    self.players.insert(mob.id, *credit);
+                    self.players.insert(mob.core.id, *credit);
                 }
                 None => {
-                    self.players.remove(&mob.id);
+                    self.players.remove(&mob.core.id);
                 }
             }
             self.plan.player = responsibility;
@@ -93,21 +93,21 @@ impl KnockbackCredit for CreditLoan<'_> {
     }
 
     fn resolve_player_responsible(&mut self, mob: &mut Mob) -> bool {
-        assert_eq!(mob.id as i32, self.plan.victim);
+        assert_eq!(mob.core.id as i32, self.plan.victim);
         let updated = self.plan.responsibility.is_some();
         self.accepted_mob_hit(mob);
         if updated {
             self.plan.responsibility_live
         } else {
-            self.players.contains_key(&mob.id) && self.plan.existing_player_live
+            self.players.contains_key(&mob.core.id) && self.plan.existing_player_live
         }
     }
 
     fn snapshot<'a>(&'a self, pushed: &Hurting<'_>, _: &'a Attack) -> (i32, Option<&'a ItemStack>) {
         let selected = match pushed {
             Hurting::Mob(mob, _) => {
-                assert_eq!(mob.id, self.plan.victim as u32);
-                if self.players.contains_key(&mob.id) {
+                assert_eq!(mob.core.id, self.plan.victim as u32);
+                if self.players.contains_key(&mob.core.id) {
                     // An unresolved remembered player still takes precedence over a mob.
                     self.plan.player.as_ref().map(|(_, entity)| entity)
                 } else {

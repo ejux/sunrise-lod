@@ -353,7 +353,7 @@ fn summon_golem(
             .clone(),
     );
     let index = mobs.len() + born.len();
-    let p = mobs[a].position;
+    let p = mobs[a].core.position;
     let start = [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32];
     let golem = villager::summon_golem(w, start, level_random, |random, at, yaw| {
         let mut m = Mob::new(100_000 + index as u32, kind.clone(), at, yaw);
@@ -386,7 +386,7 @@ fn villager_events(
     use sunrise_client::mobs::villager;
     let index = |mobs: &[Mob], id: u32| {
         mobs.iter()
-            .position(|m| m.id == id && m.species() == Species::Villager)
+            .position(|m| m.core.id == id && m.species() == Species::Villager)
     };
     let mut i = from;
     while i < events.len() {
@@ -426,7 +426,7 @@ fn villager_events(
                 mobs[b].extra.age = 6000;
                 let index = mobs.len() + born.len();
                 let kind = types.types.get("minecraft:villager").expect("villager");
-                let p = mobs[a].position;
+                let p = mobs[a].core.position;
                 let mut child = Mob::new(100_000 + index as u32, Arc::new(kind.clone()), p, 0.0);
                 child.persistent = true;
                 // The flat world is all plains (type 0).
@@ -491,6 +491,7 @@ fn take_hurt_events(m: &mut Mob) -> Vec<MobEvent> {
 fn settle_stabs(
     mobs: &mut JoinList<Mob>,
     test_level: &mut sunrise_client::health::TestLevel,
+    variants: &sunrise_client::mobs::variants::VariantTables,
     events: &mut Vec<MobEvent>,
     from: usize,
 ) {
@@ -518,15 +519,22 @@ fn settle_stabs(
         let mut raised = Vec::new();
         let landed = match target {
             Who::Player => true,
-            Who::Mob(target) => match mobs.iter_mut().find(|m| m.id == target) {
+            Who::Mob(target) => match mobs.iter_mut().find(|m| m.core.id == target) {
                 Some(t) => {
                     if deals_damage {
                         let attack = mob_attack(&source);
-                        t.damage(&mut test_level.level().attacked_by(&attack), amount, source);
+                        t.damage(
+                            &mut test_level
+                                .level()
+                                .with_variants(variants)
+                                .attacked_by(&attack),
+                            amount,
+                            source,
+                        );
                     }
                     for (power, pushes) in [0.4, knockback / 2.0].into_iter().zip(powers) {
                         if pushes {
-                            let level = &mut test_level.level();
+                            let level = &mut test_level.level().with_variants(variants);
                             t.knockback(level, f64::from(power), x, z, &source, amount);
                         }
                     }
@@ -538,11 +546,11 @@ fn settle_stabs(
         };
         if landed
             && let Some(Who::Mob(id)) = source.attacker
-            && let Some(a) = mobs.iter_mut().find(|m| m.id == id)
+            && let Some(a) = mobs.iter_mut().find(|m| m.core.id == id)
         {
             for _ in powers.iter().filter(|&&pushes| pushes) {
-                a.velocity.x *= 0.6;
-                a.velocity.z *= 0.6;
+                a.core.velocity.x *= 0.6;
+                a.core.velocity.z *= 0.6;
             }
         }
         let n = raised.len();
@@ -569,18 +577,18 @@ impl HeartHost for Host<'_> {
         self.mobs
             .iter()
             .chain(self.added.iter())
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
     }
     fn mob_mut(&mut self, id: u32) -> Option<&mut Mob> {
         self.mobs
             .iter_mut()
             .chain(self.added.iter_mut())
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
     }
     fn mob_for_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
         self.mob(uuid[3] as u32)
             .filter(|m| !m.removed)
-            .map(|m| m.id)
+            .map(|m| m.core.id)
     }
     fn uuid_for(&mut self, id: u32) -> [i32; 4] {
         mob_uuid(id)
@@ -792,8 +800,8 @@ fn print(out: &mut String, t: i32, i: usize, m: &Mob, player_down: bool, now: i6
         return;
     }
     let _ = write!(out, "\tleashed {}", u8::from(m.extra.leash.is_some()));
-    let p = m.position;
-    let v = m.velocity;
+    let p = m.core.position;
+    let v = m.core.velocity;
     let _ = write!(
         out,
         "\tp {},{},{}\tv {},{},{}",
@@ -1034,6 +1042,9 @@ pub fn main() -> sunrise_client::Result<()> {
     )?;
     data.populate_adjacent_flags(&facts);
     let types = MobTypes::load(root)?;
+    // The world's sound variant registries: a pig, cow, chicken, wolf or cat voices its
+    // sound variant's sounds (`getSoundSet`), as the server's mob world lends them.
+    let variants = sunrise_client::mobs::variants::VariantTables::load_prepared(root);
     // The types a bee leaving its hive is loaded with (EntityType.loadEntityRecursive).
     let arc_types: HashMap<String, Arc<MobType>> = types
         .types
@@ -1329,7 +1340,7 @@ pub fn main() -> sunrise_client::Result<()> {
             ($snapshot:expr, $grid:expr) => {
                 MobWorld {
                     side: sunrise_client::motion::dry_side(),
-                    variant_tables: None,
+                    variant_tables: Some(&variants),
                     mob_maps: sunrise_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
                     goal_host: None,
                     teams: Default::default(),
@@ -1463,12 +1474,16 @@ pub fn main() -> sunrise_client::Result<()> {
                 let at = player
                     .as_ref()
                     .map_or([0.0; 3], |p| [p.position.x, p.position.y, p.position.z]);
-                mobs[i].damage(&mut test_level.level(), 1.0, Damage::player(at));
+                mobs[i].damage(
+                    &mut test_level.level().with_variants(&variants),
+                    1.0,
+                    Damage::player(at),
+                );
                 // Creaking.hurtServer: the heart's reaction, then the sway.
                 if let Some((home, by_player)) = creaking::take_hurt(&mut mobs[i], &mut events)
                     && let Some((_, h)) = hearts.iter_mut().find(|(at, _)| *at == home)
                 {
-                    let id = mobs[i].id;
+                    let id = mobs[i].core.id;
                     let mut host = Host {
                         mobs: &mut mobs,
                         added: Vec::new(),
@@ -1521,9 +1536,15 @@ pub fn main() -> sunrise_client::Result<()> {
                     continue;
                 }
                 if let Some(Some((name, volume, pitch))) =
-                    sunrise_client::mobs::ai::feed_animal(&mut mobs[i], &mut level_random, None)
+                    sunrise_client::mobs::ai::feed_animal_with_variants(
+                        &mut mobs[i],
+                        &mut level_random,
+                        None,
+                        Some(&variants),
+                    )
                 {
-                    events.push(MobEvent::Sound(name, [0.0; 3], volume, pitch));
+                    let id = sunrise_client::mobs::entity_sounds::full_id(&name).into_owned();
+                    events.push(MobEvent::SoundId(id, [0.0; 3], volume, pitch));
                 }
             }
             #[allow(unused_mut)] // filled only with the rng-trace feature
@@ -1541,21 +1562,29 @@ pub fn main() -> sunrise_client::Result<()> {
                 #[cfg(feature = "rng-trace")]
                 sunrise_core::random::trace::set(true);
                 // The stabs land inside the attacker's tick, before its `aiStep`.
-                let alive = match m.tick_until_stab(&w, &mut test_level.level(), &mut events) {
+                let alive = match m.tick_until_stab(
+                    &w,
+                    &mut test_level.level().with_variants(&variants),
+                    &mut events,
+                ) {
                     UntilStab::Complete(alive) => alive,
                     UntilStab::Stabbed { events: raised } => {
                         let stabs = events.len() - raised;
-                        settle_stabs(&mut mobs, &mut test_level, &mut events, stabs);
+                        settle_stabs(&mut mobs, &mut test_level, &variants, &mut events, stabs);
                         // The game reads every mob again after a pause.
                         for m in mobs.iter() {
-                            if let Some(k) = snapshot.iter().position(|e| e.id == m.id) {
+                            if let Some(k) = snapshot.iter().position(|e| e.id == m.core.id) {
                                 snapshot[k] = seen(m, &items);
                                 snapshot[k].alive &= !m.removed;
                                 grid.update(k, snapshot[k].bounds);
                             }
                         }
                         let w = mob_world!(&snapshot, Some(&grid));
-                        mobs[i].resume_after_stab(&w, &mut test_level.level(), &mut events)
+                        mobs[i].resume_after_stab(
+                            &w,
+                            &mut test_level.level().with_variants(&variants),
+                            &mut events,
+                        )
                     }
                 };
                 let w = mob_world!(&snapshot, Some(&grid));
@@ -1573,7 +1602,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 // Apply the same detach/drop event as Game::break_leash.
                 for event in &events[from..] {
                     if let MobEvent::LeashBreak { mob, drop, .. } = event
-                        && let Some(m) = mobs.iter_mut().find(|m| m.id == *mob)
+                        && let Some(m) = mobs.iter_mut().find(|m| m.core.id == *mob)
                         && sunrise_client::mobs::leash::remove(m).is_some()
                         && *drop
                     {
@@ -1582,7 +1611,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 }
                 sunrise_client::mobs::apply_brain_events(
                     &mut mobs,
-                    &mut test_level.level(),
+                    &mut test_level.level().with_variants(&variants),
                     &mut events,
                     from,
                     &w.teams,
@@ -1625,15 +1654,18 @@ pub fn main() -> sunrise_client::Result<()> {
                         _ => (None, false),
                     };
                     if let Some((target, amount, source)) = hit
-                        && let Some(t) = mobs.iter_mut().find(|m| m.id == target)
+                        && let Some(t) = mobs.iter_mut().find(|m| m.core.id == target)
                         && t.damage(
-                            &mut test_level.level().attacked_by(&mob_attack(&source)),
+                            &mut test_level
+                                .level()
+                                .with_variants(&variants)
+                                .attacked_by(&mob_attack(&source)),
                             amount,
                             source,
                         )
                     {
                         if toss {
-                            t.velocity.y +=
+                            t.core.velocity.y +=
                                 f64::from(0.4f32) * (1.0 - t.knockback_resistance()).max(0.0);
                         }
                         let raised = take_hurt_events(t);
@@ -1661,12 +1693,12 @@ pub fn main() -> sunrise_client::Result<()> {
                         _ => None,
                     };
                     if let Some(id) = attacker
-                        && let Some(b) = mobs.iter_mut().find(|m| m.id == id)
+                        && let Some(b) = mobs.iter_mut().find(|m| m.core.id == id)
                     {
                         if !player_hurt(player.as_ref(), &events[k]) {
                             sunrise_client::mobs::bee::sting_refused(b);
                         } else if sunrise_client::mobs::bee::sting_landed(b) {
-                            let at = [b.position.x, b.position.y, b.position.z];
+                            let at = [b.core.position.x, b.core.position.y, b.core.position.z];
                             events.insert(k + 1, MobEvent::Sound("entity.bee.sting", at, 1.0, 1.0));
                             k += 1;
                         }
@@ -1747,7 +1779,7 @@ pub fn main() -> sunrise_client::Result<()> {
                 }
                 // ServerLevel ticks entities one after another: the ones
                 // after this mob see it as it is now.
-                if let Some(k) = snapshot.iter().position(|e| e.id == mobs[i].id) {
+                if let Some(k) = snapshot.iter().position(|e| e.id == mobs[i].core.id) {
                     snapshot[k] = seen(&mobs[i], &items);
                     snapshot[k].alive &= !mobs[i].removed;
                     grid.update(k, snapshot[k].bounds);

@@ -3426,8 +3426,9 @@ pub(in crate::game) mod named_id_tests {
         use std::io::Write;
         let oversized = |file: &str| {
             let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            // Stored, not deflated: compressing 64 MiB of spaces took over the unit tier's 5 s.
             let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+                .compression_method(zip::CompressionMethod::Stored);
             w.start_file("shaders/shaders.properties", options).unwrap();
             w.start_file(format!("shaders/{file}"), options).unwrap();
             let mut text = b"entity.37=minecraft:zombie\nitem.53=minecraft:stick\n".to_vec();

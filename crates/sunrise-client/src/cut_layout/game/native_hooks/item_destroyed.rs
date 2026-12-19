@@ -143,11 +143,11 @@ mod item_destroyed_tests {
                     [0.0; 3],
                     0,
                 );
-                let id = game.entities.dropped.last().unwrap().id;
+                let id = game.entities.dropped.last().unwrap().core.id;
                 assert!(game.as_console(|g| {
                     g.run_command("damage @e[type=item,limit=1] 10 minecraft:generic")
                 }));
-                assert!(game.entities.dropped.iter().all(|e| e.id != id));
+                assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(&*game.entities.dropped[0].stack.item, "minecraft:emerald");
                 assert_eq!(game.entities.dropped[0].stack.count, 3);
@@ -167,7 +167,7 @@ mod item_destroyed_tests {
                     [0.0; 3],
                     0,
                 );
-                let id = game.entities.dropped.last().unwrap().id;
+                let id = game.entities.dropped.last().unwrap().core.id;
                 game.server_explode(
                     [5.5, 64.0, 5.5],
                     2.0,
@@ -175,7 +175,7 @@ mod item_destroyed_tests {
                     false,
                 )
                 .unwrap();
-                assert!(game.entities.dropped.iter().all(|e| e.id != id));
+                assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(&*game.entities.dropped[0].stack.item, "minecraft:emerald");
                 assert_eq!(game.entities.dropped[0].stack.count, 3);
@@ -372,11 +372,11 @@ mod item_destroyed_tests {
                     [0.0; 3],
                     100,
                 );
-                let id = game.entities.dropped.last().unwrap().id;
+                let id = game.entities.dropped.last().unwrap().core.id;
                 game.tick_world(true).unwrap();
 
                 assert_eq!(*hurt_results.lock().unwrap(), vec![Some(true)]);
-                assert!(game.entities.dropped.iter().all(|e| e.id != id));
+                assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(&*game.entities.dropped[0].stack.item, "minecraft:emerald");
                 assert_eq!(game.entities.dropped[0].stack.count, 3);
@@ -630,14 +630,14 @@ mod item_destroyed_tests {
                 contents.store(game.items(), &mut bundle);
 
                 game.spawn_item(bundle, [3.5, 64.0, 3.5], [0.0; 3], 0);
-                let id = game.entities.dropped.last().unwrap().id;
+                let id = game.entities.dropped.last().unwrap().core.id;
                 assert!(game.as_console(|g| {
                     g.run_command("damage @e[type=item,limit=1] 10 minecraft:on_fire")
                 }));
 
                 // Destroyed item is still removed; scoreboard write and panicking drops rolled back;
                 // vanilla bundle contents still spilled cleanly.
-                assert!(game.entities.dropped.iter().all(|e| e.id != id));
+                assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
                 assert!(game.score.board.objective("destroyed_write").is_none());
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(

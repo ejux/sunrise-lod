@@ -314,7 +314,7 @@ fn a_piston_ignored_general_row_moves_for_a_shulker_lid() {
         let root = record_tag("mymod:robot", [1, 2, 3, 4], b"", Vec::new());
         game.load_listed("mymod:robot", None, None, root).unwrap();
         let row = &game.entities.general.rows[0];
-        let (id, before) = (row.id, row.position);
+        let (id, before) = (row.core.id, row.core.position);
         let stand = id + 1;
         let shulker = id + 2;
         game.entities
@@ -354,19 +354,19 @@ fn a_piston_ignored_general_row_moves_for_a_shulker_lid() {
             },
             0.5,
         )]);
-        assert_eq!(game.entities.general.rows[0].position, before);
+        assert_eq!(game.entities.general.rows[0].core.position, before);
         assert!(
-            game.entities.armor_stands[0].position.x > before.x,
+            game.entities.armor_stands[0].core.position.x > before.x,
             "the piston reaches the control"
         );
 
         let sweep = Aabb::new(Vec3::new(0.0, 64.0, 0.0), Vec3::new(1.0, 65.0, 1.0));
         let movement = Vec3::new(0.0, 0.25, 0.0);
         game.lid_push(Lid::Box, sweep, movement);
-        assert_eq!(game.entities.general.rows[0].position, before);
+        assert_eq!(game.entities.general.rows[0].core.position, before);
         game.lid_push(Lid::Shulker(shulker), sweep, movement);
         assert_eq!(
-            game.entities.general.rows[0].position,
+            game.entities.general.rows[0].core.position,
             before.add_vector(movement)
         );
     });
@@ -378,9 +378,7 @@ fn saved_chunk(game: &mut sunrise_gameplay::game::ServerGame<'_>, key: ChunkKey)
         HashMap::new();
     let mut keys = HashSet::new();
     keys.insert(key);
-    let mut failed = HashMap::new();
-    game.save_every_entity(&keys, &mut out, &mut failed, false);
-    assert!(failed.is_empty());
+    game.save_every_entity(&keys, &mut out, false);
     out.remove(&key)
         .unwrap_or_default()
         .into_iter()
@@ -403,18 +401,24 @@ fn general_tree_loads_joins_and_saves_one_record() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
-        assert_eq!(rows[1].mount, Some(rows[0].id));
+        assert_eq!(rows[1].mount, Some(rows[0].core.id));
         assert_eq!(
             game.target_position(
-                sunrise_gameplay_common::game::commands_common::Target::General(rows[0].id)
+                sunrise_gameplay_common::game::commands_common::Target::General(rows[0].core.id)
             ),
             Some([0.5, 64.0, 0.5])
         );
         assert_eq!(rows[0].payload_bytes, b"payload");
         assert_eq!(rows[0].payload_version, 3);
-        assert!(rows[0].join.is_joined() && rows[1].join.is_joined());
-        assert_eq!(game.persist.uuids.get(&rows[0].id), Some(&[1, 2, 3, 4]));
-        assert_eq!(game.persist.uuids.get(&rows[1].id), Some(&[9, 9, 9, 9]));
+        assert!(rows[0].core.join.is_joined() && rows[1].core.join.is_joined());
+        assert_eq!(
+            game.persist.uuids.get(&rows[0].core.id),
+            Some(&[1, 2, 3, 4])
+        );
+        assert_eq!(
+            game.persist.uuids.get(&rows[1].core.id),
+            Some(&[9, 9, 9, 9])
+        );
         // One record per root, the rider inside it, the payload as loaded.
         let saved = saved_chunk(game, (0, 0));
         assert_eq!(saved.len(), 1);
@@ -464,8 +468,8 @@ fn minecart_keeps_its_general_passenger_after_the_rider_tick() {
             record_tag("mymod:robot", rider_uuid, b"rider", Vec::new()),
         )
         .unwrap();
-        let cart_id = game.entities.carts[0].id;
-        let rider_id = game.entities.general.rows[0].id;
+        let cart_id = game.entities.carts[0].core.id;
+        let rider_id = game.entities.general.rows[0].core.id;
         let cart = game.entity(cart_id).unwrap();
         let rider = game.entity(rider_id).unwrap();
         assert_eq!(game.entity_start_riding(rider, cart, false), Ok(()));
@@ -538,8 +542,8 @@ fn mixed_passengers_sit_and_unload_with_their_actual_root() {
             record_tag("mymod:robot", leaf_uuid, b"leaf", Vec::new()),
         )
         .unwrap();
-        let root = game.entities.general.rows[0].id;
-        let leaf = game.entities.general.rows[1].id;
+        let root = game.entities.general.rows[0].core.id;
+        let leaf = game.entities.general.rows[1].core.id;
         let pig = game
             .load_mob(
                 Tag::Compound(
@@ -580,8 +584,8 @@ fn mixed_passengers_sit_and_unload_with_their_actual_root() {
         assert_eq!(leaf_ref.root_vehicle(game), Some(root_ref));
 
         // The leaf's and the intermediate mob's chunks do not own the tree.
-        game.mob_object_mut(pig).unwrap().position.x = 18.5;
-        game.entities.general.rows[1].position.x = 33.5;
+        game.mob_object_mut(pig).unwrap().core.position.x = 18.5;
+        game.entities.general.rows[1].core.position.x = 33.5;
         // Loaded, so the moved riders stay resolvable while their own chunks are asked.
         fixture_resident_column(&mut game.world, (1, 0));
         fixture_resident_column(&mut game.world, (2, 0));
@@ -745,7 +749,7 @@ fn general_row_unloads_with_its_chunk_and_reloads_once() {
         let root = record_tag("mymod:robot", [1, 2, 3, 4], b"root", vec![rider]);
         game.load_listed("mymod:robot", None, None, root).unwrap();
         let rows = &game.entities.general.rows;
-        let (old_root, old_rider) = (rows[0].id, rows[1].id);
+        let (old_root, old_rider) = (rows[0].core.id, rows[1].core.id);
         let id = |value: u32| NonZeroU32::new(value).unwrap();
         for known in [old_root, old_rider] {
             assert!(matches!(
@@ -776,12 +780,12 @@ fn general_row_unloads_with_its_chunk_and_reloads_once() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].uuid, [8, 8, 8, 8]);
-        assert_eq!(rows[2].mount, Some(rows[1].id));
+        assert_eq!(rows[2].mount, Some(rows[1].core.id));
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
         assert_eq!(rows[1].uuid, [9, 9, 9, 9]);
-        assert_eq!(rows[1].mount, Some(rows[0].id));
-        assert_ne!(rows[0].id, old_root);
-        assert_ne!(rows[1].id, old_rider);
+        assert_eq!(rows[1].mount, Some(rows[0].core.id));
+        assert_ne!(rows[0].core.id, old_root);
+        assert_ne!(rows[1].core.id, old_rider);
     });
 }
 
@@ -951,8 +955,8 @@ fn transferred_general_tree_loads_as_the_same_logical_entity() {
         )
         .unwrap();
         let row = game.entities.general.rows.remove(0);
-        let state = game.take_transferred_entity_state(row.id);
-        game.detach_entity(row.id);
+        let state = game.take_transferred_entity_state(row.core.id);
+        game.detach_entity(row.core.id);
         // The transferred arrival: a fresh id, the same UUID, its runtime
         // state (the attachments map, even empty) adopted, not refused.
         game.spawn_loaded_entity(
@@ -963,8 +967,8 @@ fn transferred_general_tree_loads_as_the_same_logical_entity() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
-        assert_ne!(rows[0].id, row.id);
-        assert!(game.entity_attachments.contains_key(&rows[0].id));
+        assert_ne!(rows[0].core.id, row.core.id);
+        assert!(game.entity_attachments.contains_key(&rows[0].core.id));
     });
 }
 
@@ -977,8 +981,8 @@ fn a_same_level_teleport_places_the_general_tree_and_unseats_a_separately_moved_
         game.load_listed("mymod:robot", None, None, root).unwrap();
         let rows = &game.entities.general.rows;
         let (root, rider) = (
-            game.entity(rows[0].id).unwrap(),
-            game.entity(rows[1].id).unwrap(),
+            game.entity(rows[0].core.id).unwrap(),
+            game.entity(rows[1].core.id).unwrap(),
         );
 
         let to = [10.5, 64.0, 0.5];
@@ -1006,12 +1010,12 @@ fn general_chain(
         let tag = record_tag("mymod:robot", [word, n as i32, 0, 0], b"", Vec::new());
         let start = game.entities.general.rows.len();
         game.load_listed("mymod:robot", None, None, tag).unwrap();
-        ids.push(game.entities.general.rows[start].id);
+        ids.push(game.entities.general.rows[start].core.id);
     }
     for (n, (at, rotation)) in poses.iter().enumerate() {
         let row = game.entities.general.row_mut(ids[n]).unwrap();
-        row.position = Vec3::new(at[0], at[1], at[2]);
-        row.previous = row.position;
+        row.core.position = Vec3::new(at[0], at[1], at[2]);
+        row.previous = row.core.position;
         row.rotation = *rotation;
         row.mount = n.checked_sub(1).map(|up| ids[up]);
         row.vehicle_order = 0;
@@ -1039,7 +1043,7 @@ fn a_general_riders_motion_follows_the_commands_delta_flags() {
         ) -> &'a mut GeneralRow {
             game.entities.general.row_mut(id).unwrap()
         }
-        rider(game, ids[1]).velocity = velocity;
+        rider(game, ids[1]).core.velocity = velocity;
         // An absolute /tp is a transition with no motion and no delta flags.
         game.teleport_to_in_level(
             Target::General(ids[0]),
@@ -1048,9 +1052,9 @@ fn a_general_riders_motion_follows_the_commands_delta_flags() {
             [false; 3],
             true,
         );
-        assert_eq!(rider(game, ids[1]).velocity, Vec3::ZERO);
+        assert_eq!(rider(game, ids[1]).core.velocity, Vec3::ZERO);
         // `tp ~ 70 ~`: only the axes the command made relative keep their motion.
-        rider(game, ids[1]).velocity = velocity;
+        rider(game, ids[1]).core.velocity = velocity;
         game.teleport_to_in_level(
             Target::General(ids[0]),
             [5.0, 70.0, 5.0],
@@ -1058,7 +1062,10 @@ fn a_general_riders_motion_follows_the_commands_delta_flags() {
             [true, false, true],
             true,
         );
-        assert_eq!(rider(game, ids[1]).velocity, Vec3::new(0.25, 0.0, 0.75));
+        assert_eq!(
+            rider(game, ids[1]).core.velocity,
+            Vec3::new(0.25, 0.0, 0.75)
+        );
     });
 }
 
@@ -1098,9 +1105,23 @@ fn a_nested_general_tree_takes_each_riders_transition_from_its_vehicle() {
             mid_at[2] + (17.554 - 30.548),
         ];
         let mid = row(game, 1);
-        assert_eq!([mid.position.x, mid.position.y, mid.position.z], mid_at);
+        assert_eq!(
+            [
+                mid.core.position.x,
+                mid.core.position.y,
+                mid.core.position.z
+            ],
+            mid_at
+        );
         let leaf = row(game, 2);
-        assert_eq!([leaf.position.x, leaf.position.y, leaf.position.z], leaf_at);
+        assert_eq!(
+            [
+                leaf.core.position.x,
+                leaf.core.position.y,
+                leaf.core.position.z
+            ],
+            leaf_at
+        );
         let mid_turn = [
             82.4f32 + (146.4f32 - -103.5f32),
             -71.8f32 + (1.8f32 - -10.6f32),
@@ -1272,7 +1293,7 @@ fn a_deep_general_chain_teleports_without_a_stack_frame_per_rider() {
             true,
         );
         let last = game.entities.general.row(ids[2999]).unwrap();
-        assert_eq!(last.position, Vec3::new(8.0, 64.0 + 2999.0 * 0.5, 8.0));
+        assert_eq!(last.core.position, Vec3::new(8.0, 64.0 + 2999.0 * 0.5, 8.0));
     });
 }
 
@@ -1287,8 +1308,8 @@ fn killing_or_removing_a_general_row_keeps_its_passengers_in_the_level() {
             game.load_listed("mymod:robot", None, None, root).unwrap();
             let rows = &game.entities.general.rows;
             let (root, rider) = (
-                game.entity(rows[start].id).unwrap(),
-                game.entity(rows[start + 1].id).unwrap(),
+                game.entity(rows[start].core.id).unwrap(),
+                game.entity(rows[start + 1].core.id).unwrap(),
             );
 
             if by_command {
@@ -1391,7 +1412,7 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
                     record_tag("mymod:robot", [vehicle as i32, 0, 0, 0], b"", Vec::new()),
                 )
                 .unwrap();
-                game.entities.general.rows.last().unwrap().id
+                game.entities.general.rows.last().unwrap().core.id
             };
             let rider = game.entity(rider_id).unwrap();
             let vehicle_ref = game.entity(vehicle).unwrap();
@@ -1428,7 +1449,7 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
                         .entities
                         .mobs
                         .iter()
-                        .position(|mob| mob.id == vehicle)
+                        .position(|mob| mob.core.id == vehicle)
                         .unwrap();
                     game.entities.mobs.update(index, |mob| {
                         mob.health = 0.0;
@@ -1482,8 +1503,8 @@ fn removing_a_vehicle_dismounts_general_and_mob_passengers_immediately_in_order(
             ),
             None,
         );
-        let tnt = game.entities.tnts[0].id;
-        let rider = game.entities.general.rows.last().unwrap().id;
+        let tnt = game.entities.tnts[0].core.id;
+        let rider = game.entities.general.rows.last().unwrap().core.id;
         assert_eq!(game.general_row(rider).unwrap().mount, Some(tnt));
         game.tick_one_tnt(0, &[]).unwrap();
         assert!(game.entities.tnts.is_empty());
@@ -1509,8 +1530,8 @@ fn a_general_entity_turns_in_place_without_dismounting() {
         game.load_listed("mymod:robot", None, None, root).unwrap();
         let rows = &game.entities.general.rows;
         let (root, rider) = (
-            game.entity(rows[0].id).unwrap(),
-            game.entity(rows[1].id).unwrap(),
+            game.entity(rows[0].core.id).unwrap(),
+            game.entity(rows[1].core.id).unwrap(),
         );
 
         assert!(rider.set_rotation(game, 90.0, 30.0));
@@ -1532,8 +1553,8 @@ fn a_general_row_has_its_declared_kind_and_is_selectable_by_type() {
         }
         let rows = &game.entities.general.rows;
         let (robot, ghost) = (
-            game.entity(rows[0].id).unwrap(),
-            game.entity(rows[1].id).unwrap(),
+            game.entity(rows[0].core.id).unwrap(),
+            game.entity(rows[1].core.id).unwrap(),
         );
         game.build_registries();
 
@@ -1562,7 +1583,7 @@ fn a_volume_selector_finds_a_general_rows_box_without_its_origin() {
             record_tag("mymod:robot", [1, 2, 3, 4], b"", Vec::new()),
         )
         .unwrap();
-        let id = game.entities.general.rows[0].id;
+        let id = game.entities.general.rows[0].core.id;
         game.build_registries();
         // The 0.8-wide row is centered at x=0.5. The selector starts at x=0.75,
         // so the edge of the box enters its volume but the position does not.
@@ -1590,7 +1611,7 @@ fn general_tree_travels_to_another_dimension_with_its_riders() {
         let root = record_tag("mymod:robot", [1, 2, 3, 4], b"", vec![rider, sibling]);
         game.load_listed("mymod:robot", None, None, root).unwrap();
         let rows = &game.entities.general.rows;
-        let (old_root, old_rider, old_join) = (rows[0].id, rows[1].id, rows[0].join);
+        let (old_root, old_rider, old_join) = (rows[0].core.id, rows[1].core.id, rows[0].core.join);
         {
             assert_eq!(
                 game.entity(old_root).unwrap().set_persistent(game, false),
@@ -1625,18 +1646,21 @@ fn general_tree_travels_to_another_dimension_with_its_riders() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[2].uuid, [8, 8, 8, 8]);
-        assert_eq!(rows[2].mount, Some(rows[1].id));
+        assert_eq!(rows[2].mount, Some(rows[1].core.id));
         assert_eq!(rows[3].uuid, [7, 7, 7, 7]);
-        assert_eq!(rows[3].mount, Some(rows[0].id));
+        assert_eq!(rows[3].mount, Some(rows[0].core.id));
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
         assert_eq!(rows[1].uuid, [9, 9, 9, 9]);
-        assert_eq!(rows[1].mount, Some(rows[0].id));
-        assert_eq!(rows[0].position, Vec3::new(8.5, 100.0, 8.5));
+        assert_eq!(rows[1].mount, Some(rows[0].core.id));
+        assert_eq!(rows[0].core.position, Vec3::new(8.5, 100.0, 8.5));
         // Every row of the record stood at the same place: each rider arrives with its vehicle.
-        assert!(rows.iter().all(|row| row.position == rows[0].position));
-        assert!(rows[0].join.is_joined() && rows[0].join != old_join);
+        assert!(
+            rows.iter()
+                .all(|row| row.core.position == rows[0].core.position)
+        );
+        assert!(rows[0].core.join.is_joined() && rows[0].core.join != old_join);
         assert!(matches!(
-            game.with_resident_slot(&DimensionKey::NETHER, id(rows[0].id), |_| true),
+            game.with_resident_slot(&DimensionKey::NETHER, id(rows[0].core.id), |_| true),
             SlotAccess::Done(true)
         ));
         assert!(
@@ -1659,7 +1683,7 @@ fn a_cross_level_general_tree_applies_each_riders_transition_on_arrival() {
             ],
             8,
         );
-        game.entities.general.row_mut(ids[1]).unwrap().velocity = Vec3::new(0.5, 0.5, 0.5);
+        game.entities.general.row_mut(ids[1]).unwrap().core.velocity = Vec3::new(0.5, 0.5, 0.5);
         assert!(
             game.teleport_general_tree_across(
                 ids[0],
@@ -1674,9 +1698,9 @@ fn a_cross_level_general_tree_applies_each_riders_transition_on_arrival() {
         game.enter_level(sunrise_gameplay_common::game::Dim::Nether)
             .unwrap();
         let rider = game.entities.general.row(ids[1]).unwrap();
-        assert_eq!(rider.position, Vec3::new(9.5, 101.25, 7.5));
+        assert_eq!(rider.core.position, Vec3::new(9.5, 101.25, 7.5));
         assert_eq!(rider.rotation, [120.0, 30.0]);
-        assert_eq!(rider.velocity, Vec3::ZERO);
+        assert_eq!(rider.core.velocity, Vec3::ZERO);
         assert_eq!(rider.mount, Some(ids[0]));
         let root = game.entities.general.row(ids[0]).unwrap();
         assert_eq!(root.rotation, [90.0, 20.0]);
@@ -1708,14 +1732,14 @@ fn a_general_rider_targeted_across_levels_leaves_its_vehicle_first() {
             .unwrap();
         assert_eq!(moved, Some(true));
         assert_eq!(game.entities.general.rows.len(), 1);
-        assert_eq!(game.entities.general.rows[0].id, ids[0]);
+        assert_eq!(game.entities.general.rows[0].core.id, ids[0]);
         game.enter_level(sunrise_gameplay_common::game::Dim::Nether)
             .unwrap();
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, ids[1]);
+        assert_eq!(rows[0].core.id, ids[1]);
         assert_eq!(rows[0].mount, None);
-        assert_eq!(rows[0].position, Vec3::new(8.0, 100.0, 8.0));
+        assert_eq!(rows[0].core.position, Vec3::new(8.0, 100.0, 8.0));
     });
 }
 
@@ -1748,9 +1772,9 @@ fn refused_dimension_transfer_returns_the_whole_tree() {
             .general
             .rows
             .iter()
-            .map(|row| (row.id, row.uuid, row.join, row.position))
+            .map(|row| (row.core.id, row.uuid, row.core.join, row.core.position))
             .collect();
-        let root_id = game.entities.general.rows[0].id;
+        let root_id = game.entities.general.rows[0].core.id;
         assert!(
             game.teleport_general_tree_across(
                 root_id,
@@ -1767,7 +1791,7 @@ fn refused_dimension_transfer_returns_the_whole_tree() {
             .general
             .rows
             .iter()
-            .map(|row| (row.id, row.uuid, row.join, row.position))
+            .map(|row| (row.core.id, row.uuid, row.core.join, row.core.position))
             .collect();
         assert_eq!(before, after, "the tree returns exactly as it stood");
     });
@@ -1783,12 +1807,18 @@ fn no_save_rider_is_omitted_from_saved_tree() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
-        assert_eq!(rows[1].mount, Some(rows[0].id));
+        assert_eq!(rows[1].mount, Some(rows[0].core.id));
         assert_eq!(rows[0].payload_bytes, b"payload");
         assert_eq!(rows[0].payload_version, 3);
-        assert!(rows[0].join.is_joined() && rows[1].join.is_joined());
-        assert_eq!(game.persist.uuids.get(&rows[0].id), Some(&[1, 2, 3, 4]));
-        assert_eq!(game.persist.uuids.get(&rows[1].id), Some(&[9, 9, 9, 9]));
+        assert!(rows[0].core.join.is_joined() && rows[1].core.join.is_joined());
+        assert_eq!(
+            game.persist.uuids.get(&rows[0].core.id),
+            Some(&[1, 2, 3, 4])
+        );
+        assert_eq!(
+            game.persist.uuids.get(&rows[1].core.id),
+            Some(&[9, 9, 9, 9])
+        );
         // One record per root, the rider inside it, the payload as loaded.
         let saved = saved_chunk(game, (0, 0));
         assert_eq!(saved.len(), 1);
@@ -1824,7 +1854,7 @@ fn a_general_rider_keeps_minecart_drag_and_pickup_occupied() {
         game.world.set(8, 63, 8, stone).unwrap();
         game.world.set(8, 64, 8, rail).unwrap();
         let mut cart = Minecart::new(cart_id, CartKind::Rideable, at);
-        cart.velocity = Vec3::new(0.0, 0.0, 0.25);
+        cart.core.velocity = Vec3::new(0.0, 0.0, 0.25);
         game.entities.carts.push(cart);
         game.load_listed(
             "mymod:robot",
@@ -1833,7 +1863,7 @@ fn a_general_rider_keeps_minecart_drag_and_pickup_occupied() {
             record_tag("mymod:robot", [2, 3, 4, 5], b"rider", Vec::new()),
         )
         .unwrap();
-        let rider = game.entity(game.entities.general.rows[0].id).unwrap();
+        let rider = game.entity(game.entities.general.rows[0].core.id).unwrap();
         let cart = game.entity(cart_id).unwrap();
         assert_eq!(game.entity_start_riding(rider, cart, false), Ok(()));
         // Exercise the maintained index, not the scan while it is stale after mounting.
@@ -1851,8 +1881,11 @@ fn a_general_rider_keeps_minecart_drag_and_pickup_occupied() {
         game.tick_carts();
         // The unpowered rail halves the speed. The occupied cart moves at
         // three quarters of that speed, then uses 0.997 rather than 0.96 drag.
-        assert_eq!(game.entities.carts[0].position.z, at.z + 0.25 * 0.5 * 0.75);
-        assert_eq!(game.entities.carts[0].velocity.z, 0.25 * 0.5 * 0.997);
+        assert_eq!(
+            game.entities.carts[0].core.position.z,
+            at.z + 0.25 * 0.5 * 0.75
+        );
+        assert_eq!(game.entities.carts[0].core.velocity.z, 0.25 * 0.5 * 0.997);
         assert_eq!(game.mob_object(pig_id).unwrap().extra.mount, None);
     });
 }
@@ -1884,7 +1917,7 @@ fn a_general_rider_fills_a_chest_boat_and_keeps_it_from_being_pushed() {
             record_tag("mymod:robot", [2, 3, 4, 5], b"rider", Vec::new()),
         )
         .unwrap();
-        let rider = game.entity(game.entities.general.rows[0].id).unwrap();
+        let rider = game.entity(game.entities.general.rows[0].core.id).unwrap();
         let boat = game.entity(full).unwrap();
         game.entity_start_riding(rider, boat, false).unwrap();
         game.tick_general().unwrap();
@@ -1915,10 +1948,10 @@ fn a_general_rider_fills_a_chest_boat_and_keeps_it_from_being_pushed() {
         for i in [0, 1] {
             game.entities
                 .boats
-                .update(1, |boat| boat.velocity = Vec3::ZERO);
+                .update(1, |boat| boat.core.velocity = Vec3::ZERO);
             game.boat_contacts(i);
-            assert_eq!(game.entities.boats[0].velocity, Vec3::ZERO);
-            assert_eq!(game.entities.boats[1].velocity, pushed);
+            assert_eq!(game.entities.boats[0].core.velocity, Vec3::ZERO);
+            assert_eq!(game.entities.boats[1].core.velocity, pushed);
         }
     });
 }
@@ -2079,7 +2112,7 @@ fn a_general_rows_custom_name_is_read_selected_and_saved() {
         let plain = record_tag("mymod:robot", [4, 3, 2, 1], b"", Vec::new());
         game.load_listed("mymod:robot", None, None, plain).unwrap();
         let rows = &game.entities.general.rows;
-        let (named_id, plain_id) = (rows[0].id, rows[1].id);
+        let (named_id, plain_id) = (rows[0].core.id, rows[1].core.id);
         let (named, plain) = (
             game.entity(named_id).unwrap(),
             game.entity(plain_id).unwrap(),
@@ -2148,7 +2181,7 @@ fn a_general_row_answers_distance_nearest_and_uuid_selectors() {
             game.load_listed("mymod:robot", None, None, tag).unwrap();
         }
         let rows = &game.entities.general.rows;
-        let (near, far, last) = (rows[0].id, rows[1].id, rows[2].id);
+        let (near, far, last) = (rows[0].core.id, rows[1].core.id, rows[2].core.id);
         game.build_registries();
         // `distance=..5` from the origin reaches only the near row.
         assert!(game.as_console(|game| {
@@ -2220,7 +2253,9 @@ fn a_general_entitys_base_state_round_trips_through_its_handle_and_record() {
         let tag = record_tag("mymod:blaze", [11, 12, 13, 14], b"", Vec::new());
         let start = game.entities.general.rows.len();
         game.load_listed("mymod:blaze", None, None, tag).unwrap();
-        let blaze = game.entity(game.entities.general.rows[start].id).unwrap();
+        let blaze = game
+            .entity(game.entities.general.rows[start].core.id)
+            .unwrap();
         assert!(blaze.set_remaining_fire_ticks(game, 40));
         assert_eq!(blaze.fire_immune(game), Some(true));
         assert_eq!(blaze.is_on_fire(game), Some(false));

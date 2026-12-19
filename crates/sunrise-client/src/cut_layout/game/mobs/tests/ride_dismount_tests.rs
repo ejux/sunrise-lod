@@ -143,7 +143,7 @@ fn ghast(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
         .find(|m| m.species() == Species::HappyGhast)
         .expect("the happy ghast");
     m.yaw = 0.0;
-    m.id
+    m.core.id
 }
 
 /// `ServerPlayer.startRiding`: the teleport is `Relative.ROTATION` with no
@@ -177,7 +177,7 @@ fn a_click_on_a_harnessed_ghast_keeps_the_players_view() {
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == id)
+        .position(|m| m.core.id == id)
         .expect("the ghast");
     game.entities.mobs[index]
         .extra
@@ -214,15 +214,16 @@ fn a_mob_that_boards_a_happy_ghast_after_its_player_takes_the_next_seat() {
         .entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
+        .core
         .position;
     assert_eq!(
-        pig.position.x,
+        pig.core.position.x,
         ghast.x - 1.7,
         "the left seat, not the player's"
     );
-    assert_eq!(pig.position.z, ghast.z);
+    assert_eq!(pig.core.position.z, ghast.z);
 }
 
 /// Boards the pigs of `PIG`'s UUID block (`UUID:[I;51774,0,0,n]`) one after another with `/ride`.
@@ -252,7 +253,7 @@ fn a_click_on_a_full_happy_ghast_seats_no_fifth_rider() {
         .entities
         .mobs
         .iter()
-        .position(|m| m.id == id)
+        .position(|m| m.core.id == id)
         .expect("the ghast");
     game.entities.mobs[index]
         .extra
@@ -282,10 +283,15 @@ fn a_mob_on_a_ghastling_sits_at_the_scaled_seat() {
         .find(|m| m.species() == Species::HappyGhast)
         .map(|m| {
             m.yaw = 0.0;
-            m.id
+            m.core.id
         })
         .expect("the ghastling");
-    assert!(game.entities.mobs.iter().any(|m| m.id == id && m.is_baby()));
+    assert!(
+        game.entities
+            .mobs
+            .iter()
+            .any(|m| m.core.id == id && m.is_baby())
+    );
     assert!(game.run_command(&format!("ride @s mount {GHAST}")));
     assert!(game.run_command("summon minecraft:pig 4.5 64 8.5 {NoAI:1b,UUID:[I;51774,0,0,8]}"));
     assert!(game.run_command(&format!("ride {PIG} mount {GHAST}")));
@@ -294,8 +300,9 @@ fn a_mob_on_a_ghastling_sits_at_the_scaled_seat() {
         .entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
+        .core
         .position;
     let pig = game
         .entities
@@ -303,8 +310,8 @@ fn a_mob_on_a_ghastling_sits_at_the_scaled_seat() {
         .iter()
         .find(|m| m.species() == Species::Pig)
         .expect("the pig");
-    assert_eq!(pig.position.x, ghast.x - 1.7 * f64::from(0.2375_f32));
-    assert_eq!(pig.position.z, ghast.z);
+    assert_eq!(pig.core.position.x, ghast.x - 1.7 * f64::from(0.2375_f32));
+    assert_eq!(pig.core.position.z, ghast.z);
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

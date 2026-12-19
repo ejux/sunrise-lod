@@ -9,10 +9,14 @@ impl crate::game::ServerGame<'_> {
     pub fn server_mob_take_item(&mut self, item: &ItemEntity, collector: u32) {
         if let Some(host) = &self.server.lan {
             host.hub.take_item(
-                item.id as i32,
+                item.core.id as i32,
                 collector as i32,
                 item.stack.count as i32,
-                [item.position.x, item.position.y, item.position.z],
+                [
+                    item.core.position.x,
+                    item.core.position.y,
+                    item.core.position.z,
+                ],
             );
         }
     }

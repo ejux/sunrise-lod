@@ -4,6 +4,7 @@
 //! the default pose, the hit wobble and humanoid armor layers.
 use super::InteractTarget;
 use super::entity::Entity;
+use crate::game::server_side::lan_entities::{advance_entity_id_counter, candidate_entity_id};
 use sunrise_core::{
     geometry::{Aabb, Vec3},
     random::RandomSource,
@@ -37,7 +38,11 @@ pub(in crate::game::server_side) fn armor_stand_dying_drops<'a>(
             .map(|stack| {
                 (
                     sunrise_gameplay_common::game::creatures::from_loot(stack),
-                    [stand.position.x, stand.position.y, stand.position.z],
+                    [
+                        stand.core.position.x,
+                        stand.core.position.y,
+                        stand.core.position.z,
+                    ],
                 )
             })
             .collect()
@@ -55,7 +60,7 @@ pub(in crate::game) mod death_loot_tests {
             let mut stand = ArmorStand::new(42, Vec3::new(1.5, 64.0, -2.5), 0.0);
             stand.small = small;
             let dying = sunrise_gameplay_common::game::creatures::DyingDrops {
-                entity: stand.id,
+                entity: stand.core.id,
                 kind: "minecraft:armor_stand",
                 player: None,
                 source: None,
@@ -141,6 +146,14 @@ pub(in crate::game::server_side) fn armor_stand_cart_shove(
     })
 }
 impl crate::game::ServerGame<'_> {
+    #[inline(always)]
+    fn install_player_stand_after_stack_config(
+        &mut self,
+        stand: sunrise_sim::entities::ArmorStand,
+    ) {
+        self.common.entities.armor_stands.push(stand);
+    }
+
     /// `ArmorStandItem.useOn`.
     pub(in crate::game::server_side) fn place_armor_stand(
         &mut self,
@@ -153,12 +166,12 @@ impl crate::game::ServerGame<'_> {
         let Some((pos, mut stand, uuid)) = self.common.armor_stand_spawn(hit, stack) else {
             return false;
         };
-        stand.id = self.server.next_entity + 1;
+        stand.core.id = candidate_entity_id(self.server.next_entity);
         // EntityType.create(.., tryMoveDown, movedUp): the new stand falls onto what is under it,
         // up to two blocks (a bottom slab, the block under replaced grass).
         let drop = self.drop_offset_from(0.5, 1.975, (pos[0], pos[1], pos[2]), true);
-        stand.position.y = f64::from(pos[1]) + drop;
-        stand.previous = stand.position;
+        stand.core.position.y = f64::from(pos[1]) + drop;
+        stand.previous = stand.core.position;
         // `EntityType.createDefaultStackConfig`: the item's `custom_data`, then its
         // `entity_data` merged over the stand; `ArmorStandItem.useOn` then snaps it
         // to the placement yaw with pitch 0.
@@ -173,7 +186,8 @@ impl crate::game::ServerGame<'_> {
             "minecraft:armor_stand",
             &own,
         );
-        if let Some(mut loaded) = sunrise_sim::entity_nbt::armor_stand_from_nbt(&raw, stand.id) {
+        if let Some(mut loaded) = sunrise_sim::entity_nbt::armor_stand_from_nbt(&raw, stand.core.id)
+        {
             loaded.first_tick = stand.first_tick;
             loaded.random = stand.random;
             loaded.yaw = stand.yaw;
@@ -182,19 +196,19 @@ impl crate::game::ServerGame<'_> {
             loaded.previous_body_yaw = stand.previous_body_yaw;
             loaded.pitch = 0.0;
             loaded.previous_pitch = 0.0;
-            loaded.previous = loaded.position;
+            loaded.previous = loaded.core.position;
             stand = loaded;
         }
         if let sunrise_core::nbt::Tag::Compound(map) = &mut raw {
             map.remove(&"UUID".into());
         }
-        self.common.persist.raw.insert(stand.id, raw);
-        let foot = stand.position;
+        self.common.persist.raw.insert(stand.core.id, raw);
+        let foot = stand.core.position;
         // EntityType.create's spawn yaw, `level.getRandom().nextFloat() * 360`, before
         // ArmorStandItem.useOn turns the stand to face the player.
         self.common.world.random.next_float();
-        self.server.next_entity += 1;
-        self.common.persist.uuids.insert(stand.id, uuid);
+        advance_entity_id_counter(&mut self.server.next_entity);
+        self.common.persist.uuids.insert(stand.core.id, uuid);
         self.server_play_sound(
             "minecraft:entity.armor_stand.place",
             [foot.x, foot.y, foot.z],
@@ -208,7 +222,7 @@ impl crate::game::ServerGame<'_> {
             .world
             .modified
             .insert((pos[0] >> 4, pos[2] >> 4));
-        self.common.entities.armor_stands.push(stand);
+        self.install_player_stand_after_stack_config(stand);
         if !self.common.creative {
             self.consume_held();
         }
@@ -243,10 +257,10 @@ impl crate::game::ServerGame<'_> {
             Some(t) => sunrise_gameplay_common::game::item_actions::named_entity(
                 &self.common.entities.armor_stands,
                 t.id,
-                |a| a.id,
+                |a| a.core.id,
             )
             .map(|i| {
-                let p = self.common.entities.armor_stands[i].position;
+                let p = self.common.entities.armor_stands[i].core.position;
                 (
                     i,
                     0.0,
@@ -272,8 +286,12 @@ impl crate::game::ServerGame<'_> {
             if !stand.name_with_tag(stack) {
                 return false;
             }
-            let id = stand.id;
-            let at = [stand.position.x, stand.position.y, stand.position.z];
+            let id = stand.core.id;
+            let at = [
+                stand.core.position.x,
+                stand.core.position.y,
+                stand.core.position.z,
+            ];
             let name = stand.custom_name.as_ref().map(|name| name.plain());
             if alive {
                 // `Player.interactOn` gives a creative player the count back.
@@ -307,7 +325,7 @@ impl crate::game::ServerGame<'_> {
             }
             None => {
                 // getClickedSlot by the height of the click.
-                let y = (point[1] - a.position.y) / if a.small { 0.5 } else { 1.0 };
+                let y = (point[1] - a.core.position.y) / if a.small { 0.5 } else { 1.0 };
                 let has = |s: usize| a.equipment[s].is_some();
                 let small = a.small;
                 if y >= 0.1 && y < 0.1 + if small { 0.8 } else { 0.45 } && has(2) {
@@ -356,7 +374,7 @@ impl crate::game::ServerGame<'_> {
                 self.server.lan_acting_name.clone(),
             )
         {
-            let stand = self.common.entities.armor_stands[i].id as i32;
+            let stand = self.common.entities.armor_stands[i].core.id as i32;
             let slot_name = ["mainhand", "offhand", "feet", "legs", "chest", "head"][slot];
             let mut cancel = false;
             self.native_armor_stand_manipulate(player, &name, stand, slot_name, &mut cancel);
@@ -368,7 +386,7 @@ impl crate::game::ServerGame<'_> {
             let Some(now) = sunrise_gameplay_common::game::item_actions::named_entity(
                 &self.common.entities.armor_stands,
                 stand,
-                |a| a.id,
+                |a| a.core.id,
             ) else {
                 return true;
             };
@@ -407,7 +425,7 @@ impl crate::game::ServerGame<'_> {
                 *self.common.held_mut() = current;
             }
         }
-        let p = self.common.entities.armor_stands[i].position;
+        let p = self.common.entities.armor_stands[i].core.position;
         self.common
             .world
             .modified
@@ -426,7 +444,7 @@ impl crate::game::ServerGame<'_> {
         let ((_, scale, crit, magic), admitted) = self.melee_damage_with_admission(
             "minecraft:armor_stand",
             true,
-            Some(self.common.entities.armor_stands[i].id),
+            Some(self.common.entities.armor_stands[i].core.id),
         );
         let sweep = self.sweep_before_hit("minecraft:armor_stand", crit);
         let hurt = self.hit_armor_stand(i, |g, area, id| {
@@ -473,10 +491,10 @@ impl crate::game::ServerGame<'_> {
         // The stand's box, id and place, before the hit may remove it.
         let (area, id) = (
             self.common.entities.armor_stands[i].bounds(),
-            self.common.entities.armor_stands[i].id,
+            self.common.entities.armor_stands[i].core.id,
         );
         let (center, on_ground) = (
-            self.common.entities.armor_stands[i].position,
+            self.common.entities.armor_stands[i].core.position,
             self.common.entities.armor_stands[i].ground.on_ground,
         );
         let hurt = self.punch_armor_stand(i);
@@ -494,7 +512,7 @@ impl crate::game::ServerGame<'_> {
         // the saved flag or window refuses the hit — past only for
         // #bypasses_invulnerability damage and a creative player's hit
         // (`DamageSource.isCreativePlayer`).
-        let id = self.common.entities.armor_stands[i].id;
+        let id = self.common.entities.armor_stands[i].core.id;
         let attacker = self.own_entity_id();
         let vanilla =
             self.saved_refuses_damage(id, "minecraft:player_attack", self.common.creative);
@@ -546,8 +564,8 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .filter(|stand| stand.join < self.server.ordered.born)
-                .map(|stand| stand.join),
+                .filter(|stand| stand.core.join < self.server.ordered.born)
+                .map(|stand| stand.core.join),
         );
         if self.server.ordered.armor_stands.is_empty() {
             return Ok(());
@@ -563,7 +581,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|mob| !mob.removed && mob.species() == Species::Shulker)
-            .map(|mob| mob.join)
+            .map(|mob| mob.core.join)
             .min();
         self.tick_armor_stands_before(first_shulker.unwrap_or(JoinSeq::MAX))
     }
@@ -594,7 +612,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .map(|stand| stand.join)
+            .map(|stand| stand.core.join)
             .collect();
         self.tick_armor_stand_turns(joins)
     }
@@ -629,7 +647,7 @@ impl crate::game::ServerGame<'_> {
             let Some(i) = self.common.entities.armor_stands.locate(join) else {
                 continue;
             };
-            let at = self.common.entities.armor_stands[i].position;
+            let at = self.common.entities.armor_stands[i].core.position;
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 self.common.entities.armor_stands[i].previous = at;
                 self.common.entities.armor_stands[i].previous_yaw =
@@ -638,7 +656,7 @@ impl crate::game::ServerGame<'_> {
                     self.common.entities.armor_stands[i].previous_yaw;
                 continue;
             }
-            let id = self.common.entities.armor_stands[i].id;
+            let id = self.common.entities.armor_stands[i].core.id;
             // ServerLevel.tick skips an entity that `isRemoved`, here one whose removal is queued.
             let target = super::commands::Target::Stand(id);
             if self.target_removed(&target) || !self.native_tick_pre_one(&mut round, id, TYPE_ID) {
@@ -679,7 +697,7 @@ impl crate::game::ServerGame<'_> {
             }
             // Entity.baseTick: the saved invulnerability window counts down
             // (#916).
-            self.tick_saved_invulnerable_time(self.common.entities.armor_stands[i].id);
+            self.tick_saved_invulnerable_time(self.common.entities.armor_stands[i].core.id);
             // LivingEntity.baseTick -> tickDeath: a stand at 0 health or less
             // is dead, and goes at a death time of 20 with no drops.
             let mut died_of_age = false;
@@ -687,7 +705,7 @@ impl crate::game::ServerGame<'_> {
             if a.health <= 0.0 {
                 a.death_time = a.death_time.wrapping_add(1);
                 if a.death_time >= 20 {
-                    dead.push((a.id, None));
+                    dead.push((a.core.id, None));
                     died_of_age = true;
                 }
             }
@@ -699,7 +717,7 @@ impl crate::game::ServerGame<'_> {
                 obstacles = Some(self.stand_entity_collisions());
             }
             let a = &mut self.common.entities.armor_stands[i];
-            a.previous = a.position;
+            a.previous = a.core.position;
             a.previous_yaw = a.yaw;
             a.previous_pitch = a.pitch;
             a.previous_head_yaw = a.head_yaw;
@@ -717,12 +735,12 @@ impl crate::game::ServerGame<'_> {
             let (water_height, lava_height, eye_in_water) = if a.marker {
                 (0.0, 0.0, false)
             } else {
-                let (bounds, at, eye) = (a.bounds(), a.position, a.fluid_eye_y());
+                let (bounds, at, eye) = (a.bounds(), a.core.position, a.fluid_eye_y());
                 sunrise_sim::entities::update_entity_fluids(
                     bounds,
                     at,
                     eye,
-                    &mut a.velocity,
+                    &mut a.core.velocity,
                     &self.common.world,
                     &self.common.res.motion().fluids,
                     &self.common.loop_context,
@@ -734,9 +752,9 @@ impl crate::game::ServerGame<'_> {
                 let in_bubble_column = eye_in_water && {
                     let eye = a.fluid_eye_y();
                     let eye_block = sunrise_core::position::BlockPos::containing(Vec3::new(
-                        a.position.x,
+                        a.core.position.x,
                         eye,
-                        a.position.z,
+                        a.core.position.z,
                     ));
                     &*self
                         .common
@@ -757,7 +775,7 @@ impl crate::game::ServerGame<'_> {
                     refill: if drowns { 0 } else { 4 },
                 };
                 Some((
-                    a.id,
+                    a.core.id,
                     sunrise_sim::breathing::AirStep::generic(a.air, 300, vanilla),
                 ))
             } else {
@@ -775,11 +793,16 @@ impl crate::game::ServerGame<'_> {
                 let a = &mut self.common.entities.armor_stands[i];
                 if let Some(breath) = answer
                     && a.air == step.air
-                    && let Some(drowning) =
-                        step.finish(&self.common.loop_context, a.id, TYPE_ID, &mut a.air, breath)
+                    && let Some(drowning) = step.finish(
+                        &self.common.loop_context,
+                        a.core.id,
+                        TYPE_ID,
+                        &mut a.air,
+                        breath,
+                    )
                 {
                     // Stand refuses drown damage; queue entity event 67 / bubble particles.
-                    drowned.push((a.id, drowning.bubbles));
+                    drowned.push((a.core.id, drowning.bubbles));
                 }
                 i
             } else {
@@ -796,9 +819,9 @@ impl crate::game::ServerGame<'_> {
             // by this tick's movement (the fluid push is already in it).
             nearby.clear();
             if let Some(grid) = obstacles.as_mut().filter(|_| travels) {
-                let area = a.bounds().expand_towards(a.velocity);
+                let area = a.bounds().expand_towards(a.core.velocity);
                 let area = area.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
-                grid.near_except(area, Some(a.id), &mut nearby);
+                grid.near_except(area, Some(a.core.id), &mut nearby);
             }
             let (world, registry, facts, collision) = (
                 &self.common.world,
@@ -827,14 +850,14 @@ impl crate::game::ServerGame<'_> {
                 // LivingEntity.aiStep: `travel` settles before applyEffectsFromBlocks.
                 a.tick_settle(medium, step);
             }
-            let section_step = (a.id, a.previous, a.position);
+            let section_step = (a.core.id, a.previous, a.core.position);
             let a = &mut self.common.entities.armor_stands[i];
             if in_water {
                 a.enchantment_fall_distance = 0.0;
             } else {
                 // Entity.checkFallDamage narrows each movement before adding to the double.
                 a.enchantment_fall_distance +=
-                    f64::from((a.previous.y - a.position.y).max(0.0) as f32);
+                    f64::from((a.previous.y - a.core.position.y).max(0.0) as f32);
             }
             let landed = a.ground.on_ground && a.enchantment_fall_distance > 0.0;
             if a.ground.on_ground {
@@ -849,16 +872,16 @@ impl crate::game::ServerGame<'_> {
             self.armor_stand_turtle_eggs(i, landed)?;
             if landed {
                 let stand = &self.common.entities.armor_stands[i];
-                let (position, bounds) = (stand.position, stand.bounds());
+                let (position, bounds) = (stand.core.position, stand.bounds());
                 self.post_landing_event(position, bounds, true);
             }
             if step.is_some() && !self.common.entities.armor_stands[i].no_physics(None) {
                 let stand = &self.common.entities.armor_stands[i];
                 let (id, footprint, ground, mut velocity) = (
-                    stand.id,
-                    (stand.position, stand.bounds()),
+                    stand.core.id,
+                    (stand.core.position, stand.bounds()),
                     stand.ground,
-                    stand.velocity,
+                    stand.core.velocity,
                 );
                 let writes = self.body_step_on((id, TYPE_ID), footprint, &ground, &mut velocity);
                 let stand = &mut self.common.entities.armor_stands[i];
@@ -871,7 +894,7 @@ impl crate::game::ServerGame<'_> {
                     None,
                     Some(&mut stand.fire_ticks),
                 );
-                stand.velocity = velocity;
+                stand.core.velocity = velocity;
                 // BubbleColumnBlock.entityInside runs in the sweep after Block.stepOn.
                 let mut tops = Vec::new();
                 stand.push_by_bubble_column_over(
@@ -891,16 +914,16 @@ impl crate::game::ServerGame<'_> {
             if !a.marker && !a.no_gravity {
                 self.entity_powder_snow_particles(
                     a.previous,
-                    a.position,
+                    a.core.position,
                     a.bounds(),
-                    a.velocity,
+                    a.core.velocity,
                     true,
                 );
             }
             // LivingEntity.aiStep calls pushEntities after travel. The stand's
             // own doPush is empty; only this shove runs.
             self.push_rideable_minecarts(i);
-            let id = self.common.entities.armor_stands[i].id;
+            let id = self.common.entities.armor_stands[i].core.id;
             let prev_fire = self.common.entities.armor_stands[i].fire_ticks;
             let saved = ["minecraft:on_fire", "minecraft:in_fire"]
                 .map(|damage| self.saved_refuses_damage(id, damage, false));
@@ -981,11 +1004,11 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map(|a| {
                     (
-                        [a.position.x, a.position.y, a.position.z],
-                        [a.velocity.x, a.velocity.y, a.velocity.z],
+                        [a.core.position.x, a.core.position.y, a.core.position.z],
+                        [a.core.velocity.x, a.core.velocity.y, a.core.velocity.z],
                     )
                 })
             else {
@@ -1007,7 +1030,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .armor_stands
                         .iter()
-                        .position(|a| a.id == id)
+                        .position(|a| a.core.id == id)
                     {
                         self.break_armor_stand_by_anything(i, damage_type, 0);
                     }
@@ -1019,9 +1042,9 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .armor_stands
                         .iter()
-                        .find(|a| a.id == id)
+                        .find(|a| a.core.id == id)
                     {
-                        let at = a.position.components();
+                        let at = a.core.position.components();
                         self.remove_armor_stand_after(id, |game| {
                             game.lan_entity_event(id as i32, 60, at);
                             let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
@@ -1049,7 +1072,7 @@ impl crate::game::ServerGame<'_> {
         // Entity.collide: the entities meeting the box stretched by the push.
         let reach = a.bounds().expand_towards(delta);
         let reach = reach.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
-        grid.near_except(reach, Some(a.id), &mut nearby);
+        grid.near_except(reach, Some(a.core.id), &mut nearby);
         let scene = sunrise_level::collisions::SceneCollisions {
             world: &self.common.world,
             binding: self.common.collision,
@@ -1077,7 +1100,7 @@ impl crate::game::ServerGame<'_> {
         for a in self.common.entities.armor_stands.iter_mut() {
             let (width, height) = stand_box(a);
             let half = f64::from(width) / 2.0;
-            let p = a.position;
+            let p = a.core.position;
             let bounds = Aabb::new(
                 Vec3::new(p.x - half, p.y, p.z - half),
                 Vec3::new(p.x + half, p.y + f64::from(height), p.z + half),
@@ -1088,9 +1111,10 @@ impl crate::game::ServerGame<'_> {
             let (xd, zd) = (p.x - from[0], p.z - from[2]);
             let dd = (xd * xd + zd * zd).max(0.001);
             // Entity.push.
-            a.velocity = a
-                .velocity
-                .add_vector(Vec3::new(xd / dd * 4.0, 0.2, zd / dd * 4.0));
+            a.core.velocity =
+                a.core
+                    .velocity
+                    .add_vector(Vec3::new(xd / dd * 4.0, 0.2, zd / dd * 4.0));
         }
     }
     /// `ArmorStand.pushEntities`: a plain minecart (`RIDABLE_MINECARTS`,
@@ -1105,7 +1129,7 @@ impl crate::game::ServerGame<'_> {
         if stand.marker || stand.no_gravity {
             return;
         }
-        let stand_pos = stand.position;
+        let stand_pos = stand.core.position;
         let stand_box = stand.bounds();
         let vehicle = stand.vehicle;
         let mut applied = Vec::new();
@@ -1113,10 +1137,10 @@ impl crate::game::ServerGame<'_> {
             let Some(shove) = armor_stand_cart_shove(
                 stand_pos,
                 stand_box,
-                cart.position,
+                cart.core.position,
                 cart.bounds(),
                 cart.kind,
-                vehicle == Some(cart.id),
+                vehicle == Some(cart.core.id),
             ) else {
                 continue;
             };
@@ -1126,16 +1150,16 @@ impl crate::game::ServerGame<'_> {
         let mut stand_z = 0.0;
         for (j, shove) in applied {
             self.common.entities.carts.update(j, |cart| {
-                cart.velocity.x += shove.cart_x;
-                cart.velocity.z += shove.cart_z;
+                cart.core.velocity.x += shove.cart_x;
+                cart.core.velocity.z += shove.cart_z;
             });
             stand_x += shove.stand_x;
             stand_z += shove.stand_z;
         }
         if stand_x != 0.0 || stand_z != 0.0 {
             let stand = &mut self.common.entities.armor_stands[i];
-            stand.velocity.x += stand_x;
-            stand.velocity.z += stand_z;
+            stand.core.velocity.x += stand_x;
+            stand.core.velocity.z += stand_z;
         }
     }
     /// An armor stand is a `LivingEntity`, so the egg under it
@@ -1203,7 +1227,7 @@ impl crate::game::ServerGame<'_> {
             sunrise_gameplay_common::game::creatures::death_hurt_source(damage_type, causing)
         });
         let dying = sunrise_gameplay_common::game::creatures::DyingDrops {
-            entity: stand.id,
+            entity: stand.core.id,
             kind: "minecraft:armor_stand",
             player: None,
             source,
@@ -1263,7 +1287,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .armor_stands
                 .iter()
-                .position(|stand| stand.id == id)
+                .position(|stand| stand.core.id == id)
             {
                 game.entities.armor_stands.remove(i);
                 crate::game::record_departure!(game.common.dim, id, TYPE_ID, None);
@@ -1301,7 +1325,13 @@ impl crate::game::ServerGame<'_> {
         position: Option<[f64; 3]>,
     ) -> bool {
         use super::commands::Target;
-        if !self.common.entities.armor_stands.iter().any(|a| a.id == id) {
+        if !self
+            .common
+            .entities
+            .armor_stands
+            .iter()
+            .any(|a| a.core.id == id)
+        {
             return false;
         }
         let Some(kind) = self.common.health_resources.damage.id(damage_type) else {
@@ -1356,7 +1386,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .position(|a| a.id == id)
+            .position(|a| a.core.id == id)
         else {
             return false;
         };
@@ -1485,7 +1515,7 @@ impl crate::game::ServerGame<'_> {
         if health <= 0.5 {
             self.break_armor_stand_by_anything(i, damage_type, causing);
         } else {
-            let at = self.common.entities.armor_stands[i].position;
+            let at = self.common.entities.armor_stands[i].core.position;
             self.common.entities.armor_stands[i].health = health;
             self.stand_game_event(
                 "minecraft:entity_damage",
@@ -1502,8 +1532,8 @@ impl crate::game::ServerGame<'_> {
         causing: u32,
     ) -> bool {
         let a = self.common.entities.armor_stands[i].clone();
-        let id = a.id;
-        let at = a.position.components();
+        let id = a.core.id;
+        let at = a.core.position.components();
         let removed = self.remove_armor_stand_after(id, |game| {
             game.server_play_sound("minecraft:entity.armor_stand.break", at, 1.0, 1.0);
             game.armor_stand_death_drops(&a, damage_type, causing);
@@ -1532,10 +1562,10 @@ impl crate::game::ServerGame<'_> {
         causing_id: u32,
     ) -> bool {
         let time = self.common.world.game_time;
-        let at = self.common.entities.armor_stands[i].position;
+        let at = self.common.entities.armor_stands[i].core.position;
         let at = [at.x, at.y, at.z];
         if creative {
-            let id = self.common.entities.armor_stands[i].id;
+            let id = self.common.entities.armor_stands[i].core.id;
             let (width, height) = stand_box(&self.common.entities.armor_stands[i]);
             if !self.remove_armor_stand_after(id, |game| {
                 game.server_play_sound("minecraft:entity.armor_stand.break", at, 1.0, 1.0);
@@ -1553,7 +1583,7 @@ impl crate::game::ServerGame<'_> {
             return true;
         }
         let a = self.common.entities.armor_stands[i].clone();
-        let removed = self.remove_armor_stand_after(a.id, |game| {
+        let removed = self.remove_armor_stand_after(a.core.id, |game| {
             let (width, height) = stand_box(&a);
             let center = [at[0], at[1] + if a.small { 0.4875 } else { 0.9875 }, at[2]];
             let mut stand = ItemStack::new("minecraft:armor_stand", 1);
@@ -1713,9 +1743,9 @@ pub(in crate::game::server_side) fn spared_by_blast(a: &ArmorStand) -> bool {
 /// keeps (`PREVENT_EQUIPMENT_DROP`), popped at `blockPosition().above()`.
 pub(in crate::game) fn broken_armor_stand_equipment(a: ArmorStand) -> ([i32; 3], Vec<ItemStack>) {
     let pos = [
-        a.position.x.floor() as i32,
-        a.position.y.floor() as i32 + 1,
-        a.position.z.floor() as i32,
+        a.core.position.x.floor() as i32,
+        a.core.position.y.floor() as i32 + 1,
+        a.core.position.z.floor() as i32,
     ];
     let drops = a
         .equipment

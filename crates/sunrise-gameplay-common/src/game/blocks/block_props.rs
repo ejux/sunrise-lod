@@ -155,8 +155,8 @@ pub trait BlockPropsGameExt2<'__sg>: crate::game::SideGame<'__sg> {
     fn mob_portal_eligible(&self, m: &sunrise_sim::mobs::Mob) -> bool {
         sunrise_sim::mobs::mob_can_use_portal(m)
             && m.extra.mount.is_none()
-            && self.riding != Some(m.id)
-            && (!self.guest_rides(m.id) || self.carries_riders())
+            && self.riding != Some(m.core.id)
+            && (!self.guest_rides(m.core.id) || self.carries_riders())
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> BlockPropsGameExt2<'__sg> for G {}

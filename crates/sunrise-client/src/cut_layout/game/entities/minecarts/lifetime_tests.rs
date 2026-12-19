@@ -31,14 +31,20 @@ fn lifecycle_carts_keep_registrations_through_commands_unload_park_and_remote() 
                 ));
             }
         },
-        ids: |game| game.entities.carts.iter().map(|cart| cart.id).collect(),
+        ids: |game| {
+            game.entities
+                .carts
+                .iter()
+                .map(|cart| cart.core.id)
+                .collect()
+        },
         target: sunrise_gameplay_common::game::commands_common::Target::Cart,
         unloads_with_chunk: true,
         remote: None,
     }
     .run_with(|game| {
         let epoch = game.native_lifecycle.epoch().unwrap();
-        identities.observe(&mut game.entities.carts, epoch, |cart| cart.id)
+        identities.observe(&mut game.entities.carts, epoch, |cart| cart.core.id)
     });
     run_remote_lifecycle(
         |game, entries| {
@@ -51,7 +57,13 @@ fn lifecycle_carts_keep_registrations_through_commands_unload_park_and_remote() 
                 ));
             }
         },
-        |game| game.entities.carts.iter().map(|cart| cart.id).collect(),
+        |game| {
+            game.entities
+                .carts
+                .iter()
+                .map(|cart| cart.core.id)
+                .collect()
+        },
         RemoteLifecycle {
             prepare: |game| {
                 let (client, _server) = Pipe::pair();
@@ -63,7 +75,7 @@ fn lifecycle_carts_keep_registrations_through_commands_unload_park_and_remote() 
                     game.entities
                         .carts
                         .iter()
-                        .find(|cart| cart.id == update)
+                        .find(|cart| cart.core.id == update)
                         .unwrap()
                         .custom_offset,
                     Some(19)
@@ -115,7 +127,7 @@ fn exploding_a_cart_removes_only_its_owner_and_keeps_a_bound_survivor() {
             game.entities
                 .carts
                 .iter()
-                .map(|cart| cart.id)
+                .map(|cart| cart.core.id)
                 .collect::<Vec<_>>(),
             [71]
         );
@@ -161,7 +173,12 @@ impl mod_api::Hooks for CancelCartDismount {
                     .snapshot(&("test".into(), "cart_lifetime".into()))
                     .is_empty()
             );
-            assert!(host.entity(73).unwrap().set_velocity(host, [7.0, 8.0, 9.0]));
+            assert!(
+                host.entity(73)
+                    .unwrap()
+                    .set_delta_movement(host, [7.0, 8.0, 9.0])
+                    .is_ok()
+            );
             return mod_api::Flow::Cancel;
         }
         mod_api::Flow::Continue
@@ -308,7 +325,9 @@ fn a_bound_cart_commits_the_ridden_tick() {
 #[ignore = "daily"]
 fn a_bound_ticked_cart_publishes_its_moved_position_before_pushing() {
     bound_cart_case(CartKind::Rideable, |game| {
-        game.entities.carts.update(0, |cart| cart.velocity.x = 0.4);
+        game.entities
+            .carts
+            .update(0, |cart| cart.core.velocity.x = 0.4);
         game.entities.carts.push(Minecart::new(
             72,
             CartKind::Rideable,
@@ -317,8 +336,8 @@ fn a_bound_ticked_cart_publishes_its_moved_position_before_pushing() {
         // Keep the other cart's own tick from masking the first cart's push.
         game.riding = Some(72);
         game.tick_carts();
-        assert!(game.entities.carts[0].position.x > 0.5);
-        assert!(game.entities.carts[1].velocity.x > 0.0);
+        assert!(game.entities.carts[0].core.position.x > 0.5);
+        assert!(game.entities.carts[1].core.velocity.x > 0.0);
     });
 }
 
@@ -375,8 +394,13 @@ fn a_bound_tnt_cart_keeps_its_join_when_damage_primes_it() {
             CartKind::Rideable,
             Vec3::new(4.5, 70.0, 0.5),
         ));
-        let expected: Vec<_> = game.entities.carts.iter().map(|c| (c.id, c.join)).collect();
-        let join = game.entities.carts[0].join;
+        let expected: Vec<_> = game
+            .entities
+            .carts
+            .iter()
+            .map(|c| (c.core.id, c.core.join))
+            .collect();
+        let join = game.entities.carts[0].core.join;
         game.hurt_cart(
             0,
             5.0,
@@ -388,11 +412,11 @@ fn a_bound_tnt_cart_keeps_its_join_when_damage_primes_it() {
             game.entities
                 .carts
                 .iter()
-                .map(|c| (c.id, c.join))
+                .map(|c| (c.core.id, c.core.join))
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(game.entities.carts[0].join, join);
+        assert_eq!(game.entities.carts[0].core.join, join);
         assert_eq!(game.entities.carts.locate(join), Some(0));
         assert!((0..=38).contains(&game.entities.carts[0].fuse));
         assert_eq!(game.resident_entities.table.get_mut().end_tick(), Ok(()));

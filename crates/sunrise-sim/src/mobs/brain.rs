@@ -71,7 +71,7 @@ pub fn living_near(m: &Mob, w: &MobWorld) -> Vec<Who> {
     let area = m.bounds().inflate(Vec3::new(r, r, r));
     let mut found: Vec<(Who, f64)> = Vec::new();
     for o in w.others_near(area) {
-        if o.id != m.id && o.alive && o.bounds.intersects(area) {
+        if o.id != m.core.id && o.alive && o.bounds.intersects(area) {
             found.push((Who::Mob(o.id), m.distance_sqr(o.position)));
         }
     }
@@ -105,9 +105,9 @@ impl WalkTarget {
     /// `MoveToTargetSink.reachedTarget`: Manhattan distance of blocks.
     pub fn reached(&self, m: &Mob) -> bool {
         let here = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         let d = (self.pos[0] - here[0]).abs()
             + (self.pos[1] - here[1]).abs()

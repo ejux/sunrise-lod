@@ -58,14 +58,15 @@ pub(crate) mod tests {
                 .mobs
                 .iter()
                 .find(|m| {
-                    game.persist_raw(m.id)
+                    game.persist_raw(m.core.id)
                         .is_some_and(|t| sunrise_sim::entity_nbt::uuid(t) == Some([0, 0, 0, 175]))
                 })
                 .unwrap()
+                .core
                 .id;
             let child = game.mob_passenger_ids(root)[0];
             let leaf = game.mob_passenger_ids(child)[0];
-            assert!(!game.entities.mobs.iter().any(|m| m.id == child));
+            assert!(!game.entities.mobs.iter().any(|m| m.core.id == child));
             game.server.chunk_ticking.tickets.add_portal((0, 0));
             game.update_chunk_tickets();
             assert!(game.entity_ticking_area()(0, 0));
@@ -103,11 +104,12 @@ pub(crate) mod tests {
                 .mob_objects()
                 .find(|m| m.extra.mount.is_none())
                 .unwrap()
+                .core
                 .id;
             let new_child = game.mob_passenger_ids(new_root)[0];
             let new_leaf = game.mob_passenger_ids(new_child)[0];
-            assert!(!game.entities.mobs.iter().any(|m| m.id == new_root));
-            assert!(game.entities.mobs.iter().any(|m| m.id == new_child));
+            assert!(!game.entities.mobs.iter().any(|m| m.core.id == new_root));
+            assert!(game.entities.mobs.iter().any(|m| m.core.id == new_child));
             assert!(game.mobs_below_off_level().contains(&new_child));
             assert!(game.mobs_below_off_level().contains(&new_leaf));
             assert_eq!(
@@ -256,7 +258,7 @@ pub(crate) mod tests {
                 Vec3::ZERO,
                 None,
             );
-            projectile.id = 106;
+            projectile.core.id = 106;
             game.entities.projectiles.push(projectile);
             assert_eq!(game.dimension_changing_delay(106), 2);
             let entry = BlockPos::new(0, 64, 0);
@@ -323,13 +325,13 @@ pub(crate) mod tests {
             let stone = || sunrise_items::items::ItemStack::new("minecraft:stone", 1);
             game.spawn_item(stone(), [0.5, 64.0, 0.5], [0.0; 3], 0);
             game.spawn_item(stone(), [2.5, 64.0, 0.5], [0.0; 3], 0);
-            let ids: Vec<u32> = game.entities.dropped.iter().map(|d| d.id).collect();
+            let ids: Vec<u32> = game.entities.dropped.iter().map(|d| d.core.id).collect();
             assert_eq!(ids.len(), 2);
             spare.store(ids[0], Ordering::Relaxed);
             for id in &ids {
                 game.send_through_portal(*id, BlockPos::new(0, 64, 0));
             }
-            let left: Vec<u32> = game.entities.dropped.iter().map(|d| d.id).collect();
+            let left: Vec<u32> = game.entities.dropped.iter().map(|d| d.core.id).collect();
             assert_eq!(left, [ids[0]]);
             assert_eq!(game.server.portals.arrivals.len(), 1);
             assert_eq!(game.server.portals.arrivals[0].plan.dim, Dim::Nether);
@@ -355,7 +357,7 @@ pub(crate) mod tests {
                 [0.0; 3],
                 0,
             );
-            let id = game.entities.dropped[0].id;
+            let id = game.entities.dropped[0].core.id;
             game.send_through_portal(id, BlockPos::new(0, 64, 0));
             assert!(game.server.portals.arrivals.is_empty());
             assert_eq!(heard.lock().unwrap().len(), 1);
@@ -380,7 +382,7 @@ pub(crate) mod tests {
                 0.0,
             ));
             game.spawn_primed_tnt(BlockPos::new(2, 64, 0), false, None, None);
-            let tnt = game.entities.tnts.last().unwrap().id;
+            let tnt = game.entities.tnts.last().unwrap().core.id;
             for id in [101, tnt] {
                 game.send_through_portal(id, BlockPos::new(0, 64, 0));
                 assert!(game.level_entity(id as i32).is_none());
@@ -407,7 +409,11 @@ pub(crate) mod tests {
             game.send_through_portal(101, BlockPos::new(0, 64, 0));
             assert_eq!(game.server.portals.arrivals.len(), 1);
             assert_eq!(
-                game.entities.mobs.iter().map(|m| m.id).collect::<Vec<_>>(),
+                game.entities
+                    .mobs
+                    .iter()
+                    .map(|m| m.core.id)
+                    .collect::<Vec<_>>(),
                 [102]
             );
             assert_eq!(game.entities.mobs[0].extra.mount, None);

@@ -33,7 +33,7 @@ pub fn who_by_uuid(
     // whose ids mean nothing to `Who`.
     uuids
         .iter()
-        .find(|(id, u)| **u == uuid && mobs.iter().any(|m| m.id == **id))
+        .find(|(id, u)| **u == uuid && mobs.iter().any(|m| m.core.id == **id))
         .map(|(id, _)| Who::Mob(*id))
 }
 

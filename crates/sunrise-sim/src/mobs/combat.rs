@@ -88,8 +88,8 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
         super::creaking::on_attack(m, cx.events);
     }
     let mut amount = super::gear::attack_damage(m, cx.w.items);
-    let from = [m.position.x, m.position.y, m.position.z];
-    let source = with_species(Damage::mob(m.id, from), m.species());
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
+    let source = with_species(Damage::mob(m.core.id, from), m.species());
     let first_event = cx.events.len();
     // `CaveSpider`, `Husk` and `WitherSkeleton.doHurtTarget` all test
     // `target instanceof LivingEntity`, so the effect reaches a mob the hit
@@ -177,19 +177,23 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 source,
                 apply_blocking: None,
             }));
-            m.velocity = Vec3::new(m.velocity.x * 0.6, m.velocity.y, m.velocity.z * 0.6);
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x * 0.6,
+                m.core.velocity.y,
+                m.core.velocity.z * 0.6,
+            );
         }
         match who {
             Who::Player => cx.events.push(cx.w.route_player_event(match effect {
                 Some((effect, ticks, amplifier)) => MobEvent::AttackPlayerWithEffect {
-                    attacker: m.id,
+                    attacker: m.core.id,
                     amount,
                     from,
                     effect,
                     ticks,
                     amplifier,
                 },
-                None => MobEvent::AttackPlayer(amount, from, Some(m.id)),
+                None => MobEvent::AttackPlayer(amount, from, Some(m.core.id)),
             })),
             Who::Mob(id) => cx.events.push(match effect {
                 Some((effect, ticks, amplifier)) => MobEvent::AttackMobWithEffect {
@@ -219,13 +223,13 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     }
     // Panda.playAttackSound: playSound(PANDA_BITE, 1.0, 1.0).
     if m.species() == Species::Panda && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         cx.events
             .push(MobEvent::Sound("entity.panda.bite", at, 1.0, 1.0));
     }
     // Axolotl.playAttackSound: playSound(AXOLOTL_ATTACK, 1.0, 1.0).
     if m.species() == Species::Axolotl && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         cx.events
             .push(MobEvent::Sound("entity.axolotl.attack", at, 1.0, 1.0));
     }
@@ -233,7 +237,7 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     // the blow landed. A dolphin that is hurt takes its attacker as a target
     // and strikes with the melee goal, so its bite is heard as it lands.
     if m.species() == Species::Dolphin && !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         cx.events
             .push(MobEvent::Sound("entity.dolphin.attack", at, 1.0, 1.0));
     }
@@ -263,6 +267,7 @@ mod tests {
                 attacker,
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             },
             damage: 2.0,

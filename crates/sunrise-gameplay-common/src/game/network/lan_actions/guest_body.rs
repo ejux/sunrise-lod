@@ -29,8 +29,10 @@ pub fn initialize(resources: &MotionResources, guest: &mut Guest) {
     if let Some(motion) = guest.motion.as_mut() {
         motion.health.accepted_hit = accepted_hit;
         motion.health.last_hurt_mob = guest.carried_last_hurt_mob.take();
-        motion.random =
-            sunrise_core::random::EntityRandom::own(sunrise_sim::mobs::entity_random(entity_id, p));
+        // The stream its saved data's load already drew from, or a fresh one.
+        motion.random = guest.loaded_random.take().unwrap_or_else(|| {
+            sunrise_core::random::EntityRandom::own(sunrise_sim::mobs::entity_random(entity_id, p))
+        });
     }
     // The first body after joining burns, breathes and falls on as saved.
     let g = &mut *guest;

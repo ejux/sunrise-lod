@@ -157,32 +157,128 @@ pub fn has_fluid_and_loaded<W: FluidInteractionWorld>(
     }
     Ok(present)
 }
-#[derive(Clone, Default)]
-pub struct EntityFluidInteraction {
-    trackers: Vec<FluidTracker>,
-    currents: Vec<(FluidTagId, CurrentAccumulator)>,
+const INLINE_FLUIDS: usize = 4;
+
+/// Fixed-capacity inline storage that spills to `Vec` past `N`. Unpopulated
+/// slots (`len..N`) hold a `Copy` filler value and are never exposed because
+/// all reads slice `&buf[..*len]`.
+#[derive(Clone)]
+enum SmallCopyVec<T: Copy, const N: usize> {
+    Inline { buf: [T; N], len: usize },
+    Heap(Vec<T>),
 }
+
+impl<T: Copy, const N: usize> SmallCopyVec<T, N> {
+    #[inline]
+    fn new(fill: T) -> Self {
+        Self::Inline {
+            buf: [fill; N],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { buf, len } => &mut buf[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { buf, len } => {
+                if *len < N {
+                    buf[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(N * 2);
+                    vec.extend_from_slice(&buf[..*len]);
+                    vec.push(value);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    #[inline]
+    fn retain_mut(&mut self, mut f: impl FnMut(&mut T) -> bool) {
+        match self {
+            Self::Inline { buf, len } => {
+                let mut write = 0;
+                for read in 0..*len {
+                    if f(&mut buf[read]) {
+                        if write != read {
+                            buf[write] = buf[read];
+                        }
+                        write += 1;
+                    }
+                }
+                *len = write;
+            }
+            Self::Heap(vec) => vec.retain_mut(f),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct EntityFluidInteraction {
+    trackers: SmallCopyVec<FluidTracker, INLINE_FLUIDS>,
+    currents: SmallCopyVec<(FluidTagId, CurrentAccumulator), INLINE_FLUIDS>,
+}
+
+impl Default for EntityFluidInteraction {
+    fn default() -> Self {
+        Self {
+            trackers: SmallCopyVec::new(FluidTracker {
+                fluid: FluidKind::Empty,
+                height: 0.0,
+                eyes_inside: false,
+            }),
+            currents: SmallCopyVec::new((FluidTagId(0), CurrentAccumulator::default())),
+        }
+    }
+}
+
 impl EntityFluidInteraction {
     /// Preserve the caller's tag-set iteration order: a fluid's current belongs
     /// to the first matching tag, even when several tags contain that fluid.
     pub fn new(tags: impl IntoIterator<Item = FluidTagId>) -> Self {
         let mut state = Self::default();
         for tag in tags {
-            if !state.currents.iter().any(|(t, _)| *t == tag) {
+            if !state.currents.as_slice().iter().any(|(t, _)| *t == tag) {
                 state.currents.push((tag, CurrentAccumulator::default()));
             }
         }
         state
     }
     pub fn trackers(&self) -> &[FluidTracker] {
-        &self.trackers
+        self.trackers.as_slice()
     }
     pub fn currents(&self) -> &[(FluidTagId, CurrentAccumulator)] {
-        &self.currents
+        self.currents.as_slice()
     }
     pub fn fluid_height<W: FluidMembership>(&self, tags: &W, tag: FluidTagId) -> f64 {
         let mut height = 0.0;
-        for t in &self.trackers {
+        for t in self.trackers.as_slice() {
             if t.height > height && tags.fluid_in_tag(t.fluid, tag) {
                 height = t.height;
             }
@@ -194,6 +290,7 @@ impl EntityFluidInteraction {
     }
     pub fn is_eye_in_fluid<W: FluidMembership>(&self, tags: &W, tag: FluidTagId) -> bool {
         self.trackers
+            .as_slice()
             .iter()
             .any(|t| t.eyes_inside && tags.fluid_in_tag(t.fluid, tag))
     }
@@ -203,10 +300,23 @@ impl EntityFluidInteraction {
         tag: FluidTagId,
         speed: f64,
     ) -> Result<(), W::Error> {
-        if let Some((_, current)) = self.currents.iter().find(|(t, _)| *t == tag) {
+        if let Some((_, current)) = self.currents.as_slice().iter().find(|(t, _)| *t == tag) {
             current.apply_to(world, speed)?;
         }
         Ok(())
+    }
+    fn reset_state(&mut self) {
+        self.trackers.retain_mut(|t| {
+            if t.height == 0.0 && !t.eyes_inside {
+                return false;
+            }
+            t.height = 0.0;
+            t.eyes_inside = false;
+            true
+        });
+        for (_, c) in self.currents.as_mut_slice() {
+            c.reset();
+        }
     }
     /// Reset previous tick state before any query. Provider failures and budget
     /// exhaustion retain all preceding tracker/current writes.
@@ -216,17 +326,7 @@ impl EntityFluidInteraction {
         ignore_current: bool,
         mut budget: usize,
     ) -> Result<bool, FluidInteractionError<W::Error>> {
-        self.trackers.retain_mut(|t| {
-            if t.height == 0.0 && !t.eyes_inside {
-                return false;
-            }
-            t.height = 0.0;
-            t.eyes_inside = false;
-            true
-        });
-        for (_, c) in &mut self.currents {
-            c.reset();
-        }
+        self.reset_state();
         let Some(bounds) = world
             .interaction_box()
             .map_err(FluidInteractionError::World)?
@@ -255,6 +355,17 @@ impl EntityFluidInteraction {
         )? {
             return Ok(false);
         }
+        self.scan_cells(world, ignore_current, a.y, low, high, &mut budget)
+    }
+    fn scan_cells<W: FluidInteractionWorld>(
+        &mut self,
+        world: &mut W,
+        ignore_current: bool,
+        min_y: f64,
+        low: BlockPos,
+        high: BlockPos,
+        budget: &mut usize,
+    ) -> Result<bool, FluidInteractionError<W::Error>> {
         let base_y = world.bounding_box_min_y();
         let block_x = world.block_x();
         let eye = world.eye_y().map_err(FluidInteractionError::World)?;
@@ -263,7 +374,7 @@ impl EntityFluidInteraction {
         for x in low.x..=high.x {
             for y in low.y..=high.y {
                 for z in low.z..=high.z {
-                    spend(&mut budget)?;
+                    spend(budget)?;
                     let p = BlockPos::new(x, y, z);
                     let state = world.fluid_state(p).map_err(FluidInteractionError::World)?;
                     if state.kind() == FluidKind::Empty {
@@ -275,17 +386,20 @@ impl EntityFluidInteraction {
                                 .fluid_height(state, p)
                                 .map_err(FluidInteractionError::World)?,
                         );
-                    if surface < a.y {
+                    if surface < min_y {
                         continue;
                     }
                     let kind = state.kind();
-                    let (_, index, current) = if let Some(last) =
-                        last.filter(|(k, _, _)| *k == kind)
-                    {
-                        last
-                    } else {
-                        let index =
-                            if let Some(i) = self.trackers.iter().position(|t| t.fluid == kind) {
+                    let (_, index, current) =
+                        if let Some(last) = last.filter(|(k, _, _)| *k == kind) {
+                            last
+                        } else {
+                            let index = if let Some(i) = self
+                                .trackers
+                                .as_slice()
+                                .iter()
+                                .position(|t| t.fluid == kind)
+                            {
                                 i
                             } else {
                                 self.trackers.push(FluidTracker {
@@ -295,17 +409,18 @@ impl EntityFluidInteraction {
                                 });
                                 self.trackers.len() - 1
                             };
-                        let current = if ignore_current {
-                            None
-                        } else {
-                            self.currents
-                                .iter()
-                                .position(|(tag, _)| world.fluid_in_tag(kind, *tag))
+                            let current = if ignore_current {
+                                None
+                            } else {
+                                self.currents
+                                    .as_slice()
+                                    .iter()
+                                    .position(|(tag, _)| world.fluid_in_tag(kind, *tag))
+                            };
+                            let entry = (kind, index, current);
+                            last = Some(entry);
+                            entry
                         };
-                        let entry = (kind, index, current);
-                        last = Some(entry);
-                        entry
-                    };
                     if x == block_x && z == block_z && eye >= f64::from(y) {
                         let top = f64::from(y)
                             + f64::from(
@@ -314,16 +429,17 @@ impl EntityFluidInteraction {
                                     .map_err(FluidInteractionError::World)?,
                             );
                         if eye <= top {
-                            self.trackers[index].eyes_inside = true;
+                            self.trackers.as_mut_slice()[index].eyes_inside = true;
                         }
                     }
-                    self.trackers[index].height =
-                        java_max(surface - base_y, self.trackers[index].height);
+                    let tracker = &mut self.trackers.as_mut_slice()[index];
+                    tracker.height = java_max(surface - base_y, tracker.height);
+                    let tracker_height = tracker.height;
                     if let Some(i) = current {
                         let mut flow =
                             world.flow(state, p).map_err(FluidInteractionError::World)?;
-                        let c = &mut self.currents[i].1;
-                        c.height = java_max(self.trackers[index].height, c.height);
+                        let c = &mut self.currents.as_mut_slice()[i].1;
+                        c.height = java_max(tracker_height, c.height);
                         if c.height < 0.4 {
                             flow = flow.scale(c.height);
                         }
@@ -450,5 +566,31 @@ mod tests {
         acc.accumulate(Vec3::new(0.001, 0.0, 0.0));
         acc.apply_to(&mut body, 0.014).unwrap();
         assert_eq!(body.added, Vec3::ZERO);
+    }
+
+    #[test]
+    fn inline_fluid_tags_spill_cleanly_past_inline_capacity() {
+        let tags = [
+            FluidTagId(1),
+            FluidTagId(2),
+            FluidTagId(3),
+            FluidTagId(4),
+            FluidTagId(5),
+            FluidTagId(2), // duplicate ignored
+            FluidTagId(6),
+        ];
+        let interaction = EntityFluidInteraction::new(tags);
+        let ids: Vec<FluidTagId> = interaction.currents().iter().map(|(t, _)| *t).collect();
+        assert_eq!(
+            ids,
+            vec![
+                FluidTagId(1),
+                FluidTagId(2),
+                FluidTagId(3),
+                FluidTagId(4),
+                FluidTagId(5),
+                FluidTagId(6),
+            ]
+        );
     }
 }

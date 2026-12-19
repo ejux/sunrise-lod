@@ -173,6 +173,13 @@ pub(crate) struct Uniform {
     colors: [[f32; 4]; 4],
 }
 
+impl Uniform {
+    #[inline]
+    pub(crate) fn offset(&self) -> [f32; 3] {
+        [self.offset[0], self.offset[1], self.offset[2]]
+    }
+}
+
 /// How far the clouds have drifted, in ticks: the game time within one trip across the cloud
 /// texture (`width` cells of 400 ticks), plus the partial tick (`CloudRenderer.prepare`).
 pub fn drift(time: i64, partial_tick: f64, width: u32) -> f64 {
@@ -240,6 +247,37 @@ impl Input<'_> {
     }
 }
 
+/// Edge length of a frustum-culling tile, in cloud cells (`16 * 12 = 192` blocks).
+const TILE_CELLS: i32 = 16;
+/// Shift so tile `(0, 0)` spans `[-6, +10)` in both axes, centering the camera's
+/// `[0, SNAP_CELLS)` snapped-origin window with 6 cells of margin to every tile
+/// boundary. Every ray from inside `[0, 4) × [0, 4)` therefore crosses tile
+/// boundaries in strictly ascending `|tx| + |tz|` ring order, matching vanilla's
+/// nearest-first cell order along every ray.
+const TILE_OFFSET: i32 = (TILE_CELLS - SNAP_CELLS as i32) / 2;
+
+#[derive(Clone, Copy, Debug)]
+struct TileLayout {
+    min_x: f32,
+    max_x: f32,
+    min_z: f32,
+    max_z: f32,
+    start: usize,
+    end: usize,
+}
+
+/// One spatial tile of emitted cloud quads in [`Mesh::vertices`], in local
+/// snapped-origin coordinates before adding [`Uniform::offset`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CloudTile {
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_z: f32,
+    pub max_z: f32,
+    pub first_quad: u32,
+    pub quad_count: u32,
+}
+
 /// The cloud cells around a snapped origin, rebuilt when the key changes: once every
 /// [`SNAP_CELLS`] cells the camera crosses, and every cell while the camera is inside the
 /// layer, where the inward faces follow it. The renderer copies the vertices to the GPU on
@@ -248,8 +286,14 @@ impl Input<'_> {
 pub(crate) struct Mesh {
     key: Option<MeshKey>,
     cells: Vec<(i32, i32)>,
+    tile_layout: Vec<TileLayout>,
     cached_radius: Option<i32>,
+    pub tiles: Vec<CloudTile>,
+    /// The last built mesh, until the renderer has uploaded it and calls
+    /// [`Mesh::release_vertices`]; the draw reads [`Mesh::vertex_count`] (#7430).
     pub vertices: Vec<crate::mesher::Vertex>,
+    /// How many vertices the last build made, kept after the vertices are released.
+    vertex_count: usize,
 }
 
 #[inline(always)]
@@ -371,10 +415,13 @@ impl Mesh {
             return (false, uniform);
         }
         if self.cached_radius != Some(key.radius) {
-            self.cells = self::cells(key.radius).collect();
+            self.rebuild_tile_layout(key.radius);
             self.cached_radius = Some(key.radius);
         }
         self.vertices.clear();
+        self.tiles.clear();
+        // The last build's size: a rebuild after `release_vertices` allocates once.
+        self.vertices.reserve(self.vertex_count);
 
         let (w, h, tex_cells) = input.texture;
         let (cell_x, cell_z) = (key.cell_x, key.cell_z);
@@ -386,36 +433,126 @@ impl Mesh {
             tex_cells[(cz.rem_euclid(h_i64) * w_i64 + cx.rem_euclid(w_i64)) as usize]
         };
 
-        for &(dx, dz) in &self.cells {
-            let (dx_i64, dz_i64) = (i64::from(dx), i64::from(dz));
-            let (cx, cz) = (cell_x + dx_i64, cell_z + dz_i64);
-            if !filled(cx, cz) {
-                continue;
-            }
-            let x0 = dx as f32 * 12.0;
-            let z0 = dz as f32 * 12.0;
+        for layout in &self.tile_layout {
+            let first_quad = (self.vertices.len() / 4) as u32;
+            for &(dx, dz) in &self.cells[layout.start..layout.end] {
+                let (dx_i64, dz_i64) = (i64::from(dx), i64::from(dz));
+                let (cx, cz) = (cell_x + dx_i64, cell_z + dz_i64);
+                if !filled(cx, cz) {
+                    continue;
+                }
+                let x0 = dx as f32 * 12.0;
+                let z0 = dz as f32 * 12.0;
 
-            if input.fast {
-                emit_flat_cell(&mut self.vertices, x0, z0, uv);
-                continue;
-            }
+                if input.fast {
+                    emit_flat_cell(&mut self.vertices, x0, z0, uv);
+                    continue;
+                }
 
-            let mask = face_mask(
-                dx - key.sub_x,
-                dz - key.sub_z,
-                bottom,
-                [
-                    !filled(cx, cz - 1),
-                    !filled(cx, cz + 1),
-                    !filled(cx - 1, cz),
-                    !filled(cx + 1, cz),
-                ],
-            );
-            emit_faces(&mut self.vertices, mask, x0, z0, uv);
+                let mask = face_mask(
+                    dx - key.sub_x,
+                    dz - key.sub_z,
+                    bottom,
+                    [
+                        !filled(cx, cz - 1),
+                        !filled(cx, cz + 1),
+                        !filled(cx - 1, cz),
+                        !filled(cx + 1, cz),
+                    ],
+                );
+                emit_faces(&mut self.vertices, mask, x0, z0, uv);
+            }
+            let quad_count = (self.vertices.len() / 4) as u32 - first_quad;
+            if quad_count > 0 {
+                self.tiles.push(CloudTile {
+                    min_x: layout.min_x,
+                    max_x: layout.max_x,
+                    min_z: layout.min_z,
+                    max_z: layout.max_z,
+                    first_quad,
+                    quad_count,
+                });
+            }
         }
 
         self.key = Some(key);
+        self.vertex_count = self.vertices.len();
         (true, uniform)
+    }
+
+    fn rebuild_tile_layout(&mut self, radius: i32) {
+        let mut buckets: std::collections::BTreeMap<(i32, i32, i32), Vec<(i32, i32)>> =
+            std::collections::BTreeMap::new();
+        for (dx, dz) in self::cells(radius) {
+            let tx = (dx + TILE_OFFSET).div_euclid(TILE_CELLS);
+            let tz = (dz + TILE_OFFSET).div_euclid(TILE_CELLS);
+            let ring = tx.abs() + tz.abs();
+            buckets.entry((ring, tx, tz)).or_default().push((dx, dz));
+        }
+        self.cells.clear();
+        self.tile_layout.clear();
+        for (_, group) in buckets {
+            let start = self.cells.len();
+            let (mut min_dx, mut max_dx) = (i32::MAX, i32::MIN);
+            let (mut min_dz, mut max_dz) = (i32::MAX, i32::MIN);
+            for &(dx, dz) in &group {
+                min_dx = min_dx.min(dx);
+                max_dx = max_dx.max(dx);
+                min_dz = min_dz.min(dz);
+                max_dz = max_dz.max(dz);
+            }
+            self.cells.extend_from_slice(&group);
+            let end = self.cells.len();
+            self.tile_layout.push(TileLayout {
+                min_x: min_dx as f32 * 12.0,
+                max_x: (max_dx + 1) as f32 * 12.0,
+                min_z: min_dz as f32 * 12.0,
+                max_z: (max_dz + 1) as f32 * 12.0,
+                start,
+                end,
+            });
+        }
+    }
+
+    /// Collect coalesced index ranges (`first_quad * 6..end_quad * 6`) for every
+    /// tile whose shifted AABB intersects `frustum`.
+    pub(crate) fn visible_ranges(
+        &self,
+        frustum: &sunrise_render_core::frustum::Frustum,
+        offset: [f32; 3],
+        out: &mut Vec<std::ops::Range<u32>>,
+    ) {
+        out.clear();
+        let min_y = offset[1];
+        let max_y = offset[1] + 4.0;
+        for tile in &self.tiles {
+            let min = glam::Vec3::new(tile.min_x + offset[0], min_y, tile.min_z + offset[2]);
+            let max = glam::Vec3::new(tile.max_x + offset[0], max_y, tile.max_z + offset[2]);
+            if !frustum.intersects(min, max) {
+                continue;
+            }
+            let start = tile.first_quad * 6;
+            let end = (tile.first_quad + tile.quad_count) * 6;
+            if let Some(prev) = out.last_mut()
+                && prev.end == start
+            {
+                prev.end = end;
+            } else {
+                out.push(start..end);
+            }
+        }
+    }
+
+    /// The vertices of the mesh the last build made, which the draw reads whether or not the
+    /// CPU copy is still held.
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
+    /// Give back the CPU copy of the vertices once the GPU buffer holds them (#7430). An
+    /// unchanged key keeps drawing the uploaded buffer; the next rebuild makes them again.
+    pub fn release_vertices(&mut self) {
+        self.vertices = Vec::new();
     }
 }
 
@@ -734,6 +871,45 @@ mod tests {
         assert!(!reloaded.prepare(&input).0);
     }
 
+    /// After the upload the CPU copy is released while the count stays for the draw, an
+    /// unchanged key does not rebuild it, and a rebuild after the release makes the same
+    /// vertices a fresh mesh does (#7430).
+    #[test]
+    fn released_vertices_keep_their_count_and_rebuild_the_same() {
+        let texture = (8, 8, (0..64).map(|i| i % 3 != 0).collect());
+        let mut input = Input {
+            texture: &texture,
+            uv: [0.0; 2],
+            camera: glam::DVec3::new(1.0, 100.0, 1.0),
+            time: 0,
+            partial_tick: 0.0,
+            range: 2,
+            fast: false,
+            color: [1.0; 4],
+            height: CLOUD_HEIGHT,
+        };
+        let mut mesh = Mesh::default();
+        assert!(mesh.prepare(&input).0);
+        let count = mesh.vertices.len();
+        assert!(count > 0);
+        mesh.release_vertices();
+        assert_eq!((mesh.vertices.capacity(), mesh.vertex_count()), (0, count));
+        assert!(
+            !mesh.prepare(&input).0,
+            "an unchanged key draws the uploaded buffer"
+        );
+        assert_eq!(mesh.vertex_count(), count);
+        input.time = SNAP_CELLS * 400;
+        assert!(mesh.prepare(&input).0);
+        let mut fresh = Mesh::default();
+        fresh.prepare(&input);
+        assert_eq!(mesh.vertex_count(), fresh.vertices.len());
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+            bytemuck::cast_slice::<_, u8>(&fresh.vertices)
+        );
+    }
+
     #[test]
     fn a_snap_cell_of_motion_keeps_the_mesh_at_the_same_world_cells() {
         let texture = (8, 8, (0..64).map(|i| i % 3 != 0).collect());
@@ -875,5 +1051,225 @@ mod tests {
     #[test]
     fn nearby_cells_keep_inward_faces_for_camera_inside_clouds() {
         assert_eq!(face_mask(0, 0, 0.0, [false; 4]), 3 | (63 << 6));
+    }
+
+    #[test]
+    fn cloud_tiles_cover_all_quads_and_frustum_cull_behind_camera() {
+        let texture = (32, 32, vec![true; 32 * 32]);
+        let input = Input {
+            texture: &texture,
+            uv: [0.5, 0.5],
+            camera: glam::DVec3::new(0.0, 120.0, 0.0),
+            time: 0,
+            partial_tick: 0.0,
+            range: 32,
+            fast: false,
+            color: [1.0, 1.0, 1.0, 0.8],
+            height: CLOUD_HEIGHT,
+        };
+        let mut mesh = Mesh::default();
+        let (rebuilt, uniform) = mesh.prepare(&input);
+        assert!(rebuilt);
+        let total_quads = (mesh.vertices.len() / 4) as u32;
+        assert!(total_quads > 0);
+        assert_eq!(
+            mesh.tiles.iter().map(|t| t.quad_count).sum::<u32>(),
+            total_quads
+        );
+        // Looking straight along +Z with a 70-degree vertical FOV: roughly half
+        // the sky (behind -Z) must be culled while forward tiles remain visible.
+        let view = crate::gfx::View::screen(0.0, 0.0, 70.0, 16.0 / 9.0, 4096.0);
+        let frustum = sunrise_render_core::frustum::Frustum::from_planes(
+            sunrise_render_core::frustum::frustum_planes_from_view_proj(
+                view.view_proj(glam::Mat4::IDENTITY),
+            ),
+        );
+        let mut ranges = Vec::new();
+        mesh.visible_ranges(&frustum, uniform.offset(), &mut ranges);
+        let visible_indices: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+        let total_indices = total_quads * 6;
+        assert!(
+            visible_indices > 0,
+            "forward cloud tiles must remain visible"
+        );
+        assert!(
+            visible_indices < total_indices / 2,
+            "expected >50% of cloud indices culled, kept {visible_indices}/{total_indices}"
+        );
+
+        // Every individual quad whose shifted AABB intersects the frustum must be
+        // included in `visible_ranges` (zero false culls).
+        let off = glam::Vec3::from_array(uniform.offset());
+        let mut kept = vec![false; total_quads as usize];
+        for r in &ranges {
+            assert_eq!(r.start % 6, 0);
+            assert_eq!(r.end % 6, 0);
+            for q in (r.start / 6)..(r.end / 6) {
+                kept[q as usize] = true;
+            }
+        }
+        for (q, quad) in mesh.vertices.as_chunks::<4>().0.iter().enumerate() {
+            let mut qmin = glam::Vec3::splat(f32::INFINITY);
+            let mut qmax = glam::Vec3::splat(f32::NEG_INFINITY);
+            for v in quad {
+                let p = glam::Vec3::from_array(v.pos) + off;
+                qmin = qmin.min(p);
+                qmax = qmax.max(p);
+            }
+            if frustum.intersects(qmin, qmax) {
+                assert!(kept[q], "visible quad {q} ({qmin:?}..{qmax:?}) was culled");
+            }
+        }
+    }
+
+    /// Not a vanilla comparison: the reference is the untiled mesh's own order (cells in rings
+    /// around the snapped origin), which the tiled mesh must reproduce along every ray.
+    #[test]
+    #[ignore = "daily"]
+    fn tiled_cloud_draw_order_matches_the_untiled_snapped_origin_order_along_every_ray() {
+        // Checkerboard-plus-stripes cloud texture so adjacent cells have distinct
+        // exterior side faces that overlap along shallow rays.
+        let mut cells_tex = vec![false; 32 * 32];
+        for z in 0..32 {
+            for x in 0..32 {
+                cells_tex[z * 32 + x] = ((x + z) & 1 == 0) || (x % 5 == 0);
+            }
+        }
+        let texture = (32u32, 32u32, cells_tex);
+        let filled =
+            |cx: i64, cz: i64| texture.2[(cz.rem_euclid(32) * 32 + cx.rem_euclid(32)) as usize];
+
+        // Ray-quad intersection (double-sided for fast, front-facing for fancy, matching
+        // GPU CCW back-face culling with vertex order p0,p1,p2 / p0,p2,p3).
+        let ray_hit_quad =
+            |dir: glam::Vec3, quad: &[crate::mesher::Vertex; 4], off: glam::Vec3| -> Option<f32> {
+                let p0 = glam::Vec3::from_array(quad[0].pos) + off;
+                let p1 = glam::Vec3::from_array(quad[1].pos) + off;
+                let p2 = glam::Vec3::from_array(quad[2].pos) + off;
+                let p3 = glam::Vec3::from_array(quad[3].pos) + off;
+                let tri = |a: glam::Vec3, b: glam::Vec3, c: glam::Vec3| -> Option<f32> {
+                    let e1 = b - a;
+                    let e2 = c - a;
+                    let h = dir.cross(e2);
+                    let det = e1.dot(h);
+                    if det.abs() < 1e-7 {
+                        return None;
+                    }
+                    let inv = 1.0 / det;
+                    let s = -a;
+                    let u = inv * s.dot(h);
+                    if !(0.0..=1.0).contains(&u) {
+                        return None;
+                    }
+                    let q = s.cross(e1);
+                    let v = inv * dir.dot(q);
+                    if v < 0.0 || u + v > 1.0 {
+                        return None;
+                    }
+                    let t = inv * e2.dot(q);
+                    (t > 1e-4).then_some(t)
+                };
+                tri(p0, p1, p2).or_else(|| tri(p0, p2, p3))
+            };
+
+        // Software depth-buffered alpha blend matching the classic cloud pipeline
+        // (`depth_write: true`, `depth_compare: GreaterEqual` in reversed-Z, i.e. nearer
+        // `t` passes and overwrites depth).
+        let trace_ray = |dir: glam::Vec3,
+                         verts: &[crate::mesher::Vertex],
+                         off: glam::Vec3,
+                         colors: &[[f32; 4]; 4]|
+         -> [f32; 3] {
+            let mut best_t = f32::INFINITY;
+            let mut rgb = [0.2f32, 0.4, 0.8];
+            for quad in verts.as_chunks::<4>().0 {
+                if let Some(t) = ray_hit_quad(dir, quad, off)
+                    && t <= best_t + 1e-5
+                {
+                    best_t = t;
+                    let c = colors[quad[0].light as usize];
+                    let a = c[3];
+                    for i in 0..3 {
+                        rgb[i] = c[i] * a + rgb[i] * (1.0 - a);
+                    }
+                }
+            }
+            rgb
+        };
+
+        // Test camera positions across the full [0, SNAP_CELLS) window (including right
+        // at snap boundaries and both below and inside the cloud layer).
+        for &(cam_x, cam_y, cam_z) in &[
+            (0.05, 185.0, 0.05),
+            (47.95, 185.0, 0.05),
+            (47.95, 185.0, 47.95),
+            (24.0, 194.0, 24.0),
+            (47.95, 202.0, 12.0),
+        ] {
+            let input = Input {
+                texture: &texture,
+                uv: [0.5, 0.5],
+                camera: glam::DVec3::new(cam_x, cam_y, cam_z),
+                time: 0,
+                partial_tick: 0.0,
+                range: 16,
+                fast: false,
+                color: [1.0, 1.0, 1.0, 0.8],
+                height: CLOUD_HEIGHT,
+            };
+            let mut mesh = Mesh::default();
+            let (_, uniform) = mesh.prepare(&input);
+            let (key, _) = input.state(SNAP_CELLS);
+            let off = glam::Vec3::from_array(uniform.offset());
+
+            // Build the untiled snapped-origin cell-ring reference with the exact same MeshKey.
+            let mut untiled_verts = Vec::new();
+            for (dx, dz) in self::cells(key.radius) {
+                let (cx, cz) = (key.cell_x + i64::from(dx), key.cell_z + i64::from(dz));
+                if !filled(cx, cz) {
+                    continue;
+                }
+                let mask = face_mask(
+                    dx - key.sub_x,
+                    dz - key.sub_z,
+                    uniform.offset[1],
+                    [
+                        !filled(cx, cz - 1),
+                        !filled(cx, cz + 1),
+                        !filled(cx - 1, cz),
+                        !filled(cx + 1, cz),
+                    ],
+                );
+                emit_faces(
+                    &mut untiled_verts,
+                    mask,
+                    dx as f32 * 12.0,
+                    dz as f32 * 12.0,
+                    input.uv,
+                );
+            }
+
+            let y_dirs: &[f32] = if cam_y < f64::from(CLOUD_HEIGHT) {
+                &[0.03, 0.08, 0.25]
+            } else if cam_y > f64::from(CLOUD_HEIGHT) + 4.0 {
+                &[-0.03, -0.08, -0.25]
+            } else {
+                &[-0.02, 0.0, 0.02]
+            };
+            for &dy in y_dirs {
+                for deg in (0..360).step_by(15) {
+                    let rad = (deg as f32).to_radians();
+                    let dir = glam::Vec3::new(rad.cos(), dy, rad.sin()).normalize();
+                    let got = trace_ray(dir, &mesh.vertices, off, &uniform.colors);
+                    let want = trace_ray(dir, &untiled_verts, off, &uniform.colors);
+                    for c in 0..3 {
+                        assert!(
+                            (got[c] - want[c]).abs() < 1e-5,
+                            "cam ({cam_x},{cam_y},{cam_z}) deg={deg} dy={dy}: got {got:?} != untiled order {want:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

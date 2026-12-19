@@ -106,18 +106,21 @@ pub trait EntityPositionBackendMut {
     fn entity_set_body_yaw(&mut self, entity: EntityRef, yaw: f32)
     -> Result<bool, LevelWriteError>;
     /// Side: server.
-    /// `Entity.setOnGround`: set the live body's ground flag and check supporting
+    /// Server arm of [`EntityRef::set_pos`]: places the entity at `pos` in place (`Entity.setPos`), without collision, teleport
+    /// packets, dismounting, rotation changes or velocity changes.
+    #[manual_handle]
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError>;
+    /// Side: server.
+    /// Server arm of [`EntityRef::set_on_ground`]: `Entity.setOnGround` sets the live body's ground flag and checks supporting
     /// blocks under its current footprint without moving it. False clears retained
     /// support; true retains the previous block on the first miss and clears it on
     /// a second miss. Does not change velocity, fall distance, or collision flags.
-    /// `Ok(false)` for stale handles and bodies that don't keep ground state.
-    /// If the support scan fails, returns `Err(LevelWriteError::Unavailable)`;
-    /// the flag is still written, and the previous supporting block is retained.
+    #[manual_handle]
     fn entity_set_on_ground(
         &mut self,
         entity: EntityRef,
         on_ground: bool,
-    ) -> Result<bool, LevelWriteError>;
+    ) -> Result<(), MoveWriteError>;
     /// Side: server.
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off, and a
@@ -132,41 +135,14 @@ pub trait EntityPositionBackendMut {
         rotation: Option<[f32; 2]>,
     ) -> bool;
     /// Side: server.
-    /// Moves the entity by `delta` blocks as `Entity.move(cause, delta)` does: the block,
-    /// entity and world border collision scan stops it at what is in the way, it steps up what
-    /// its step height allows, and its ground flag follows the move. It is not a teleport
-    /// or a velocity setter: when the body simulates a collided move, the collision response
-    /// can change its velocity, including through block restitution. The `entity_move` hook
-    /// fires for it with `cause`, once, so
-    /// a listener may replace or cancel the delta as for any other move; a cancelled move is
-    /// `Some([0.0; 3])`. A body with no physics (a marker or `NoGravity` armor stand, or one a
-    /// mod set) moves the whole delta with no collision. `MoveCause::Piston` also applies a
-    /// piston's per-tick limit, 0.51 blocks per axis, on the first non-zero axis only; a
-    /// mob's budget carries across calls in a tick, any other kind's lasts the call. Returns how far
-    /// the entity moved, `delta` less what the collisions took. None for a stale handle, on a
-    /// client, for an entity outside the game's entity walk (a display, a painting, an item
-    /// frame, an End crystal, a dragon part) and for a delta that is not finite or has a
-    /// component beyond 64 blocks. The base move's fall handling can remove a body before
-    /// restitution. Block effects and triggers outside the base move still run at their own moments.
-    ///
-    /// A player moves as `Entity.move` with `MoverType.SELF` would, whatever `cause` the hook
-    /// hears: blocks, entity and moving colliders and the player's collision exclusions stop
-    /// it and a step up is taken (a spectator goes through everything, and `MoveCause::Piston`'s
-    /// per-tick limit does not apply). The server's copy moves at once and the player's client
-    /// is told with a relative teleport, so it adds the displacement to where it is when the
-    /// packet arrives and keeps its motion and look. Until the client confirms, the server drops
-    /// the player's own movement reports: a mod that moves a player on many ticks in a row holds
-    /// it still (a development build warns after 20), so use `entity_push` or a client-side
-    /// write for motion every tick. A player a moving collider carries stays carried while the
-    /// target is still over the collider. `None` for a player who is a rider (its vehicle moves
-    /// it), a sleeper, one without a connection, a target outside the world's bounds or a move
-    /// the collision query cannot answer; nothing moves then.
+    /// Server arm of [`EntityRef::move_by`]: moves the entity by `delta` blocks as `Entity.move(cause, delta)` does.
+    #[manual_handle]
     fn entity_move_by(
         &mut self,
         entity: EntityRef,
         delta: [f64; 3],
         cause: MoveCause,
-    ) -> Option<[f64; 3]>;
+    ) -> Result<[f64; 3], MoveWriteError>;
     /// Side: server.
     /// Sends the entity to `pos` in the level `dimension` (`minecraft:the_nether`,
     /// or a level a mod registered), as `Entity.teleport` does with a portal's
@@ -175,7 +151,7 @@ pub trait EntityPositionBackendMut {
     /// entity keeps its motion as it is, unturned (`Relative.DELTA`; a
     /// minecart's is clamped to 0.4 along x and z, its `getKnownMovement`). A
     /// mod that wants it stopped or turned sets its velocity first
-    /// (`entity_set_velocity`). It takes a player, a mob, a boat, a minecart (a
+    /// (`EntityRef::set_delta_movement`). It takes a player, a mob, a boat, a minecart (a
     /// vehicle takes its passengers along), an item, a primed TNT, an experience
     /// orb, an arrow, a trident, a firework and the thrown items and fireballs a
     /// chunk saves. Into another level anything but a player is recreated there
@@ -237,6 +213,27 @@ pub trait EntityPositionBackendMut {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait EntityPositionClientBackendMut {
+    /// Side: client.
+    /// Client arm of [`EntityRef::set_pos`].
+    #[manual_handle]
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError>;
+    /// Side: client.
+    /// Client arm of [`EntityRef::set_on_ground`].
+    #[manual_handle]
+    fn entity_set_on_ground(
+        &mut self,
+        entity: EntityRef,
+        on_ground: bool,
+    ) -> Result<(), MoveWriteError>;
+    /// Side: client.
+    /// Client arm of [`EntityRef::move_by`].
+    #[manual_handle]
+    fn entity_move_by(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+        cause: MoveCause,
+    ) -> Result<[f64; 3], MoveWriteError>;
     /// Side: client.
     /// Moves or interpolates an observed remote entity to `position` (and
     /// optional `[yaw, pitch]` rotation in degrees), as vanilla's

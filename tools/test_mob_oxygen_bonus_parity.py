@@ -5,7 +5,7 @@ Runs VanillaCommandExecOracle through tools/test_command_exec_parity.py
 (--mob-attribute-save-fixture --reference-only --record-oxygen-bonus-witness),
 writing mob_oxygen_bonus_save.json and meta.json into
 .local/witness/<version>/mob_oxygen_bonus/ (gitignored). Unless --record or
---record-only is given, runs sunrise-client-lib's
+--record-only is given, runs sunrise-sim's
 mobs::ai::oxygen_bonus_tests::a_mob_losing_air_under_water_saves_oxygen_bonus
 against that witness via SUNRISE_MOB_OXYGEN_BONUS_WITNESS.
 """
@@ -18,7 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 
 ORACLE = 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaCommandExecOracle.java'
 CORPUS = 'tools/mob_attribute_save_corpus.py'
@@ -131,15 +131,13 @@ def main():
         env = lab.game_env(os.environ, **homes, RUST_MIN_STACK='16777216')
         env['SUNRISE_TEST_RESOURCES'] = str(args.resources.resolve())
         env['SUNRISE_MOB_OXYGEN_BONUS_WITNESS'] = str(witness.resolve())
-        log = run_logged(
-            ['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib', '--', '--ignored', '--exact', TEST],
+        oracle_harness.run_tests(
+            ['cargo', 'test', '--locked', '-p', 'sunrise-sim', '--lib', '--', '--ignored', '--exact', TEST],
             build,
             'rust-test',
-            cwd=lab.ROOT,
+            timeout=3600,
             env=env,
         )
-        if '1 passed; 0 failed' not in log.read_text(encoding='utf-8'):
-            sys.exit(f'expected 1 passed; 0 failed for {TEST} in {log}')
 
     print(f'Mob oxygen_bonus parity passed ({TEST} against {witness})')
 

@@ -36,17 +36,13 @@ pub enum TurnRefused {
 /// eyes of its body pose closer than its live entity interaction range plus
 /// `buffer` to the entity's box.
 pub fn guest_within_entity_range(
-    g: &sunrise_sim::lan::guest::Guest,
+    g: &sunrise_sim::lan::guest::LiveGuestView<'_>,
     bounds: &sunrise_core::geometry::Aabb,
     buffer: f64,
 ) -> bool {
-    let eye_height = g
-        .motion
-        .as_ref()
-        .map_or_else(|| g.eye_height(), |m| f64::from(m.dimensions.eye_height));
     // `LivingEntity.getAttributeValue` without creating an instance the body does
     // not have: a missing attribute reads `None`.
-    let live = g.motion.as_deref().and_then(|motion| {
+    let live = g.motion.and_then(|motion| {
         let key = motion
             .attributes
             .key("minecraft:entity_interaction_range")?;
@@ -55,7 +51,7 @@ pub fn guest_within_entity_range(
             .value(Some(key), sunrise_world::attribute_map::ValueKind::Computed)
             .ok()
     });
-    let eye = [g.position[0], g.position[1] + eye_height, g.position[2]];
+    let eye = g.eye();
     let (lo, hi) = (bounds.min_position(), bounds.max_position());
     let d = [
         eye[0] - eye[0].clamp(lo.x, hi.x),
@@ -64,7 +60,7 @@ pub fn guest_within_entity_range(
     ];
     // `Player.entityInteractionRange`: the 3 (5 in creative) a body without the
     // attribute has.
-    let range = live.unwrap_or(if g.creative() { 5.0 } else { 3.0 }) + buffer;
+    let range = live.unwrap_or(if g.creative { 5.0 } else { 3.0 }) + buffer;
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < range * range
 }
 
@@ -120,24 +116,48 @@ mod issue_6825_tests {
 
         // Eight blocks away: out of the 3-block default plus the menus' 4-block buffer.
         let far = Aabb::new(Vec3::new(8.0, 0.0, 0.0), Vec3::new(9.0, 2.0, 1.0));
-        assert!(!guest_within_entity_range(&g, &far, 4.0));
+        assert!(!guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &far,
+            4.0,
+        ));
         set_range(&mut g, 2.0, true);
-        assert!(guest_within_entity_range(&g, &far, 4.0));
+        assert!(guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &far,
+            4.0,
+        ));
 
         // Six blocks away: inside the default 3 plus 4, outside a live range lowered to 1.
         let six = Aabb::new(Vec3::new(6.0, 0.0, 0.0), Vec3::new(7.0, 2.0, 1.0));
         set_range(&mut g, 0.0, false);
-        assert!(guest_within_entity_range(&g, &six, 4.0));
+        assert!(guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &six,
+            4.0,
+        ));
         set_range(&mut g, -2.0, true);
-        assert!(!guest_within_entity_range(&g, &six, 4.0));
+        assert!(!guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &six,
+            4.0,
+        ));
         set_range(&mut g, 0.0, false);
 
         // The same guest standing reaches a box above it; swimming lowers the eyes
         // by 1.22 blocks and the box leaves the range.
         let above = Aabb::new(Vec3::new(0.0, 7.5, 0.0), Vec3::new(1.0, 8.5, 1.0));
-        assert!(guest_within_entity_range(&g, &above, 4.0));
+        assert!(guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &above,
+            4.0,
+        ));
         g.motion.as_mut().unwrap().dimensions = Pose::Swimming.dimensions(1.0);
-        assert!(!guest_within_entity_range(&g, &above, 4.0));
+        assert!(!guest_within_entity_range(
+            &sunrise_sim::lan::guest::LiveGuestView::from_guest(&g),
+            &above,
+            4.0,
+        ));
     }
 }
 /// Kept at LAN action scope to preserve its published internals target path.

@@ -1,6 +1,7 @@
 //! DamageType.DIRECT_CODEC resources and TagLoader's world pack stack.
 use super::{Catalog, DamageTypeId, Definition, Scaling, invalid, string};
 use crate::{
+    conditions::{FABRIC_KEY, NEOFORGE_KEY},
     loot::PackOverlay,
     worldgen::tags::{TagDefinitions, identifier},
 };
@@ -217,7 +218,16 @@ impl Catalog {
         }
         let mut catalog = self.clone();
         for (id, bytes) in files {
-            let value: Value = serde_json::from_slice(&bytes)?;
+            // Preserve number literals for the typed decoder, as Gson does.
+            let fields: BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_slice(&bytes)?;
+            let mut conditions = serde_json::Map::new();
+            for key in [NEOFORGE_KEY, FABRIC_KEY] {
+                if let Some(raw) = fields.get(key) {
+                    conditions.insert(key.to_owned(), serde_json::from_str(raw.get())?);
+                }
+            }
+            let value = Value::Object(conditions);
             if !overlay.conditions.allows_id(&value, "damage_type", &id) {
                 // The export is the lowest resource layer too: omitting a
                 // winning file must not uncover its exported definition.

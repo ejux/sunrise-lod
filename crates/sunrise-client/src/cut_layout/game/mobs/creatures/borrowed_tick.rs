@@ -60,7 +60,7 @@ pub(crate) mod off_level_tests {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             let mut parent = Mob::new(72, pig.clone(), Vec3::new(1.0, 80.0, 0.5), 0.0);
             parent.extra.mount = Some(71);
-            let mut child = Mob::new(73, pig, parent.position, 0.0);
+            let mut child = Mob::new(73, pig, parent.core.position, 0.0);
             child.extra.mount = Some(72);
             child.no_ai = true;
             child.age = 19;

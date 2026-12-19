@@ -89,6 +89,8 @@ All runners on a machine share `PARITY_MACHINE_JOBS` slots (default: half the CP
 
 The game logs into `SUNRISE_HOME` and falls back to the player's own game folder when it is unset, so a harness that starts the game, `sunrise-ctl`, the launcher or the dedicated server builds the environment with `lab.game_env(**extra)`: no audio, and fresh scratch folders for `SUNRISE_HOME`, `SUNRISE_LAUNCHER_HOME`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME`, removed when the harness exits (a folder you pass, or that the environment already has, is kept). The runner also gives each harness its own `SUNRISE_HOME` under `.local/parity-runner/game-home/`. `tests/test_game_home.py` fails for a script in `tools/` that starts the game without it.
 
+A harness builds the vanilla game: `sunrise-game` with `--no-default-features --features audio` (`lab.VANILLA_GAME`, the one place it is defined), so its default feature `sunrise-extras` (with `friends`) is off and only sound stays on; a harness that builds `sunrise-client` takes the same flags. Code that no Cargo feature gates yet is still compiled in ([forking.md](forking.md) lists the gates), so the build leaves out what those features gate, not every Extra. A harness that runs sunrise-client's parity fixtures builds them the same way (`lab.parity_fixtures()`), and so does the CI warm-up (`.github/workflows/parity.yml`). Harnesses that test an Extra (`frame_identity`, `hdr_auto_flip`, `friends_integration`) build the game with its extras and are `named_only`; they and `lan_integration` (`tools/lan_e2e.py`) build into a target folder of their own (`lab.extras_game()`: `extras/` under the target folder), so a build with the extras never replaces the vanilla programs the other harnesses run. The runner's prebuild repeats each harness's recorded build, its target folder included, except builds made from another worktree (`frame_identity`'s base) and game builds recorded before the harness named its variant.
+
 `frame_identity` (`tools/test_frame_identity_parity.py`) holds the picture where a change shouldn't move it. Its oracle is the base build, not vanilla: pictures of the game hold Minecraft's textures and can't be committed. It builds `BASE_SHA` (else the merge-base with `origin/main`) in a worktree and target folder of its own under `.local/frame-identity/`, kept between runs so a later base rebuilds incrementally, draws fixed scenes offscreen with each build under `SUNRISE_STILL=1` (HDR off; the Golden Hour pack in SDR and with offscreen HDR output; HDR turned off in a running game), and requires identical pixels, writing `diff-<scene>.png` where they aren't. Both builds draw on lavapipe where Mesa's Vulkan driver is installed, else on the machine's default adapter. When the change touches only `tools/`, `tests/`, `.github/` or Markdown outside `crates/`, the base reuses the change's binaries (`--build-base` builds it anyway), so the run checks that two runs of one build agree. It is `named_only` in `tools/parity_hosts.json`, since it fails any change that moves the picture on purpose; a change that must leave the picture alone runs it by name with `python3 tools/parity.py frame_identity`.
 
 ### Other machines
@@ -150,7 +152,7 @@ On ludodesktop, source `~/code/sunrise-parity/env.sh` first: it sets the ALSA bu
 ## sunrise-client fixtures
 
 A harness that needs a sunrise-client fixture runs it from the `sunrise-parity-fixtures` program, which
-`lab.parity_fixtures()` builds (`default_features=False` for the vanilla build) and returns. Its command line and
+`lab.parity_fixtures()` builds (the server and client gameplay's fixtures, the client built as the vanilla game) and returns. Its command line and
 report are libtest's: filters, `--exact`, `--list`; a filter that selects nothing exits 101. Its package,
 `crates/sunrise-parity-fixtures`, a dev tool, compiles sunrise-client's sources as the program with `cfg(test)` set,
 so test-only code compiles while the `#[test]` functions stay out. It takes sunrise-client's dependencies and
@@ -221,12 +223,17 @@ runs, the comparators print player component differences at the first tick where
   an armor stand and a mob leashed to a fence. Random ticks are off unless `--random-ticks`.
   `SUNRISE_SCENE_GATE` names an optional script to wait on before each run.
 - `tools/state_digest_players.py BINARY RESOURCES TEMPLATE OUT BOTS` adds two scripted `sunrise-bots` players.
-  `--nether` sends one to the Nether. `--compare A B` compares two runs level by level. The scene pins the
-  randoms again after the players settle, then summons what they can reach. The digest reads the local body and
-  LAN guest records directly. A mismatch in the per-tick `players` group or final `players.txt` fails the
-  comparison. The `--integrated` run lacks `digest-sync` and may differ between runs. It uses `sunrise-ctl`
-  beside the game binary by default. Use `--ctl PATH` to select another copy.
-- `--coverage` on either scene tool adds commands for code the default scene never runs (foxes, dolphins and allays that pick up items, a fox that spits out what it held, mobs that pick up loot, tridents, a furnace, a brewing stand, a village with five claimed beds for the cat, a saved wandering-trader delay that runs out inside the window, the siege spawner, and the gamerules and night time they need) and makes `--ticks` default to 2500. With `state_digest_players.py` Alice stands in the village and gets a Loyalty trident back, and her pickup is placed beside her. The tool writes `OUT/coverage.txt` with the spots reached, the saved trader delay and chance, and Alice's pickup stats. A missed spot fails the run. Both comparators check that file when present. The two-player `--coverage` run is not reproducible run to run (two runs of one binary part within a few hundred ticks, as the bots' moves land on wall-clock ticks over the long window), so check repeatability group by group before comparing changes. The playerless `--coverage` run avoids the bots’ timing.
+  The dedicated scene requires a game built with `state-digest` and bots with `--scene-ticks` support.
+  The tool sets `SUNRISE_TEST_SCENE_TICKS=1`, which gates whole server ticks, including frozen player ticks.
+  The driver loads the spawn and player view chunks, advances two configuration ticks per bot, then admits
+  that bot on the next tick once its configuration has finished. After twelve frozen warmup ticks, it checks
+  the placement age, `minecraft:play_time` and `effects_tick` for Alice and Bob, pins the randoms again and opens the
+  measured window. The final game time verifies how many measured ticks ran.
+  `--nether` sends Bob to the Nether. The dedicated `--nether` and `--coverage` fixtures allow
+  flight so scripted stand positions can survive a missing floor. `--compare A B` compares levels and fails on a mismatch in the
+  per-tick `players` group or final `players.txt`. The `--integrated` run still uses wall-clock timing and
+  lacks `digest-sync`. It uses `sunrise-ctl` beside the game binary by default or a copy selected with `--ctl PATH`.
+- `--coverage` on either scene tool adds commands for code the default scene never runs (foxes, dolphins and allays that pick up items, a fox that spits out what it held, mobs that pick up loot, tridents, a furnace, a brewing stand, a village with five claimed beds for the cat, a saved wandering-trader delay that runs out inside the window, the siege spawner, and the gamerules and night time they need) and makes `--ticks` default to 2500. With `state_digest_players.py` Alice stands in the village and gets a Loyalty trident back, and her pickup is placed beside her. The tool writes `OUT/coverage.txt` with the spots reached, the saved trader delay and chance, and Alice's pickup stats. A missed spot fails the run. Both comparators check that file when present. The dedicated player coverage scene uses the same tick gate as the default scene.
 - Check rendering, prediction, sounds, packets and other saved stats with their own harnesses, `lan_e2e` or the game. Harness selection uses the crate graph. For a move into `sunrise-gameplay` or `sunrise-client-gameplay` (#2210), inspect `tools/parity.py --changed-files paths.txt --list` or name the harness directly. A stale dependency record can retain the previous source paths when its probe is unavailable.
 - `tools/state_digest_compare.py A/digest.txt B/digest.txt` names the earliest differing group and reports each group’s first differing step and game time. First compare two runs of the same binary. With either comparator, repeat `--ignore-group GROUP` for observed run-to-run differences that should remain visible without failing the comparison. The player comparator also accepts `player_summary` for `players.txt`. Compare runs built with the same digest groups and Rust toolchain.
 - Keep the measured window free of chunk loading, generation and lighting, and of trial spawners, ominous item spawners and `/item modify` (clock-seeded UUIDs and loot random).
@@ -271,6 +278,18 @@ unknown value or uncompared state, and 2 for invalid input.
 ### Packet capture
 
 A build with `--features net-trace` on `sunrise-game` or `sunrise-client` (off by default and compiled out; enabling it on `sunrise-sim` alone is for transport tests without gameplay tick updates) and `SUNRISE_PACKET_CAPTURE=<dir>` pointing at a fresh empty directory atomically claims `<dir>` via `.capture-claim` (failing server startup immediately if `<dir>` is nonempty, already claimed, or unwritable) and records each play connection into `<player>-<conn>.pkt` plus an atomically renamed `manifest.tsv` on server shutdown (covering process crashes and termination, not OS/power-loss durability). Each packet is assigned its per-connection sequence number on the connection's network worker only after framing succeeds—covering reliable sends (after holding and transaction scopes commit), prepared and pairing payloads, keep-alives, kicks, and live droppable payloads in exact wire order without changing pending-byte refund timing—while prepared decompression, hashing (packet id plus length and XXH3-128 of the uncompressed payload after the packet id), file opens/writes, and overflow logging run off both game and network threads on one bounded writer thread (capped in both entry count and retained bytes). The `tick` column is the owning server's world game time at admission for reliable sends and at worker selection for keep-alives, kicks, and droppable sends (so frozen ticks share one game time and pre-advance work carries the previous value). On shutdown, capture seals the play admission gate, waits up to a deadline for active sessions to acknowledge close, drains accepted records, and writes `# end` footers and `# manifest v2` with a terminal session count; incomplete, truncated, overflowed, timed-out, or unflushed recordings fail validation. To compare two runs, record each into its own empty directory and run `python3 tools/packet_capture_compare.py A B` (optionally pinning `--run-id-a` / `--run-id-b`): it validates the manifest, claim, unique connection IDs, contiguous per-player ordinals, filenames, and `# end` footers, matches connections by exact `(player, ordinal)`, prints the first difference per connection (sequence number, tick, packet id and name, lengths, and hashes), and exits non-zero on any difference, unequal count, unmatched connection, or invalid/incomplete capture. Pass `--ignore` (off by default; `--help` lists the protocol packets carrying wall-clock fields) only when needed—filtered passes prove equality solely for retained records, and controlled parity runs should avoid clock-dependent commands (such as `/debug stop`) and network-driven chunk batching.
+
+
+For packet comparisons of the dedicated player scene, bots acknowledge chunk batches at nine chunks per tick.
+The server sends a play Ping after each tick and before advancing from a console command batch.
+The bots read the preceding packets, send any chunk and teleport acknowledgements and their scripted tick input,
+then reply with Pong. The server stages that input for the next tick. Chunk availability is prepared before
+joining, so the usual chunk sender and tracker can run on fixed ticks. Keep-alives and advancement grant timestamps
+still use wall time. Compare with `--ignore keep_alive,update_advancements` to discard those packet IDs.
+In the flat template, one remaining payload difference is the saved chunks' bottom sky light layer.
+Depending on the order in which neighboring columns publish light support, `level_chunk_with_light`
+can encode that dark layer as an empty-mask bit or a 2,048-byte zero array. The comparison reports
+that difference even when the chunks, send ticks and entity tracking packets agree.
 
 ### Fuzzing scenarios
 
@@ -345,12 +364,12 @@ process gets scratch game, launcher, XDG data and config homes; audio
 and launcher self-update are disabled.
 
 `lan_integration` and `friends_integration` register these suites with `parity.py`.
-`friends_integration` (under a minute) is selected like any harness when the
-drivers or game implementation change. `lan_integration` is the whole LAN suite
-(~40 minutes on a loaded runner, and single checks flake under load), so
-`tools/parity_hosts.json` lists it under `named_only`: no automatic selection
-(`--changed`, `--failed`, `--flake-check`, or the daily) picks it; it runs
-when named or explicitly selected with local `--all`. LAN writes `results.json`
+`friends_integration` tests Play with Friends, a Sunrise Extra with no vanilla
+oracle, and `lan_integration` is the whole LAN suite (~40 minutes on a loaded
+runner, and single checks flake under load), so `tools/parity_hosts.json` lists
+both under `named_only`: no automatic selection (`--changed`, `--failed`,
+`--flake-check`, or the daily) picks them; they run when named or explicitly
+selected with local `--all`. LAN writes `results.json`
 with the host mode and each result beside its screenshots and logs. A skipped
 case is recorded explicitly and does not count as passing coverage.
 

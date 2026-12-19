@@ -12,13 +12,8 @@ pub struct PrimedTnt {
     pub attachment_lifetime: sunrise_mod_runtime::attachments::AttachmentLifetime,
     /// `Entity.yRot` and `xRot` (`/tp`, `/data get ... Rotation`).
     pub rotation: [f32; 2],
-    /// When it joined its list (`sunrise_client::join_seq`); set by the list.
-    pub join: sunrise_sim::join_seq::JoinSeq,
-    /// The entity id a server tracks it by (0 until it is tracked).
-    pub id: u32,
-    pub position: Vec3,
+    pub core: sunrise_sim::entity_core::EntityCore,
     pub previous: Vec3,
-    pub velocity: Vec3,
     pub fuse: i32,
     /// `Entity.tickCount`: starts at 0, +1 each entity tick, not saved.
     pub ticks: u32,
@@ -64,17 +59,21 @@ impl PrimedTnt {
     pub fn bounds(&self) -> Aabb {
         let h = Self::SIZE / 2.0;
         let vanilla = Aabb::new(
-            Vec3::new(self.position.x - h, self.position.y, self.position.z - h),
             Vec3::new(
-                self.position.x + h,
-                self.position.y + Self::SIZE,
-                self.position.z + h,
+                self.core.position.x - h,
+                self.core.position.y,
+                self.core.position.z - h,
+            ),
+            Vec3::new(
+                self.core.position.x + h,
+                self.core.position.y + Self::SIZE,
+                self.core.position.z + h,
             ),
         );
         sunrise_sim::pose::SizeAnswer::sized_box(
             self.size_answer,
             Self::DIMENSIONS,
-            self.position,
+            self.core.position,
             vanilla,
         )
     }
@@ -84,7 +83,7 @@ impl PrimedTnt {
         if self.stuck.length_squared() <= 1.0e-7 {
             return None;
         }
-        self.velocity = Vec3::ZERO;
+        self.core.velocity = Vec3::ZERO;
         Some(std::mem::replace(&mut self.stuck, Vec3::ZERO))
     }
     /// PowderSnowBlock.getCollisionShape: a top that holds it once it has
@@ -96,7 +95,7 @@ impl PrimedTnt {
         }
     }
     pub fn collision_context(&self) -> sunrise_world::collision_context::CollisionContext<'static> {
-        sunrise_sim::motion::BodyMotion::entity_context(self.id, self.position)
+        sunrise_sim::motion::BodyMotion::entity_context(self.core.id, self.core.position)
     }
     /// Entity.checkFallDamage after a move that stepped `moved_y`: out of
     /// water, each step down is narrowed to a float before it adds to the
@@ -128,9 +127,9 @@ impl PrimedTnt {
         let mut tops = Vec::new();
         let stuck = sunrise_sim::falling_block::apply_effects_from_blocks(
             from,
-            self.position,
+            self.core.position,
             original,
-            &mut self.velocity,
+            &mut self.core.velocity,
             &mut self.fall_distance,
             &mut Vec::new(),
             |p| match &*facts.get(world.block(p.x, p.y, p.z)).name {
@@ -200,13 +199,13 @@ impl PrimedTnt {
         if context.side() == sunrise_world::native_load_context::LoopSide::Server {
             self.check_fall_damage(movement.moved.y);
         }
-        self.velocity = self.move_restitution(motion, movement).velocity;
-        motion.apply_block_speed(self.position, &mut self.velocity);
+        self.core.velocity = self.move_restitution(motion, movement).velocity;
+        motion.apply_block_speed(self.core.position, &mut self.core.velocity);
         motion.step_on(
-            (self.id, "minecraft:tnt"),
-            (self.position, self.bounds()),
+            (self.core.id, "minecraft:tnt"),
+            (self.core.position, self.bounds()),
             &self.ground,
-            &mut self.velocity,
+            &mut self.core.velocity,
         );
         self.finish_tick(motion, assets, fluids, recorded.then_some(movement.wanted))
     }
@@ -225,15 +224,15 @@ impl PrimedTnt {
         } = motion;
         // `Entity.tickCount` is raised before the rest of the tick, and is not saved.
         self.ticks = self.ticks.saturating_add(1);
-        self.previous = self.position;
-        self.velocity.y -= self.get_gravity();
-        let wanted = self.velocity;
+        self.previous = self.core.position;
+        self.core.velocity.y -= self.get_gravity();
+        let wanted = self.core.velocity;
         // The TNT's Entity.move goes through the move gate (#2414), armed
         // before the stuck multiplier of the move itself; PR 1a records the
         // movement unchanged.
         let mut gate = sunrise_sim::move_gate::armed(
             context,
-            self.id,
+            self.core.id,
             "minecraft:tnt",
             sunrise_world::entity_move::MoverType::SelfMovement,
             wanted,
@@ -249,7 +248,7 @@ impl PrimedTnt {
         };
         // Entity.collide: the world border's walls and the entities that
         // `canBeCollidedWith` it (a boat, a shulker) stop it too.
-        let border = border.map(|b| (b, [self.position.x, self.position.z]));
+        let border = border.map(|b| (b, [self.core.position.x, self.core.position.z]));
         let mut collisions = sunrise_level::collisions::EntityCollisions {
             blocks: scene,
             entities,
@@ -267,17 +266,17 @@ impl PrimedTnt {
         .unwrap_or(Vec3::ZERO);
         let recorded = sunrise_sim::entities::move_applies(wanted, moved);
         if recorded {
-            self.position = Vec3::new(
-                self.position.x + moved.x,
-                self.position.y + moved.y,
-                self.position.z + moved.z,
+            self.core.position = Vec3::new(
+                self.core.position.x + moved.x,
+                self.core.position.y + moved.y,
+                self.core.position.z + moved.z,
             );
         }
         let authoritative = context.side() == sunrise_world::native_load_context::LoopSide::Server;
         if !gate.skipped() {
             motion.record_move(
                 sunrise_sim::motion::BodyCollision {
-                    footprint: (self.position, self.bounds()),
+                    footprint: (self.core.position, self.bounds()),
                     movement: (wanted, moved),
                     authoritative,
                     context: self.collision_context(),
@@ -286,7 +285,7 @@ impl PrimedTnt {
                 &mut self.ground,
             );
         }
-        let effect = motion.legacy_contact(self.position, &self.ground);
+        let effect = motion.legacy_contact(self.core.position, &self.ground);
         (
             sunrise_sim::motion::BodyMove {
                 wanted,
@@ -303,11 +302,11 @@ impl PrimedTnt {
         movement: sunrise_sim::motion::BodyMove,
     ) -> sunrise_sim::motion::BodyRestitution {
         motion.restitute(
-            (self.id, "minecraft:tnt"),
+            (self.core.id, "minecraft:tnt"),
             movement,
             self.get_gravity(),
             0.98_f32,
-            self.velocity,
+            self.core.velocity,
             self.fall_distance,
         )
     }
@@ -321,12 +320,12 @@ impl PrimedTnt {
     ) -> Vec<BlockPos> {
         let tops = self.apply_effects_from_blocks(motion, assets.registry, self.previous, recorded);
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
-        self.velocity = sunrise_sim::entity_rules::scale_air_drag(self.velocity);
+        self.core.velocity = sunrise_sim::entity_rules::scale_air_drag(self.core.velocity);
         if self.ground.on_ground {
-            self.velocity = Vec3::new(
-                self.velocity.x * 0.7,
-                self.velocity.y * -0.5,
-                self.velocity.z * 0.7,
+            self.core.velocity = Vec3::new(
+                self.core.velocity.x * 0.7,
+                self.core.velocity.y * -0.5,
+                self.core.velocity.z * 0.7,
             );
         }
         self.fuse -= 1;
@@ -352,7 +351,7 @@ pub fn tnt_general_seat(tnt: Vec3) -> Vec3 {
     tnt_seat(tnt, 0.0)
 }
 
-sunrise_sim::impl_joined!(PrimedTnt);
+sunrise_sim::impl_joined_core!(PrimedTnt);
 sunrise_mod_runtime::impl_attachment_lifetime!(PrimedTnt);
 
 impl EntityRules for PrimedTnt {

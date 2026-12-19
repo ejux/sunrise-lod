@@ -56,7 +56,7 @@ impl<'a> LivingLend<'a> {
     /// The entity's id (`Entity.getId`).
     pub fn id(&self) -> u32 {
         match self.body {
-            LendBody::Mob(m) => m.id,
+            LendBody::Mob(m) => m.core.id,
             LendBody::Player { id, .. } => id as u32,
         }
     }

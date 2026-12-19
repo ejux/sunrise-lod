@@ -691,6 +691,13 @@ impl Region {
         Some((ax, ay))
     }
 }
+/// Whether drawing `text` picks random glyphs, so that it draws differently each time: an
+/// obfuscated character other than a space (`Font.getGlyph`).
+pub fn draws_obfuscated(text: &crate::text::Text) -> bool {
+    text.resolved()
+        .chars()
+        .any(|(c, style)| c != ' ' && style.obfuscated == Some(true))
+}
 /// A value no font has had yet (`Font::epoch`).
 fn next_generation() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -928,6 +935,12 @@ impl Font {
                 inserted: cache.draw.inserted.len(),
             }),
         }
+    }
+
+    /// Whether a lexical HUD draw scope is open: glyphs rasterized now are forgotten again if
+    /// that scope is refused, so text laid out to be kept waits for it to close.
+    pub fn drawing(&self) -> bool {
+        self.cache.borrow().draw.depth != 0
     }
 
     /// Forget rasterized glyphs (after changing font options).

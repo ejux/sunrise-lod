@@ -42,7 +42,7 @@ use sunrise_sim::save::uuid_text;
 /// height, and `SubmitNodeCollector.submitNameTag` lifts both 0.5 more.
 #[test]
 fn a_sniffers_tag_hangs_from_its_name_tag_attachment() {
-    let tag_height = |m: &Mob| name_tag_at(m, 1.0).y - m.position.y;
+    let tag_height = |m: &Mob| name_tag_at(m, 1.0).y - m.core.position.y;
     let sniffer = mob(1, "minecraft:sniffer", Species::Sniffer, 1.9, 1.75);
     assert!(
         (tag_height(&sniffer) - 2.55).abs() < 1e-6,

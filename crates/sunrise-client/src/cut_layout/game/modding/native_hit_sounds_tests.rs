@@ -174,7 +174,7 @@ fn check(
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .clone()
@@ -213,7 +213,7 @@ fn check(
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id as i32 == attacker)
+                    .find(|m| m.core.id as i32 == attacker)
                     .unwrap()
                     .random
                     .next_int()
@@ -254,6 +254,7 @@ fn a_cancelled_mob_hit_on_a_mob_plays_sounds_and_draws_the_attacking_mobs_random
             attacker: Some(Who::Mob(302)),
             from: Some([0.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(!game.mob_hits_mob(300, 4.0, source));
@@ -280,6 +281,7 @@ fn a_high_bit_mob_id_still_reaches_the_hook_view() {
             attacker: Some(Who::Mob(attacker as u32)),
             from: Some([0.0, 0.0, 0.0]),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(!game.mob_hits_mob(300, 4.0, source));

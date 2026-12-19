@@ -45,22 +45,22 @@ impl ServerGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id == cart.id && c.join == cart.join)
+            .position(|c| c.core.id == cart.core.id && c.core.join == cart.core.join)
         else {
             return false;
         };
         self.common.entities.carts.update(i, |owner| {
             owner.loot = cart.loot.take();
             owner.items.clone_from(&cart.items);
-            owner.position = cart.position;
+            owner.core.position = cart.core.position;
         });
-        self.unpack_loot(LootTarget::Cart(cart.id), None);
+        self.unpack_loot(LootTarget::Cart(cart.core.id), None);
         let Some(i) = self
             .common
             .entities
             .carts
             .iter()
-            .position(|c| c.id == cart.id && c.join == cart.join)
+            .position(|c| c.core.id == cart.core.id && c.core.join == cart.core.join)
         else {
             return false;
         };
@@ -84,7 +84,13 @@ impl ServerGame<'_> {
                 (pending, key)
             }
             LootTarget::Cart(id) => {
-                let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                else {
                     return;
                 };
                 let Some(pending) = self.common.entities.carts.update(i, |c| c.loot.take()) else {
@@ -99,14 +105,20 @@ impl ServerGame<'_> {
                 (
                     pending,
                     (
-                        c.position.x.floor() as i32,
-                        c.position.y.floor() as i32,
-                        c.position.z.floor() as i32,
+                        c.core.position.x.floor() as i32,
+                        c.core.position.y.floor() as i32,
+                        c.core.position.z.floor() as i32,
                     ),
                 )
             }
             LootTarget::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return;
                 };
                 let Some(pending) = self
@@ -131,9 +143,9 @@ impl ServerGame<'_> {
                 (
                     pending,
                     (
-                        b.position.x.floor() as i32,
-                        b.position.y.floor() as i32,
-                        b.position.z.floor() as i32,
+                        b.core.position.x.floor() as i32,
+                        b.core.position.y.floor() as i32,
+                        b.core.position.z.floor() as i32,
                     ),
                 )
             }
@@ -191,14 +203,14 @@ impl ServerGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map(|c| c.items.clone()),
             LootTarget::Boat(id) => self
                 .common
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map(|b| b.items.clone()),
         }) else {
             return;
@@ -211,8 +223,9 @@ impl ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .unwrap()
+                    .core
                     .position;
                 [p.x, p.y, p.z]
             }
@@ -222,8 +235,9 @@ impl ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .find(|b| b.id == id)
+                    .find(|b| b.core.id == id)
                     .unwrap()
+                    .core
                     .position;
                 [p.x, p.y, p.z]
             }
@@ -273,12 +287,24 @@ impl ServerGame<'_> {
                 }
             }
             LootTarget::Cart(id) => {
-                if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                {
                     self.common.entities.carts.update(i, |c| c.items = slots);
                 }
             }
             LootTarget::Boat(id) => {
-                if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                {
                     self.common.entities.boats.update(i, |b| b.items = slots);
                 }
             }
@@ -294,14 +320,14 @@ impl ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == id)
+                    .find(|c| c.core.id == id)
                     .map(|c| c.items.clone()),
                 _ => self
                     .common
                     .entities
                     .boats
                     .iter()
-                    .find(|b| b.id == id)
+                    .find(|b| b.core.id == id)
                     .map(|b| b.items.clone()),
             };
             if let (Some(items), Some(BlockEntity::Chest(open))) = (

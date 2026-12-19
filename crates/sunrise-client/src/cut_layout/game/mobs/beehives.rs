@@ -50,8 +50,12 @@ pub(crate) mod honey_overflow_tests {
                 .collect();
             assert_eq!(honey.len(), 1);
             let e = honey[0];
-            assert!((e.position.y - (eye[1] - f64::from(0.3f32))).abs() < 1e-9);
-            assert!(e.velocity.z > 0.2, "thrown ahead: {:?}", e.velocity);
+            assert!((e.core.position.y - (eye[1] - f64::from(0.3f32))).abs() < 1e-9);
+            assert!(
+                e.core.velocity.z > 0.2,
+                "thrown ahead: {:?}",
+                e.core.velocity
+            );
             assert_eq!(e.thrower, None);
             assert_eq!(e.pickup_delay, 40);
         });
@@ -154,10 +158,11 @@ pub(crate) mod changed_tests {
     #[ignore = "daily"]
     fn a_released_bee_marks_the_chunk() {
         let mut game_resources = None;
-        let mut game = server_game(&mut game_resources);
+        let mut fixture = server_game(&mut game_resources);
+        let game = fixture.game_mut();
         let key = (8, 64, 8);
         hive_at(
-            &mut game,
+            game,
             key,
             Beehive {
                 bees: vec![Occupant {
@@ -190,9 +195,10 @@ pub(crate) mod changed_tests {
     #[ignore = "daily"]
     fn a_bee_going_in_marks_the_chunk() {
         let mut game_resources = None;
-        let mut game = server_game(&mut game_resources);
+        let mut fixture = server_game(&mut game_resources);
+        let game = fixture.game_mut();
         let key = (8, 64, 8);
-        hive_at(&mut game, key, Beehive::default());
+        hive_at(game, key, Beehive::default());
         let kind = game.res.mob_types().get("minecraft:bee").unwrap().clone();
         game.entities
             .mobs

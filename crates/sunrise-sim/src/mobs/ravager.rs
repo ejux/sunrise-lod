@@ -57,13 +57,13 @@ pub fn blind(m: &Mob) -> bool {
 pub fn on_attack(m: &mut Mob, events: &mut Vec<MobEvent>) {
     m.extra.counter = 10;
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 4,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
     events.push(MobEvent::Sound(
         "entity.ravager.attack",
-        [m.position.x, m.position.y, m.position.z],
+        [m.core.position.x, m.core.position.y, m.core.position.z],
         1.0,
         1.0,
     ));
@@ -78,13 +78,13 @@ pub fn blocked(m: &mut Mob, events: &mut Vec<MobEvent>) -> bool {
         m.extra.counter2 = 40;
         // Entity event 39: the stun starts on clients.
         events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event: 39,
-            at: [m.position.x, m.position.y, m.position.z],
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
         });
         events.push(MobEvent::Sound(
             "entity.ravager.stunned",
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             1.0,
             1.0,
         ));
@@ -109,7 +109,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         base + (max - base) * 0.1
     };
     super::finalize::set_base(m, super::finalize::Attr::MovementSpeed, speed);
-    if m.ground.horizontal_collision && w.can_grief(m.id) {
+    if m.ground.horizontal_collision && w.can_grief(m.core.id) {
         let b = m
             .bounds()
             .inflate(sunrise_core::geometry::Vec3::new(0.2, 0.2, 0.2));
@@ -123,7 +123,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
                         events.push(MobEvent::BreakBlock {
                             pos: [x, y, z],
                             drop: true,
-                            by: Some(m.id),
+                            by: Some(m.core.id),
                             breaker: None,
                         });
                         destroyed = true;
@@ -137,9 +137,9 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             } else if w.asks_living_destroy_block {
                 // The jump follows only when the game kept every leaf.
                 events.push(MobEvent::IfBroke {
-                    mob: m.id,
+                    mob: m.core.id,
                     effects: Vec::new(),
-                    otherwise: vec![MobEvent::Jump { mob: m.id }],
+                    otherwise: vec![MobEvent::Jump { mob: m.core.id }],
                 });
             }
         }
@@ -161,8 +161,8 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
                         | "minecraft:carrots"
                         | "minecraft:potatoes"
                         | "minecraft:beetroots"
-                        | "minecraft:torchflower_crop" => w.can_grief(m.id),
-                        "minecraft:pitcher_crop" => w.can_grief(m.id),
+                        | "minecraft:torchflower_crop" => w.can_grief(m.core.id),
+                        "minecraft:pitcher_crop" => w.can_grief(m.core.id),
                         _ => false,
                     };
                     if breaks {
@@ -170,7 +170,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
                             pos: [x, y, z],
                             drop: true,
                             by: None,
-                            breaker: Some(m.id),
+                            breaker: Some(m.core.id),
                         });
                     }
                 }
@@ -194,9 +194,9 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             events.push(MobEvent::Particles {
                 kind: "entity_effect",
                 at: [
-                    m.position.x - width * f64::from(yaw.msin()),
-                    m.position.y + f64::from(m.height()) - 0.3,
-                    m.position.z + width * f64::from(yaw.mcos()),
+                    m.core.position.x - width * f64::from(yaw.msin()),
+                    m.core.position.y + f64::from(m.height()) - 0.3,
+                    m.core.position.z + width * f64::from(yaw.mcos()),
                 ],
                 count: 0,
             });
@@ -204,7 +204,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         if m.extra.counter2 == 0 {
             events.push(MobEvent::Sound(
                 "entity.ravager.roar",
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 1.0,
                 1.0,
             ));
@@ -246,9 +246,9 @@ fn roar(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let area = m
         .bounds()
         .inflate(sunrise_core::geometry::Vec3::new(4.0, 4.0, 4.0));
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     let fling = |p: sunrise_core::geometry::Vec3| {
-        let (xd, zd) = (p.x - m.position.x, p.z - m.position.z);
+        let (xd, zd) = (p.x - m.core.position.x, p.z - m.core.position.z);
         let dd = (xd * xd + zd * zd).max(0.001);
         [xd / dd * 4.0, 0.2, zd / dd * 4.0]
     };
@@ -263,7 +263,11 @@ fn roar(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         }));
     }
     for s in w.others_near(area) {
-        if s.id == m.id || !s.alive || s.species == Species::Ravager || !s.bounds.intersects(area) {
+        if s.id == m.core.id
+            || !s.alive
+            || s.species == Species::Ravager
+            || !s.bounds.intersects(area)
+        {
             continue;
         }
         let illager = matches!(
@@ -274,7 +278,7 @@ fn roar(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             events.push(MobEvent::DamageMob {
                 target: s.id,
                 amount: 6.0,
-                source: Damage::mob(m.id, from),
+                source: Damage::mob(m.core.id, from),
             });
         }
         events.push(MobEvent::Push {
@@ -286,16 +290,16 @@ fn roar(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // of this server (the window of the server thread) gets the event;
     // this window draws the puff itself.
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 69,
         at: from,
     });
     events.push(MobEvent::Particles {
         kind: "poof",
         at: [
-            m.position.x,
-            m.position.y + f64::from(m.height()) / 2.0,
-            m.position.z,
+            m.core.position.x,
+            m.core.position.y + f64::from(m.height()) / 2.0,
+            m.core.position.z,
         ],
         count: 40,
     });

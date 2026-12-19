@@ -964,7 +964,7 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .extra
                 .items
@@ -972,7 +972,12 @@ pub(crate) mod tests {
         };
         // Its list is short (none kept yet): reading it as slots grows it, and the abort puts
         // that back too.
-        let mob = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap();
         mob.extra.items.clear();
         let host: &mut dyn ServerHost = &mut game;
         let _ = host.transaction(|host, tx| {
@@ -1046,7 +1051,7 @@ pub(crate) mod tests {
         // exchanged in a committed one is dropped beside it at the commit; emptied in a
         // committed one, it's gone.
         game.spawn_item(sticks(4), [0.5, 70.0, 6.5], [0.0; 3], 10);
-        let id = game.entities.dropped.last().unwrap().id;
+        let id = game.entities.dropped.last().unwrap().core.id;
         let entity = mod_api::ItemPlace::ItemEntity { id };
         let count = |game: &sunrise_gameplay::game::ServerGame<'_>| game.entities.dropped.len();
         let items = count(&game);
@@ -1070,7 +1075,7 @@ pub(crate) mod tests {
         assert_eq!(count(&game), items + 1);
         let host: &mut dyn ServerHost = &mut game;
         let _ = host.transaction(|host, tx| entity.extract(host, tx, &stick, 3));
-        assert!(game.entities.dropped.iter().all(|e| e.id != id));
+        assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
         assert_eq!(count(&game), items);
 
         // A hopper moving into a mod's part: a truthful part (a pipe into the chest east of

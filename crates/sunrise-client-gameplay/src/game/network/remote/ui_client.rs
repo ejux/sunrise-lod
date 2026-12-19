@@ -136,7 +136,7 @@ impl crate::game::ClientGame<'_> {
             let m = &self.common.entities.mobs[mob];
             self.client.particles.0.tracking_emitter(
                 ParticleOptions::simple(ParticleType::Crit),
-                TrackingTarget::Entity(m.id as i32),
+                TrackingTarget::Entity(m.core.id as i32),
                 mob_tracking_body(m),
                 None,
             );

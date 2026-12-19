@@ -27,7 +27,9 @@ pub(crate) fn sound(
 pub(crate) fn with_remote_game<R>(
     f: impl FnOnce(&mut sunrise_client_gameplay::game::ClientGame<'_>) -> R,
 ) -> R {
-    let root = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let root = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+    ]);
     let settings = Settings::default();
     let loaded = load_resources(
         sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),

@@ -430,6 +430,25 @@ fn hostile_slots_refuse_without_reading_their_bodies() {
     assert_eq!(Store::open(&world.root).unwrap_err(), Refusal::NoValidSlot);
 }
 
+/// `cleanup` clears the temporary a dead writer left in `data/` (the process id is above any real
+/// one) and keeps the carrier the journal lists.
+#[test]
+fn cleanup_removes_a_dead_writers_temporary_and_keeps_listed_carriers() {
+    let world = WorldDir::new("cleanup-temporary");
+    let mut store = world.first_use();
+    let (uuid, generation) = (0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10_u128, 4);
+    store.write_carrier(uuid, generation, b"carrier").unwrap();
+    store
+        .begin(OpKind::Assemble, uuid, generation, "minecraft:overworld")
+        .unwrap();
+    store.commit().unwrap();
+    let stale = world.data().join(".sunrise-write-2147483646-0.tmp");
+    fs::write(&stale, b"partial").unwrap();
+    assert_eq!(store.cleanup().unwrap(), Cleanup::default());
+    assert!(!stale.exists());
+    assert!(world.carrier_path(uuid, generation).exists());
+}
+
 #[test]
 fn cleanup_resolves_tombstones_and_deletes_orphans_and_stale_ops() {
     let world = WorldDir::new("cleanup");

@@ -3,11 +3,11 @@
 //! loaded advancement.
 use crate::game::ServerGame;
 use mod_api::{
-    AdvancementDisplay, AdvancementFrame, AdvancementInfo, CommandArgument, CommandInvocation,
-    GameProfile, Identifier, PlayerRef,
+    AdvancementDisplay, AdvancementFrame, AdvancementInfo, AdvancementRewards, CommandArgument,
+    CommandInvocation, GameProfile, Identifier, PlayerRef,
 };
 use sunrise_gameplay_common::game::api_values::TryIntoApi;
-use sunrise_sim::advancements::{Advancement, Frame, Tree};
+use sunrise_sim::advancements::{Advancement, Frame};
 
 impl ServerGame<'_> {
     /// A parsed native command with the level, position and rotation it executes at (after
@@ -56,18 +56,17 @@ impl ServerGame<'_> {
     /// `ServerAdvancementManager.get(id)` over the loaded tree, read once on first use and
     /// replaced by `/reload`.
     pub(in crate::game) fn advancement(&mut self, id: &Identifier) -> Option<AdvancementInfo> {
-        advancement_in(&self.advancement_tree(), id)
+        let tree = self.advancement_tree();
+        let advancement = &tree.list[*tree.by_id.get(&id.to_string())?];
+        let loot = self.reward_loot_tables(&advancement.rewards);
+        advancement_info(advancement, &loot)
     }
 }
 
-/// The advancement `id` in `tree`; None when the tree has no such advancement.
-fn advancement_in(tree: &Tree, id: &Identifier) -> Option<AdvancementInfo> {
-    advancement_info(&tree.list[*tree.by_id.get(&id.to_string())?])
-}
-
-/// A loaded advancement as the API's snapshot. None when its id, parent, texts or icon don't
-/// cross, which a tree built from valid files never holds.
-fn advancement_info(advancement: &Advancement) -> Option<AdvancementInfo> {
+/// A loaded advancement as the API's snapshot, with `loot` the reward tables its grant rolls.
+/// None when its id, parent, texts, icon or rewards don't cross, which a tree built from valid
+/// files never holds.
+fn advancement_info(advancement: &Advancement, loot: &[String]) -> Option<AdvancementInfo> {
     let display = match &advancement.display {
         Some(d) => Some(AdvancementDisplay::new(
             sunrise_game_data::scoreboard::comp_text(&d.title)
@@ -92,17 +91,37 @@ fn advancement_info(advancement: &Advancement) -> Option<AdvancementInfo> {
         Some(parent) => Some(Identifier::parse(parent).ok()?),
         None => None,
     };
-    Some(AdvancementInfo::new(
-        Identifier::parse(&advancement.id).ok()?,
-        parent,
-        display,
-        advancement
-            .criteria
+    let ids = |names: &[String]| -> Option<Vec<Identifier>> {
+        names
             .iter()
-            .map(|c| c.name.clone())
-            .collect(),
-        advancement.requirements.clone(),
-    ))
+            .map(|name| Identifier::parse(name).ok())
+            .collect()
+    };
+    let rewards = &advancement.rewards;
+    let function = match &rewards.function {
+        Some(function) => Some(Identifier::parse(function).ok()?),
+        None => None,
+    };
+    let rewards = AdvancementRewards::new(
+        rewards.experience,
+        ids(loot)?,
+        ids(&rewards.recipes)?,
+        function,
+    );
+    Some(
+        AdvancementInfo::new(
+            Identifier::parse(&advancement.id).ok()?,
+            parent,
+            display,
+            advancement
+                .criteria
+                .iter()
+                .map(|c| c.name.clone())
+                .collect(),
+            advancement.requirements.clone(),
+        )
+        .with_rewards(rewards),
+    )
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
@@ -117,7 +136,7 @@ mod tests {
     fn a_loaded_advancement_crosses_with_its_parent_frame_icon_and_criteria() {
         sunrise_gameplay_common::game::api_values::install_parts(&[]).unwrap();
         mod_api::__private::resolve_items(["minecraft:wooden_pickaxe"]).unwrap();
-        let info = advancement_info(&mine_stone()).unwrap();
+        let info = advancement_info(&mine_stone(), &[]).unwrap();
         assert_eq!(
             info.id,
             Identifier::parse("minecraft:story/mine_stone").unwrap()
@@ -153,21 +172,101 @@ mod tests {
         );
     }
 
+    /// #7323: an advancement's rewards cross as `Advancement.rewards()` holds them: experience,
+    /// the recipes it names, the function, and the loot tables the grant rolls (a `#tag` entry
+    /// resolved by the caller, here to two tables in order). A definition with no rewards reads
+    /// as the default.
     #[test]
-    fn an_unknown_advancement_reads_as_none() {
+    fn an_advancements_rewards_cross_with_its_definition() {
         sunrise_gameplay_common::game::api_values::install_parts(&[]).unwrap();
         mod_api::__private::resolve_items(["minecraft:wooden_pickaxe"]).unwrap();
-        let mut tree = Tree::default();
-        tree.by_id.insert("minecraft:story/mine_stone".into(), 0);
-        tree.list.push(mine_stone());
-        let known = Identifier::parse("minecraft:story/mine_stone").unwrap();
-        assert_eq!(advancement_in(&tree, &known).map(|a| a.id), Some(known));
-        for unknown in ["minecraft:story/no_such", "mymod:story/mine_stone"] {
-            assert_eq!(
-                advancement_in(&tree, &Identifier::parse(unknown).unwrap()),
-                None,
-                "{unknown}"
-            );
+        let mut advancement = mine_stone();
+        advancement.rewards.experience = 7;
+        advancement.rewards.recipes = vec!["minecraft:bread".into()];
+        advancement.rewards.function = Some("mymod:reward".into());
+        advancement.rewards.loot = vec!["#mymod:prizes".into()];
+        let resolved = [
+            "mymod:gold".to_owned(),
+            "minecraft:chests/simple_dungeon".to_owned(),
+        ];
+        let id = |name: &str| Identifier::parse(name).unwrap();
+        let info = advancement_info(&advancement, &resolved).unwrap();
+        assert_eq!(
+            info.rewards,
+            AdvancementRewards::new(
+                7,
+                vec![id("mymod:gold"), id("minecraft:chests/simple_dungeon")],
+                vec![id("minecraft:bread")],
+                Some(id("mymod:reward")),
+            )
+        );
+        let plain = advancement_info(&mine_stone(), &[]).unwrap();
+        assert_eq!(plain.rewards, AdvancementRewards::default());
+    }
+
+    /// #7323: `ServerGame::advancement` reads the tree in place. A reward's `#tag` entry reads as
+    /// the tables the server's loot registry binds to it, in their order, between the plain
+    /// tables around it; a tag the registry does not bind reads as no tables; an advancement the
+    /// tree lacks, in another namespace or not, reads as `None`.
+    #[test]
+    #[ignore = "daily"]
+    fn the_advancement_read_resolves_reward_loot_tags_and_refuses_unknown_ids() {
+        use crate::game::native_entity_refs::tests::{run_fresh_cases, with_game};
+        use std::sync::Arc;
+        use sunrise_sim::advancements::Tree;
+        use sunrise_world::loot::{LootData, PackOverlay};
+
+        if run_fresh_cases(
+            concat!(
+                module_path!(),
+                "::the_advancement_read_resolves_reward_loot_tags_and_refuses_unknown_ids"
+            )
+            .split_once("::")
+            .unwrap()
+            .1,
+            "SUNRISE_ADVANCEMENT_READ_CHILD",
+            &["read"],
+        ) {
+            return;
         }
+        let id = |name: &str| Identifier::parse(name).unwrap();
+        with_game(|game| {
+            let table = br#"{"pools":[]}"#.to_vec();
+            let files = [
+                ("loot_table/test:direct".into(), vec![table.clone()]),
+                ("loot_table/test:gold".into(), vec![table.clone()]),
+                ("loot_table/test:silver".into(), vec![table]),
+                (
+                    "tags/test:loot_table/prizes".into(),
+                    vec![br#"{"values":["test:silver","test:gold"]}"#.to_vec()],
+                ),
+            ];
+            let loot = LootData::load(
+                &game.options.resources,
+                &PackOverlay::new(&files),
+                game.res.item_defaults(),
+            )
+            .unwrap();
+            game.server.server_loot.0.set(Some(Arc::new(loot)));
+            let mut advancement = mine_stone();
+            advancement.rewards.loot = vec![
+                "test:direct".into(),
+                "#test:prizes".into(),
+                "#test:unbound".into(),
+            ];
+            let mut tree = Tree::default();
+            tree.by_id.insert(advancement.id.clone(), 0);
+            tree.list.push(advancement);
+            game.common.adv.tree = Arc::new(tree);
+
+            let info = game.advancement(&id("minecraft:story/mine_stone")).unwrap();
+            assert_eq!(
+                info.rewards.loot,
+                [id("test:direct"), id("test:silver"), id("test:gold")]
+            );
+            for unknown in ["minecraft:story/no_such", "mymod:story/mine_stone"] {
+                assert!(game.advancement(&id(unknown)).is_none(), "{unknown}");
+            }
+        });
     }
 }

@@ -74,16 +74,16 @@ pub(crate) mod tests {
             .unwrap();
             game.run_ordered_ticks(JoinSeq::MAX, true).unwrap();
             assert_eq!(game.entities.tnts[0].fuse, 79);
-            assert_eq!(game.entities.tnts[0].position.x, 8.25);
+            assert_eq!(game.entities.tnts[0].core.position.x, 8.25);
             game.apply_late_wind_pushes();
             // Three blocks from the centre, unobstructed: (1 - 3 / 6) due east.
-            assert_eq!(game.entities.tnts[0].velocity.x, 0.5);
+            assert_eq!(game.entities.tnts[0].core.velocity.x, 0.5);
 
             game.server.ordered.announced = JoinSeq::upcoming();
             game.begin_ordered_ticks();
             game.run_ordered_ticks(charge.join_seq(), false).unwrap();
             assert_eq!(game.entities.tnts[0].fuse, 78);
-            assert_eq!(game.entities.tnts[0].position.x, 8.75);
+            assert_eq!(game.entities.tnts[0].core.position.x, 8.75);
         });
     }
 
@@ -203,8 +203,9 @@ pub(crate) mod tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
+                        .core
                         .velocity
                 };
 
@@ -223,7 +224,7 @@ pub(crate) mod tests {
 
                 assert_eq!(probe.detonates.load(Ordering::Relaxed), 1);
                 assert!(
-                    !probe.incoming_entities.lock().unwrap()[0].contains(&player_charge.id),
+                    !probe.incoming_entities.lock().unwrap()[0].contains(&player_charge.core.id),
                     "direct wind charge source is excluded from Detonate entities"
                 );
                 assert_eq!(
@@ -256,7 +257,7 @@ pub(crate) mod tests {
                     sunrise_game_data::gamerules::Value::Bool(false),
                 ));
                 for m in &mut game.entities.mobs {
-                    m.velocity = Vec3::ZERO;
+                    m.core.velocity = Vec3::ZERO;
                 }
                 probe.knockback_order.lock().unwrap().clear();
                 probe.knockback_saw_edited_blocks.lock().unwrap().clear();

@@ -165,6 +165,7 @@ fn content_keys() {
                     | "manifest.builtin"
                     | "manifest.default_enabled"
                     | "manifest.library"
+                    | "manifest.legacy_enabled_from"
                     | "manifest.runtime"
                     | "manifest.internals"
             )

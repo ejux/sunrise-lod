@@ -202,7 +202,7 @@ pub(crate) fn weapon_case(item: &str, enchantment: &str, level: u32, projectile:
                     }
                 };
                 let mut shot = Projectile::new(kind, Vec3::ZERO, Some(Who::Mob(41)));
-                shot.id = 912;
+                shot.core.id = 912;
                 let arrow = shot.arrow.as_mut().unwrap();
                 if trident {
                     arrow.pickup_item = weapon;
@@ -212,7 +212,7 @@ pub(crate) fn weapon_case(item: &str, enchantment: &str, level: u32, projectile:
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 41)
+                    .find(|m| m.core.id == 41)
                     .unwrap()
                     .extra
                     .set_main_hand_stack(Some(ItemStack::new("minecraft:stick", 1)));

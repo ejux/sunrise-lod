@@ -123,7 +123,7 @@ impl Goal for RaidGarden {
             self.block.next_start -= 1;
             return false;
         }
-        if !cx.w.can_grief(m.id) {
+        if !cx.w.can_grief(m.core.id) {
             return false;
         }
         self.can_raid = false;
@@ -185,7 +185,7 @@ impl Goal for RaidGarden {
                         pos: crop,
                         state: air,
                         old: None,
-                        mob: m.id,
+                        mob: m.core.id,
                     });
                 }
             } else if let Some(mut s) = cx.w.registry.state(old).cloned() {
@@ -195,7 +195,7 @@ impl Goal for RaidGarden {
                         pos: crop,
                         state,
                         old: Some(old),
-                        mob: m.id,
+                        mob: m.core.id,
                     });
                 }
             }
@@ -268,7 +268,7 @@ pub fn base_tick(m: &mut Mob) {
 
 /// `Rabbit.facePoint`.
 fn face_point(m: &mut Mob, x: f64, z: f64) {
-    m.yaw = trig::atan2_degrees(z - m.position.z, x - m.position.x) - 90.0;
+    m.yaw = trig::atan2_degrees(z - m.core.position.z, x - m.core.position.x) - 90.0;
 }
 
 /// `Rabbit.setVariant(EVIL)`, run the first time a killer bunny ticks (its
@@ -301,7 +301,7 @@ fn start_jumping(m: &mut Mob) {
     if !m.silent {
         m.outbox.push(MobEvent::Sound(
             "entity.rabbit.jump",
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             1.0,
             pitch,
         ));
@@ -321,7 +321,7 @@ pub fn attack_sound(m: &mut Mob, events: &mut Vec<MobEvent>) {
     }
     events.push(MobEvent::Sound(
         "entity.rabbit.attack",
-        [m.position.x, m.position.y, m.position.z],
+        [m.core.position.x, m.core.position.y, m.core.position.z],
         1.0,
         pitch,
     ));
@@ -431,10 +431,10 @@ fn jump_scale(m: &Mob) -> f32 {
             .path
             .as_ref()
             .filter(|p| !p.is_done())
-            .is_some_and(|p| f64::from(p.next_node().y) > m.position.y + 0.5);
+            .is_some_and(|p| f64::from(p.next_node().y) > m.core.position.y + 0.5);
     let high = m.ground.horizontal_collision
         || step
-        || m.ai.jumping && m.ai.mov.wanted[1] > m.position.y + 0.5;
+        || m.ai.jumping && m.ai.mov.wanted[1] > m.core.position.y + 0.5;
     let base = if high {
         0.5
     } else if m.ai.mov.speed_modifier <= 0.6 {
@@ -458,12 +458,12 @@ fn jump_power(m: &Mob, block_factor: f32) -> f32 {
 
 fn apply_jump(m: &mut Mob, context: &LoopContext, power: f32) {
     if power > 1.0e-5 {
-        m.velocity.y = f64::from(power).max(m.velocity.y);
+        m.core.velocity.y = f64::from(power).max(m.core.velocity.y);
         // Rabbit.jumpFromGround: the super call, where NeoForge's LivingJumpEvent fires, comes first.
         m.living_jumped(context);
     }
     if m.ai.mov.speed_modifier > 0.0
-        && m.velocity.x * m.velocity.x + m.velocity.z * m.velocity.z < 0.01
+        && m.core.velocity.x * m.core.velocity.x + m.core.velocity.z * m.core.velocity.z < 0.01
     {
         m.move_relative(
             0.1,
@@ -472,8 +472,8 @@ fn apply_jump(m: &mut Mob, context: &LoopContext, power: f32) {
     }
     hop_event(m);
     m.outbox.push(MobEvent::RabbitHop {
-        mob: m.id,
-        at: [m.position.x, m.position.y, m.position.z],
+        mob: m.core.id,
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
 }
 
@@ -732,13 +732,13 @@ mod tests {
         ));
         near(f64::from(jump_power(&m, 0.5)), 0.7);
         apply_jump(&mut m, &client_context(), 0.2);
-        near(m.velocity.z, 0.1 / 3.25_f64.sqrt());
-        near(m.velocity.y, 0.2 + 0.15 / 3.25_f64.sqrt());
+        near(m.core.velocity.z, 0.1 / 3.25_f64.sqrt());
+        near(m.core.velocity.y, 0.2 + 0.15 / 3.25_f64.sqrt());
         m.extra.age = -100;
-        m.velocity = Vec3::ZERO;
+        m.core.velocity = Vec3::ZERO;
         apply_jump(&mut m, &client_context(), 0.2);
-        near(m.velocity.z, 0.1 / 1.25_f64.sqrt());
-        near(m.velocity.y, 0.2 + 0.05 / 1.25_f64.sqrt());
+        near(m.core.velocity.z, 0.1 / 1.25_f64.sqrt());
+        near(m.core.velocity.y, 0.2 + 0.05 / 1.25_f64.sqrt());
         assert_eq!(m.extra.ints[CLIENT_JUMP_DURATION], 15);
     }
 

@@ -136,15 +136,12 @@ def main():
         )
         env.setdefault("CARGO_BUILD_JOBS", "1")
         env.setdefault("RUST_TEST_THREADS", "2")
-        harness.run_logged(
-            ["cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib", TEST, "--", "--exact", "--ignored"],
+        harness.run_tests(
+            ["cargo", "test", "--locked", "-p", "sunrise-sim", "--lib", TEST, "--", "--exact", "--ignored"],
             build,
             "rust",
             env=env,
         )
-    rust_log = build / "rust.log"
-    if "1 passed; 0 failed" not in rust_log.read_text(encoding="utf-8", errors="replace"):
-        raise SystemExit(f"expected 1 passed; 0 failed for {TEST} in {rust_log}")
     base.ensure_sources_unchanged(sources, hashes)
     lab.write_json(
         report,

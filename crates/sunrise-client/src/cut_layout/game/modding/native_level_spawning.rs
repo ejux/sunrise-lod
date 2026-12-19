@@ -481,7 +481,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == cow.id())
+                    .find(|m| m.core.id == cow.id())
                     .unwrap();
                 assert!(!mob.persistent);
                 assert_eq!(
@@ -581,9 +581,9 @@ mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == cow.id())
+                .find(|m| m.core.id == cow.id())
                 .unwrap();
-            assert_eq!(mob.velocity, Vec3::new(0.25, 0.5, -0.125));
+            assert_eq!(mob.core.velocity, Vec3::new(0.25, 0.5, -0.125));
             assert_eq!((mob.yaw, mob.head_pitch), (45.0, -10.0));
             // The kind resolves as `/summon`'s.
             let bare = game
@@ -646,10 +646,10 @@ mod tests {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == shot.id())
+                .find(|p| p.core.id == shot.id())
                 .unwrap();
-            assert_eq!(p.velocity, Vec3::new(1.0, 0.0, 1.0));
-            assert_eq!(p.position, Vec3::new(8.5, 65.5, 8.5));
+            assert_eq!(p.core.velocity, Vec3::new(1.0, 0.0, 1.0));
+            assert_eq!(p.core.position, Vec3::new(8.5, 65.5, 8.5));
             // Projectile.shoot: atan2(x, z) and atan2(y, horizontal), in degrees.
             assert!((p.yaw - 45.0).abs() < 1.0e-4 && p.pitch.abs() < 1.0e-6);
             assert_eq!(p.item.as_ref().map(|item| item.count), Some(1));

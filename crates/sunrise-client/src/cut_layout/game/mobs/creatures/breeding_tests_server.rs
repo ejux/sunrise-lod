@@ -81,7 +81,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|mob| mob.id == base + 1)
+                .find(|mob| mob.core.id == base + 1)
                 .unwrap();
             parent.extra.cow_variant = Some(warm);
             parent.random = sunrise_core::random::LegacyRandom::new(0);
@@ -100,7 +100,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 3)
+                    .find(|mob| mob.core.id == base + 3)
                     .unwrap()
                     .extra
                     .age,
@@ -110,7 +110,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 1)
+                    .find(|mob| mob.core.id == base + 1)
                     .unwrap()
                     .extra
                     .age,
@@ -120,7 +120,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 2)
+                    .find(|mob| mob.core.id == base + 2)
                     .unwrap()
                     .extra
                     .age,
@@ -137,7 +137,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 3)
+                    .find(|mob| mob.core.id == base + 3)
                     .unwrap()
                     .extra
                     .cow_variant,
@@ -147,7 +147,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 1)
+                    .find(|mob| mob.core.id == base + 1)
                     .unwrap()
                     .random
                     .state(),
@@ -187,7 +187,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == fox_base + 3)
+                .find(|mob| mob.core.id == fox_base + 3)
                 .unwrap();
             assert!(sunrise_sim::mobs::fox::trusts(fox_child, feeder));
             assert_eq!(
@@ -203,7 +203,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|mob| mob.id == base + 1)
+                .find(|mob| mob.core.id == base + 1)
                 .unwrap();
             let mut expected = parent.random.clone();
             let choice = parent.random.next_boolean();
@@ -227,7 +227,7 @@ fn breeding_announces_the_orb_before_the_lower_id_child() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == base + 1)
+                    .find(|mob| mob.core.id == base + 1)
                     .unwrap()
                     .random
                     .state(),
@@ -314,7 +314,7 @@ pub(crate) fn tick_breeding(
         assert!(!world.asks_baby_spawn);
         for _ in 0..200 {
             // No floor in this fixture: keep the pair in breeding range.
-            parent.position = Vec3::new(0.0, 64.0, 0.0);
+            parent.core.position = Vec3::new(0.0, 64.0, 0.0);
             parent.tick(&world, &mut test_level.level(), &mut events);
             experience = events.iter().find_map(|event| match event {
                 MobEvent::Breed { experience, .. } => Some(*experience),
@@ -334,7 +334,7 @@ pub(crate) fn tick_breeding(
         .entities
         .mobs
         .iter_mut()
-        .find(|m| m.id == base + 1)
+        .find(|m| m.core.id == base + 1)
         .unwrap();
     assert_eq!(
         parent.random.state(),

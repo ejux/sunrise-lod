@@ -42,7 +42,7 @@ impl MobLanding<'_, '_, '_> {
     }
 
     fn at(&self) -> [f64; 3] {
-        let p = self.mob.position;
+        let p = self.mob.core.position;
         [p.x, p.y, p.z]
     }
 }
@@ -73,7 +73,7 @@ impl BlockPushWorld for MobLanding<'_, '_, '_> {
     fn teleport_relative(&mut self, _: EntityIdentity, m: Vec3) -> Result<(), String> {
         // The lift is a position update of its own after the walk: the walk's destination is
         // kept first, so a section crossing the walk made is told before the lift's.
-        let walked = self.mob.position;
+        let walked = self.mob.core.position;
         super::living::teleports::set_pos(self.mob, walked);
         super::living::teleports::set_pos(
             self.mob,
@@ -105,7 +105,7 @@ impl BlockLandingWorld for MobLanding<'_, '_, '_> {
         Ok(false)
     }
     fn mob_griefing(&mut self) -> Result<bool, String> {
-        Ok(self.w.can_grief(self.mob.id))
+        Ok(self.w.can_grief(self.mob.core.id))
     }
     fn entity_dimensions(&self) -> (f32, f32) {
         (self.mob.width(), self.mob.height())
@@ -193,7 +193,7 @@ impl BlockLandingWorld for MobLanding<'_, '_, '_> {
     fn broadcast_entity_event(&mut self, event: u8) -> Result<(), String> {
         let at = self.at();
         self.events.push(MobEvent::EntityEvent {
-            mob: self.mob.id,
+            mob: self.mob.core.id,
             event: event as i8,
             at,
         });
@@ -248,7 +248,7 @@ impl BlockLandingWorld for MobLanding<'_, '_, '_> {
                 LandingEvent::BlockDestroy => "minecraft:block_destroy",
             },
             at: [position.x, position.y, position.z],
-            source: with_entity.then_some(self.mob.id),
+            source: with_entity.then_some(self.mob.core.id),
             state,
         });
         Ok(())

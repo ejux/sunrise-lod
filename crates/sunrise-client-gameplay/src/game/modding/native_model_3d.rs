@@ -42,20 +42,21 @@ impl ClientGame<'_> {
         let (start, blends) = (batch.vertices.len(), batch.blends.len());
         match subject {
             Gui3dSubject::Item(stack) => {
-                let item =
-                    mod_api::__private::item_key_id(stack.item()).ok_or(Gui3dError::UnknownItem)?;
+                let Some((item, registered)) = self.lookup_gui_item_id(stack.item()) else {
+                    return Err(Gui3dError::UnknownItem);
+                };
                 // GuiGraphicsExtractor.item checks for emptiness before inspecting components.
                 // ItemStack already guarantees a nonzero count.
-                if item == "minecraft:air" {
+                if &*item == "minecraft:air" {
                     return Ok(());
                 }
                 let pose = pose()?;
-                if self.common.res.items().get(item).is_none() {
+                if !registered {
                     return Err(Gui3dError::UnknownItem);
                 }
-                let stack =
-                    sunrise_gameplay_common::game::api_values::encode_stack(stack, item.into())
-                        .map_err(|_| Gui3dError::InvalidStack)?;
+                let stack = self
+                    .gui_encode_stack(stack, item, batch.scale.max(1.0))
+                    .map_err(|_| Gui3dError::InvalidStack)?;
                 if !self.draw_item_model_posed(batch, &stack, pose) {
                     return Err(Gui3dError::NotFinite);
                 }

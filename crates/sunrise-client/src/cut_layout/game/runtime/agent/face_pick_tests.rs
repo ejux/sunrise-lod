@@ -321,14 +321,15 @@ fn attack_by_id_hits_the_entity_it_turned_to() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == 31)
+            .find(|m| m.core.id == 31)
             .unwrap()
             .health;
         frame(game);
         tick(game);
         assert_eq!(calls(listener), 2, "the frame's and the tick's own picks");
         assert_eq!(
-            game.mob_hit().map(|(i, _, _)| game.entities.mobs[i].id),
+            game.mob_hit()
+                .map(|(i, _, _)| game.entities.mobs[i].core.id),
             Some(31)
         );
         assert_eq!(

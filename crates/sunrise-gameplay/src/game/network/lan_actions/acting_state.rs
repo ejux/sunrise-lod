@@ -234,7 +234,7 @@ impl ServerGame<'_> {
         if !has_mount_menu(m.species()) {
             return;
         }
-        let mob_id = m.id;
+        let mob_id = m.core.id;
         self.common.station = None;
         self.common.container = None;
         self.common.craft_size = 2;
@@ -253,7 +253,13 @@ impl ServerGame<'_> {
         let Some(id) = self.common.riding else {
             return false;
         };
-        let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return false;
         };
         let m = &self.common.entities.mobs[index];

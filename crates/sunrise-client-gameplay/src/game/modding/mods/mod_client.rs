@@ -208,6 +208,21 @@ pub fn register_debug_entries(role: ExecutionRole) {
     sunrise_client::debug_entries::register(entries);
 }
 
+/// Ask enabled client mods whether any provides UI for saved extended renderer controls
+/// (`sunrise-graphics.txt` and extended render distance). Runs once at startup before worker
+/// pool and renderer creation.
+pub fn register_render_controls(role: ExecutionRole) -> bool {
+    if !role.is_client() {
+        return false;
+    }
+    let mut providers = Vec::new();
+    sunrise_gameplay_common::game::native_hooks::native_register_render_controls(
+        &RegistrationContext::new(),
+        &mut providers,
+    );
+    !providers.is_empty()
+}
+
 /// Install the native mods' HUD draw callbacks among the vanilla anchors once at client startup.
 pub fn register_gui_layers(role: ExecutionRole) {
     if !role.is_client() {

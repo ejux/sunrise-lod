@@ -552,7 +552,7 @@ fn pick_origin_is_the_eye_used_for_each_pick_and_isolated_per_listener() {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|mob| mob.id == 31)
+                .find(|mob| mob.core.id == 31)
                 .unwrap();
             mob.previous = Vec3::new(6.0, 4.0, -1.5);
             let mob_eye = f64::from(mob.eye_height() as f32);
@@ -690,7 +690,8 @@ fn client_pick_listener_can_select_pig_occluded_by_closer_block() {
                 "listener selected the pig behind the closer block"
             );
             assert_eq!(
-                game.mob_hit().map(|(i, _, _)| game.entities.mobs[i].id),
+                game.mob_hit()
+                    .map(|(i, _, _)| game.entities.mobs[i].core.id),
                 Some(31)
             );
         });

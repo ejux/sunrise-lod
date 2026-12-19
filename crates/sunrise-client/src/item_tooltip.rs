@@ -354,8 +354,9 @@ pub fn name_line(stack: &ItemStack, translate: &dyn Fn(&str) -> Option<String>) 
         return name;
     }
     if stack.data().is_some_and(|d| d.ominous_banner) {
+        // Raid.getOminousBannerInstance: item_name is the translatable block.minecraft.ominous_banner.
         return translate("block.minecraft.ominous_banner")
-            .unwrap_or_else(|| "Ominous Banner".to_owned());
+            .unwrap_or_else(|| crate::lang::get("block.minecraft.ominous_banner"));
     }
     if let Some(head) = player_head_name(stack) {
         return head.title(translate);
@@ -1985,13 +1986,23 @@ mod tests {
     #[test]
     fn ominous_banner_name_and_rarity_use_the_stack() {
         let translate = |key: &str| match key {
-            "block.minecraft.ominous_banner" => Some("Ominous Banner".to_owned()),
+            "block.minecraft.ominous_banner" => Some("Bannière sinistre".to_owned()),
             "block.minecraft.white_banner" => Some("White Banner".to_owned()),
             _ => None,
         };
         let mut banner = crate::mobs::raider::ominous_banner();
-        assert_eq!(name_line(&banner, &translate), "Ominous Banner");
-        assert_eq!(name_line(&banner, &|_| None), "Ominous Banner");
+        assert_eq!(name_line(&banner, &translate), "Bannière sinistre");
+        let (name, _) = crate::lang::scoped(
+            crate::lang::Language::of(
+                "xx_test",
+                [(
+                    "block.minecraft.ominous_banner".to_owned(),
+                    "Unheilvolles Banner".to_owned(),
+                )],
+            ),
+            || name_line(&banner, &|_| None),
+        );
+        assert_eq!(name, "Unheilvolles Banner");
         assert_eq!(rarity(&banner, "common"), "uncommon");
         banner.data_mut().custom_name = Some(Tag::String("Captain's Standard".into()));
         assert_eq!(name_line(&banner, &translate), "Captain's Standard");

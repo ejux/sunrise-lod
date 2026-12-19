@@ -43,7 +43,7 @@ pub trait MoveGateGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 sunrise_sim::mobs::equine::controlled(&self.entities.mobs[i])
             }
             MoveWho::Entity(EntityHandle::Boat(i)) => {
-                self.side_boat_client_controlled(self.entities.boats[i].id)
+                self.side_boat_client_controlled(self.entities.boats[i].core.id)
             }
             MoveWho::Entity(_) => false,
         };

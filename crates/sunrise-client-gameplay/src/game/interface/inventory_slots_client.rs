@@ -248,7 +248,6 @@ impl crate::game::ClientGame<'_> {
         self.draw_hovered_slot_highlight(batch, false, ox, oy);
         self.draw_inventory_slots(batch, ox, oy);
         self.draw_hovered_slot_highlight(batch, true, ox, oy);
-        self.draw_sort_buttons(batch, ox, oy);
         let book_tip = self.draw_recipe_book(batch);
         let effect_tip = if self.common.container.is_none()
             && self.common.craft_size == 2
@@ -850,6 +849,533 @@ mod plain_stack_decorations_tests {
             assert!(
                 !batch.vertices.is_empty(),
                 "active cooldown must bypass plain-stack fast path"
+            );
+
+            // Production composition (S6 + crossing CoW mutation): draw a component stack via
+            // `GameDrawContext::item_stack`, clone it, mutate via set/remove/clear components,
+            // and verify the rendered vertices update.
+            use mod_api::DrawContext as _;
+            use sunrise_core::nbt::{Compound, JavaString, Tag};
+            let potion_key = mod_api::__private::item_key("minecraft:potion").unwrap();
+            let mut api_potion = mod_api::ItemStack::new(potion_key, 1).unwrap();
+            let mut pc_red = Compound::new();
+            pc_red.insert(
+                JavaString::from("potion"),
+                Tag::String("minecraft:healing".into()),
+            );
+            pc_red.insert(JavaString::from("custom_color"), Tag::Int(0x00FF_0000));
+            let mut patch_red = Compound::new();
+            patch_red.insert(
+                JavaString::from("minecraft:potion_contents"),
+                Tag::Compound(pc_red),
+            );
+            api_potion.set_components(patch_red).unwrap();
+
+            let draw_api = |s: &mod_api::ItemStack| -> Vec<u8> {
+                let mut b = HudBatch::scratch([320, 240]);
+                b.scale = 2.0;
+                let mut ctx = crate::game::host::draw::GameDrawContext {
+                    game: g,
+                    surface: &mut b,
+                    clip: None,
+                    tooltip_font: None,
+                };
+                assert!(ctx.item_stack(s, [16.0, 24.0], 16.0));
+                drop(ctx);
+                bytemuck::cast_slice::<_, u8>(&b.vertices).to_vec()
+            };
+
+            let v_red = draw_api(&api_potion);
+            assert!(!v_red.is_empty());
+            let v_clone = draw_api(&api_potion.clone());
+            assert_eq!(
+                v_red, v_clone,
+                "cloned stack must produce identical vertices"
+            );
+
+            // Mutate via set_components (blue custom_color) -> must miss and draw blue.
+            let mut pc_blue = Compound::new();
+            pc_blue.insert(
+                JavaString::from("potion"),
+                Tag::String("minecraft:healing".into()),
+            );
+            pc_blue.insert(JavaString::from("custom_color"), Tag::Int(0x0000_00FF));
+            let mut patch_blue = Compound::new();
+            patch_blue.insert(
+                JavaString::from("minecraft:potion_contents"),
+                Tag::Compound(pc_blue),
+            );
+            api_potion.set_components(patch_blue).unwrap();
+            let v_blue = draw_api(&api_potion);
+            assert_ne!(
+                v_red, v_blue,
+                "mutated stack via set_components must draw new color"
+            );
+
+            // Mutate via clearing components -> must draw default potion.
+            api_potion.set_components(Compound::new()).unwrap();
+            let v_clear = draw_api(&api_potion);
+            assert_ne!(
+                v_blue, v_clear,
+                "clearing components must draw default potion"
+            );
+        });
+    }
+
+    #[test]
+    fn scale_since_at_one_is_not_a_bitwise_identity() {
+        let mut exact = HudBatch::scratch([320, 240]);
+        let mut scaled_by_one = HudBatch::scratch([320, 240]);
+        let mut scaled_by_two = HudBatch::scratch([320, 240]);
+
+        for b in [&mut exact, &mut scaled_by_one] {
+            b.quad(
+                [[0.3, 0.3], [1.6, 0.3], [1.6, 1.6], [0.3, 1.6]],
+                [[0.0, 0.0]; 4],
+                0xFFFF_FFFF,
+            );
+        }
+        scaled_by_two.quad(
+            [[10.0, 20.0], [26.0, 20.0], [26.0, 36.0], [10.0, 36.0]],
+            [[0.0, 0.0]; 4],
+            0xFFFF_FFFF,
+        );
+        // `scale_since` at factor 1.0 subtracts and re-adds the pivot in `f32`, which drifts
+        // by 1 ULP at `(0.3, 1.6)` (`0.3 + (1.6 - 0.3) * 1.0 == 1.5999999 != 1.6`).
+        scaled_by_one.scale_since(0, 0.3, 0.3, 1.0, 1.0);
+        scaled_by_two.scale_since(0, 10.0, 20.0, 2.0, 2.0);
+
+        assert_eq!(exact.vertices[0].pos, [0.3, 0.3]);
+        assert_eq!(exact.vertices[2].pos, [1.6, 1.6]);
+        assert_ne!(
+            exact.vertices[2].pos[0].to_bits(),
+            scaled_by_one.vertices[2].pos[0].to_bits(),
+            "scale_since at 1.0 is not a bitwise identity, justifying the size == 16.0 skip"
+        );
+        assert_eq!(scaled_by_two.vertices[0].pos, [10.0, 20.0]);
+        assert_eq!(scaled_by_two.vertices[2].pos, [42.0, 52.0]);
+    }
+
+    #[test]
+    fn plain_stack_inherits_prototype_damage_and_bundle_contents_for_item_bar() {
+        let root =
+            std::env::temp_dir().join(format!("sunrise-proto-bar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("items.json"),
+            r#"{
+                "minecraft:stone": {"minecraft:max_stack_size": 64},
+                "test:proto_damaged": {"minecraft:max_stack_size": 1, "minecraft:max_damage": 100, "minecraft:damage": 25},
+                "minecraft:bundle": {"minecraft:max_stack_size": 1, "minecraft:bundle_contents": [{"id": "minecraft:stone", "count": 16}]}
+            }"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+        let items = sunrise_items::items::Items::catalog(
+            &root,
+            &sunrise_world::loot::PackOverlay::NONE,
+            &defaults,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Plain stack (`damage == 0`, `extra == None`) whose prototype carries damage 25/100:
+        // vanilla width = round(13 - 25 * 13 / 100) = 10.
+        let plain_damaged = ItemStack::new("test:proto_damaged", 1);
+        assert_eq!(plain_damaged.damage, 0);
+        assert!(plain_damaged.extra.is_none());
+        let dmg_bar = sunrise_items::properties::stack_bar(
+            &items,
+            &plain_damaged,
+            items.get("test:proto_damaged"),
+        )
+        .expect("plain stack must inherit prototype damage for item bar");
+        assert_eq!(dmg_bar.width, 10);
+
+        // Plain stack (`damage == 0`, `extra == None`) whose prototype carries 16/64 stone:
+        // vanilla bundle width = 1 + floor(12 * 16 / 64) = 4.
+        let plain_bundle = ItemStack::new("minecraft:bundle", 1);
+        assert_eq!(plain_bundle.damage, 0);
+        assert!(plain_bundle.extra.is_none());
+        let bundle_bar = sunrise_items::properties::stack_bar(
+            &items,
+            &plain_bundle,
+            items.get("minecraft:bundle"),
+        )
+        .expect("plain stack must inherit prototype bundle_contents for item bar");
+        assert_eq!(bundle_bar.width, 4);
+    }
+
+    #[test]
+    fn decode_stack_record_fast_path_matches_slow_path() {
+        let key = mod_api::__private::parts_installation::item_key(1);
+        let mut plain_dmg = mod_api::ItemStack::new(key, 3).unwrap();
+        plain_dmg.set_damage(5);
+        let fast = sunrise_gameplay_common::game::api_values::decode_stack_record(
+            &plain_dmg,
+            Arc::from("minecraft:diamond_pickaxe"),
+        );
+        assert_eq!(fast.count, 3);
+        assert_eq!(fast.damage, 5);
+        assert!(fast.extra.is_none());
+
+        let mut explicit_zero = mod_api::ItemStack::new(key, 1).unwrap();
+        explicit_zero.set_damage(0);
+        assert_eq!(explicit_zero.damage_component(), Some(0));
+        let zero = sunrise_gameplay_common::game::api_values::decode_stack_record(
+            &explicit_zero,
+            Arc::from("minecraft:diamond_pickaxe"),
+        );
+        assert_eq!(zero.damage, 0);
+        assert!(
+            zero.extra
+                .as_deref()
+                .is_some_and(|e| e.explicit_zero_damage),
+            "explicit zero damage must still decode through slow path"
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn bench_gui_item_draw_7223() {
+        if run_fresh_cases(
+            "game::client_side::inventory_slots_client::plain_stack_decorations_tests::bench_gui_item_draw_7223",
+            "SUNRISE_TEST_BENCH_GUI_ITEM_7223_CHILD",
+            &["bench"],
+        ) {
+            return;
+        }
+        use mod_api::DrawContext as _;
+        use sunrise_core::nbt::{Compound, JavaString, Tag};
+
+        let frames: usize = std::env::var("SUNRISE_BENCH_FRAMES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10);
+
+        fn rss_kib() -> (u64, u64) {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            let mut rss = 0;
+            let mut hwm = 0;
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:") {
+                    rss = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+                    hwm = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                }
+            }
+            (rss, hwm)
+        }
+
+        fn make_api_stack(id: &str, patch: Option<Compound>) -> mod_api::ItemStack {
+            let key = mod_api::__private::item_key(id).expect(id);
+            let mut s = mod_api::ItemStack::new(key, 1).unwrap();
+            if let Some(p) = patch {
+                s.set_components(p).unwrap();
+            }
+            s
+        }
+
+        with_game_role_client(fixture_root(), ExecutionRole::Client, |g| {
+            let (rss0, _hwm0) = rss_kib();
+            let plain_ids: Vec<Arc<str>> = g
+                .common
+                .res
+                .items()
+                .registry_order
+                .iter()
+                .filter(|id| id.as_ref() != "minecraft:air")
+                .take(80)
+                .cloned()
+                .collect();
+            let plain_page: Vec<mod_api::ItemStack> = plain_ids
+                .iter()
+                .map(|id| make_api_stack(id.as_ref(), None))
+                .collect();
+
+            let mut comp_page: Vec<mod_api::ItemStack> = Vec::with_capacity(80);
+            let potion_ids = [
+                "minecraft:healing",
+                "minecraft:swiftness",
+                "minecraft:strength",
+                "minecraft:regeneration",
+                "minecraft:fire_resistance",
+                "minecraft:water_breathing",
+            ];
+            for i in 0..30 {
+                let mut pc = Compound::new();
+                pc.insert(
+                    JavaString::from("potion"),
+                    Tag::String(potion_ids[i % potion_ids.len()].into()),
+                );
+                pc.insert(
+                    JavaString::from("custom_color"),
+                    Tag::Int(0x10_20_30 + (i as i32) * 0x05_07_03),
+                );
+                let mut patch = Compound::new();
+                patch.insert(
+                    JavaString::from("minecraft:potion_contents"),
+                    Tag::Compound(pc),
+                );
+                comp_page.push(make_api_stack("minecraft:potion", Some(patch)));
+            }
+            for i in 0..20 {
+                let mut pc = Compound::new();
+                pc.insert(
+                    JavaString::from("potion"),
+                    Tag::String(potion_ids[i % potion_ids.len()].into()),
+                );
+                pc.insert(
+                    JavaString::from("custom_color"),
+                    Tag::Int(0x20_40_60 + (i as i32) * 0x03_09_05),
+                );
+                let mut patch = Compound::new();
+                patch.insert(
+                    JavaString::from("minecraft:potion_contents"),
+                    Tag::Compound(pc),
+                );
+                comp_page.push(make_api_stack("minecraft:splash_potion", Some(patch)));
+            }
+            for i in 0..15 {
+                let mut pc = Compound::new();
+                pc.insert(
+                    JavaString::from("potion"),
+                    Tag::String(potion_ids[i % potion_ids.len()].into()),
+                );
+                pc.insert(
+                    JavaString::from("custom_color"),
+                    Tag::Int(0x30_10_50 + (i as i32) * 0x07_05_03),
+                );
+                let mut patch = Compound::new();
+                patch.insert(
+                    JavaString::from("minecraft:potion_contents"),
+                    Tag::Compound(pc),
+                );
+                comp_page.push(make_api_stack("minecraft:tipped_arrow", Some(patch)));
+            }
+            let armor = [
+                "minecraft:leather_helmet",
+                "minecraft:leather_chestplate",
+                "minecraft:leather_leggings",
+                "minecraft:leather_boots",
+            ];
+            for i in 0..10 {
+                let mut patch = Compound::new();
+                patch.insert(
+                    JavaString::from("minecraft:dyed_color"),
+                    Tag::Int(0x40_20_10 + (i as i32) * 0x09_05_07),
+                );
+                comp_page.push(make_api_stack(armor[i % armor.len()], Some(patch)));
+            }
+            for i in 0..5 {
+                let mut patch = Compound::new();
+                patch.insert(JavaString::from("minecraft:damage"), Tag::Int((i + 1) * 50));
+                comp_page.push(make_api_stack("minecraft:diamond_pickaxe", Some(patch)));
+            }
+
+            // Third page (S1): 40 enchanted/foil items + 20 compasses + 20 clocks.
+            let mut foil_dyn_page: Vec<mod_api::ItemStack> = Vec::with_capacity(80);
+            for id in plain_ids.iter().take(40) {
+                let mut patch = Compound::new();
+                patch.insert(
+                    JavaString::from("minecraft:enchantment_glint_override"),
+                    Tag::Byte(1),
+                );
+                foil_dyn_page.push(make_api_stack(id.as_ref(), Some(patch)));
+            }
+            for _ in 0..20 {
+                foil_dyn_page.push(make_api_stack("minecraft:compass", None));
+            }
+            for _ in 0..20 {
+                foil_dyn_page.push(make_api_stack("minecraft:clock", None));
+            }
+
+            let run_page = |label: &str, page: &[mod_api::ItemStack], check_exact: bool| {
+                let mut batch = HudBatch::scratch([640, 360]);
+                batch.scale = 2.0;
+                let expected_bytes = if check_exact {
+                    let mut expected = HudBatch::scratch([640, 360]);
+                    expected.scale = 2.0;
+                    for (i, api_stack) in page.iter().enumerate() {
+                        let x = 200.0 + (i % 10) as f32 * 18.0;
+                        let y = 20.0 + (i / 10) as f32 * 18.0;
+                        let eng = sunrise_gameplay_common::game::api_values::stack_value(api_stack)
+                            .unwrap();
+                        let owner = g.player_owner(Some(&eng));
+                        let st = g.resolve_item(
+                            &eng,
+                            sunrise_assets::item_model::DisplayContext::Gui,
+                            Some(&owner),
+                            0,
+                        );
+                        let host = g.item_host();
+                        sunrise_client::item_render::gui::draw_with_frame(
+                            &st,
+                            &g.client.client_pack.item_renderer,
+                            &g.client.gui.atlas.sprites,
+                            &host,
+                            &mut expected,
+                            x,
+                            y,
+                            g.client.glint_frame,
+                        );
+                        g.draw_item_decorations(&mut expected, &eng, x, y, Some(""));
+                    }
+                    g.client.client_pack.item_renderer.end_gui_frame();
+                    Some(bytemuck::cast_slice::<_, u8>(&expected.vertices).to_vec())
+                } else {
+                    None
+                };
+
+                for _ in 0..5 {
+                    batch.vertices.clear();
+                    let mut ctx = crate::game::host::draw::GameDrawContext {
+                        game: g,
+                        surface: &mut batch,
+                        clip: None,
+                        tooltip_font: None,
+                    };
+                    for (i, api_stack) in page.iter().enumerate() {
+                        let x = 200.0 + (i % 10) as f32 * 18.0;
+                        let y = 20.0 + (i / 10) as f32 * 18.0;
+                        assert!(ctx.item_stack(api_stack, [x, y], 16.0));
+                    }
+                    g.client.client_pack.item_renderer.end_gui_frame();
+                }
+                if let Some(expected_bytes) = expected_bytes {
+                    assert_eq!(
+                        bytemuck::cast_slice::<_, u8>(&batch.vertices),
+                        expected_bytes.as_slice(),
+                        "{label}: cached DrawContext::item_stack output must be bit-exact"
+                    );
+                }
+
+                let mut frame_ns = Vec::with_capacity(frames);
+                let mut ns_cross = 0u128;
+                let mut ns_model = 0u128;
+                let mut ns_decor = 0u128;
+                let mut bucket_frames = 0usize;
+                let bucket_stride = (frames / 100).max(1);
+                for f in 0..frames {
+                    batch.vertices.clear();
+                    let t0 = std::time::Instant::now();
+                    {
+                        let mut ctx = crate::game::host::draw::GameDrawContext {
+                            game: g,
+                            surface: &mut batch,
+                            clip: None,
+                            tooltip_font: None,
+                        };
+                        for (i, api_stack) in page.iter().enumerate() {
+                            let x = 200.0 + (i % 10) as f32 * 18.0;
+                            let y = 20.0 + (i / 10) as f32 * 18.0;
+                            std::hint::black_box(ctx.item_stack(api_stack, [x, y], 16.0));
+                        }
+                    }
+                    frame_ns.push(t0.elapsed().as_nanos());
+                    g.client.client_pack.item_renderer.end_gui_frame();
+
+                    if f % bucket_stride == 0 {
+                        bucket_frames += 1;
+                        batch.vertices.clear();
+                        for (i, api_stack) in page.iter().enumerate() {
+                            let x = 200.0 + (i % 10) as f32 * 18.0;
+                            let y = 20.0 + (i / 10) as f32 * 18.0;
+                            let t0 = std::time::Instant::now();
+                            let (item, _) = g.lookup_gui_item_id(api_stack.item()).unwrap();
+                            let eng = g
+                                .gui_encode_stack(api_stack, item, batch.scale.max(1.0))
+                                .unwrap();
+                            let t1 = std::time::Instant::now();
+                            g.draw_item_model(&mut batch, &eng, x, y, 0);
+                            let t2 = std::time::Instant::now();
+                            g.draw_item_decorations(&mut batch, &eng, x, y, Some(""));
+                            let t3 = std::time::Instant::now();
+                            ns_cross += (t1 - t0).as_nanos();
+                            ns_model += (t2 - t1).as_nanos();
+                            ns_decor += (t3 - t2).as_nanos();
+                        }
+                        g.client.client_pack.item_renderer.end_gui_frame();
+                    }
+                }
+                let n = frame_ns.len() as f64;
+                let mean_frame_us = frame_ns.iter().sum::<u128>() as f64 / (n * 1000.0);
+                let var = frame_ns
+                    .iter()
+                    .map(|&v| {
+                        let d = (v as f64 / 1000.0) - mean_frame_us;
+                        d * d
+                    })
+                    .sum::<f64>()
+                    / n;
+                let stddev_us = var.sqrt();
+                frame_ns.sort_unstable();
+                let p50_us = frame_ns[frame_ns.len() / 2] as f64 / 1000.0;
+                let p99_us = frame_ns[(frame_ns.len() * 99) / 100] as f64 / 1000.0;
+                let per_call_us = mean_frame_us / page.len() as f64;
+
+                let calls = (bucket_frames * page.len()) as f64;
+                let cross_us = ns_cross as f64 / (calls * 1000.0);
+                let model_us = ns_model as f64 / (calls * 1000.0);
+                let decor_us = ns_decor as f64 / (calls * 1000.0);
+                let sum_us = cross_us + model_us + decor_us;
+                eprintln!(
+                    "BENCH_7223[{label}] ({frames}f): mean={mean_frame_us:.2}us p50={p50_us:.2}us p99={p99_us:.2}us sd={stddev_us:.2}us per_call={per_call_us:.3}us | buckets(us/call): cross={cross_us:.3} model={model_us:.3} decor={decor_us:.3} sum={sum_us:.3}",
+                );
+            };
+
+            run_page("PLAIN_80", &plain_page, true);
+            run_page("COMP_80", &comp_page, true);
+            run_page("FOIL_DYN_80", &foil_dyn_page, false);
+
+            let all_items: Vec<Arc<str>> = g
+                .common
+                .res
+                .items()
+                .registry_order
+                .iter()
+                .filter(|id| id.as_ref() != "minecraft:air")
+                .cloned()
+                .collect();
+            let mut batch = HudBatch::scratch([640, 360]);
+            batch.scale = 2.0;
+            for page in all_items.chunks(80) {
+                batch.vertices.clear();
+                let mut ctx = crate::game::host::draw::GameDrawContext {
+                    game: g,
+                    surface: &mut batch,
+                    clip: None,
+                    tooltip_font: None,
+                };
+                for (i, id) in page.iter().enumerate() {
+                    let s = make_api_stack(id.as_ref(), None);
+                    ctx.item_stack(
+                        &s,
+                        [
+                            200.0 + (i % 10) as f32 * 18.0,
+                            20.0 + (i / 10) as f32 * 18.0,
+                        ],
+                        16.0,
+                    );
+                }
+                g.client.client_pack.item_renderer.end_gui_frame();
+            }
+            let (rss1, hwm1) = rss_kib();
+            eprintln!(
+                "MEM_WORST_7223: before_rss={:.2}MiB after_rss={:.2}MiB (delta={:+.2}MiB) peak_hwm={:.2}MiB",
+                rss0 as f64 / 1024.0,
+                rss1 as f64 / 1024.0,
+                (rss1 as i64 - rss0 as i64) as f64 / 1024.0,
+                hwm1 as f64 / 1024.0,
             );
         });
     }

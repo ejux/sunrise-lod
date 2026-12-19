@@ -60,14 +60,14 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
                 );
             };
         macro_rules! summon {
-            ($name:literal, $kind:ident, $($field:tt).+) => {{
+            ($name:literal, $kind:ident, $($field:tt).+ $(; $core:ident)?) => {{
                 game.summon_with_nbt(concat!("minecraft:", $name), [0.5, 70.0, 0.5], "{}").unwrap();
                 game.lan_assign_ids();
-                let id = game$(.$field)+[0].id;
+                let id = game$(.$field)+[0].$($core .)?id;
                 bind(game, id, Kind::$kind);
             }};
         }
-        summon!("pig", Mob, entities.mobs);
+        summon!("pig", Mob, entities.mobs; core);
         game.summon_with_nbt(
             "minecraft:item",
             [0.5, 70.0, 0.5],
@@ -75,24 +75,28 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
         )
         .unwrap();
         game.lan_assign_ids();
-        let id = game.entities.dropped[0].id;
+        let id = game.entities.dropped[0].core.id;
         bind(game, id, Kind::Item);
-        summon!("experience_orb", Orb, entities.orbs);
-        summon!("snowball", Projectile, entities.projectiles);
-        summon!("armor_stand", Stand, entities.armor_stands);
+        summon!("experience_orb", Orb, entities.orbs; core);
+        summon!("snowball", Projectile, entities.projectiles; core);
+        summon!("armor_stand", Stand, entities.armor_stands; core);
         summon!("item_frame", Frame, entities.item_frames);
         summon!("painting", Painting, entities.paintings);
-        summon!("oak_boat", Boat, entities.boats);
-        summon!("minecart", Cart, entities.carts);
+        summon!("oak_boat", Boat, entities.boats; core);
+        summon!("minecart", Cart, entities.carts; core);
         summon!("marker", Other, server.others.0);
         game.add_fangs([0.5, 70.0, 0.5], 0.0, 0, 0);
         let id = game.entities.fangs.list[0].id;
         bind(game, id, Kind::Fangs);
         summon!("end_crystal", Crystal, entities.crystals);
-        summon!("tnt", Tnt, entities.tnts);
-        summon!("falling_block", Falling, entities.falling);
-        summon!("firework_rocket", Rocket, entities.rockets);
-        summon!("trident", Trident, entities.tridents);
+        summon!("tnt", Tnt, entities.tnts; core);
+        summon!("falling_block", Falling, entities.falling; core);
+        summon!("firework_rocket", Rocket, entities.rockets; core);
+        game.summon_with_nbt("minecraft:trident", [0.5, 70.0, 0.5], "{}")
+            .unwrap();
+        game.lan_assign_ids();
+        let id = game.entities.tridents[0].core.id;
+        bind(game, id, Kind::Trident);
         game.add_ominous_item_spawner(ItemStack::new("minecraft:stone", 1), [0.5, 70.0, 0.5], 60);
         let id = game.entities.ominous_spawners[0].id;
         bind(game, id, Kind::Spawner);
@@ -101,7 +105,7 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
         summon!("cushion", Cushion, entities.cushions);
         let fence = [0, 70, 0];
         game.tie_knot(fence);
-        let mob_id = game.entities.mobs[0].id;
+        let mob_id = game.entities.mobs[0].core.id;
         assert!(game.set_leash(
             sunrise_gameplay_common::game::commands_common::Target::Mob(mob_id),
             sunrise_sim::mobs::leash::Holder::Knot(fence),
@@ -120,13 +124,14 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
             .general
             .rows
             .push(sunrise_gameplay_common::game::general::GeneralRow {
-                id: 4242,
+                core: sunrise_sim::entity_core::EntityCore::new(
+                    4242,
+                    sunrise_core::geometry::Vec3::ZERO,
+                    sunrise_core::geometry::Vec3::ZERO,
+                ),
                 uuid: [11, 12, 13, 14],
-                join: sunrise_sim::join_seq::JoinSeq::UNJOINED,
                 type_slot: 0,
-                position: sunrise_core::geometry::Vec3::ZERO,
                 previous: sunrise_core::geometry::Vec3::ZERO,
-                velocity: sunrise_core::geometry::Vec3::ZERO,
                 rotation: [0.0, 0.0],
                 previous_rotation: [0.0, 0.0],
                 owner: None,

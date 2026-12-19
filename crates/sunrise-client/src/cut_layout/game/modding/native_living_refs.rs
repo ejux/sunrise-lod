@@ -649,7 +649,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == pig)
+                .find(|m| m.core.id == pig)
                 .unwrap()
                 .clone();
             game.in_goal_view(&mut actor, |view| {
@@ -690,7 +690,12 @@ pub(crate) mod tests {
         super::super::native_entity_refs::tests::with_game(|game| {
             let (pig, zombie) = hurt_pig(game);
             send_to_the_nether(game, zombie);
-            let i = game.entities.mobs.iter().position(|m| m.id == pig).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == pig)
+                .unwrap();
             let mut saved = |since: i32| {
                 let m = &mut game.entities.mobs[i];
                 m.age = (m.ai.last_hurt_by_time + since) as u32;
@@ -740,7 +745,7 @@ pub(crate) mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == zombie)
+                .find(|m| m.core.id == zombie)
                 .unwrap()
                 .extra
                 .set_main_hand_stack(Some(ItemStack::new("minecraft:iron_sword", 1)));
@@ -750,7 +755,12 @@ pub(crate) mod tests {
             let plan =
                 game.prepare_knockback_credit(pig as i32, None, game.server.combat.0.attack());
             let mut credit = plan.lend(&mut game.server.last_hurt_by_player);
-            let i = game.entities.mobs.iter().position(|m| m.id == pig).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == pig)
+                .unwrap();
             let mob = &mut game.entities.mobs[i];
             mob.knockback(
                 sunrise_gameplay::game::server_side::entity_server::damage_level_of!(
@@ -1266,7 +1276,7 @@ pub(crate) mod tests {
             // The dragon and an armor stand store all eight slots, full
             // stacks included, and save them through the real codecs.
             let mut stand = sunrise_sim::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
-            stand.id = 16;
+            stand.core.id = 16;
             game.entities.armor_stands.push(stand);
             let stand = game.living(game.entity(16).unwrap()).unwrap();
             for living in [dragon, stand] {
@@ -1340,7 +1350,12 @@ pub(crate) mod tests {
             let wolf = game.living(game.entity(id).unwrap()).unwrap();
             assert_eq!(game.living_is_tamed(wolf), Some(false));
             assert_eq!(game.living_owner(wolf), None);
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             (m.extra.tame, m.extra.owner) = (true, Some([1, 2, 3, 4]));
             assert_eq!(game.living_is_tamed(wolf), Some(true));
             assert_eq!(
@@ -1366,20 +1381,25 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .eye_y();
-            assert_eq!(thrown.position.y, eye - f64::from(0.3f32));
+            assert_eq!(thrown.core.position.y, eye - f64::from(0.3f32));
             assert_eq!((thrown.pickup_delay, thrown.thrower), (40, Some(wolf_uuid)));
             // The drop swung: one tick on, that swing goes on.
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap();
             assert!(m.ai.swinging);
             m.ai.swing_time = 1;
             assert!(!game.living_swing(wolf, Hand::Main, true));
             let scattered = game.living_drop(wolf, bone, true, false).unwrap();
             assert_ne!(scattered, item);
             assert_eq!(
-                game.entities.dropped.last().unwrap().velocity.y,
+                game.entities.dropped.last().unwrap().core.velocity.y,
                 f64::from(0.2f32)
             );
             assert_eq!(game.entities.dropped.last().unwrap().thrower, None);
@@ -1413,7 +1433,7 @@ pub(crate) mod tests {
             let player_random = game.player.as_ref().unwrap().random.clone();
             let (_, seeds) =
                 sunrise_level::random_source::record_seeds(|| game.drop_held_item(true));
-            let key_velocity = game.entities.dropped.last().unwrap().velocity;
+            let key_velocity = game.entities.dropped.last().unwrap().core.velocity;
             *game.world.random = sunrise_core::random::LegacyRandom::new(12345);
             sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, 42, 123);
             let player = game.living(game.entity(42).unwrap()).unwrap();
@@ -1429,8 +1449,9 @@ pub(crate) mod tests {
                 .entities
                 .dropped
                 .iter()
-                .find(|entity| entity.id == id)
+                .find(|entity| entity.core.id == id)
                 .unwrap()
+                .core
                 .velocity;
             assert_eq!(key_velocity, mod_velocity);
         });
@@ -1508,10 +1529,14 @@ pub(crate) mod tests {
                             .entities
                             .dropped
                             .iter()
-                            .find(|d| Some(d.id) == id)
+                            .find(|d| Some(d.core.id) == id)
                             .unwrap();
                         assert_eq!(
-                            [drop.velocity.x, drop.velocity.y, drop.velocity.z],
+                            [
+                                drop.core.velocity.x,
+                                drop.core.velocity.y,
+                                drop.core.velocity.z
+                            ],
                             velocity
                         );
                     }
@@ -1522,7 +1547,9 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "daily"]
     fn armor_stand_drop_does_not_swing() {
-        super::super::native_entity_refs::tests::with_game(|game| {
+        // The stand's chunk is loaded and ticking: `entity()` answers only for an entity whose
+        // position is accessible (#6847).
+        super::super::native_entity_refs::tests::with_resident_game(|game| {
             game.entities
                 .armor_stands
                 .push(sunrise_sim::entities::ArmorStand::new(
@@ -1953,7 +1980,7 @@ pub(crate) mod tests {
                 std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
             );
             let mut stand = sunrise_sim::entities::ArmorStand::new(16, Vec3::ZERO, 0.0);
-            stand.id = 16;
+            stand.core.id = 16;
             game.entities.armor_stands.push(stand);
             let mut dragon =
                 sunrise_gameplay_common::game::dragon_common::Dragon::new(Vec3::ZERO, 0.0, 0);

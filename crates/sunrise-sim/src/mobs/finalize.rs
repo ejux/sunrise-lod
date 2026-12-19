@@ -264,6 +264,10 @@ impl Attr {
 pub struct AttrBounds {
     attrs: [Option<sunrise_world::attributes::Definition>; Attr::ALL.len()],
     catalog: Option<Arc<sunrise_world::attributes::entity::Catalog>>,
+    /// Pre-indexed type default for each [`Attr`], populated when a `MobType`
+    /// is loaded from `entity-types.json` so hot ticks skip hashing into
+    /// `MobType::attributes`. `None` for fixture types built with `Default`.
+    defaults: Option<[Option<f64>; Attr::ALL.len()]>,
 }
 impl AttrBounds {
     /// Each attribute's definition in `catalog`.
@@ -271,6 +275,15 @@ impl AttrBounds {
         Self {
             attrs: Attr::ALL.map(|a| catalog.definition(a.id())),
             catalog: Some(catalog.clone()),
+            defaults: None,
+        }
+    }
+    /// Clone these bounds with pre-indexed per-type default values from `defaults`.
+    pub fn with_defaults(&self, defaults: &std::collections::HashMap<String, f64>) -> Self {
+        Self {
+            attrs: self.attrs,
+            catalog: self.catalog.clone(),
+            defaults: Some(Attr::ALL.map(|a| defaults.get(a.id()).copied())),
         }
     }
     /// The catalog the type took its bounds from.
@@ -363,7 +376,11 @@ pub fn command_attr(short: &str) -> Option<Attr> {
         .find(|a| *a != Attr::Armor && a.name() == short)
 }
 /// The type's default value of an attribute, if the mob has it.
+#[inline]
 pub fn default_value(m: &Mob, a: Attr) -> Option<f64> {
+    if let Some(defaults) = m.kind.attribute_bounds.defaults {
+        return defaults[a as usize];
+    }
     m.kind.attributes.get(a.id()).copied()
 }
 pub fn base_value(m: &Mob, a: Attr) -> f64 {
@@ -1806,7 +1823,11 @@ pub fn finish_equipment_tick(
         |slot| equipment_slot(m, slot),
         || equipment_attribute_seed(m),
     ) {
-        log::warn!("equipment attributes of {} {}: {error}", m.kind.id, m.id);
+        log::warn!(
+            "equipment attributes of {} {}: {error}",
+            m.kind.id,
+            m.core.id
+        );
     }
     m.extra.live = live;
 }
@@ -2203,8 +2224,8 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     fn create(&mut self, kind: &str, reason: Reason, at: &Mob) -> Option<Mob> {
         let mut j = self.level.create(kind, reason)?;
         // snapTo(x, y, z, yRot, 0).
-        j.position = at.position;
-        j.previous = at.position;
+        j.core.position = at.core.position;
+        j.previous = at.core.position;
         j.yaw = at.yaw;
         j.previous_yaw = at.yaw;
         j.body_yaw = at.yaw;
@@ -2225,15 +2246,15 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     /// `startRiding`: the rider leaves the vehicle it was on.
     fn ride(&mut self, rider: &mut Mob, vehicle: &mut Mob) {
         if let Some(old) = rider.extra.mount
-            && let Some(v) = self.created.iter_mut().find(|c| c.id == old)
-            && v.extra.rider == Some(rider.id)
+            && let Some(v) = self.created.iter_mut().find(|c| c.core.id == old)
+            && v.extra.rider == Some(rider.core.id)
         {
             v.extra.rider = None;
         }
-        rider.extra.mount = Some(vehicle.id);
+        rider.extra.mount = Some(vehicle.core.id);
         rider.extra.passenger = true;
         if vehicle.extra.rider.is_none() {
-            vehicle.extra.rider = Some(rider.id);
+            vehicle.extra.rider = Some(rider.core.id);
         }
     }
 
@@ -2261,7 +2282,7 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                             .bounds()
                             .inflate(sunrise_core::geometry::Vec3::new(5.0, 3.0, 5.0));
                         if let Some(chicken) = self.level.free_chicken(search) {
-                            self.level.ride_chicken(chicken, m.id);
+                            self.level.ride_chicken(chicken, m.core.id);
                             m.extra.mount = Some(chicken);
                             m.extra.passenger = true;
                         }
@@ -2306,9 +2327,9 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
         }) = &mut g
         {
             let (bx, by, bz) = (
-                m.position.x.floor(),
-                m.position.y.floor(),
-                m.position.z.floor(),
+                m.core.position.x.floor(),
+                m.core.position.y.floor(),
+                m.core.position.z.floor(),
             );
             let (w, h) = self.level.spawn_data().camel_husk_size;
             let half = w / 2.0;
@@ -2332,8 +2353,8 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                         self.level.create("minecraft:camel_husk", Reason::Natural)
                     {
                         // setPos: the husk's position, the camel's own rotation.
-                        camel.position = m.position;
-                        camel.previous = m.position;
+                        camel.core.position = m.core.position;
+                        camel.previous = m.core.position;
                         if self.rider_kept(&mut camel, reason, None) {
                             self.ride(m, &mut camel);
                             if let Some(mut parched) =
@@ -2360,9 +2381,9 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
             set_drop_chance(m, OFFHAND, 2.0);
         }
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         if matches!(reason, Reason::Natural | Reason::Structure)
             && m.extra.main_hand_id() == Some("minecraft:trident")
@@ -2500,7 +2521,7 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     }
     /// `Strider.spawnJockey`.
     fn strider_jockey(&mut self, m: &mut Mob, jockey: &mut Mob) -> Group {
-        jockey.position = m.position;
+        jockey.core.position = m.core.position;
         jockey.yaw = m.yaw;
         self.ride(jockey, m);
         Group::Ageable(Ageable::chance(0.0))
@@ -2932,7 +2953,7 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                 let given = g;
                 self.mob(m, None);
                 let g = match given {
-                    None => Group::School(m.id, None),
+                    None => Group::School(m.core.id, None),
                     Some(Group::School(leader, v)) => {
                         m.extra.leader = Some(leader);
                         Group::School(leader, v)
@@ -2947,7 +2968,7 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
                     other => {
                         if f64::from(self.float()) < 0.9 {
                             let v = super::aquatic::COMMON_TROPICAL[self.int(22) as usize];
-                            (Group::School(m.id, Some(v)), v)
+                            (Group::School(m.core.id, Some(v)), v)
                         } else {
                             m.extra.lone = true;
                             let p = self.int(12) as u8;
@@ -3045,9 +3066,9 @@ pub fn finalize<L: FinalizeLevel + ?Sized, R: RandomSource>(
 
 fn block(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// A brain memory finalizeSpawn sets: value and ticks until it expires.

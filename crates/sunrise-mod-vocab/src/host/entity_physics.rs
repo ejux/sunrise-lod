@@ -12,7 +12,7 @@ pub trait EntityPhysicsBackend {
     /// entity Sunrise doesn't simulate (a display, a painting) has none, so
     /// zero. On a client, another entity's is the motion the server last
     /// sent it (`Entity.lerpMotion`). API 379.
-    fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]>;
+    fn entity_delta_movement(&self, entity: EntityRef) -> Option<[f64; 3]>;
     /// Side: server.
     /// The server's accumulated `Entity.fallDistance`, in blocks. For a player this is
     /// the distance tracked from accepted moves. Zero for a kind that does not keep a fall
@@ -68,22 +68,32 @@ pub trait EntityPhysicsBackend {
 #[sunrise_mod_api_macros::host_area]
 pub trait EntityPhysicsBackendMut {
     /// Side: server.
-    /// `Entity.resetFallDistance`: how far the entity has fallen is forgotten, so its next
-    /// landing hurts it as a step does (a fan's or a launcher's push, a mod's soft block).
-    /// Players too, the acting one and guests. False for a stale handle or an entity not in
-    /// the level in place; true for a kind that keeps no fall distance, which has none to forget.
-    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> bool;
+    /// Server arm of [`EntityRef::reset_fall_distance`]: forgets accumulated fall distance.
+    #[manual_handle]
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError>;
     /// Side: server.
-    /// Replaces the entity's velocity in blocks per tick (`Entity.setDeltaMovement`).
-    /// A player's own client receives a motion packet and replaces its velocity too.
-    /// False without changing motion for an unavailable body (including a player whose turn
-    /// is suspended), a stale handle, an entity Sunrise doesn't simulate, or a non-finite value.
-    fn entity_set_velocity(&mut self, entity: EntityRef, velocity: [f64; 3]) -> bool;
+    /// Server arm of [`EntityRef::set_delta_movement`]: replaces the entity's velocity in blocks per tick (`Entity.setDeltaMovement`).
+    #[manual_handle]
+    fn entity_set_delta_movement(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError>;
     /// Side: server.
-    /// Adds `delta` to the entity's velocity (`Entity.push`,
-    /// `addDeltaMovement`). False for an unavailable player, an entity
-    /// Sunrise doesn't simulate, or a value that isn't finite.
-    fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool;
+    /// Server arm of [`EntityRef::push`]: adds `delta` to the entity's velocity (`Entity.push(double, double, double)`).
+    #[manual_handle]
+    fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> Result<(), MoveWriteError>;
+    /// Side: server.
+    /// Marks the entity's velocity for synchronisation (`Entity.syncVelocity`, vanilla's
+    /// `hurtMarked` sync flag): on the next entity-tracking tick (`ServerEntity.sendChanges`),
+    /// the server sends `ClientboundSetEntityMotionPacket` to every player tracking the entity
+    /// **and** to the entity itself when it is a player. Call this after
+    /// [`EntityRef::set_delta_movement`] or [`EntityRef::push`] when a player's own client
+    /// must feel the velocity change.
+    ///
+    /// Refuses stale handles with [`MoveWriteError::Stale`] and unavailable entities or hosts
+    /// without a live level with [`MoveWriteError::Unavailable`].
+    fn entity_sync_velocity(&mut self, entity: EntityRef) -> Result<(), MoveWriteError>;
     /// Side: server.
     /// Sets the player's collision exclusions, boxes of its own level
     /// (`[min_x, min_y, min_z, max_x, max_y, max_z]`) in which that level's blocks don't stop it:
@@ -146,4 +156,27 @@ pub trait EntityPhysicsBackendMut {
     /// unsimulated keeps the flag in its saved compound. False for those three
     /// kinds, a kind with no writable flag, a stale handle, or on a client.
     fn entity_set_no_physics(&mut self, entity: EntityRef, no_physics: bool) -> bool;
+}
+
+/// The handles' client writes of the `entity_physics` area, implemented by the game and reached through [`ClientBackendMut`].
+// hidden: a handle's backend, reached through `ClientBackendMut`; mods call the handle, never this trait
+#[doc(hidden)]
+#[sunrise_mod_api_macros::host_area]
+pub trait EntityPhysicsClientBackendMut {
+    /// Side: client.
+    /// Client arm of [`EntityRef::reset_fall_distance`].
+    #[manual_handle]
+    fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> Result<(), MoveWriteError>;
+    /// Side: client.
+    /// Client arm of [`EntityRef::set_delta_movement`].
+    #[manual_handle]
+    fn entity_set_delta_movement(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError>;
+    /// Side: client.
+    /// Client arm of [`EntityRef::push`].
+    #[manual_handle]
+    fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> Result<(), MoveWriteError>;
 }

@@ -294,12 +294,16 @@ impl PalettedContainer {
         let (word, shift) = locate(self.bits, i);
         ((self.words[word] >> shift) & mask(self.bits)) as usize
     }
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: usize) -> u32 {
+        if let Palette::Single(value) = self.palette {
+            return value;
+        }
+        let raw = self.raw(i);
         match &self.palette {
+            Palette::List(list) => list[raw],
+            Palette::Global => raw as u32,
             Palette::Single(value) => *value,
-            Palette::List(list) => list[self.raw(i)],
-            Palette::Global => self.raw(i) as u32,
         }
     }
     /// `get` of the entries `start..start + out.len()`, the palette matched once.
@@ -937,39 +941,159 @@ impl PalettedContainer {
             Palette::Single(value) => return predicate(*value),
             Palette::List(list) => list,
             Palette::Global => {
-                return (0..self.strategy.entries()).any(|i| predicate(self.raw(i) as u32));
+                let (bits, entries) = (usize::from(self.bits), self.strategy.entries());
+                let per = 64 / bits;
+                let mask = (1u64 << bits) - 1;
+                let mut left = entries;
+                for &word in &self.words {
+                    let take = left.min(per);
+                    let mut w = word;
+                    for _ in 0..take {
+                        if predicate((w & mask) as u32) {
+                            return true;
+                        }
+                        w >>= bits;
+                    }
+                    left -= take;
+                    if left == 0 {
+                        break;
+                    }
+                }
+                return false;
             }
         };
-        let matching: Vec<bool> = list.iter().map(|&v| predicate(v)).collect();
-        let count = matching.iter().filter(|&&m| m).count();
+        let mut match_indices = [0usize; 4];
+        let mut match_bits = [0u64; 4];
+        let mut count = 0usize;
+        for (i, &v) in list.iter().enumerate() {
+            if predicate(v) {
+                if count < 4 {
+                    match_indices[count] = i;
+                }
+                match_bits[(i >> 6) & 3] |= 1u64 << (i & 63);
+                count += 1;
+            }
+        }
         if count == 0 || count == list.len() {
             return count != 0;
         }
         let (bits, entries) = (usize::from(self.bits), self.strategy.entries());
         let per = 64 / bits;
+        let mask = (1u64 << bits) - 1;
         // The words whose fields all hold entries; the last may be partial.
         let full = entries / per;
+        let tail = entries - full * per;
         if count <= 4 {
-            // A field-wise zero test of each word XORed with the matching
+            // A field-wise zero test of each word XORed with each matching
             // index in every field: `(v - lo) & !v & hi` is non-zero exactly
-            // when some field of `v` is zero.
+            // when some field of `v` is zero. Checking all matching indices
+            // per word avoids rescanning the full container when an earlier
+            // palette entry is stale and a later one appears immediately.
             let lo = (0..per).fold(0u64, |a, f| a | 1 << (f * bits));
             let hi = lo << (bits - 1);
             let words = &self.words[..full];
-            let found = matching
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| **m)
-                .any(|(i, _)| {
-                    let pattern = lo * i as u64;
+            let found = match count {
+                1 => {
+                    let p0 = lo * match_indices[0] as u64;
                     words.iter().any(|&w| {
-                        let v = w ^ pattern;
+                        let v = w ^ p0;
                         v.wrapping_sub(lo) & !v & hi != 0
                     })
-                });
-            return found || (full * per..entries).any(|i| matching[self.raw(i)]);
+                }
+                2 => {
+                    let p0 = lo * match_indices[0] as u64;
+                    let p1 = lo * match_indices[1] as u64;
+                    words.iter().any(|&w| {
+                        let v0 = w ^ p0;
+                        let v1 = w ^ p1;
+                        ((v0.wrapping_sub(lo) & !v0) | (v1.wrapping_sub(lo) & !v1)) & hi != 0
+                    })
+                }
+                3 => {
+                    let p0 = lo * match_indices[0] as u64;
+                    let p1 = lo * match_indices[1] as u64;
+                    let p2 = lo * match_indices[2] as u64;
+                    words.iter().any(|&w| {
+                        let v0 = w ^ p0;
+                        let v1 = w ^ p1;
+                        let v2 = w ^ p2;
+                        ((v0.wrapping_sub(lo) & !v0)
+                            | (v1.wrapping_sub(lo) & !v1)
+                            | (v2.wrapping_sub(lo) & !v2))
+                            & hi
+                            != 0
+                    })
+                }
+                _ => {
+                    let p0 = lo * match_indices[0] as u64;
+                    let p1 = lo * match_indices[1] as u64;
+                    let p2 = lo * match_indices[2] as u64;
+                    let p3 = lo * match_indices[3] as u64;
+                    words.iter().any(|&w| {
+                        let v0 = w ^ p0;
+                        let v1 = w ^ p1;
+                        let v2 = w ^ p2;
+                        let v3 = w ^ p3;
+                        ((v0.wrapping_sub(lo) & !v0)
+                            | (v1.wrapping_sub(lo) & !v1)
+                            | (v2.wrapping_sub(lo) & !v2)
+                            | (v3.wrapping_sub(lo) & !v3))
+                            & hi
+                            != 0
+                    })
+                }
+            };
+            if found {
+                return true;
+            }
+            if tail > 0 {
+                let mut w = self.words[full];
+                for _ in 0..tail {
+                    let idx = (w & mask) as usize;
+                    if (match_bits[(idx >> 6) & 3] >> (idx & 63)) & 1 != 0 {
+                        return true;
+                    }
+                    w >>= bits;
+                }
+            }
+            return false;
         }
-        (0..entries).any(|i| matching[self.raw(i)])
+        if bits <= 6 {
+            let match_mask = match_bits[0];
+            let mut left = entries;
+            for &word in &self.words {
+                let take = left.min(per);
+                let mut w = word;
+                for _ in 0..take {
+                    if (match_mask >> (w & mask)) & 1 != 0 {
+                        return true;
+                    }
+                    w >>= bits;
+                }
+                left -= take;
+                if left == 0 {
+                    break;
+                }
+            }
+            return false;
+        }
+        let mut left = entries;
+        for &word in &self.words {
+            let take = left.min(per);
+            let mut w = word;
+            for _ in 0..take {
+                let idx = (w & mask) as usize;
+                if (match_bits[idx >> 6] >> (idx & 63)) & 1 != 0 {
+                    return true;
+                }
+                w >>= bits;
+            }
+            left -= take;
+            if left == 0 {
+                break;
+            }
+        }
+        false
     }
     /// Heap bytes held by the palette and the storage.
     pub fn heap_bytes(&self) -> usize {
@@ -1836,6 +1960,97 @@ mod tests {
                         container.bits()
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn has_matches_live_values_across_widths_and_tail() {
+        // Cover single, list palettes at 4..=8 bits (5, 6, 7 leave a partial tail word),
+        // stale palette entries, count <= 4 and count > 4, and global palettes.
+        for distinct in [1usize, 2, 16, 17, 33, 65, 129, 255, 300] {
+            let mut values = [0u32; 4096];
+            for (i, slot) in values.iter_mut().enumerate() {
+                *slot = (i % distinct) as u32;
+            }
+            let mut container = PalettedContainer::from_values(BLOCKS, &values);
+            // Put a stale entry in the palette (not present in any cell) and a unique
+            // value only at the very last entry (tail word for 5/6/7-bit storage).
+            if (2..=254).contains(&distinct) {
+                container.set(0, 9999);
+                container.set(0, values[0]);
+                container.set(4095, 8888);
+                values[4095] = 8888;
+            }
+            // No match
+            assert!(!container.has(|v| v == 7777), "distinct={distinct}");
+            // Stale entry only -> false
+            assert!(!container.has(|v| v == 9999), "distinct={distinct}");
+            // Stale + tail live entry (count = 2) -> true
+            if (2..=254).contains(&distinct) {
+                assert!(
+                    container.has(|v| v == 9999 || v == 8888),
+                    "distinct={distinct}"
+                );
+            }
+            // All entries match -> true
+            assert!(container.has(|_| true), "distinct={distinct}");
+            // A predicate matching a single palette entry (the `count <= 4` path).
+            assert!(
+                container.has(|v| v < 10 && v % 2 == 1)
+                    == values.iter().any(|&v| v < 10 && v % 2 == 1),
+                "distinct={distinct}"
+            );
+            assert!(
+                container.has(|v| v == 8888 || (5000..5010).contains(&v)) == values.contains(&8888),
+                "distinct={distinct}"
+            );
+        }
+        // Global palette with only index 4095 matching
+        let mut vals = [0u32; 4096];
+        for i in 0..300 {
+            vals[i] = i as u32;
+        }
+        vals[4095] = 12345;
+        let global = PalettedContainer::from_values(BLOCKS, &vals);
+        assert!(global.is_global());
+        assert!(global.has(|v| v == 12345));
+        assert!(!global.has(|v| v == 54321));
+    }
+
+    #[test]
+    fn has_matches_a_scan_with_stale_entries_and_a_live_value_only_in_the_tail() {
+        // Palettes of 5, 6, 7 and 8 bits, each with five stale entries (set, then overwritten)
+        // and one live value only at the last cell, which for 5, 6 and 7 bits is the partial
+        // tail word. Predicates match exactly 3, 4, 5 and 6 palette entries.
+        for distinct in [20usize, 40, 100, 200] {
+            let mut values = [0u32; 4096];
+            for (i, slot) in values.iter_mut().enumerate() {
+                *slot = (i % distinct) as u32;
+            }
+            let mut container = PalettedContainer::from_values(BLOCKS, &values);
+            for stale in 9000..9005 {
+                container.set(0, stale);
+            }
+            container.set(0, values[0]);
+            container.set(4095, 8888);
+            values[4095] = 8888;
+            for matched in 3..=6usize {
+                // Only stale entries: nothing is live.
+                let stale_only = |v: u32| (9000..9000 + matched as u32).contains(&v);
+                assert_eq!(
+                    container.has(stale_only),
+                    values.iter().any(|&v| stale_only(v)),
+                    "distinct={distinct} matched={matched} stale only"
+                );
+                // The live tail value plus `matched - 1` stale entries.
+                let with_tail =
+                    |v: u32| v == 8888 || (9000..9000 + matched as u32 - 1).contains(&v);
+                assert_eq!(
+                    container.has(with_tail),
+                    values.iter().any(|&v| with_tail(v)),
+                    "distinct={distinct} matched={matched} with tail"
+                );
             }
         }
     }

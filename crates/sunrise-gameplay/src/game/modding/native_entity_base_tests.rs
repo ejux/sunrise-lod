@@ -84,8 +84,8 @@ fn a_projectile_keeps_its_base_state() {
     with_game(|game| {
         open_chunk(game);
         let mut shot = Projectile::new(ProjectileKind::Trident, Vec3::new(8.5, 65.0, 8.5), None);
-        shot.id = game.take_entity_id();
-        let id = shot.id;
+        shot.core.id = game.take_entity_id();
+        let id = shot.core.id;
         game.common.entities.projectiles.push(shot);
         let entity = game.entity(id).unwrap();
         write_and_read_back(game, entity);
@@ -191,8 +191,8 @@ fn a_skull_and_a_bullet_never_burn_but_are_not_fire_immune_and_a_crystal_is() {
             },
         ] {
             let mut shot = Projectile::new(kind, Vec3::new(8.5, 65.0, 8.5), None);
-            shot.id = game.take_entity_id();
-            let id = shot.id;
+            shot.core.id = game.take_entity_id();
+            let id = shot.core.id;
             game.common.entities.projectiles.push(shot);
             let entity = game.entity(id).unwrap();
             assert!(entity.set_remaining_fire_ticks(game, 60));

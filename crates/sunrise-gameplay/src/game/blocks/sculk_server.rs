@@ -2,6 +2,7 @@
 //! sensors, shriekers and wardens (`GameEventDispatcher`), the vibration
 //! ticker, redstone output, resonance, shrieks, warden summoning, and catalysts.
 use super::Result;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use mod_api::PositionSource;
 use std::collections::HashSet;
 use sunrise_core::{
@@ -10,6 +11,7 @@ use sunrise_core::{
     random::RandomSource,
 };
 use sunrise_game_data::who::EventSource;
+use sunrise_gameplay_common::game::remote::dry_level::DryLevelGameExt1 as _;
 use sunrise_sim::join_seq::ListStamp;
 use sunrise_world::registry::BlockStateId;
 use {
@@ -299,7 +301,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|item| item.id == id)
+            .find(|item| item.core.id == id)
             .is_some_and(|item| {
                 world_items!(self)
                     .item_tags
@@ -419,11 +421,15 @@ impl crate::game::ServerGame<'_> {
             let mut near = Vec::new();
             for &(i, id) in &s.listeners {
                 let mob = self.common.entities.mobs.get(i)?;
-                if mob.id != id {
+                if mob.core.id != id {
                     return None;
                 }
                 // A mod's game-event listener may have moved it since the slots were taken.
-                let from = [mob.position.x, mob.position.y, mob.position.z];
+                let from = [
+                    mob.core.position.x,
+                    mob.core.position.y,
+                    mob.core.position.z,
+                ];
                 let d = dist_sqr_f(from, pos);
                 if d.is_nan() || d <= LISTENING_MOB_REACH * LISTENING_MOB_REACH {
                     near.push(i);
@@ -502,7 +508,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .iter()
-                .map(|item| item.id)
+                .map(|item| item.core.id)
                 .collect();
             self.server
                 .sculk
@@ -519,9 +525,12 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .filter(|i| {
                 i.ground.on_ground
-                    && ticking(i.position.x.floor() as i32, i.position.z.floor() as i32)
+                    && ticking(
+                        i.core.position.x.floor() as i32,
+                        i.core.position.z.floor() as i32,
+                    )
             })
-            .map(|i| [i.position.x, i.position.y, i.position.z])
+            .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z])
             .collect();
         for at in items {
             self.step_on_redstone_ore(at, false);
@@ -546,8 +555,8 @@ impl crate::game::ServerGame<'_> {
             .filter(|m| m.alive())
             .map(|m| {
                 (
-                    m.id,
-                    [m.position.x, m.position.y, m.position.z],
+                    m.core.id,
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
                     m.ground.on_ground,
                     m.fluids.in_water,
                     m.species(),
@@ -560,7 +569,7 @@ impl crate::game::ServerGame<'_> {
             .collect();
         let mut by_id = FxHashMap::default();
         for (i, m) in self.common.entities.mobs.iter().enumerate() {
-            by_id.entry(m.id).or_insert(i);
+            by_id.entry(m.core.id).or_insert(i);
         }
         let listeners = self
             .common
@@ -569,7 +578,7 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .enumerate()
             .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
-            .map(|(i, m)| (i, m.id))
+            .map(|(i, m)| (i, m.core.id))
             .collect();
         self.server.sculk.mob_slots = Some(MobSlots {
             by_id,
@@ -644,7 +653,13 @@ impl crate::game::ServerGame<'_> {
             }
         }
         self.server.sculk.mob_slots = None;
-        let alive: FxHashSet<u32> = self.common.entities.mobs.iter().map(|m| m.id).collect();
+        let alive: FxHashSet<u32> = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .map(|m| m.core.id)
+            .collect();
         self.server.sculk.damaged.retain(|id, _| alive.contains(id));
         self.server.sculk.mounts.retain(|who, _| match who {
             Who::Player => true,
@@ -765,7 +780,7 @@ impl crate::game::ServerGame<'_> {
             let yaw = mod_api::client::camera::wrap_degrees(
                 self.common.world.random.next_float() * 360.0,
             );
-            self.server.next_entity += 1;
+            advance_entity_id_counter(&mut self.server.next_entity);
             let mut mob = Mob::new(
                 self.server.next_entity,
                 kind.clone(),
@@ -1187,7 +1202,12 @@ impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn mob_slot(&mut self, id: u32) -> Option<usize> {
         if let Some(slots) = &self.server.sculk.mob_slots
             && let Some(&i) = slots.by_id.get(&id)
-            && self.common.entities.mobs.get(i).is_some_and(|m| m.id == id)
+            && self
+                .common
+                .entities
+                .mobs
+                .get(i)
+                .is_some_and(|m| m.core.id == id)
         {
             return Some(i);
         }
@@ -1369,7 +1389,7 @@ impl crate::game::ServerGame<'_> {
                 .as_ref()
                 .map(|p| [p.position.x, p.position.y, p.position.z]),
             Who::Mob(id) => self.mob_slot(id).map(|i| {
-                let p = self.common.entities.mobs[i].position;
+                let p = self.common.entities.mobs[i].core.position;
                 [p.x, p.y, p.z]
             }),
         };
@@ -1519,7 +1539,11 @@ impl crate::game::ServerGame<'_> {
         ctx: &Context,
     ) {
         let now = self.common.world.game_time;
-        let ctx = warden::heard_by(*ctx, &self.mob_teams(), self.common.entities.mobs[index].id);
+        let ctx = warden::heard_by(
+            *ctx,
+            &self.mob_teams(),
+            self.common.entities.mobs[index].core.id,
+        );
         let (occludes, world) = (&self.server.sculk.tables.occludes, &self.common.world);
         let tags = self.items().game_event_tags.clone();
         let avoided = warden::listen(
@@ -1717,7 +1741,7 @@ impl crate::game::ServerGame<'_> {
         Ok(())
     }
     pub(in crate::game) fn rides_player(&self, who: Option<Who>) -> bool {
-        matches!(who, Some(Who::Mob(id)) if self.entities.mobs.iter().any(|m| m.id == id && m.rider.is_some()))
+        matches!(who, Some(Who::Mob(id)) if self.entities.mobs.iter().any(|m| m.core.id == id && m.rider.is_some()))
     }
     /// `SculkSensorBlock.activate`.
     pub(in crate::game::server_side) fn activate_sensor(
@@ -1764,7 +1788,10 @@ impl crate::game::ServerGame<'_> {
         let mut standing: Vec<(Who, [f64; 3])> = Vec::new();
         for m in &self.common.entities.mobs {
             if m.alive() && m.ground.on_ground {
-                standing.push((Who::Mob(m.id), [m.position.x, m.position.y, m.position.z]));
+                standing.push((
+                    Who::Mob(m.core.id),
+                    [m.core.position.x, m.core.position.y, m.core.position.z],
+                ));
             }
         }
         self.sculk_stand_on(standing);
@@ -1792,7 +1819,7 @@ impl crate::game::ServerGame<'_> {
             }
             let state = self.common.world.block(key.0, key.1, key.2);
             let is_warden = matches!(who, Who::Mob(id)
-                if self.entities.mobs.iter().any(|m| m.id == id && m.species() == Species::Warden));
+                if self.entities.mobs.iter().any(|m| m.core.id == id && m.species() == Species::Warden));
             match self.kind_of_state(state.0) {
                 KIND_SENSOR | KIND_CALIBRATED => {
                     if is_warden
@@ -1881,9 +1908,9 @@ impl crate::game::ServerGame<'_> {
         let warden_nearby = self.common.entities.mobs.iter().any(|m| {
             m.species() == Species::Warden
                 && m.alive()
-                && (m.position.x - c[0]).abs() < 24.0
-                && (m.position.y + f64::from(m.height()) / 2.0 - c[1]).abs() < 24.0
-                && (m.position.z - c[2]).abs() < 24.0
+                && (m.core.position.x - c[0]).abs() < 24.0
+                && (m.core.position.y + f64::from(m.height()) / 2.0 - c[1]).abs() < 24.0
+                && (m.core.position.z - c[2]).abs() < 24.0
         });
         // The only player is the one who set it off.
         let mut trackers = [self.server.sculk.tracker];
@@ -2310,29 +2337,25 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// `RedStoneOreBlock.useItemOn`: a right-click lights the ore whatever the
-    /// hand holds. PASS when the hand holds a block item, which goes on
-    /// to be placed; SUCCESS otherwise.
+    /// hand holds. PASS when the hand holds a `BlockItem` whose
+    /// `BlockPlaceContext.canPlace()` is true; SUCCESS otherwise. The ore is lit
+    /// first (`interact`, with neighbour updates), so the gate reads the level as
+    /// that left it.
     pub(in crate::game::server_side) fn use_redstone_ore(
         &mut self,
-        pos: [i32; 3],
+        hit: &super::Hit,
         held: Option<&sunrise_items::items::ItemStack>,
     ) -> Result<Option<mod_api::InteractionResult>> {
         use mod_api::InteractionResult as Answer;
         if !matches!(
-            &*self.block_name(pos),
+            &*self.block_name(hit.pos),
             "minecraft:redstone_ore" | "minecraft:deepslate_redstone_ore"
         ) {
             return Ok(None);
         }
-        self.attack_block(pos)?;
-        let block_item = held.is_some_and(|s| {
-            self.common
-                .res
-                .items()
-                .get(&s.item)
-                .is_some_and(|i| i.block.is_some())
-        });
-        Ok(Some(if block_item {
+        self.attack_block(hit.pos)?;
+        let passes = self.redstone_ore_passes_to_placement(hit, held, self.server_acting_sneak());
+        Ok(Some(if passes {
             Answer::Pass
         } else {
             Answer::Success
@@ -2342,11 +2365,11 @@ impl crate::game::ServerGame<'_> {
     /// Where the vehicle `id` stands: a mob, boat, minecart or cushion.
     pub(in crate::game::server_side) fn vehicle_position(&mut self, id: u32) -> Option<[f64; 3]> {
         let p = if let Some(i) = self.mob_slot(id) {
-            self.common.entities.mobs[i].position
-        } else if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
-            b.position
-        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
-            c.position
+            self.common.entities.mobs[i].core.position
+        } else if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
+            b.core.position
+        } else if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
+            c.core.position
         } else {
             self.common
                 .entities
@@ -2566,10 +2589,10 @@ impl crate::game::ServerGame<'_> {
     /// `LivingEntity.die` with the catalyst's reach: a death event at the
     /// mob's position.
     pub(in crate::game) fn sculk_mob_died(&mut self, m: &Mob) {
-        let ctx = self.context_of_mob(Some(m), m.id, None);
+        let ctx = self.context_of_mob(Some(m), m.core.id, None);
         self.post_game_event(
             "minecraft:entity_die",
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             ctx,
         );
     }
@@ -2657,7 +2680,7 @@ pub(in crate::game) mod tests {
                 [0.0; 3],
                 0,
             );
-            let id = game.entities.dropped[0].id;
+            let id = game.entities.dropped[0].core.id;
             let entity = game.entity(id).unwrap();
             assert!(game.entity_game_event(entity, "minecraft:step"));
             assert!(

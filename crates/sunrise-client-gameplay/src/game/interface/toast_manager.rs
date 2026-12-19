@@ -38,6 +38,10 @@ pub struct ToastManager {
     /// The mods holding new toasts back (`set_toasts_held`), as Dynamic FPS makes
     /// `ToastManager.freeSlotCount` 0 while the window is in the background.
     holders: RefCell<Vec<&'static str>>,
+    /// Where the last `draw_every_toast` drew each visible toast, in draw order:
+    /// `[x, y, width, height]` in GUI pixels, slide-in included. A toast the draw hid (F1) is
+    /// not in it.
+    pub(in crate::game) drawn: Vec<[f32; 4]>,
 }
 
 impl ToastManager {
@@ -157,6 +161,69 @@ mod still_tests {
                     frame(game);
                     assert_eq!(game.client.toast_manager.visible.len(), 5);
                     assert_eq!(game.client.toast_manager.queued.len(), 1);
+                });
+            },
+        );
+    }
+
+    /// #7191: `visible_toasts` answers each visible toast where the draw put it, in draw order:
+    /// two system toasts of different widths, part of the way through their slide-in, each in
+    /// its slot, with its title drawn at the toast's text offset and inside the rectangle. F1
+    /// hides them, and the read is then empty.
+    #[test]
+    #[ignore = "daily"]
+    fn visible_toasts_are_where_the_draw_put_them() {
+        use super::Toast;
+        use std::time::{Duration, Instant};
+        in_own_process(
+            "game::toast_manager::still_tests::visible_toasts_are_where_the_draw_put_them",
+            || {
+                with_client_game(|game| {
+                    game.common.clock = FixedStep::default();
+                    assert!(game.visible_toasts().is_empty());
+                    for title in ["Short", "A much longer system toast title, wider than 160"] {
+                        let toast = SystemToast::new(Text::literal(title), None);
+                        assert!(game.add_system_toast(None, toast));
+                    }
+                    // The first draw admits them, the second starts their slide.
+                    frame(game);
+                    frame(game);
+                    for entry in &mut game.client.toast_manager.visible {
+                        let Toast::System(_, toast) = &mut entry.toast else {
+                            panic!("a system toast")
+                        };
+                        toast.slide.origin = Some(Instant::now() - Duration::from_millis(300));
+                    }
+                    let mut batch = HudBatch::scratch([640, 480]);
+                    game.draw_every_toast(&mut batch);
+                    let rects = game.visible_toasts();
+                    assert_eq!(rects.len(), 2, "{rects:?}");
+                    assert!(rects[1][2] > rects[0][2], "different widths: {rects:?}");
+                    for (slot, &[x, y, width, height]) in rects.iter().enumerate() {
+                        assert_eq!((y, height), (slot as f32 * 32.0, 32.0));
+                        assert!(
+                            x > batch.width - width && x < batch.width,
+                            "part of the way in: {:?}",
+                            rects[slot]
+                        );
+                        let band = batch
+                            .vertices
+                            .iter()
+                            .filter(|v| v.pos[1] >= y && v.pos[1] < y + height)
+                            .map(|v| v.pos[0]);
+                        let (left, right) =
+                            band.fold((f32::MAX, f32::MIN), |(l, r), vx| (l.min(vx), r.max(vx)));
+                        // The title starts 18 pixels in (`SystemToast`'s text x) and the
+                        // drawing stays inside the rectangle.
+                        assert_eq!(left, x + 18.0, "slot {slot}");
+                        assert!(
+                            right <= x + width,
+                            "slot {slot}: {right} past {x} + {width}"
+                        );
+                    }
+                    game.client.chat_ui.player_hides_gui = true;
+                    frame(game);
+                    assert!(game.visible_toasts().is_empty());
                 });
             },
         );

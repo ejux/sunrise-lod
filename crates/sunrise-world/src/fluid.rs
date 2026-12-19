@@ -205,21 +205,26 @@ impl FluidKind {
             Self::ModFlowing(fluid) => &fluid.get().flowing_id,
         }
     }
+    /// Vanilla's five first; the mod-fluid table is locked only on a miss.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.name() == name)
-            .or_else(|| {
-                mod_fluid_table()
-                    .iter()
-                    .enumerate()
-                    .find_map(|(at, fluid)| {
-                        let id = ModFluid(at as u16);
-                        (fluid.id == name)
-                            .then_some(Self::Mod(id))
-                            .or((fluid.flowing_id == name).then_some(Self::ModFlowing(id)))
-                    })
-            })
+        Self::vanilla_named(name).or_else(|| Self::mod_named_in(&mod_fluid_table(), name))
+    }
+    fn vanilla_named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+    /// The mod fluid in `table` that `name` is the source or flowing form of.
+    fn mod_named_in(table: &[&ModFluidType], name: &str) -> Option<Self> {
+        table.iter().enumerate().find_map(|(at, fluid)| {
+            let id = ModFluid(at as u16);
+            (fluid.id == name)
+                .then_some(Self::Mod(id))
+                .or((fluid.flowing_id == name).then_some(Self::ModFlowing(id)))
+        })
+    }
+    /// [`Self::from_name`] over a table a test builds, leaving the process's fluids alone.
+    #[cfg(test)]
+    pub(crate) fn from_name_in_test_table(table: &[&ModFluidType], name: &str) -> Option<Self> {
+        Self::vanilla_named(name).or_else(|| Self::mod_named_in(table, name))
     }
     /// Its place in vanilla's fluid registry, the order of [`Self::ALL`]; a mod's fluid has none.
     pub const fn vanilla_index(self) -> Option<u8> {

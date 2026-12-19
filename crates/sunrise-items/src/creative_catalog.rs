@@ -372,7 +372,7 @@ impl Catalog {
                     }
                 }
                 Source::SuspiciousStews => {
-                    for item in &params.items.registry_order {
+                    for item in params.items.registry_order.iter() {
                         if let Some(effects) = params.items.suspicious_stew_effects(item) {
                             let mut stew = ItemStack::new("minecraft:suspicious_stew", 1);
                             stew.data_mut().stew_effects = effects.to_vec();

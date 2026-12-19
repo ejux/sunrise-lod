@@ -294,6 +294,9 @@ pub struct Damage {
     /// the blow, whoever (if anyone) owns it. None when the attacker dealt it
     /// itself or no entity did, which `DamageSource.isDirect` reads as direct.
     pub direct: Option<&'static str>,
+    /// The direct entity is an arrow-type projectile that was on fire when it hit
+    /// (`SulfurCube.hurtServer` primes for one; #6475).
+    pub direct_on_fire: bool,
     /// The attacker's species id (`species::vanilla_id`), when it was a mob.
     pub attacker_species: Option<&'static str>,
 }
@@ -304,6 +307,7 @@ impl Damage {
             attacker: None,
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -313,6 +317,7 @@ impl Damage {
             attacker: None,
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -322,6 +327,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -332,6 +338,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -342,6 +349,7 @@ impl Damage {
             attacker: Some(Who::Player),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -355,6 +363,7 @@ impl Damage {
             attacker,
             from: Some(from),
             direct: Some(direct),
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -367,6 +376,7 @@ impl Damage {
             attacker,
             from: Some(from),
             direct: Some("minecraft:firework_rocket"),
+            direct_on_fire: false,
             attacker_species: None,
         }
     }
@@ -376,6 +386,7 @@ impl Damage {
             attacker: Some(Who::Mob(id)),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         }
     }

@@ -44,6 +44,14 @@ override TEST_OVERLAY: u32 = 0u;
     o.fog_distance = vec2(globals.misc.x);
     return o;
 }
+@vertex fn test_cloud_plain(@builtin(vertex_index) i: u32) -> CloudOut {
+    let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: CloudOut;
+    o.clip = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+    o.color = textureSampleLevel(atlas, atlas_sampler, vec2(0.5), 0.0) * vec4(0.8, 0.9, 0.7, 1.0);
+    o.fog_distance = globals.misc.x;
+    return o;
+}
 "#;
 
 const TERRAIN_EXTRA_VERTICES: &str = r#"
@@ -507,6 +515,7 @@ impl<'a> Draw<'a> {
             "fs_sunrise" => "test_sunrise",
             "fs_native_model" => "test_model",
             "fs_native_fluid" => "test_fluid",
+            "fs_cloud_plain" | "fs_hdr_cloud_mark_plain" => "test_cloud_plain",
             _ => "test_vertex",
         };
         let format = if !written && !self.raw {
@@ -577,16 +586,22 @@ impl<'a> Draw<'a> {
             built
         };
         let color = pipeline(entry, false);
-        let mark = (!self.raw && !self.terrain && !written && entry == "fs_entity").then(|| {
-            pipeline(
-                if overlay == 4 {
-                    "fs_hdr_cloud_mark"
-                } else {
-                    "fs_hdr_mark"
-                },
-                true,
-            )
-        });
+        let mark = (!self.raw
+            && !self.terrain
+            && !written
+            && (entry == "fs_entity" || entry == "fs_cloud_plain"))
+            .then(|| {
+                pipeline(
+                    if entry == "fs_cloud_plain" {
+                        "fs_hdr_cloud_mark_plain"
+                    } else if overlay == 4 {
+                        "fs_hdr_cloud_mark"
+                    } else {
+                        "fs_hdr_mark"
+                    },
+                    true,
+                )
+            });
         let frame = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -946,6 +961,7 @@ fn actual_translucent_writers_blend_their_own_light() {
         (true, "fs_translucent", 0, 0, 1.0, 100),
         (false, "fs_entity", 0, 3, 1.0, 180),
         (false, "fs_entity", 4, 0, 1.0, 180),
+        (false, "fs_cloud_plain", 4, 0, 1.0, 180),
     ] {
         let mut globals = globals;
         globals.misc[2] = if tint_alpha < 1.0 { 1.0 } else { 0.0 };
@@ -977,6 +993,47 @@ fn actual_translucent_writers_blend_their_own_light() {
         assert!(got[0] > 1.0);
     }
     eprintln!("HDR actual blend GPU ran terrain, particle and cloud equations");
+}
+
+#[test]
+#[ignore = "daily"]
+fn actual_cloud_plain_matches_entity_cloud_pixels() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, queue)) = gpu() else {
+        eprintln!("HDR cloud plain GPU unavailable");
+        return;
+    };
+    for debug in [None, Some("1")] {
+        let mut hdr = Hdr::with_debug(&device, &queue, F::Rgba16Float, Output::Pq, true, debug);
+        let (settings, gains) = hdr.draw_params(true);
+        for &fog_distance in &[0.0f32, 50.0, 95.0] {
+            let globals = super::super::Globals {
+                fog: [0.0, 100.0, 0.0, 100.0],
+                fog_ends: [100.0, 100.0, 0.0, 0.0],
+                misc: [fog_distance, 1.0, 0.0, 0.0],
+                filtering: [0.0, 1.0, 0.0, 0.0],
+                hdr_windows: hdr.windows(),
+                hdr_light: [0.0, 0.0, 1.0, 1.0],
+                hdr_settings: settings,
+                hdr_gains: gains,
+                ..bytemuck::Zeroable::zeroed()
+            };
+            // Real cloud quads sample an opaque white texel (alpha 255); `fog_distance = 95.0`
+            // brings the faded alpha to 0.05 (< 0.1) to exercise the mark discard path too.
+            let draw = Draw::new(&device, &queue, false, &globals, 255);
+            for written in [true, false] {
+                let bg = [0.4, 0.5, 0.6, 0.2];
+                let old = draw.render(&mut hdr, written, "fs_entity", 0, 4, bg);
+                let new = draw.render(&mut hdr, written, "fs_cloud_plain", 0, 4, bg);
+                for i in 0..4 {
+                    assert!(
+                        (new[i] - old[i]).abs() < 1e-4,
+                        "debug={debug:?} fog={fog_distance} written={written} ch={i}: plain {new:?} != fs_entity {old:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// HDR Lighting lifts light sources and the sun, not what they light: under full block and sky

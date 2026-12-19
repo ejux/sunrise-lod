@@ -1350,6 +1350,13 @@ impl crate::game::ServerGame<'_> {
         (self.native_acting_player() == Some(player)).then_some(false)
     }
 
+    pub(in crate::game) fn player_language(&self, player: PlayerRef) -> Option<&str> {
+        if let Some(guest) = self.online_player_record(player) {
+            return Some(guest.info.language.as_str());
+        }
+        (self.native_acting_player() == Some(player)).then_some("en_us")
+    }
+
     pub fn player_set_respawn_config(
         &mut self,
         player: PlayerRef,
@@ -1540,7 +1547,7 @@ impl crate::game::ServerGame<'_> {
         }
         let id = entity.id();
         let target = super::commands::Target::Orb(id);
-        if let Some(orb) = self.common.entities.orbs.iter().find(|o| o.id == id) {
+        if let Some(orb) = self.common.entities.orbs.iter().find(|o| o.core.id == id) {
             return if self.resident_source_target_visible(self.common.dim.key(), target) {
                 Ok(orb)
             } else {
@@ -1548,7 +1555,7 @@ impl crate::game::ServerGame<'_> {
             };
         }
         for (dim, parked) in &self.server.levels.0.parked {
-            if let Some(orb) = parked.entities.orbs.iter().find(|o| o.id == id) {
+            if let Some(orb) = parked.entities.orbs.iter().find(|o| o.core.id == id) {
                 return if self.resident_source_target_visible(dim.key(), target) {
                     Ok(orb)
                 } else {
@@ -1574,7 +1581,7 @@ impl crate::game::ServerGame<'_> {
         }
         let id = entity.id();
         let target = super::commands::Target::Orb(id);
-        if self.common.entities.orbs.iter().any(|o| o.id == id) {
+        if self.common.entities.orbs.iter().any(|o| o.core.id == id) {
             if !self.resident_source_target_visible(self.common.dim.key(), target) {
                 return Err(ExperienceOrbWriteError::Stale);
             }
@@ -1583,7 +1590,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .orbs
                 .iter_mut()
-                .find(|o| o.id == id)
+                .find(|o| o.core.id == id)
                 .ok_or(ExperienceOrbWriteError::Stale);
         }
         let Some(dim) = self
@@ -1597,7 +1604,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .orbs
                     .iter()
-                    .any(|o| o.id == id)
+                    .any(|o| o.core.id == id)
                     .then_some(dim)
             })
         else {
@@ -1611,7 +1618,7 @@ impl crate::game::ServerGame<'_> {
             .0
             .parked
             .get_mut(&dim)
-            .and_then(|parked| parked.entities.orbs.iter_mut().find(|o| o.id == id))
+            .and_then(|parked| parked.entities.orbs.iter_mut().find(|o| o.core.id == id))
             .ok_or(ExperienceOrbWriteError::Stale)
     }
 
@@ -1654,14 +1661,20 @@ impl crate::game::ServerGame<'_> {
         };
         for o in orbs.iter() {
             if o.count == 0
-                || self.server.held_out.contains(&o.id)
-                || !self
-                    .resident_source_target_visible(dimension, super::commands::Target::Orb(o.id))
-                || !orb_meets([o.position.x, o.position.y, o.position.z], min, max)
+                || self.server.held_out.contains(&o.core.id)
+                || !self.resident_source_target_visible(
+                    dimension,
+                    super::commands::Target::Orb(o.core.id),
+                )
+                || !orb_meets(
+                    [o.core.position.x, o.core.position.y, o.core.position.z],
+                    min,
+                    max,
+                )
             {
                 continue;
             }
-            if visit(ExperienceOrbRef::new(EntityRef::new(epoch, o.id))).is_break() {
+            if visit(ExperienceOrbRef::new(EntityRef::new(epoch, o.core.id))).is_break() {
                 return Ok(core::ops::ControlFlow::Break(()));
             }
         }

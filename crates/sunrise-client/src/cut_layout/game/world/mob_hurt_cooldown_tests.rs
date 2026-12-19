@@ -61,7 +61,7 @@ fn pig(game: &sunrise_gameplay::game::ServerGame<'_>, n: i32) -> (f32, i32, f32)
         .entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([0, 248, 0, n]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([0, 248, 0, n]))
         .unwrap();
     (m.health, m.invulnerable, m.last_hurt)
 }

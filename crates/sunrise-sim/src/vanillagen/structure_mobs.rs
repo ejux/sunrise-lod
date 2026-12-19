@@ -17,7 +17,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicI64, AtomicU8, Ordering},
     },
 };
@@ -39,10 +39,39 @@ struct Data {
     structure_tags: HashMap<String, HashSet<String>>,
     variants: crate::mobs::variants::VariantTables,
     enchantments: Enchantments,
-    items: Items,
+    items: Arc<Items>,
     camel_husk: (f32, f32),
 }
-fn load(root: &std::path::Path, defaults: &ItemDefaults) -> Option<Data> {
+type MobItems = OnceLock<Option<Arc<Items>>>;
+
+struct CachedMobItems {
+    root: PathBuf,
+    item_data: Weak<ItemData>,
+    items: Weak<MobItems>,
+}
+
+fn shared_mob_items(root: &std::path::Path, item_data: &Arc<ItemData>) -> Arc<MobItems> {
+    static CACHE: Mutex<Vec<CachedMobItems>> = Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap();
+    cache.retain(|entry| entry.items.strong_count() != 0);
+    let item_data = Arc::downgrade(item_data);
+    if let Some(items) = cache
+        .iter()
+        .filter(|entry| entry.root == root && entry.item_data.ptr_eq(&item_data))
+        .find_map(|entry| entry.items.upgrade())
+    {
+        return items;
+    }
+    let items = Arc::new(OnceLock::new());
+    cache.push(CachedMobItems {
+        root: root.to_path_buf(),
+        item_data,
+        items: Arc::downgrade(&items),
+    });
+    items
+}
+
+fn load(root: &std::path::Path, defaults: &ItemDefaults, items: &MobItems) -> Option<Data> {
     let types = MobTypes::load(root).ok()?.types;
     let camel = types.get("minecraft:camel_husk")?;
     let camel_husk = (camel.width as f32, camel.height as f32);
@@ -62,7 +91,18 @@ fn load(root: &std::path::Path, defaults: &ItemDefaults) -> Option<Data> {
         .unwrap_or_default(),
         variants: crate::mobs::variants::VariantTables::load_prepared(root),
         enchantments: Enchantments::load(root, defaults).ok()?,
-        items: Items::catalog(root, &sunrise_world::loot::PackOverlay::NONE, defaults).ok()?,
+        // Prepared tags preserve spawn enchantment selection across server overlays.
+        items: items
+            .get_or_init(|| {
+                Items::catalog_for_mob_saves(
+                    root,
+                    &sunrise_world::loot::PackOverlay::NONE,
+                    defaults,
+                )
+                .ok()
+                .map(Arc::new)
+            })
+            .clone()?,
         camel_husk,
     })
 }
@@ -95,6 +135,7 @@ pub struct StructureMobFinalizer {
     root: PathBuf,
     item_data: Arc<ItemData>,
     dimension: String,
+    items: Arc<MobItems>,
     /// Shared with the thread `load_behind` starts.
     data: Arc<OnceLock<Option<Data>>>,
     /// The level's difficulty (0 peaceful to 3 hard) and overworld clock.
@@ -105,6 +146,7 @@ pub struct StructureMobFinalizer {
 impl StructureMobFinalizer {
     pub fn new(root: PathBuf, dimension: &str, item_data: Arc<ItemData>) -> Self {
         Self {
+            items: shared_mob_items(&root, &item_data),
             root,
             item_data,
             dimension: dimension.to_owned(),
@@ -221,7 +263,7 @@ fn run<R: RandomSource>(
     };
     *group = cx.finalize(m, reason, group.take());
     if let Some(rider) = cx.jockey_rider {
-        debug_assert_eq!(rider.id, m.id);
+        debug_assert_eq!(rider.core.id, m.core.id);
         *m = rider;
     }
     cx.created
@@ -311,7 +353,7 @@ fn tree(
     let mut c = saved_mob(m, raw.as_ref(), dimension, items, variants, [0; 4]);
     c.remove(&"UUID".into());
     let riders: Vec<Tag> = (0..mobs.len())
-        .filter(|&j| mobs[j].0.extra.mount == Some(m.id))
+        .filter(|&j| mobs[j].0.extra.mount == Some(m.core.id))
         .map(|j| Tag::Compound(tree(mobs, j, dimension, items, variants)))
         .collect();
     if !riders.is_empty() {
@@ -364,7 +406,7 @@ impl StructureMobFinalizer {
     fn data(&self) -> Option<&Data> {
         self.data
             .get_or_init(|| {
-                let data = load(&self.root, self.item_data.defaults());
+                let data = load(&self.root, self.item_data.defaults(), &self.items);
                 if data.is_none() {
                     log::error!("Sunrise: no mob data, structure mobs are finalized when loaded");
                 }
@@ -375,8 +417,9 @@ impl StructureMobFinalizer {
     pub fn load_behind(&self) {
         let root = self.root.clone();
         let item_data = self.item_data.clone();
+        let items = self.items.clone();
         let _ = fill_behind(&self.data, "Structure mobs", move || {
-            load(&root, item_data.defaults())
+            load(&root, item_data.defaults(), &items)
         });
     }
     /// Finalize the candidate that passed the generation position check, and return
@@ -417,7 +460,7 @@ impl StructureMobFinalizer {
             )?
         };
         let mut uuids = level.generated_uuids.unwrap();
-        let primary_id = mob.id;
+        let primary_id = mob.core.id;
         uuids.push((primary_id, uuid));
         let mut bodies = created;
         if !event.veto_admission {
@@ -430,7 +473,7 @@ impl StructureMobFinalizer {
                 .position(|body| {
                     body.extra
                         .mount
-                        .is_none_or(|mount| !bodies.iter().any(|other| other.id == mount))
+                        .is_none_or(|mount| !bodies.iter().any(|other| other.core.id == mount))
                 })
                 .expect("finalization creates acyclic mount links");
             let mut body = bodies.remove(index);
@@ -442,7 +485,7 @@ impl StructureMobFinalizer {
                     body.extra.rider = None;
                 }
             }
-            let uuid = uuids.iter().find(|(id, _)| *id == body.id).unwrap().1;
+            let uuid = uuids.iter().find(|(id, _)| *id == body.core.id).unwrap().1;
             let mut tag = saved_mob(
                 &body,
                 None,
@@ -531,6 +574,183 @@ mod tests {
     use sunrise_world::native_load_context::DataLoadOrigin;
 
     const FINALIZER_INPUTS: &[&str] = &["entity-types.json", "items.json"];
+
+    #[test]
+    #[ignore = "daily"]
+    fn mob_save_catalog_keeps_structure_mob_nbt_byte_identical() {
+        use crate::{
+            items::ItemStack,
+            merchant::{ItemCost, MerchantOffer, Trader},
+            mobs::villager,
+        };
+        use sunrise_core::nbt::{Limits, NamedTag, write_named};
+        use sunrise_items::equipment::{MAINHAND, OFFHAND};
+
+        let root = crate::prepared_test_root::prepared_root(&[FINALIZER_INPUTS]);
+        let item_data =
+            crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
+        let defaults = item_data.defaults();
+        let mut data = load(&root, defaults, &OnceLock::new()).unwrap();
+        let hook =
+            StructureMobFinalizer::new(root.clone(), "minecraft:overworld", item_data.clone());
+        hook.set_conditions(3, 1_536_000);
+
+        let write = |data: &Data| {
+            let mob = |id, kind: &str| {
+                Mob::with_random(
+                    id,
+                    data.types[kind].clone(),
+                    Vec3::ZERO,
+                    0.0,
+                    LegacyRandom::new(i64::from(id)),
+                )
+            };
+            let mut villager = mob(1, "minecraft:villager");
+            let Tag::Compound(stack) = Tag::compound([
+                ("id", Tag::String("minecraft:diamond_pickaxe".into())),
+                ("count", Tag::Int(1)),
+                (
+                    "components",
+                    Tag::compound([
+                        ("minecraft:damage", Tag::Int(0)),
+                        ("!minecraft:tool", Tag::Compound(Compound::new())),
+                        ("!minecraft:food", Tag::Compound(Compound::new())),
+                    ]),
+                ),
+            ]) else {
+                unreachable!();
+            };
+            let patched = ItemStack::from_nbt(&stack).unwrap();
+            let unbound = crate::save::item_to_nbt(&patched, &Items::default());
+            let unbound = unbound.get("components").unwrap();
+            assert!(unbound.get("!minecraft:food").is_some());
+            assert_eq!(unbound.get("minecraft:damage"), Some(&Tag::Int(0)));
+            villager::ext_mut(&mut villager).inventory.push(patched);
+            let mut tool = ItemStack::new("minecraft:diamond_pickaxe", 1);
+            tool.damage = 12;
+            villager.extra.trade = Some(Box::new(Trader {
+                offers: vec![MerchantOffer {
+                    base_cost_a: ItemCost {
+                        stack: ItemStack::new("minecraft:emerald", 7),
+                    },
+                    cost_b: None,
+                    result: tool.clone(),
+                    uses: 0,
+                    max_uses: 4,
+                    reward_exp: true,
+                    special_price_diff: 0,
+                    demand: 0,
+                    price_multiplier: 0.0,
+                    xp: 3,
+                }],
+                ..Trader::default()
+            }));
+            let mut passenger = mob(2, "minecraft:pillager");
+            assert!(passenger.extra.equipment.get(MAINHAND).is_none());
+            passenger.extra.equipment.set(OFFHAND, Some(tool));
+            let maps = crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla();
+            let (mut level, difficulty) = hook.context(data, maps, "minecraft:plains", &[]);
+            let mut random = LegacyRandom::new(4096);
+            #[cfg(feature = "rng-trace")]
+            sunrise_core::random::trace::set(true);
+            let created = run_with_region_random(
+                &mut level,
+                &mut random,
+                difficulty,
+                &mut passenger,
+                Reason::Structure,
+                &mut None,
+            )
+            .unwrap();
+            #[cfg(feature = "rng-trace")]
+            let draws = {
+                sunrise_core::random::trace::set(false);
+                let draws = sunrise_core::random::trace::take();
+                assert!(!draws.is_empty());
+                draws
+            };
+            #[cfg(not(feature = "rng-trace"))]
+            let draws = Vec::<String>::new();
+            assert!(created.is_empty());
+            passenger.extra.mount = Some(villager.core.id);
+
+            let tag = Tag::Compound(tree(
+                &[(villager, None), (passenger, None)],
+                0,
+                "minecraft:overworld",
+                &data.items,
+                &data.variants,
+            ));
+            assert!(matches!(
+                tag.get("Offers").and_then(|offers| offers.get("Recipes")),
+                Some(Tag::List(recipes)) if recipes.len() == 1
+            ));
+            let Some(Tag::List(inventory)) = tag.get("Inventory") else {
+                panic!("missing inventory");
+            };
+            let [stack] = inventory.as_slice() else {
+                panic!("expected one stack");
+            };
+            let components = stack.get("components").unwrap();
+            assert!(components.get("!minecraft:tool").is_some());
+            assert!(components.get("!minecraft:food").is_none());
+            assert!(components.get("minecraft:damage").is_none());
+            let Some(Tag::List(passengers)) = tag.get("Passengers") else {
+                panic!("missing passenger");
+            };
+            let [passenger] = passengers.as_slice() else {
+                panic!("expected one passenger");
+            };
+            let equipment = passenger.get("equipment").unwrap();
+            let weapon = equipment.get("mainhand").unwrap();
+            assert_eq!(
+                weapon.get("id"),
+                Some(&Tag::String("minecraft:crossbow".into()))
+            );
+            assert!(matches!(
+                weapon.get("components").and_then(|patch| patch.get("minecraft:enchantments")),
+                Some(Tag::Compound(enchantments)) if !enchantments.is_empty()
+            ));
+            let damage = equipment
+                .get("offhand")
+                .and_then(|stack| stack.get("components"))
+                .and_then(|components| components.get("minecraft:damage"));
+            assert_eq!(damage, Some(&Tag::Int(12)));
+            let bytes = write_named(
+                &NamedTag {
+                    name: "".into(),
+                    tag,
+                },
+                Limits::templates(),
+            )
+            .unwrap();
+            (bytes, random.state(), draws)
+        };
+
+        let actual = write(&data);
+        let legacy =
+            Items::catalog(&root, &sunrise_world::loot::PackOverlay::NONE, defaults).unwrap();
+        assert_eq!(data.items.item_tags, legacy.item_tags);
+        data.items = Arc::new(legacy);
+        assert_eq!(actual, write(&data));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn structure_mob_catalog_is_shared_across_dimensions() {
+        let root = crate::prepared_test_root::prepared_root(&[FINALIZER_INPUTS]);
+        let item_data =
+            crate::test_resources::item_data(&root, DataLoadOrigin::ServerDataLoad).unwrap();
+        let overworld =
+            StructureMobFinalizer::new(root.clone(), "minecraft:overworld", item_data.clone());
+        let nether = StructureMobFinalizer::new(root, "minecraft:the_nether", item_data);
+        let items = &overworld.data().unwrap().items;
+        assert!(Arc::ptr_eq(items, &nether.data().unwrap().items));
+        let items = Arc::downgrade(items);
+        drop(overworld);
+        drop(nether);
+        assert!(items.upgrade().is_none());
+    }
 
     #[test]
     #[ignore = "daily"]

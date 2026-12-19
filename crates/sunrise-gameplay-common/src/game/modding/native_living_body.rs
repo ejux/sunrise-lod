@@ -195,7 +195,7 @@ pub(in crate::game) fn body_kind(
 /// any other entity's by id.
 pub(in crate::game) fn body_holder(body: LivingBody<'_>) -> Option<mod_api::Holder> {
     Some(match body {
-        LivingBody::Mob(m) => mod_api::Holder::Entity(m.id),
+        LivingBody::Mob(m) => mod_api::Holder::Entity(m.core.id),
         LivingBody::Player(p) => mod_api::Holder::Player(p.uuid?),
         LivingBody::Stand(s) | LivingBody::Dragon(s) => mod_api::Holder::Entity(s.id),
     })
@@ -212,7 +212,7 @@ pub fn body_no_ai(body: LivingBody<'_>) -> Option<bool> {
 /// An armor stand's body.
 pub(in crate::game) fn stand_body(a: &sunrise_sim::entities::ArmorStand) -> LivingBody<'_> {
     LivingBody::Stand(FixedBody {
-        id: a.id,
+        id: a.core.id,
         health: &a.health,
         live: &a.live,
         equipment: &a.equipment,
@@ -242,7 +242,7 @@ pub struct BodyReads<'a> {
 impl mod_api::__private::LivingReads for BodyReads<'_> {
     fn living_entity(&self, _: LivingParty) -> Option<mod_api::EntityRef> {
         let id = match self.body {
-            LivingBody::Mob(m) => m.id,
+            LivingBody::Mob(m) => m.core.id,
             LivingBody::Player(p) => crate::game::entity_ids::entity_id_bits(p.id),
             LivingBody::Stand(s) | LivingBody::Dragon(s) => s.id,
         };
@@ -395,11 +395,14 @@ pub trait NativeLivingBodyGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?,
+                    .find(|m| m.core.id == id && !m.removed)?,
             ),
-            Target::Stand(id) => {
-                stand_body(self.entities.armor_stands.iter().find(|a| a.id == id)?)
-            }
+            Target::Stand(id) => stand_body(
+                self.entities
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.core.id == id)?,
+            ),
             Target::Dragon(id) => {
                 dragon_body(self.entities.dragon.as_ref().filter(|d| d.id == id)?)
             }
@@ -465,7 +468,7 @@ pub trait NativeLivingBodyGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                     .ok_or(mod_api::EntityReadError::Stale)?;
                 visit_mob_effects(mob, visit)
             }
@@ -500,7 +503,7 @@ pub trait NativeLivingBodyGameExt3<'__sg>: crate::game::SideGame<'__sg> {
             Target::Player => self.used_hand(),
             Target::Guest(conn) => self.side_guest_used_hand(conn),
             Target::Mob(id) => {
-                let mob = self.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.entities.mobs.iter().find(|m| m.core.id == id)?;
                 spear_use::is_using_item(mob).then_some(if mob.extra.using_off_hand {
                     Hand::Off
                 } else {
@@ -531,7 +534,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .extra
                     .fall_fly_ticks,
             ),
@@ -551,7 +554,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .extra
                     .fall_flying,
             ),
@@ -571,7 +574,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                     .map(villager::sleeping)
                     .unwrap_or(false),
             ),
@@ -594,7 +597,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?,
+                    .find(|m| m.core.id == id && !m.removed)?,
             ),
             _ => None,
         }
@@ -622,7 +625,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .ai
                     .no_jump_delay,
             ),
@@ -656,8 +659,8 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
-                (m.position, false, m.extra.fall_flying)
+                    .find(|m| m.core.id == id && !m.removed)?;
+                (m.core.position, false, m.extra.fall_flying)
             }
             _ => return None,
         };
@@ -681,7 +684,7 @@ pub trait NativeLivingBodyGameExt4<'__sg>: crate::game::SideGame<'__sg> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .extra
                     .age
                     < 0,
@@ -786,14 +789,18 @@ pub trait NativeLivingBodyGameExt5<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?
+                    .find(|m| m.core.id == id && !m.removed)?
                     .dims_in_pose(pose);
                 Some([w, h, e])
             }
             // ArmorStand.getDefaultDimensions ignores the pose: a marker's
             // box is empty, a small stand's BABY_DIMENSIONS, else the type's.
             Target::Stand(id) => {
-                let a = self.entities.armor_stands.iter().find(|a| a.id == id)?;
+                let a = self
+                    .entities
+                    .armor_stands
+                    .iter()
+                    .find(|a| a.core.id == id)?;
                 let dims = if a.marker {
                     (0.0, 0.0, 0.0)
                 } else {
@@ -883,7 +890,7 @@ pub trait NativeLivingBodyGameExt6<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)
+                .find(|m| m.core.id == id && !m.removed)
                 .ok_or(EntityReadError::Stale)?
                 .kind
                 .id
@@ -925,7 +932,7 @@ pub trait NativeLivingBodyGameExt6<'__sg>: crate::game::SideGame<'__sg> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == mob && !m.removed)
+                    .find(|m| m.core.id == mob && !m.removed)
                     .ok_or(EntityReadError::Stale)?;
                 mob_attribute_modifiers(m, catalog, id)
             }
@@ -933,7 +940,7 @@ pub trait NativeLivingBodyGameExt6<'__sg>: crate::game::SideGame<'__sg> {
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == stand)
+                .find(|a| a.core.id == stand)
                 .ok_or(EntityReadError::Stale)?
                 .live
                 .modifiers(catalog, "minecraft:armor_stand", id, Vec::new),

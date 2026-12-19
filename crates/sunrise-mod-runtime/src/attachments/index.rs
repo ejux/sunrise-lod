@@ -446,7 +446,7 @@ mod tests {
     }
     use super::*;
     use crate::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
+        AttachmentCodec, AttachmentError, AttachmentType, Attachments, CodecContext, Holder,
     };
     use sunrise_core::nbt::Tag;
 
@@ -455,8 +455,8 @@ mod tests {
         name: "value",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n| Ok([("value".into(), Tag::Int(*n))].into()),
-            decode: |form| match form.get(&"value".into()) {
+            encode: |n, _| Ok(Some([("value".into(), Tag::Int(*n))].into())),
+            decode: |form, _| match form.get(&"value".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -560,7 +560,7 @@ mod tests {
     fn saved_entries_join_without_a_typed_read_and_remain_snapshot_values() {
         let mut source = Attachments::default();
         VALUE.set(&mut source, Holder::Level, 42).unwrap();
-        let nbt = source.try_to_nbt().unwrap();
+        let nbt = source.try_to_nbt(CodecContext::empty()).unwrap();
         let loaded = Attachments::from_nbt(nbt.clone());
         let raw = loaded.entry("test", "value").unwrap().unwrap().clone();
         let mut index = AttachmentIndex::default();
@@ -572,7 +572,7 @@ mod tests {
         index.set(&owner, &key("value"), entry(99)).into_result();
         assert_eq!(values(&before), [(1, 42)]);
         assert_eq!(values(&index.snapshot(&key("value"))), [(1, 99)]);
-        assert_eq!(loaded.try_to_nbt().unwrap(), nbt);
+        assert_eq!(loaded.try_to_nbt(CodecContext::empty()).unwrap(), nbt);
     }
 
     #[test]

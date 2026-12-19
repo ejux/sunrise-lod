@@ -79,7 +79,11 @@ pub(in crate::game) fn player_tracking_body(player: &PlayerMotion) -> TrackingBo
 pub(in crate::game) fn mob_tracking_body(mob: &Mob) -> TrackingBody {
     let (width, height, _) = mob.dims();
     TrackingBody {
-        feet: [mob.position.x, mob.position.y, mob.position.z],
+        feet: [
+            mob.core.position.x,
+            mob.core.position.y,
+            mob.core.position.z,
+        ],
         width,
         height,
     }

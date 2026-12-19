@@ -3,7 +3,7 @@ use super::*;
 /// Difficulty ids, in the cycle button's order.
 pub use sunrise_server_files::properties::DIFFICULTIES;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Level {
     pub name: String,
     pub seed: i64,
@@ -124,6 +124,76 @@ pub struct Level {
     pub singleplayer_file: bool,
 }
 
+impl Default for Level {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            seed: 0,
+            generator: None,
+            creative: false,
+            game_mode: 0,
+            previous_game_mode: None,
+            time: 0,
+            day_time: 0,
+            end_clock: None,
+            spawn: None,
+            respawn_elsewhere: None,
+            position: None,
+            rotation: [0.0; 2],
+            // `LivingEntity` starts at `getMaxHealth()` (20.0 for players), and
+            // `FoodData` starts at `foodLevel = 20`, `saturationLevel = 5.0F`;
+            // absent NBT keys keep those values in `readAdditionalSaveData`.
+            health: 20.0,
+            absorption: 0.0,
+            food: 20,
+            saturation: 5.0,
+            inventory: Vec::new(),
+            inventory_components: HashMap::new(),
+            xp_seed: 0,
+            seen_credits: false,
+            post_effects: Vec::new(),
+            last_death: None,
+            active_effects: Vec::new(),
+            ender_items: Vec::new(),
+            recipe_book: Default::default(),
+            xp_level: 0,
+            xp_progress: 0.0,
+            xp_total: 0,
+            player_score: 0,
+            weather: Default::default(),
+            dimension: String::new(),
+            world_spawn: None,
+            world_spawn_angle: [0.0; 2],
+            world_spawn_dimension: None,
+            difficulty: String::new(),
+            hardcore: false,
+            difficulty_locked: false,
+            allow_commands: None,
+            data_packs: None,
+            enabled_features: Default::default(),
+            saved_mods: None,
+            game_rules: BTreeMap::new(),
+            rule_registry: Default::default(),
+            player_uuid: None,
+            selected_slot: 0,
+            motion: [0.0; 3],
+            fall_distance: 0.0,
+            on_ground: false,
+            fall_flying: false,
+            player_impulse_grace: None,
+            player_fall_particles: None,
+            food_exhaustion: 0.0,
+            food_tick_timer: 0,
+            flying: false,
+            fly_speed: None,
+            abilities: None,
+            root_vehicle: None,
+            player_extra: None,
+            singleplayer_file: false,
+        }
+    }
+}
+
 impl Level {
     /// `PrimaryLevelData.setDifficulty`: the level data holds the world's
     /// difficulty, so the game and the file follow each other and a world
@@ -241,9 +311,6 @@ impl Level {
             creative: n(data.get("GameType")) == 1,
             game_mode: n(data.get("GameType")) as i32,
             time: n(data.get("Time")),
-            health: 20.0,
-            food: 20,
-            saturation: 5.0,
             dimension: "minecraft:overworld".into(),
             difficulty: "normal".into(),
             ..Self::default()

@@ -4,6 +4,7 @@
 //! side of them.
 use super::Dim;
 use crate::game::ServerGame;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use std::collections::{HashMap, HashSet};
 use sunrise_core::nbt::Tag;
 use sunrise_core::{
@@ -596,7 +597,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|m| raider::state(m).is_some_and(|s| s.raid_id == Some(id)))
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         for mob_id in targets {
             self.add_mob_effect(
@@ -634,7 +635,7 @@ impl crate::game::ServerGame<'_> {
         except: Option<u32>,
     ) -> f32 {
         self.raid_members(id)
-            .filter(|m| Some(m.id) != except)
+            .filter(|m| Some(m.core.id) != except)
             .fold(0.0, |a, m| a + m.health)
     }
     /// The bar update the last hurt raider of a raid asked for
@@ -651,7 +652,7 @@ impl crate::game::ServerGame<'_> {
             .unwrap_or(0);
         let last = self
             .raid_members(id)
-            .filter_map(|m| raider::state(m).map(|s| (s.hurt_seq, m.id, s.pre_hurt_health)))
+            .filter_map(|m| raider::state(m).map(|s| (s.hurt_seq, m.core.id, s.pre_hurt_health)))
             .filter(|h| h.0 > seen)
             .max_by_key(|h| h.0);
         let Some((seq, mob, before)) = last else {
@@ -673,9 +674,9 @@ impl crate::game::ServerGame<'_> {
             }
             let Some(s) = raider::state(m) else { continue };
             let Some(id) = s.raid_id else { continue };
-            let position = block_of(m.position);
+            let position = block_of(m.core.position);
             out.entry(id).or_default().push(RaiderInfo {
-                id: m.id,
+                id: m.core.id,
                 wave: s.wave,
                 health: m.health,
                 position,
@@ -703,7 +704,7 @@ impl crate::game::ServerGame<'_> {
             .filter_map(|m| {
                 let s = raider::state(m)?;
                 (!s.registered).then_some(())?;
-                Some((m.id, s.raid_id?, s.wave, m.health, s.patrol_leader))
+                Some((m.core.id, s.raid_id?, s.wave, m.health, s.patrol_leader))
             })
             .collect();
         for (mob, id, wave, health, leader) in pending {
@@ -719,7 +720,13 @@ impl crate::game::ServerGame<'_> {
                 }
                 None => false,
             };
-            if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob) {
+            if let Some(m) = self
+                .common
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == mob)
+            {
                 let s = raider::state_mut(m);
                 s.registered = true;
                 if !known {
@@ -800,14 +807,26 @@ impl crate::game::ServerGame<'_> {
             Action::Spawn { pos, wave, spawns } => self.spawn_wave(id, pos, wave, &spawns),
             Action::Horn { pos, seed } => self.raid_horn(id, pos, seed),
             Action::Remove { id: mob } => {
-                if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == mob)
+                {
                     let s = raider::state_mut(m);
                     s.raid_id = None;
                     s.active_raid = false;
                 }
             }
             Action::SetOutside { id: mob, ticks } => {
-                if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == mob)
+                {
                     raider::state_mut(m).ticks_outside_raid = ticks;
                 }
             }
@@ -957,7 +976,12 @@ impl crate::game::ServerGame<'_> {
             f64::from(pos[2]) + 0.5,
         ];
         let id = self.spawn_event_mob(kind.entity(), at, leader, raider::Reason::Event)?;
-        let m = self.common.entities.mobs.iter_mut().find(|m| m.id == id)?;
+        let m = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)?;
         let s = raider::state_mut(m);
         s.raid_id = Some(raid_id);
         s.wave = wave;
@@ -980,7 +1004,7 @@ impl crate::game::ServerGame<'_> {
         reason: raider::Reason,
     ) -> Option<u32> {
         let t = self.common.res.mob_types().get(kind).cloned()?;
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         let mut mob = Mob::new(
             self.server.next_entity,
             t,
@@ -1003,7 +1027,7 @@ impl crate::game::ServerGame<'_> {
         if !self.finalize_with(&mut mob, spawn_reason, None) {
             return None;
         }
-        let id = mob.id;
+        let id = mob.core.id;
         self.common.entities.mobs.push(mob);
         self.admit_new_mobs(self.common.entities.mobs.len() - 1);
         Some(id)
@@ -1023,7 +1047,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|m| m.species() == Species::IronGolem)
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         // Living leaders and carried riders.
         let mut leaders: HashSet<(i32, i32)> = HashSet::new();
@@ -1040,7 +1064,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(v) = m.extra.mount {
                 ridden.insert(v);
             }
-            positions.push((m.id, m.position, s.active_raid));
+            positions.push((m.core.id, m.core.position, s.active_raid));
         }
         let banners: Vec<(usize, u32, Vec3)> = self
             .common
@@ -1053,7 +1077,7 @@ impl crate::game::ServerGame<'_> {
                     && e.stack.data().is_some_and(|d| d.ominous_banner)
                     && e.pickup_delay == 0
             })
-            .map(|(i, e)| (i, e.id, e.position))
+            .map(|(i, e)| (i, e.core.id, e.core.position))
             .collect();
         let mut taken: Vec<usize> = Vec::new();
         let mut collectors: Vec<(usize, u32)> = Vec::new();
@@ -1067,10 +1091,10 @@ impl crate::game::ServerGame<'_> {
                 continue;
             }
             let alive = m.alive();
-            let position = m.position;
+            let position = m.core.position;
             let block = block_of(position);
             let in_village = sections_to_village(centers, section(block)) <= 1;
-            let has_rider = ridden.contains(&m.id);
+            let has_rider = ridden.contains(&m.core.id);
             let target_golem =
                 matches!(m.ai.target, Some(sunrise_sim::mobs::Who::Mob(t)) if golems.contains(&t));
             let target_player = m.ai.target == Some(sunrise_sim::mobs::Who::Player);
@@ -1118,7 +1142,7 @@ impl crate::game::ServerGame<'_> {
                 && m.ai.no_action_time <= 2400
                 && let Some((id, _)) = raids.nearby(block)
             {
-                joins.push((m.id, id, health));
+                joins.push((m.core.id, id, health));
             }
             // PathfindToRaidGoal.tick: recruitNearby, only while the goal runs.
             if std::mem::take(&mut s.recruit_due)
@@ -1167,9 +1191,9 @@ impl crate::game::ServerGame<'_> {
                     if p.distance_squared(position) < 1.414 * 1.414 {
                         // pickUpItem: the banner becomes the wave's leader.
                         taken.push(*i);
-                        collectors.push((*i, m.id));
+                        collectors.push((*i, m.core.id));
                         leaders.insert((id, s.wave));
-                        new_leaders.push((id, s.wave, m.id));
+                        new_leaders.push((id, s.wave, m.core.id));
                         s.banner_at = None;
                         s.patrol_leader = true;
                         s.patrolling = true;
@@ -1200,7 +1224,7 @@ impl crate::game::ServerGame<'_> {
                     && (p.x - at.x).abs() <= 16.0
                     && (p.y - at.y).abs() <= 16.0
                     && (p.z - at.z).abs() <= 16.0
-                    && let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == *mid)
+                    && let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == *mid)
                     && raider::state(m).is_some_and(|s| s.can_join_raid && s.raid_id != Some(id))
                     && m.alive()
                     && m.ai.no_action_time <= 2400
@@ -1227,7 +1251,13 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == mob) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == mob)
+        else {
             return;
         };
         let s = raider::state_mut(m);
@@ -1338,7 +1368,7 @@ impl crate::game::ServerGame<'_> {
         };
         let (leader, wave) = (s.patrol_leader, s.wave);
         self.flush_raid_bar(id);
-        let living = self.remaining_raider_health(id, Some(m.id));
+        let living = self.remaining_raider_health(id, Some(m.core.id));
         let uuid = self.player_uuid_of(killer);
         if let Some(r) = self.server.raiding.0.level.raids.get_mut(id) {
             if leader {
@@ -1350,7 +1380,13 @@ impl crate::game::ServerGame<'_> {
             r.remove_from_raid(m.health, false, living);
             self.server.raiding.0.level.raids.dirty = true;
         }
-        if let Some(dead) = self.common.entities.mobs.iter_mut().find(|x| x.id == m.id) {
+        if let Some(dead) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|x| x.core.id == m.core.id)
+        {
             raider::state_mut(dead).raid_id = None;
         }
     }
@@ -1368,7 +1404,7 @@ impl crate::game::ServerGame<'_> {
             if m.species() != Species::Villager {
                 continue;
             }
-            let at = block_of(m.position);
+            let at = block_of(m.core.position);
             let (status, wave) = match raids.nearby(at) {
                 Some((id, r)) => {
                     let alive = infos.get(&id).map_or(0, Vec::len);
@@ -1390,7 +1426,7 @@ impl crate::game::ServerGame<'_> {
             ext.raid = status;
             ext.raid_wave = wave;
             if !m.no_ai && matches!(status, mobs_villager::PRE_RAID | mobs_villager::RAID) {
-                ongoing.push(m.id);
+                ongoing.push(m.core.id);
             }
         }
         // Villager.customServerAiStep: a 1 in 100 chance each tick, in an
@@ -1416,10 +1452,10 @@ impl crate::game::ServerGame<'_> {
     /// Entity event 42 for villager `id`: the guests get the byte, and this
     /// game draws `AbstractVillager.addParticlesAroundSelf(SPLASH)` itself.
     pub(in crate::game::server_side) fn mob_raid_splash(&mut self, id: u32) {
-        let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return;
         };
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         self.lan_entity_event(id as i32, 42, at);
         self.common.particles_around_mob(
             id,
@@ -1720,19 +1756,19 @@ impl crate::game::ServerGame<'_> {
                 .common
                 .persist
                 .uuids
-                .get(&m.id)
+                .get(&m.core.id)
                 .copied()
                 .ok_or("raid observation: actor UUID is not registered")?;
             let tag = sunrise_sim::entity_nbt::mob_to_nbt(
                 m,
                 uuid,
-                self.common.persist.raw.get(&m.id),
+                self.common.persist.raw.get(&m.core.id),
                 Some(self.common.pack.assets.registry),
                 |other| self.common.persist.uuid_of(other),
                 self.common.res.items(),
             );
             Ok(json!({"uuid":uuid,"type":m.kind.id,"health":m.health,
-                "pos":[m.position.x,m.position.y,m.position.z],"noai":m.no_ai,
+                "pos":[m.core.position.x,m.core.position.y,m.core.position.z],"noai":m.no_ai,
                 "home":m.extra.bed.map(|p| p.to_vec()).unwrap_or_default(),
                 "raid_id":raider::state(m).and_then(|s|s.raid_id).unwrap_or(-1),
                 "nbt":sunrise_game_data::snbt::to_snbt(&tag)}))
@@ -1761,7 +1797,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && m.species() == Species::Villager)
+                .find(|m| m.core.id == id && m.species() == Species::Villager)
                 .ok_or("raid observation: actor is not a villager")?;
             villagers.push(observe(m)?);
         }

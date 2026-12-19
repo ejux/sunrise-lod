@@ -92,22 +92,30 @@ impl crate::game::ClientGame<'_> {
             .flatten()
             .any(|s| gold_tag.is_some_and(|t| t.contains(&*s.item)));
         let vehicle = self.common.riding.and_then(|id| {
-            if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+            if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
                 let w = 0.6875;
                 return Some(Vehicle {
                     nautilus: false,
                     bounds: Aabb::new(
-                        Vec3::new(b.position.x - w, b.position.y, b.position.z - w),
-                        Vec3::new(b.position.x + w, b.position.y + 0.5625, b.position.z + w),
+                        Vec3::new(
+                            b.core.position.x - w,
+                            b.core.position.y,
+                            b.core.position.z - w,
+                        ),
+                        Vec3::new(
+                            b.core.position.x + w,
+                            b.core.position.y + 0.5625,
+                            b.core.position.z + w,
+                        ),
                     ),
-                    velocity: b.velocity,
+                    velocity: b.core.velocity,
                 });
             }
-            let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+            let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
             matches!(m.species(), Species::Nautilus | Species::ZombieNautilus).then(|| Vehicle {
                 nautilus: true,
                 bounds: m.bounds(),
-                velocity: m.velocity,
+                velocity: m.core.velocity,
             })
         });
         Some(PlayerView {

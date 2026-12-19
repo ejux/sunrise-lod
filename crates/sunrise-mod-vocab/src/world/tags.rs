@@ -282,6 +282,21 @@ pub trait Tags {
     fn registry_tag(&self, _registry: &Identifier, _tag: &Identifier) -> TagMembers<Identifier> {
         TagMembers::Unavailable
     }
+    /// Every tag name currently bound in `registry`, including empty tags, each once in no
+    /// specified order (`HolderLookup.RegistryLookup.listTagIds`). Covers the same registries as
+    /// [`registry_tag`](Self::registry_tag), plus the custom registries of the mod-to-mod set by
+    /// their registry identifier. Read the members of one with `registry_tag` or the typed reads.
+    ///
+    /// A loaded registry with no tags returns an empty list. `None` means this side has no tags
+    /// for that registry (an unknown registry, or tags not loaded yet); it never returns a
+    /// partial list. A client sees only the tags its server sent. This does not allocate tag
+    /// keys: call [`key`](Self::key) for a name you need a key for.
+    ///
+    /// Each call builds a new list of every tag of the registry: keep it out of per-tick and
+    /// per-entity hooks, and read it again on `tags_updated`.
+    fn registry_tag_names(&self, _registry: &Identifier) -> Option<Vec<Identifier>> {
+        None
+    }
     // hidden: typed custom-registry tag reads live on `dyn Tags`; this object-safe method is plumbing.
     #[doc(hidden)]
     fn custom_tag_entries(&self, _registry: &str, _tag: TagKey) -> TagMembers<Identifier> {

@@ -164,6 +164,8 @@ fn setup(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> &'static ModMenuT
         links: vec![],
         asks_still_valid: false,
         opening_item: None,
+        block_openers: sunrise_sim::lan::menu::Slots::Block(STATION)
+            .block_openers(&game.world, Some(STATION)),
         opener_block: None,
         removed: false,
         slot_changed_seen: None,

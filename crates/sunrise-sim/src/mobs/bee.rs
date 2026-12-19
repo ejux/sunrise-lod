@@ -399,7 +399,7 @@ pub fn hurt(m: &mut Mob) {
 /// the stinger and the poison, and the sound, only when the hit lands
 /// (`MobEvent::Sting`); a refused hit puts the stinger and the anger back.
 pub fn sting(m: &mut Mob, who: Who, cx: &mut Cx) {
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     let amount = (m.attrs.attack_damage as i32) as f32;
     // `Bee.doHurtTarget`: any living target is poisoned when the hit lands,
     // 10 s on normal and 18 s on hard. Easy adds none.
@@ -410,9 +410,10 @@ pub fn sting(m: &mut Mob, who: Who, cx: &mut Cx) {
     };
     let source = Damage {
         kind: DamageKind::Sting,
-        attacker: Some(Who::Mob(m.id)),
+        attacker: Some(Who::Mob(m.core.id)),
         from: Some(from),
         direct: None,
+        direct_on_fire: false,
         attacker_species: Some(crate::mobs::species::vanilla_id(Species::Bee)),
     };
     cx.events.push(cx.w.route_player_event(MobEvent::Sting {
@@ -464,9 +465,9 @@ pub fn sting_refused(m: &mut Mob) {
 
 fn block_pos(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// `Bee.closerThan`: `Vec3i.closerThan` from the bee's block.
@@ -721,7 +722,11 @@ impl Goal for EnterHive {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let close = get(m).and_then(|b| b.hive).is_some_and(|h| {
             let d = |i: usize, v: f64| f64::from(h[i]) + 0.5 - v;
-            let (x, y, z) = (d(0, m.position.x), d(1, m.position.y), d(2, m.position.z));
+            let (x, y, z) = (
+                d(0, m.core.position.x),
+                d(1, m.core.position.y),
+                d(2, m.core.position.z),
+            );
             x * x + y * y + z * z < 4.0
         });
         let mut enter = false;
@@ -741,7 +746,10 @@ impl Goal for EnterHive {
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         if let Some(hive) = get(m).and_then(|b| b.hive).filter(|_| hive_valid(m, cx.w)) {
-            cx.events.push(MobEvent::EnterHive { mob: m.id, hive });
+            cx.events.push(MobEvent::EnterHive {
+                mob: m.core.id,
+                hive,
+            });
         }
     }
 }
@@ -975,7 +983,7 @@ impl Goal for Pollinate {
         if m.random.next_float() < 0.05 && self.successful > self.last_sound + 60 {
             self.last_sound = self.successful;
             if !m.silent {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 m.outbox
                     .push(MobEvent::Sound("entity.bee.pollinate", at, 1.0, 1.0));
             }
@@ -1331,9 +1339,9 @@ impl Goal for Wander {
         let dir = match far_hive {
             Some(h) => {
                 let v = [
-                    f64::from(h[0]) + 0.5 - m.position.x,
-                    f64::from(h[1]) + 0.5 - m.position.y,
-                    f64::from(h[2]) + 0.5 - m.position.z,
+                    f64::from(h[0]) + 0.5 - m.core.position.x,
+                    f64::from(h[1]) + 0.5 - m.core.position.y,
+                    f64::from(h[2]) + 0.5 - m.core.position.z,
                 ];
                 // Vec3.normalize.
                 let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -1503,7 +1511,7 @@ mod tests {
             },
             |w, _| {
                 let mut m = bee();
-                m.position = Vec3::new(0.5, 64.0, 0.5);
+                m.core.position = Vec3::new(0.5, 64.0, 0.5);
                 let mut test_level = crate::health::TestLevel::new(1);
                 let mut events = Vec::new();
                 // The goal grows on a 1-in-reduced(30) roll.

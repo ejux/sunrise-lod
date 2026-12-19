@@ -1,6 +1,6 @@
 #![cfg(feature = "client")]
 use crate::game::server_side::native_entity_refs::tests::with_client_game;
-use mod_api::{AttachmentCodec, AttachmentDescriptor, AttachmentKey, Host};
+use mod_api::{AttachmentCodec, AttachmentDescriptor, AttachmentKey, AttachmentSyncCodec, Host};
 use std::sync::{Arc, Mutex};
 use sunrise_gameplay_common::game::remote::{Holder, Tag};
 use sunrise_mod_runtime::attachments::AttachmentSync;
@@ -11,8 +11,16 @@ use {
 };
 
 const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |c| match c.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(mod_api::AttachmentError::Decode),
+    },
+};
+
+const VALUE_SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+    encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
     },
@@ -26,7 +34,7 @@ impl mod_api::Hooks for MirrorMod {
             .register_attachment_type(
                 AttachmentDescriptor::new("mirror:value", || 73i32)
                     .serialize(VALUE_CODEC)
-                    .sync(VALUE_CODEC),
+                    .sync(VALUE_SYNC_CODEC),
             )
             .unwrap();
         *self.0.lock().unwrap() = Some(key);

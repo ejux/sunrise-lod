@@ -6,50 +6,38 @@ computer builds a native mod for the exact game it runs.
 
 ## Registering your repository
 
-Register a repository once, before its first release. Its default branch must already hold, for each package:
+Register your public GitHub repository once before its first release. Sign in at
+[Register a mod](https://playsunrise.net/mods/submit) with a GitHub account that administers the repository
+and submit its URL. The registry opens a pull request to track the repository and merges it automatically
+when its checks pass. The same registration covers packages at the root and in subfolders.
 
-- `sunrise-mod.toml`, which `cargo sunrise-mod check` accepts;
-- a complete [`page.toml` and screenshots](#your-mods-page);
-- the release workflow caller. `cargo sunrise-mod new` writes it for a new project. For an existing repository or
-  a package in a subfolder, run `cargo sunrise-mod release setup` from the mod's folder on a clean tree, then
-  commit and push the result.
-
-The repository must be public. Sign in at [Submit a mod](https://playsunrise.net/mods/submit) with a GitHub account
-that administers it, and enter its URL. A repository with packages in subfolders lists one package folder per line,
-with `.` for a package at the root. The form checks those files on the default branch, then opens a registration
-pull request on [sunrise-org/sunrise-mods](https://github.com/sunrise-org/sunrise-mods) that gives each package a
-permanent project ID. A reviewer approves it after checking that you administer the repository and that the
-project is not claiming someone else's. This approves no code: each release is reviewed on its own. Two separate
-projects may use the same mod ID, so a port can sit beside the mod it replaces.
-
-You can also register by opening a
+For a repository owned by your personal GitHub account, you can also open a
 [Register a repository](https://github.com/sunrise-org/sunrise-mods/issues/new?template=register.yml) issue on
-sunrise-org/sunrise-mods, from a GitHub account that administers the repository. Without a browser, for example
-from an agent, open it with the [GitHub CLI](https://cli.github.com/). `gh issue create --template` cannot fill an
-issue form's fields, so write the body with the form's headings:
+sunrise-org/sunrise-mods. With the [GitHub CLI](https://cli.github.com/), supply the form's Repository field:
 
 ```sh
 gh issue create -R sunrise-org/sunrise-mods \
   --title "Register <owner>/<repository>" \
   --body "### Repository
 
-https://github.com/<owner>/<repository>
-
-### Package folders
-
-_No response_"
+https://github.com/<owner>/<repository>"
 ```
 
-Leave `_No response_` under **Package folders** for a mod at the repository's root; otherwise list one folder per
-line, each holding a `sunrise-mod.toml`. Registration reads the default branch only. A maintainer then checks that
-you administer the repository, opens the registration pull request and links it on the issue, so this route waits
-for a person where the form answers at once. Registering lists nothing: your project appears on Discover once its
-first release is reviewed and merged.
+The registry bot replies on the issue. For an organisation's repository, use the web form with an account
+that administers it. Wait for the registration pull request to merge before publishing.
 
 ## Releasing
 
 `release` is in the [newest tool from main](../start/install-tool.md#newest-tool-from-main). A Nightly's tool that
 lacks it answers `"release" is not a cargo sunrise-mod command`.
+
+Before its first release, prepare each package with:
+
+- `sunrise-mod.toml`, with the mod ID and, for a native mod, a `[native]` table;
+- a complete [`page.toml` and screenshots](#your-mods-page);
+- a release workflow caller. `cargo sunrise-mod new` scaffolds it. For an existing package, run
+  `cargo sunrise-mod release setup` from the package's folder on a clean working tree, then commit and push
+  the result.
 
 Commit your mod's source, its page, and `Cargo.lock` for a native mod. The lock must match the pinned SDK:
 `cargo sunrise-mod pin` keeps it so, and after moving `[native] sunrise` by hand, `cargo sunrise-mod pin <build>`
@@ -92,10 +80,12 @@ updates your caller in the release commit when it has moved, so you never edit t
    page bundle. A separate job, which never unpacks or runs what the build produced, signs both files with a GitHub
    artifact attestation that names your repository and the shared workflow, then publishes them on a GitHub
    release with their attestation bundles. A native `.smod` holds source and `Cargo.lock`, never a compiled library.
-2. The registry bot watches registered repositories. For a new release it opens a pull request on
-   sunrise-org/sunrise-mods that adds the release and updates the project's page. A release whose package is of
-   another kind than the project (a content mod that gained `[native]` code, or the reverse) changes the project's
-   kind in the same pull request and removes the project's earlier releases.
+2. The registry bot watches registered repositories. For a package's first release, it uses the signed release
+   to propose a new project with a permanent project ID, the package kind and the project's page. The project
+   appears in Discover once that release is reviewed and merged. Separate projects can use the same mod ID.
+   Later releases update the existing project's page. If a package changes kind (a content mod that gains
+   `[native]` code, or the reverse), the release pull request changes the project's kind and removes its earlier
+   releases.
 3. The bot's checks run on that pull request. They are static checks plus a compile, and never load the mod in the
    game:
    - the files' format, sizes and SHA-256 hashes, and both attestations against the registered repository, the

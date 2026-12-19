@@ -121,7 +121,7 @@ pub mod sweep_tests {
             sunrise_core::geometry::Vec3::new(to.0, to.1, to.2),
             None,
         );
-        shot.id = id;
+        shot.core.id = id;
         shot.previous = sunrise_core::geometry::Vec3::new(from.0, from.1, from.2);
         shot
     }

@@ -37,7 +37,8 @@ fn a_cancelled_player_packet_sends_the_guest_a_correction() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         let stone = game
@@ -173,7 +174,8 @@ fn a_cancelled_vehicle_packet_sends_the_guest_a_correction() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         let stone = game
@@ -196,7 +198,10 @@ fn a_cancelled_vehicle_packet_sends_the_guest_a_correction() {
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("tick freeze"));
         assert!(game.run_command("summon minecraft:oak_boat 0.5 100 0.5"));
-        let (boat, start) = (game.entities.boats[0].id, game.entities.boats[0].position);
+        let (boat, start) = (
+            game.entities.boats[0].core.id,
+            game.entities.boats[0].core.position,
+        );
         game.lan_host(
             sunrise_gameplay::game::lan::LanSettings {
                 port: 0,
@@ -271,7 +276,7 @@ fn a_cancelled_vehicle_packet_sends_the_guest_a_correction() {
         game.tick_lan_packets();
         // The cancelled move left the boat where it was.
         assert_eq!(
-            game.entities.boats[0].position, start,
+            game.entities.boats[0].core.position, start,
             "the cancelled packet did not move the boat"
         );
         // The hook heard the move with the player cause.

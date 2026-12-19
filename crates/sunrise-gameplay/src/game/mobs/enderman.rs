@@ -41,20 +41,32 @@ impl ServerGame<'_> {
                 (m.species() == Species::Enderman && m.extra.counter2 > 0)
                     || sunrise_sim::mobs::shulker::teleport_pending(m)
             })
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         for id in pending {
             // What `LivingEntity.hurtServer` raised comes first, where the
             // mob was hurt and from its random's next draws: the hurt
             // sound, `InfestedMobEffect.onMobHurt`'s silverfish.
-            let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+            let Some(i) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+            else {
                 continue;
             };
             let hurt = std::mem::take(&mut self.common.entities.mobs[i].outbox);
             if !hurt.is_empty() {
                 self.handle_mob_events(hurt)?;
             }
-            let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+            let Some(i) = self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+            else {
                 continue;
             };
             let shulker = self.common.entities.mobs[i].species() == Species::Shulker;
@@ -75,7 +87,7 @@ impl ServerGame<'_> {
             // The world is read while the mob moves: take it out, then put it
             // back where it was (the mob order stays).
             let mut mob = self.common.entities.mobs.swap_remove(i);
-            let from = mob.position;
+            let from = mob.core.position;
             let mut events = Vec::new();
             // `hitByShulkerBullet` draws its crowding check from the level's random.
             let mut level_random = self.common.world.random.clone();
@@ -97,7 +109,7 @@ impl ServerGame<'_> {
                 }
             }
             self.common.world.random = level_random;
-            let to = mob.position;
+            let to = mob.core.position;
             self.common.entities.mobs.push(mob);
             let last = self.common.entities.mobs.len() - 1;
             self.common.entities.mobs.swap(i, last);
@@ -119,7 +131,7 @@ impl ServerGame<'_> {
         // Runtime ids identify the actual mob in this level. An obsolete attempt
         // must not clear another mob's hand or a subsequently changed stack.
         if !self.common.entities.mobs.iter().any(|m| {
-            m.id == mob
+            m.core.id == mob
                 && m.alive()
                 && !m.removed
                 && m.species() == Species::Enderman
@@ -181,7 +193,7 @@ impl ServerGame<'_> {
             .mobs
             .iter()
             .find(|m| {
-                m.id == mob
+                m.core.id == mob
                     && m.alive()
                     && !m.removed
                     && m.species() == Species::Enderman
@@ -211,7 +223,7 @@ impl ServerGame<'_> {
             Some(candidate.state),
         );
         if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| {
-            m.id == mob
+            m.core.id == mob
                 && !m.removed
                 && m.species() == Species::Enderman
                 && m.extra.carried == Some(carried)

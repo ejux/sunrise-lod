@@ -271,6 +271,12 @@ fn stick_part<P: ItemPart + Clone>(id: &'static str, part: P) {
         false
     })
     .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
+    .unwrap();
 }
 
 /// Claims a use on stone, after telling the player what the block is.
@@ -637,6 +643,12 @@ fn an_inventory_tick_reaches_only_the_parts_of_the_ticked_item() {
         false
     })
     .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
+    .unwrap();
     let mut host = FakeHost::new();
     let stone = crate::__private::part_tests::stack("minecraft:stone", 1, 0);
     let diamond = crate::__private::part_tests::stack("minecraft:diamond", 1, 0);
@@ -755,6 +767,12 @@ fn an_item_update_reaches_only_the_parts_of_the_ticked_item_and_cancels_for_its_
         false
     })
     .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
+    .unwrap();
     let mut host = FakeHost::new();
     let entity = |id| EntityRef::new(WorldEpoch::new(1), id);
     struct TestItemData;
@@ -762,7 +780,7 @@ fn an_item_update_reaches_only_the_parts_of_the_ticked_item_and_cancels_for_its_
         fn position(&self) -> [f64; 3] {
             [0.0; 3]
         }
-        fn velocity(&self) -> [f64; 3] {
+        fn delta_movement(&self) -> [f64; 3] {
             [0.0; 3]
         }
         fn with_stack(&self, _: &mut dyn for<'a> FnMut(crate::ItemStackView<'a>)) {}
@@ -787,7 +805,7 @@ fn an_item_update_reaches_only_the_parts_of_the_ticked_item_and_cancels_for_its_
         fn set_target(&mut self, _: Option<u128>) -> bool {
             false
         }
-        fn set_velocity(&mut self, _: [f64; 3]) -> bool {
+        fn set_delta_movement(&mut self, _: [f64; 3]) -> bool {
             false
         }
     }
@@ -948,6 +966,12 @@ fn a_block_use_hears_the_hand_the_hit_and_the_player() {
     install_parts(&mods, &crate::__private::part_tests::rule_schema(), |_| {
         false
     })
+    .unwrap();
+    mod_vocab::__private::resolve_items([
+        "minecraft:stick",
+        "minecraft:stone",
+        "minecraft:diamond",
+    ])
     .unwrap();
     let mut host = FakeHost::new();
     let mut result = None;
@@ -1410,7 +1434,7 @@ fn scoped_views_reborrow_and_invalidate_after_removal() {
         fn position(&self) -> [f64; 3] {
             [1.0, 2.0, 3.0]
         }
-        fn velocity(&self) -> [f64; 3] {
+        fn delta_movement(&self) -> [f64; 3] {
             self.velocity
         }
         fn rotation(&self) -> [f32; 2] {
@@ -1419,7 +1443,7 @@ fn scoped_views_reborrow_and_invalidate_after_removal() {
         fn uuid(&self) -> u128 {
             0x1234
         }
-        fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+        fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
             self.velocity = velocity;
             true
         }
@@ -1464,10 +1488,10 @@ fn scoped_views_reborrow_and_invalidate_after_removal() {
         assert_eq!(view.handle(), entity_handle);
         assert_eq!(view.kind(), "mymod:robot");
         assert_eq!(view.position(), [1.0, 2.0, 3.0]);
-        assert!(view.set_velocity([0.5, 0.0, -0.5]));
+        assert!(view.set_delta_movement([0.5, 0.0, -0.5]));
         assert!(view.set_rotation(90.0, 15.0));
         view.reset_fall_distance();
-        (view.velocity(), view.rotation())
+        (view.delta_movement(), view.rotation())
     });
     assert_eq!(seen, Some(([0.5, 0.0, -0.5], [90.0, 15.0])));
     // Borrowing host invalidates the fake subject; reborrowing the view returns None.
@@ -1484,7 +1508,7 @@ fn scoped_views_reborrow_and_invalidate_after_removal() {
         fn position(&self) -> [f64; 3] {
             [4.0, 5.0, 6.0]
         }
-        fn velocity(&self) -> [f64; 3] {
+        fn delta_movement(&self) -> [f64; 3] {
             self.velocity
         }
         fn with_stack(&self, _: &mut dyn for<'a> FnMut(crate::ItemStackView<'a>)) {}
@@ -1510,7 +1534,7 @@ fn scoped_views_reborrow_and_invalidate_after_removal() {
         fn set_target(&mut self, _: Option<u128>) -> bool {
             true
         }
-        fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+        fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
             self.velocity = velocity;
             true
         }

@@ -310,7 +310,7 @@ fn elastic_pull_with_distance(
 }
 /// `Entity.checkFallDistanceAccumulation`.
 pub(super) fn check_fall_distance(m: &mut Mob) {
-    if m.velocity.y > -0.5 && m.fall_distance > 1.0 {
+    if m.core.velocity.y > -0.5 && m.fall_distance > 1.0 {
         m.fall_distance = 1.0;
     }
 }
@@ -373,7 +373,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // Leashable.tickLeash: a dying entity cannot interact with the level.
     if !m.alive() {
         events.push(MobEvent::LeashBreak {
-            mob: m.id,
+            mob: m.core.id,
             drop: true,
             sound: false,
         });
@@ -387,7 +387,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         && (p.spectator || !p.alive)
     {
         events.push(MobEvent::LeashBreak {
-            mob: m.id,
+            mob: m.core.id,
             drop: true,
             sound: false,
         });
@@ -403,7 +403,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         // The holder is gone: the lead drops.
         if !matches!(holder, Holder::Player) {
             events.push(MobEvent::LeashBreak {
-                mob: m.id,
+                mob: m.core.id,
                 drop: true,
                 sound: false,
             });
@@ -440,7 +440,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     .sqrt();
     if distance > snap {
         events.push(MobEvent::LeashBreak {
-            mob: m.id,
+            mob: m.core.id,
             drop: true,
             sound: true,
         });
@@ -455,27 +455,27 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             matches!(s.species, Species::Ghast | Species::HappyGhast)));
     let pulled = stretched
         && elastic_pull_with_distance(
-            m.position,
+            m.core.position,
             m.yaw,
             (f64::from(m.width()), f64::from(m.height())),
             &state,
-            m.velocity,
+            m.core.velocity,
             quad,
             elastic,
         )
         .is_some_and(|(force, torque)| {
             m.extra.leash_spin += 10.0 * torque;
             let rel = Vec3::new(
-                state.velocity.x - m.velocity.x,
-                state.velocity.y - m.velocity.y,
-                state.velocity.z - m.velocity.z,
+                state.velocity.x - m.core.velocity.x,
+                state.velocity.y - m.core.velocity.y,
+                state.velocity.z - m.core.velocity.z,
             );
             // addDeltaMovement(force.multiply(AXIS_SPECIFIC_ELASTICITY)
             // .add(relativeVelocityToLeasher.scale(0.11))): the push is one sum.
-            m.velocity = Vec3::new(
-                m.velocity.x + (force[0] * 0.8 + rel.x * 0.11),
-                m.velocity.y + (force[1] * 0.2 + rel.y * 0.11),
-                m.velocity.z + (force[2] * 0.8 + rel.z * 0.11),
+            m.core.velocity = Vec3::new(
+                m.core.velocity.x + (force[0] * 0.8 + rel.x * 0.11),
+                m.core.velocity.y + (force[1] * 0.2 + rel.y * 0.11),
+                m.core.velocity.z + (force[2] * 0.8 + rel.z * 0.11),
             );
             check_fall_distance(m);
             super::equine::on_elastic_leash_pull(m, w, events);
@@ -519,9 +519,9 @@ fn close_range(m: &mut Mob, w: &MobWorld, holder: &HolderState) {
         return;
     }
     let d = Vec3::new(
-        holder.position.x - m.position.x,
-        holder.position.y - m.position.y,
-        holder.position.z - m.position.z,
+        holder.position.x - m.core.position.x,
+        holder.position.y - m.core.position.y,
+        holder.position.z - m.core.position.z,
     );
     let dist = d.length();
     let len = d.length();
@@ -531,9 +531,9 @@ fn close_range(m: &mut Mob, w: &MobWorld, holder: &HolderState) {
         0.0
     };
     let target = [
-        m.position.x + d.x * scale,
-        m.position.y + d.y * scale,
-        m.position.z + d.z * scale,
+        m.core.position.x + d.x * scale,
+        m.core.position.y + d.y * scale,
+        m.core.position.z + d.z * scale,
     ];
     let speed = follow_speed(m);
     m.nav_move_to(w, target, speed);
@@ -794,7 +794,7 @@ mod tests {
                         "snapped": events.iter().any(|event| matches!(event, MobEvent::LeashBreak { .. })),
                         "wanted": mob.ai.mov.operation == Operation::MoveTo,
                         "path": mob.ai.nav.path.as_ref().map(|path| path.target),
-                        "velocity": [mob.velocity.x, mob.velocity.y, mob.velocity.z],
+                        "velocity": [mob.core.velocity.x, mob.core.velocity.y, mob.core.velocity.z],
                     });
                     let states_match = ["kind", "distance", "phase", "snapped", "wanted", "path"]
                         .into_iter()
@@ -838,10 +838,10 @@ mod tests {
                 let others = [holder.seen(None, &crate::items::Items::empty())];
                 let mut w = world.clone();
                 w.others = &others;
-                mob.extra.leash = Some(Holder::Mob(holder.id));
-                let state = holder_state(&w, Holder::Mob(holder.id)).unwrap();
+                mob.extra.leash = Some(Holder::Mob(holder.core.id));
+                let state = holder_state(&w, Holder::Mob(holder.core.id)).unwrap();
                 let (force, torque) = elastic_pull(
-                    mob.position,
+                    mob.core.position,
                     mob.yaw,
                     (f64::from(mob.width()), f64::from(mob.height())),
                     &state,
@@ -852,7 +852,7 @@ mod tests {
                 let mut events = Vec::new();
                 tick(&mut mob, &w, &mut events);
                 assert_eq!(
-                    mob.velocity,
+                    mob.core.velocity,
                     Vec3::new(force[0] * 0.8, force[1] * 0.2, force[2] * 0.8),
                     "{kind} held by {holder_kind}"
                 );
@@ -890,7 +890,7 @@ mod tests {
             let mut events = Vec::new();
             tick(&mut cow, &w, &mut events);
             assert_eq!(
-                cow.velocity,
+                cow.core.velocity,
                 Vec3::ZERO,
                 "absent holder must not use another player"
             );
@@ -899,7 +899,7 @@ mod tests {
             w.player.as_mut().unwrap().uuid = owner;
             tick(&mut cow, &w, &mut events);
             assert!(
-                cow.velocity.x > 0.0,
+                cow.core.velocity.x > 0.0,
                 "the actual holder must still pull the cow"
             );
         });

@@ -37,19 +37,22 @@ pub(crate) mod tests {
             cart.fall_distance = 7.0;
             game.entities.carts.push(cart);
             let (zombie, cart) = (game.entity(40).unwrap(), game.entity(41).unwrap());
-            assert!(game.entity_reset_fall_distance(zombie));
-            assert!(game.entity_reset_fall_distance(cart));
+            assert_eq!(game.entity_reset_fall_distance(zombie), Ok(()));
+            assert_eq!(game.entity_reset_fall_distance(cart), Ok(()));
             assert_eq!(game.entities.mobs[0].fall_distance, 0.0);
             assert_eq!(game.entities.carts[0].fall_distance, 0.0);
             // A player: the fake guest's own motion.
             let level = game.level(game.dim.id()).unwrap();
             let fake = game.fake_player(level, 2, "fake").unwrap().entity();
             *fake_fall(game) = 9.0;
-            assert!(game.entity_reset_fall_distance(fake));
+            assert_eq!(game.entity_reset_fall_distance(fake), Ok(()));
             assert_eq!(*fake_fall(game), 0.0);
-            // An entity that is gone: nothing.
+            // An entity that is gone: stale.
             game.entities.mobs.clear();
-            assert!(!game.entity_reset_fall_distance(zombie));
+            assert_eq!(
+                game.entity_reset_fall_distance(zombie),
+                Err(mod_api::MoveWriteError::Stale)
+            );
         });
     }
     #[test]

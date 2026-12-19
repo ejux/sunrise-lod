@@ -56,7 +56,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id as i32 == victim)
+                    .find(|mob| mob.core.id as i32 == victim)
             })
             .flatten();
         let existing_player = self
@@ -76,7 +76,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|mob| mob.id == id && mob.species() == Species::Wolf && mob.extra.tame)
+                .find(|mob| mob.core.id == id && mob.species() == Species::Wolf && mob.extra.tame)
                 .map(|wolf| {
                     wolf.extra
                         .owner
@@ -116,7 +116,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id as i32 == victim && m.species() == Species::Villager)
+            .any(|m| m.core.id as i32 == victim && m.species() == Species::Villager)
             .then(|| HurtBy {
                 // The hit's own player (a guest's cloud's owner), not whoever acts now.
                 player: attack.player_uuid,

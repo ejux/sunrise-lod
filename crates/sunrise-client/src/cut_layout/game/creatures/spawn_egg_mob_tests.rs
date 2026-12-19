@@ -101,7 +101,7 @@ fn a_mooshroom_egg_child_rolls_the_colour_flip() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id != 9)
+            .find(|m| m.core.id != 9)
             .expect("the egg's baby");
         assert_eq!(child.species(), Species::Mooshroom);
         assert!(child.is_baby(), "seed {seed}");

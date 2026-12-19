@@ -41,7 +41,6 @@ impl crate::game::ClientGame<'_> {
     pub(in crate::game::client_side) fn renderer_for(
         &self,
         window: Arc<Window>,
-        pack: &PackResources,
         client_pack: &crate::game::client_side::resource_tables_client::ClientPackResources,
         gui: &UiResources,
         opened: Option<sunrise_client::gfx::Opened>,
@@ -49,7 +48,6 @@ impl crate::game::ClientGame<'_> {
         build_renderer(
             window,
             self.common.options.offscreen,
-            pack,
             client_pack,
             gui,
             opened.map_or_else(
@@ -145,21 +143,16 @@ impl crate::game::ClientGame<'_> {
         if let Some(renderer) = &mut self.client.renderer.0 {
             renderer.release_surface();
         }
-        let mut renderer = match self.renderer_for(
-            window,
-            &self.common.pack,
-            &self.client.client_pack,
-            &self.client.gui,
-            None,
-        ) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                if let Some(renderer) = &mut self.client.renderer.0 {
-                    renderer.recreate_surface()?;
+        let mut renderer =
+            match self.renderer_for(window, &self.client.client_pack, &self.client.gui, None) {
+                Ok(renderer) => renderer,
+                Err(error) => {
+                    if let Some(renderer) = &mut self.client.renderer.0 {
+                        renderer.recreate_surface()?;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         let mut world_kept = false;
         if let Some(old) = &mut self.client.renderer.0 {
             renderer.resize(old.config.width, old.config.height);
@@ -261,13 +254,7 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub fn new_renderer(&self, window: Arc<Window>) -> Result<Box<Renderer>> {
-        self.renderer_for(
-            window,
-            &self.common.pack,
-            &self.client.client_pack,
-            &self.client.gui,
-            None,
-        )
+        self.renderer_for(window, &self.client.client_pack, &self.client.gui, None)
     }
 
     /// A renderer made again from the resources loaded takes over: what named the old one's

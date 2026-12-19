@@ -269,7 +269,7 @@ fn residency_command_positions_and_client_spawner_clock() {
     sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
         game.set_allow_commands(true);
         game.add_remote_ominous_item_spawner(701, [1.0, 80.0, 1.0]);
-        game.spawn_creeper_cloud([2.0, 80.0, 2.0], Vec::new(), Vec::new(), Vec::new(), 0);
+        game.spawn_creeper_cloud([2.0, 80.0, 2.0], Vec::new());
         assert!(game.run_command("tp @e[type=minecraft:ominous_item_spawner] 64.0 80.0 64.0"));
         assert_eq!(
             game.entities.ominous_spawners[0].position,

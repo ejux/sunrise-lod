@@ -14,7 +14,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .iter()
             .filter(|m| m.alive())
-            .map(|m| (m.id, m.position))
+            .map(|m| (m.core.id, m.core.position))
             .collect();
         let current_player = self
             .server
@@ -36,7 +36,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == mob)
+            .find(|m| m.core.id == mob)
             .and_then(|m| sunrise_sim::mobs::piglin::receive_attack_target(m, target, position));
         if let Some(target) = proposal {
             self.set_event_ai_target(mob, Some(target), player);

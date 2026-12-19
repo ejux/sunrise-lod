@@ -3207,3 +3207,11 @@ mod hidden_features {
         assert_ne!(main_realms, realms.subscreen_key());
     }
 }
+
+#[test]
+fn parse_seed_matches_world_options_parse_seed() {
+    // U+00A0 is above 0x20: Java String.trim keeps it, so it is hashed ("\u{a0}".hashCode() == 160).
+    assert_eq!(parse_seed("\u{a0}"), Some(160));
+    // Long.parseLong accepts Arabic-Indic digits.
+    assert_eq!(parse_seed("\u{663}"), Some(3));
+}

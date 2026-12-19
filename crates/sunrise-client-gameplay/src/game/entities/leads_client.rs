@@ -87,7 +87,7 @@ impl ClientGame<'_> {
             if let Some(holder) = m.extra.leash {
                 // A mob a mod's pre hook canceled draws no lead (it is part of the mob's own
                 // render), but the fence knot it hangs from is an entity of its own.
-                if self.render_canceled(m.id) || self.hides_as_camera(m.id) {
+                if self.render_canceled(m.core.id) || self.hides_as_camera(m.core.id) {
                     if let Holder::Knot(p) = holder
                         && !knots.contains(&p)
                     {
@@ -97,7 +97,7 @@ impl ClientGame<'_> {
                 }
                 ropes.push(Rope {
                     holder,
-                    here: lerp3(m.previous, m.position),
+                    here: lerp3(m.previous, m.core.position),
                     body: body_of(m.previous_body_yaw, m.body_yaw),
                     offset: leash::leash_offset(m),
                     quad: leash::supports_quad_leash(m.species())
@@ -107,7 +107,7 @@ impl ClientGame<'_> {
         }
         for b in &self.common.entities.boats {
             if let Some(holder) = b.leash {
-                if self.hides_as_camera(b.id) {
+                if self.hides_as_camera(b.core.id) {
                     if let Holder::Knot(p) = holder
                         && !knots.contains(&p)
                     {
@@ -117,7 +117,7 @@ impl ClientGame<'_> {
                 }
                 ropes.push(Rope {
                     holder,
-                    here: lerp3(b.previous, b.position),
+                    here: lerp3(b.previous, b.core.position),
                     // Entity.getPreciseBodyRotation: the boat's yaw.
                     body: body_of(b.previous_yaw, b.yaw),
                     offset: leash::boat_leash_offset(),
@@ -144,13 +144,13 @@ impl ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|o| o.id == id)
+                    .find(|o| o.core.id == id)
                     .and_then(|o| leash::quad_holder_offsets(o).map(|h| (o, h, offsets))),
                 _ => None,
             };
             if let Some((roper, holder_points, own)) = quad {
                 let roper_body = body_of(roper.previous_body_yaw, roper.body_yaw);
-                let holder_pos = lerp3(roper.previous, roper.position);
+                let holder_pos = lerp3(roper.previous, roper.core.position);
                 for (mine, theirs) in own.iter().zip(holder_points) {
                     let start = here + rot_y(glam::DVec3::from_array(*mine), -body);
                     let end = holder_pos + rot_y(glam::DVec3::from_array(theirs), -roper_body);
@@ -171,17 +171,19 @@ impl ClientGame<'_> {
                         )
                     }
                     Holder::Mob(id) => {
-                        let Some(o) = self.common.entities.mobs.iter().find(|o| o.id == id) else {
+                        let Some(o) = self.common.entities.mobs.iter().find(|o| o.core.id == id)
+                        else {
                             continue;
                         };
-                        lerp3(o.previous, o.position)
+                        lerp3(o.previous, o.core.position)
                             + glam::DVec3::new(0.0, o.eye_height() * 0.7, 0.0)
                     }
                     Holder::Boat(id) => {
-                        let Some(o) = self.common.entities.boats.iter().find(|o| o.id == id) else {
+                        let Some(o) = self.common.entities.boats.iter().find(|o| o.core.id == id)
+                        else {
                             continue;
                         };
-                        lerp3(o.previous, o.position) + boat_hold()
+                        lerp3(o.previous, o.core.position) + boat_hold()
                     }
                     Holder::Player => {
                         let Some(p) = self.common.player.as_ref() else {

@@ -2218,6 +2218,10 @@ pub(super) struct WorkerState {
     pub(super) structure_mobs: Option<Arc<dyn StructureMobs>>,
     /// The generator's published biome keys, for mod features.
     pub(super) mod_biome_keys: super::mod_features::ModBiomeKeys,
+    /// The generator's published `neoforge:monster_room_mobs` override.
+    pub(super) monster_room_mobs: super::cave::MonsterRoomMobs,
+    /// The level the generator generates, for mod features.
+    pub(super) level_key: Option<sunrise_core::level_key::LevelKey>,
     /// The world's surface rule compiled once for this worker's chunks: a
     /// `CompiledSurfaceRule` of the pipeline's random.
     surface_rule: Option<Box<dyn Any + Send>>,
@@ -3237,12 +3241,32 @@ pub struct OverworldGenerator {
     noise_clamped: Option<(NoiseSettings, NoiseSettings)>,
     /// What its workers' mod features answer `biome` with.
     mod_biome_keys: super::mod_features::ModBiomeKeys,
+    /// What its workers' monster rooms draw from when `neoforge:monster_room_mobs` is modified.
+    monster_room_mobs: super::cave::MonsterRoomMobs,
+    /// The level it generates (`WorldGenLevel.getLevel().dimension()`), for its mod features;
+    /// `None` for an id that is not a valid level key.
+    level_key: Option<sunrise_core::level_key::LevelKey>,
 }
 impl OverworldGenerator {
+    /// The level it generates, which its workers' mod features answer `dimension` with.
+    pub fn level_key(&self) -> Option<sunrise_core::level_key::LevelKey> {
+        self.level_key
+    }
+    /// Name the level it generates, which its mod features read as their dimension (#7442):
+    /// the constructors that know it set it, and a superflat level's caller sets it.
+    pub fn with_level_key(mut self, level: &str) -> Self {
+        self.level_key = sunrise_core::level_key::LevelKey::parse(level).ok();
+        self
+    }
     /// The biome keys its workers' mod features answer with, which the game publishes for each
     /// data load of the world (a worker reads the current snapshot when it decorates).
     pub fn mod_biome_keys(&self) -> &super::mod_features::ModBiomeKeys {
         &self.mod_biome_keys
+    }
+    /// The `neoforge:monster_room_mobs` weighted table override for monster rooms, published per
+    /// world data load (`None` keeps vanilla's `DUNGEON_MOBS` draw).
+    pub fn monster_room_mobs(&self) -> &super::cave::MonsterRoomMobs {
+        &self.monster_room_mobs
     }
     /// Install before workers run, so every cache miss can consult the save before generation.
     pub fn set_saved_starts(&self, source: Arc<SavedStructureStarts>) {
@@ -3330,7 +3354,10 @@ impl OverworldGenerator {
         if stem["generator"]["type"].as_str() != Some("minecraft:noise") {
             return Err(resource(format!("{dimension} is not a noise generator")));
         }
-        Self::from_stem(data, seed, &stem, with_structures, regions, None)
+        Ok(
+            Self::from_stem(data, seed, &stem, with_structures, regions, None)?
+                .with_level_key(dimension),
+        )
     }
     /// The pipeline of level `stem` over its noise settings, with a mod's `terrain` in place of
     /// the noise when it has one.
@@ -3413,6 +3440,8 @@ impl OverworldGenerator {
             pipeline,
             noise_clamped,
             mod_biome_keys: Default::default(),
+            monster_room_mobs: Default::default(),
+            level_key: None,
         })
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
@@ -3485,6 +3514,8 @@ impl OverworldGenerator {
                 trees_only: false,
                 structure_mobs: None,
                 mod_biome_keys: self.mod_biome_keys.clone(),
+                monster_room_mobs: self.monster_room_mobs.clone(),
+                level_key: self.level_key,
                 heights: HashMap::new(),
                 surface_rule: None,
             },
@@ -4133,6 +4164,96 @@ mod tests {
         let loaded = data::load_fluid_tags(dir, &WorldgenOverrides::default(), &mut warnings);
         let error = loaded.expect_err("prepared fluid tags must still resolve");
         assert!(error.to_string().contains("test:broken"), "{error}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// One mod world fluid, in a registry table of its own: the process's fluid table stays
+    /// untouched. `known` over it is what `registered_fluid` is over the process's table.
+    fn creosote_table() -> Vec<&'static crate::fluid::ModFluidType> {
+        vec![Box::leak(Box::new(crate::fluid::ModFluidType {
+            id: "mymod:creosote".into(),
+            flowing_id: "mymod:flowing_creosote".into(),
+            block_id: "mymod:creosote".into(),
+            bucket: None,
+            rules: crate::fluid::ModFluidRules {
+                tick_delay: 5,
+                drop_off: 1,
+                slope_find_distance: 4,
+                converts_to_source: false,
+            },
+        }))]
+    }
+
+    fn fluid_tags_with(
+        prepared: &str,
+        packs: &[(&str, &str)],
+        table: &[&crate::fluid::ModFluidType],
+    ) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("fluid_tags.json"), prepared).unwrap();
+        let mut overrides = WorldgenOverrides::default();
+        for (id, json) in packs {
+            overrides.add_tag("fluid_tags", id, "pack", (*json).to_owned());
+        }
+        let mut warnings = Vec::new();
+        let tags = data::load_fluid_tags_with(scratch.path(), &overrides, &mut warnings, |id| {
+            crate::fluid::FluidKind::from_name_in_test_table(table, id).is_some()
+        })
+        .unwrap();
+        (tags, warnings)
+    }
+
+    #[test]
+    fn a_mod_world_fluid_in_a_convention_tag_resolves() {
+        let (tags, warnings) = fluid_tags_with(
+            "{}",
+            &[
+                (
+                    "c:creosote",
+                    r#"{"values":["mymod:creosote","mymod:flowing_creosote"]}"#,
+                ),
+                (
+                    "c:partly",
+                    r#"{"values":["mymod:creosote",{"id":"mymod:unregistered","required":false}]}"#,
+                ),
+                ("c:bad", r#"{"values":["mymod:unregistered"]}"#),
+            ],
+            &creosote_table(),
+        );
+        assert_eq!(
+            tags["c:creosote"],
+            ["mymod:creosote", "mymod:flowing_creosote"]
+        );
+        // An optional entry nobody registered is skipped; a required one drops its tag.
+        assert_eq!(tags["c:partly"], ["mymod:creosote"]);
+        assert!(!tags.contains_key("c:bad"));
+        assert_eq!(
+            warnings,
+            [
+                r#"fluid_tags: tag c:bad names what is missing: TagEntry { id: "mymod:unregistered", tag: false, required: true } (pack)"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mod_world_fluid_listed_in_minecraft_water_joins_vanillas_entries() {
+        let (tags, warnings) = fluid_tags_with(
+            r#"{"minecraft:water":"{\"values\":[\"minecraft:water\",\"minecraft:flowing_water\"]}"}"#,
+            &[(
+                "minecraft:water",
+                r#"{"values":["mymod:creosote","mymod:flowing_creosote"]}"#,
+            )],
+            &creosote_table(),
+        );
+        assert_eq!(
+            tags["minecraft:water"],
+            [
+                "minecraft:water",
+                "minecraft:flowing_water",
+                "mymod:creosote",
+                "mymod:flowing_creosote"
+            ]
+        );
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
@@ -5587,6 +5708,8 @@ mod tests {
             ),
             noise_clamped: None,
             mod_biome_keys: Default::default(),
+            monster_room_mobs: Default::default(),
+            level_key: None,
         };
         let contents = |chunk: &ProtoChunk| {
             let (x0, z0) = (chunk.position().x * 16, chunk.position().z * 16);
@@ -5656,6 +5779,8 @@ mod tests {
             pipeline: pipeline.clone(),
             noise_clamped: None,
             mod_biome_keys: Default::default(),
+            monster_room_mobs: Default::default(),
+            level_key: None,
         };
         let barrier = std::sync::Barrier::new(6);
         let pos = ChunkPos::new(11, -11); // ancient city for this seed

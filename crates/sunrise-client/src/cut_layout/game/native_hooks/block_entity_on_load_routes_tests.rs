@@ -506,9 +506,9 @@ mod tests {
                 .unwrap()
                 .is_some()
             );
-            let join = game.entities.falling[0].join;
+            let join = game.entities.falling[0].core.join;
             let mut block = game.entities.falling.extract(join).unwrap();
-            let id = block.id;
+            let id = block.core.id;
             block.saved = Some(Box::new((
                 [1, 2, 3, 4],
                 Tag::Compound(Compound::from([(

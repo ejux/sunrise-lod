@@ -225,6 +225,12 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Give back this thread's record buffer, which keeps the capacity of the largest section it
+/// laid out (#7429). The next layout allocates it again.
+pub(super) fn release_records_scratch() {
+    RECORDS_SCRATCH.with_borrow_mut(|records| *records = Vec::new());
+}
+
 /// The compact layout of sorted solid quads with their tints (`SectionMesh::packed`), or
 /// nothing when it would be no smaller than their vertices.
 pub fn layout(solid: &[TerrainVertex], tints: &[u32]) -> Vec<[u32; 6]> {
@@ -306,6 +312,23 @@ mod tests {
     use super::*;
 
     const TINT: u32 = 0x7F_B238;
+
+    /// A released record buffer holds nothing, and a layout after it is the same (#7429).
+    #[test]
+    fn a_released_record_scratch_holds_nothing_and_lays_out_the_same_after() {
+        let quads = 300;
+        let solid: Vec<TerrainVertex> = (0..quads).flat_map(|_| top([0, 1, 2, 3])).collect();
+        let tints = vec![TINT; quads];
+        let mut before = Vec::new();
+        layout_into(&solid, &tints, &mut before);
+        let held = || RECORDS_SCRATCH.with_borrow(Vec::capacity);
+        assert!(held() >= quads, "the layout kept its records");
+        release_records_scratch();
+        assert_eq!(held(), 0);
+        let mut after = Vec::new();
+        layout_into(&solid, &tints, &mut after);
+        assert_eq!(after, before);
+    }
 
     /// An opaque colour the mesher makes of grey level `g` times `tint`.
     fn tinted(g: u32, tint: u32) -> u32 {

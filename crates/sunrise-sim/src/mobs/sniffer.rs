@@ -52,9 +52,9 @@ pub fn set_state(m: &mut Mob, s: u8) {
 /// `Sniffer.getOnPos`: the block under its feet.
 pub fn on_pos(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        (m.position.y - f64::from(0.2_f32)).floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        (m.core.position.y - f64::from(0.2_f32)).floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// `Sniffer.getHeadBlock`: 2.25 blocks along `getForward()`, at its feet
@@ -69,9 +69,9 @@ pub fn head_block(m: &Mob) -> [i32; 3] {
     let x_cos = -x.mcos();
     let forward = [f64::from(y_sin * x_cos), f64::from(y_cos * x_cos)];
     [
-        (m.position.x + forward[0] * 2.25).floor() as i32,
-        (m.position.y + f64::from(0.2_f32)).floor() as i32,
-        (m.position.z + forward[1] * 2.25).floor() as i32,
+        (m.core.position.x + forward[0] * 2.25).floor() as i32,
+        (m.core.position.y + f64::from(0.2_f32)).floor() as i32,
+        (m.core.position.z + forward[1] * 2.25).floor() as i32,
     ]
 }
 /// `Sniffer.tick` and `Sniffer.aiStep` additions: the animation states,
@@ -83,7 +83,7 @@ pub fn ai_step(m: &mut Mob, events: &mut Vec<MobEvent>) {
     if current == DIGGING && now(m) == m.extra.ints[3] {
         let h = head_block(m);
         events.push(MobEvent::GiftLoot {
-            mob: m.id,
+            mob: m.core.id,
             table: "minecraft:gameplay/sniffer_digging",
             at: [f64::from(h[0]), f64::from(h[1]), f64::from(h[2])],
         });

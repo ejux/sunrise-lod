@@ -125,6 +125,207 @@ pub struct Seen {
     pub carrying: bool,
 }
 impl Seen {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn assert_same_projection(&self, expected: &Self) {
+        let Self {
+            kind,
+            in_water,
+            playing_dead,
+            last_damage,
+            id,
+            species,
+            position,
+            bounds,
+            eye_y,
+            alive,
+            removed,
+            invulnerable,
+            baby,
+            in_love,
+            tame,
+            bred,
+            owner,
+            hostile,
+            target,
+            health,
+            max_health,
+            variant,
+            size,
+            color,
+            job,
+            bed,
+            yaw,
+            velocity,
+            known_speed,
+            leash,
+            caravan,
+            school,
+            section,
+            delay,
+            hurt_by,
+            invisible,
+            cover,
+            panicking,
+            active_raid,
+            opened_chest,
+            passenger,
+            vehicle,
+            hitbox,
+            pushable,
+            sleeping,
+            cold_strider,
+            category,
+            potential_job,
+            meeting,
+            profession,
+            custom_profession,
+            secondary_variant,
+            xp,
+            villager,
+            stats,
+            sitting,
+            silent,
+            lying,
+            ridden,
+            is_vehicle,
+            knockback_resistance,
+            effects,
+            hunted_recently,
+            hurt_recently,
+            huntable,
+            still,
+            carrying,
+        } = self;
+        macro_rules! equal {
+            ($($field:ident),* $(,)?) => {
+                $(assert_eq!($field, &expected.$field, "{}", stringify!($field));)*
+            };
+        }
+        macro_rules! bits {
+            ($($field:ident),* $(,)?) => {
+                $(assert_eq!($field.to_bits(), expected.$field.to_bits(), "{}", stringify!($field));)*
+            };
+        }
+        equal!(
+            in_water,
+            playing_dead,
+            id,
+            species,
+            alive,
+            removed,
+            invulnerable,
+            baby,
+            in_love,
+            tame,
+            bred,
+            owner,
+            hostile,
+            target,
+            variant,
+            size,
+            color,
+            job,
+            bed,
+            leash,
+            caravan,
+            school,
+            section,
+            delay,
+            hurt_by,
+            invisible,
+            panicking,
+            active_raid,
+            opened_chest,
+            passenger,
+            vehicle,
+            pushable,
+            sleeping,
+            cold_strider,
+            category,
+            potential_job,
+            meeting,
+            profession,
+            custom_profession,
+            secondary_variant,
+            xp,
+            sitting,
+            silent,
+            lying,
+            ridden,
+            is_vehicle,
+            effects,
+            hunted_recently,
+            hurt_recently,
+            huntable,
+            still,
+            carrying
+        );
+        bits!(eye_y, health, max_health, yaw, knockback_resistance);
+        assert!(Arc::ptr_eq(kind, &expected.kind), "kind");
+        assert_eq!(
+            stats.map(f64::to_bits),
+            expected.stats.map(f64::to_bits),
+            "stats"
+        );
+        let vector_bits = |value: Vec3| value.components().map(f64::to_bits);
+        let box_bits = |value: Aabb| {
+            [
+                vector_bits(value.min_position()),
+                vector_bits(value.max_position()),
+            ]
+        };
+        assert_eq!(
+            vector_bits(*position),
+            vector_bits(expected.position),
+            "position"
+        );
+        assert_eq!(
+            vector_bits(*velocity),
+            vector_bits(expected.velocity),
+            "velocity"
+        );
+        assert_eq!(
+            vector_bits(*known_speed),
+            vector_bits(expected.known_speed),
+            "known speed"
+        );
+        assert_eq!(box_bits(*bounds), box_bits(expected.bounds), "bounds");
+        assert_eq!(box_bits(*hitbox), box_bits(expected.hitbox), "hitbox");
+        assert_eq!(cover.head, expected.cover.head, "cover head");
+        assert_eq!(
+            cover.armor.to_bits(),
+            expected.cover.armor.to_bits(),
+            "cover armor"
+        );
+        let damage_bits = |Damage {
+                               kind,
+                               attacker,
+                               from,
+                               direct,
+                               direct_on_fire,
+                               attacker_species,
+                           }| {
+            (
+                kind,
+                attacker,
+                from.map(|from| from.map(f64::to_bits)),
+                direct,
+                direct_on_fire,
+                attacker_species,
+            )
+        };
+        assert_eq!(
+            last_damage.map(damage_bits),
+            expected.last_damage.map(damage_bits),
+            "last damage"
+        );
+        match (villager.as_deref(), expected.villager.as_deref()) {
+            (Some(actual), Some(expected)) => actual.assert_same_projection(expected),
+            (None, None) => {}
+            _ => panic!("villager projection presence"),
+        }
+    }
+
     /// Whether `canBeCollidedWith` can ever hold for this kind: the slots
     /// [`MobWorld::others_solid`] lists.
     pub fn may_block_mobs(&self) -> bool {

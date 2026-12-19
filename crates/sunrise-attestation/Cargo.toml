@@ -17,3 +17,6 @@ thiserror = "2"
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 # Use the upstream crate's NASM objects if the Windows builder has no NASM.
 aws-lc-rs = { version = "1.18", default-features = false, features = ["prebuilt-nasm"] }
+
+[lints]
+workspace = true

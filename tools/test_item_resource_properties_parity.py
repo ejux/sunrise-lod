@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import sys
 
@@ -63,7 +62,7 @@ def main():
         if expected is not None:
             assert values == expected, 'Vanilla client/server outcomes differ'
         expected = values
-    executable = lab.parity_fixtures(default_features=False)
+    executable = lab.parity_fixtures()
     with tempfile.TemporaryDirectory(prefix='sunrise-item-properties-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         for key in ('XDG_CACHE_HOME', 'SUNRISE_LAUNCHER_TRASH', 'SUNRISE_LAUNCHER_CLIPBOARD',
@@ -74,12 +73,8 @@ def main():
         env.update(SUNRISE_TEST_RESOURCES=str(lab.RESOURCES),
                    SUNRISE_ITEM_PROPERTIES_CASES=str(inputs),
                    SUNRISE_ITEM_PROPERTIES_EXPECTED=str(build / 'server-expected.jsonl'))
-        with (build / 'rust.log').open('w') as output:
-            subprocess.run([executable, 'item_resource_property_tests',
-                            '--ignored', '--test-threads=1', '--nocapture'],
-                           cwd=scratch, env=env, stdout=output, stderr=subprocess.STDOUT,
-                           check=True, timeout=900)
-        text = (build / 'rust.log').read_text()
+        text = harness.run_tests([executable, 'item_resource_property_tests', '--ignored', '--test-threads=1',
+                                  '--nocapture'], build, 'rust', cwd=scratch, env=env)
         assert re.search(r'^test result: ok\. 2 passed;', text, re.MULTILINE), text
     base.ensure_sources_unchanged(source_paths, hashes)
     assert lab.digest(inputs, 'sha256') == input_hash, 'Inputs changed during validation'

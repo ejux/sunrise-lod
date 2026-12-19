@@ -169,7 +169,10 @@ impl crate::game::ServerGame<'_> {
             .enumerate()
         {
             let (entity, target_motion) = match target {
-                Target::Mob(i) => (self.common.entities.mobs[i].id, self.common.mob_speed(i)),
+                Target::Mob(i) => (
+                    self.common.entities.mobs[i].core.id,
+                    self.common.mob_speed(i),
+                ),
                 Target::Player(k) => {
                     let p = &self.server.stab_players[k];
                     (p.entity_id as u32, p.movement.scale(20.0))
@@ -228,7 +231,7 @@ impl crate::game::ServerGame<'_> {
                 .id
                 .trim_start_matches("minecraft:")
         );
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         let Some(p) = self.common.player.as_ref() else {
             return false;
         };
@@ -253,7 +256,7 @@ impl crate::game::ServerGame<'_> {
         };
         let (old_health, join) = (
             self.common.entities.mobs[index].health,
-            self.common.entities.mobs[index].join,
+            self.common.entities.mobs[index].core.join,
         );
         let (hurt, _) = if deals_damage {
             self.hurt_by_player(index, total, Damage::spear(from))
@@ -265,7 +268,8 @@ impl crate::game::ServerGame<'_> {
             .mob_index
             .find(&self.common.entities.mobs, id)
             .filter(|&i| {
-                self.common.entities.mobs[i].join == join && !self.common.entities.mobs[i].removed
+                self.common.entities.mobs[i].core.join == join
+                    && !self.common.entities.mobs[i].removed
             })
         else {
             if hurt {
@@ -331,7 +335,11 @@ impl crate::game::ServerGame<'_> {
         let mob = &self.common.entities.mobs[index];
         let actual = old_health - mob.health;
         let (feet, width, height) = (
-            [mob.position.x, mob.position.y, mob.position.z],
+            [
+                mob.core.position.x,
+                mob.core.position.y,
+                mob.core.position.z,
+            ],
             mob.kind.width,
             mob.kind.height,
         );

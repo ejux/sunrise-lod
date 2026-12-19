@@ -70,9 +70,12 @@ fn game<'a>(
 
 fn index(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> usize {
     match game.target_with_uuid(sunrise_sim::save::uuid_from_text(SUPPLIED).unwrap()) {
-        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => {
-            game.entities.mobs.iter().position(|m| m.id == id).unwrap()
-        }
+        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     }
 }
@@ -148,7 +151,7 @@ fn pickup_cooldown_saves_the_full_integer_value() {
         let loaded = sunrise_sim::entity_nbt::mob_from_nbt(
             &tag,
             game.res.mob_types(),
-            game.entities.mobs[i].id,
+            game.entities.mobs[i].core.id,
             None,
         )
         .unwrap();
@@ -187,9 +190,12 @@ fn the_saved_pickup_cooldown_follows_the_model() {
     let at = |game: &mut sunrise_gameplay::game::ServerGame<'_>, tail: u32| match game
         .target_with_uuid([24726, 0, 0, tail as i32])
     {
-        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => {
-            game.entities.mobs.iter().position(|m| m.id == id).unwrap()
-        }
+        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     };
     // No raw memory, no cooldown: no key.

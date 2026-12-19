@@ -44,6 +44,9 @@ pub fn warning_text(w: &Warning) -> String {
         WarningCode::RttimeWallOnly => {
             "using wall-clock stack samples because the Linux real-time CPU limit (RLIMIT_RTTIME) is zero".into()
         }
+        WarningCode::SamplerUnavailable => {
+            "stack samples were asked for, but no sampler could start for this side (this platform has none, or its thread cannot be sampled); it has no samples".into()
+        }
         WarningCode::Unspecified => format!("unknown warning {:?}", w.args),
     }
 }

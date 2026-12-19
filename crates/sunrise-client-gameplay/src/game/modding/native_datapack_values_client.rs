@@ -115,7 +115,7 @@ impl<'g> DatapackValuesSide<'g> for ClientGame<'g> {
                 |mob| {
                     &*mob.kind.id == "minecraft:player"
                         && remote.is_some_and(|r| {
-                            r.remote_player_info_game_mode(mob.id as i32) == Some(3)
+                            r.remote_player_info_game_mode(mob.core.id as i32) == Some(3)
                         })
                 },
             );
@@ -128,7 +128,7 @@ impl<'g> DatapackValuesSide<'g> for ClientGame<'g> {
 impl ClientGame<'_> {
     /// Re-decode every vanilla value in `received` against the client's current registries and
     /// tags, returning the bound set and its live value table without mutating `self.client.remote`.
-    fn bind_client_datapack_set(
+    pub(in crate::game) fn bind_client_datapack_set(
         &self,
         received: &mod_api::DatapackRegistrySet,
     ) -> sunrise_game_data::Result<(

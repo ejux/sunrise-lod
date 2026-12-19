@@ -35,15 +35,18 @@ fn an_arrow_does_not_stick_when_the_impact_listener_clears_its_block() {
         let arrow = p.arrow.as_ref().unwrap();
         if clear {
             assert_eq!(
-                p.position.components(),
+                p.core.position.components(),
                 hits[0].at,
                 "refusal must not replay the flight"
             );
-            assert_eq!(p.velocity, Vec3::new(3.0 * f64::from(0.99_f32), -0.05, 0.0));
+            assert_eq!(
+                p.core.velocity,
+                Vec3::new(3.0 * f64::from(0.99_f32), -0.05, 0.0)
+            );
             assert_eq!(arrow.shake, 0);
         } else {
-            assert_eq!(p.position.x, 2.0 - f64::from(0.05_f32));
-            assert_eq!(p.velocity, Vec3::ZERO);
+            assert_eq!(p.core.position.x, 2.0 - f64::from(0.05_f32));
+            assert_eq!(p.core.velocity, Vec3::ZERO);
             assert_eq!(arrow.shake, 7);
         }
         assert_eq!(arrow.in_ground, !clear);

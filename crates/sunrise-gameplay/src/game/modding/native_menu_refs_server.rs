@@ -117,6 +117,23 @@ impl crate::game::ServerGame<'_> {
         Some(menu)
     }
 
+    pub(in crate::game) fn menu_opening(&self, menu: MenuRef) -> Option<mod_api::MenuOpening> {
+        let guest = self.native_menu_guest(menu)?;
+        let open = guest.menu.as_ref().filter(|open| !open.removed)?;
+        (guest.sender.menu_extra_rev >= sunrise_protocol::menu_extra::OPENING_REVISION)
+            .then(|| mod_api::__private::game::menu_opening(open.window, guest.menu_generation))
+    }
+
+    pub(in crate::game) fn menu_still_valid(&self, menu: MenuRef) -> Option<bool> {
+        let guest = self.native_menu_guest(menu)?;
+        if guest.dimension != self.common.dim.id()
+            || guest.menu.as_ref().is_some_and(|open| open.removed)
+        {
+            return None;
+        }
+        Some(self.container_menu_valid(guest))
+    }
+
     /// Container id (0 for the player's inventory menu).
     pub(in crate::game) fn menu_container_id(&self, menu: MenuRef) -> Option<i32> {
         self.native_menu_guest(menu)?;

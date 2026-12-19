@@ -637,7 +637,7 @@ pub fn click_display(
             if carried.is_none()
                 && let Some(s) = shown
             {
-                *carried = Some(copy(s, max(s)));
+                *carried = Some(s.clone_with_count(max(s)));
             }
             return DisplayClick::Nothing;
         }
@@ -697,14 +697,6 @@ pub struct Stonecutter {
 
 fn same_item(a: &ItemStack, b: &ItemStack) -> bool {
     a.item == b.item
-}
-
-fn split(stack: &mut ItemStack, amount: u32) -> ItemStack {
-    let real = amount.min(stack.count);
-    let mut out = stack.clone();
-    out.count = real;
-    stack.count -= real;
-    out
 }
 
 /// `LecternBlockEntity.getPageCount`: a written book's pages, else a
@@ -1836,7 +1828,8 @@ impl Menu {
     pub fn may_pickup(&self, env: &Env, s: usize) -> bool {
         self.vanilla_may_pickup(env, s)
             && match self.slot(s) {
-                Some(held) if self.asks_pickup(s) => self.slot_rules(env, s, held).1,
+                // Picking a slot up never places `held`: do not ask item parts' can_equip (#6764, as #6790).
+                Some(held) if self.asks_pickup(s) => self.slot_rules_with(env, None, s, held).1,
                 _ => true,
             }
     }
@@ -2125,7 +2118,7 @@ impl Menu {
         let out = cell
             .as_mut()
             .filter(|c| c.count > 0)
-            .map(|c| split(c, amount));
+            .map(|c| c.split_off(amount));
         tidy(cell);
         // FurnaceResultSlot.remove counts what it gave.
         if slot.role == Role::Output {
@@ -2309,7 +2302,7 @@ impl Menu {
         }
         match self.slot(s).cloned() {
             None => {
-                let part = split(stack, transferable);
+                let part = stack.split_off(transferable);
                 self.set_by_player(env, s, Some(part));
             }
             Some(mut current) if current.same_item_same_components(stack) => {
@@ -3308,6 +3301,81 @@ pub(crate) mod tests {
             // longer lets the click merge them.
             assert_eq!(menu.slot(9).map(|s| s.count), Some(1));
             assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(1));
+        });
+    }
+
+    #[test]
+    fn per_stack_instance_identity_whole_move_keeps_id_split_and_clone_strip_only_new_stack() {
+        const ID_KEY: &str = "example:stack_id";
+        sunrise_items::item_data::with_instance_identity_components_for_tests(&[ID_KEY], || {
+            with_bare_menu(Kind::Inventory, |env, menu| {
+                let mut stone = stack("stone", 4).unwrap();
+                stone
+                    .data_mut()
+                    .set_other(ID_KEY, Some(sunrise_core::nbt::Tag::Long(7)));
+                menu.set_slot(env, 9, Some(stone));
+
+                // 1. Whole-stack move keeps the instance identity.
+                menu.click(env, 9, 0, Input::Pickup).unwrap();
+                assert_eq!(
+                    menu.carried
+                        .as_ref()
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    Some(&sunrise_core::nbt::Tag::Long(7))
+                );
+                menu.click(env, 10, 0, Input::Pickup).unwrap();
+                assert_eq!(
+                    menu.slot(10)
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    Some(&sunrise_core::nbt::Tag::Long(7))
+                );
+
+                // 2. Partial split (right-click half) strips the ID from the new (carried) stack only.
+                menu.click(env, 10, 1, Input::Pickup).unwrap();
+                assert_eq!(menu.slot(10).map(|s| s.count), Some(2));
+                assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(2));
+                assert_eq!(
+                    menu.slot(10)
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    Some(&sunrise_core::nbt::Tag::Long(7)),
+                    "original slot stack keeps its instance identity on partial split"
+                );
+                assert_eq!(
+                    menu.carried
+                        .as_ref()
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    None,
+                    "split-off stack must not inherit the original stack's instance identity"
+                );
+
+                // 3. Merging an ID-less (or differently-IDed) carried stack back onto the ID-bearing slot succeeds.
+                menu.click(env, 10, 0, Input::Pickup).unwrap();
+                assert_eq!(menu.slot(10).map(|s| s.count), Some(4));
+                assert!(menu.carried.is_none());
+
+                // 4. Creative clone (middle-click) strips the ID from the cloned cursor stack only.
+                menu.state.creative = true;
+                menu.click(env, 10, 2, Input::Clone).unwrap();
+                assert_eq!(
+                    menu.slot(10)
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    Some(&sunrise_core::nbt::Tag::Long(7)),
+                    "source slot keeps its instance identity on clone"
+                );
+                assert_eq!(
+                    menu.carried
+                        .as_ref()
+                        .and_then(|s| s.data())
+                        .and_then(|d| d.other(ID_KEY)),
+                    None,
+                    "cloned stack must not inherit the source stack's instance identity"
+                );
+            });
         });
     }
 

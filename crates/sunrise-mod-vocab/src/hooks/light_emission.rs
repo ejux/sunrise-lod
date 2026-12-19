@@ -15,7 +15,8 @@ pub trait Hooks {
     /// the light queue clamps an answer above 15. Asked
     /// only on the thread that owns the level, both sides, with that level read-only,
     /// as a chunk holding the block comes in, as an edit sets it and at
-    /// `LevelRef::check_light` (`LevelLightEngine.checkBlock`); the light engine keeps
+    /// `LevelRef::check_light` (`LevelLightEngine.checkBlock`, on either side —
+    /// locally on a client without sending anything to the server); the light engine keeps
     /// the answer until the cell's state changes or the chunk unloads, its workers
     /// read only that answer, and it never asks on its own: an answer that reads more
     /// than the state (the block below, the depth) calls `check_light` when that

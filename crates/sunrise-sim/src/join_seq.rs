@@ -9,6 +9,7 @@
 //! LOGS: none. READS-BY: `game/entities/entity.rs` (the join-order walk, the save order).
 //! ENDS-WHEN: kinds share one stored entity list, which is its own order.
 
+use self::residency::PendingIdChange;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     ops::{Deref, Index, IndexMut, RangeBounds},
@@ -19,9 +20,17 @@ use std::{
 pub mod residency;
 #[path = "join_seq/visibility.rs"]
 pub mod visibility;
+#[path = "join_seq/write_observer.rs"]
+mod write_observer;
+pub use write_observer::WriteObserver;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static NEXT_LIST: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    static TEST_JOIN_ALLOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// Identifies a list and its write generation. Equal stamps mean the same list
 /// with no intervening mutable access. Clones receive a fresh identity.
@@ -32,10 +41,33 @@ pub struct ListStamp {
 }
 
 impl ListStamp {
+    pub fn writes_since(self, earlier: Self) -> Option<u64> {
+        if self.list != earlier.list {
+            return None;
+        }
+        self.writes.checked_sub(earlier.writes)
+    }
+
     fn new() -> Self {
         Self {
             list: NEXT_LIST.fetch_add(1, Ordering::Relaxed),
             writes: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListWrite<'a> {
+    Indexed(&'a [usize]),
+    Unclassified,
+    AllKeptRetain,
+}
+
+impl ListWrite<'_> {
+    pub const fn count(self) -> u64 {
+        match self {
+            Self::AllKeptRetain => 2,
+            Self::Indexed(_) | Self::Unclassified => 1,
         }
     }
 }
@@ -51,8 +83,16 @@ impl JoinSeq {
     pub const UNJOINED: Self = Self(0);
     /// Assign the next number when an entity joins, with one relaxed add.
     pub fn next() -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        TEST_JOIN_ALLOCATIONS.set(TEST_JOIN_ALLOCATIONS.get() + 1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+    /// Count allocations on this thread without interference from parallel tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn thread_allocations() -> u64 {
+        TEST_JOIN_ALLOCATIONS.get()
+    }
+
     /// The latest sequence assigned anywhere in this process.
     pub fn latest() -> Self {
         Self(NEXT.load(Ordering::Relaxed) - 1)
@@ -93,6 +133,12 @@ pub enum RestoreOrder {
     SpawnsFirst,
 }
 
+/// Bound [`visibility::Lease`] or process-wide [`visibility::PassLease`] across an extraction.
+#[derive(Debug)]
+pub struct ExtractionLease {
+    _lease: Result<visibility::Lease, visibility::PassLease>,
+}
+
 /// Implements [`Joined`] for a struct with a `join: JoinSeq` field.
 #[macro_export]
 macro_rules! impl_joined {
@@ -103,6 +149,20 @@ macro_rules! impl_joined {
             }
             fn set_join_seq(&mut self, seq: $crate::join_seq::JoinSeq) {
                 self.join = seq;
+            }
+        }
+    )*};
+}
+
+#[macro_export]
+macro_rules! impl_joined_core {
+    ($($ty:ty),* $(,)?) => {$(
+        impl $crate::join_seq::Joined for $ty {
+            fn join_seq(&self) -> $crate::join_seq::JoinSeq {
+                self.core.join
+            }
+            fn set_join_seq(&mut self, seq: $crate::join_seq::JoinSeq) {
+                self.core.join = seq;
             }
         }
     )*};
@@ -170,6 +230,46 @@ macro_rules! impl_joined {
 /// Whole-value replacement silently changes membership without journal events.
 /// Bound owners must prohibit replacement or explicitly retire/install identities;
 /// Game bindings must audit and test every such call site before enabling emission.
+const SLOT_WRITE_LOG_LEN: usize = 32;
+const SLOT_WRITE_LOG_MASK: usize = SLOT_WRITE_LOG_LEN - 1;
+
+/// Fixed-size inline ring recording the most recent single-slot indexed writes
+/// to a [`JoinList`], so per-slot caches can refresh in O(delta) instead of
+/// rescanning the entire list after ordinary element edits.
+#[derive(Clone, Copy, Debug)]
+struct SlotWriteLog {
+    writes: [u64; SLOT_WRITE_LOG_LEN],
+    slots: [u32; SLOT_WRITE_LOG_LEN],
+}
+
+impl Default for SlotWriteLog {
+    fn default() -> Self {
+        Self {
+            writes: [0; SLOT_WRITE_LOG_LEN],
+            slots: [u32::MAX; SLOT_WRITE_LOG_LEN],
+        }
+    }
+}
+
+impl SlotWriteLog {
+    #[inline(always)]
+    fn record_slot(&mut self, write: u64, slot: usize) {
+        let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+        self.writes[i] = write;
+        self.slots[i] = u32::try_from(slot)
+            .ok()
+            .filter(|&s| s != u32::MAX)
+            .unwrap_or(u32::MAX);
+    }
+
+    #[inline(always)]
+    fn record_unclassified(&mut self, write: u64) {
+        let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+        self.writes[i] = write;
+        self.slots[i] = u32::MAX;
+    }
+}
+
 #[derive(Debug)]
 pub struct JoinList<T, const DIRECT: bool = true>(
     Vec<T>,
@@ -178,6 +278,7 @@ pub struct JoinList<T, const DIRECT: bool = true>(
     Option<visibility::Binding>,
     Option<visibility::PassLease>,
     Vec<(u32, JoinSeq)>,
+    SlotWriteLog,
 );
 impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
     fn clone(&self) -> Self {
@@ -188,6 +289,7 @@ impl<T: Clone, const DIRECT: bool> Clone for JoinList<T, DIRECT> {
             None,
             None,
             self.5.clone(),
+            SlotWriteLog::default(),
         )
     }
 }
@@ -280,13 +382,13 @@ impl<T> ResidentSlot<T> {
         {
             return;
         }
-        self.emit_current(residency::Change::Remove);
+        self.emit_current(PendingIdChange::Remove);
         self.1 = Some(binding);
-        self.emit_current(residency::Change::Install);
+        self.emit_current(PendingIdChange::Install);
     }
-    fn emit_current(&self, change: fn(residency::Identity) -> residency::Change) {
+    fn emit_current(&self, change: PendingIdChange) {
         if let (Some(binding), Some(entity)) = (&self.1, &self.0) {
-            binding.entity(entity, change);
+            binding.transition_entity(entity, change);
         }
     }
     /// Canonical metadata travelling with this actual filled slot. This is not
@@ -294,27 +396,38 @@ impl<T> ResidentSlot<T> {
     pub fn resident_location(&self) -> Option<residency::table::Location> {
         self.1.as_ref()?.location(self.0.as_ref()?)
     }
+    /// Validate a filled slot's actual binding, even while its runtime ID is pending.
+    pub fn membership_address(&self) -> Option<residency::table::MembershipAddress> {
+        Some(self.1.as_ref()?.membership_address(self.0.as_ref()?))
+    }
     /// The whole real slot is moving into a caller-held actor frame. Its
     /// payload and binding travel together; only this identity is unavailable.
     pub fn begin_loan(&self) {
-        self.emit_current(residency::Change::Extract);
+        self.emit_current(PendingIdChange::Extract);
     }
     pub fn finish_loan(&self) {
-        self.emit_current(residency::Change::PutBack);
+        self.emit_current(PendingIdChange::PutBack);
+    }
+    /// Begin loaning out `self`'s current owner and swap in an already-loaned slot.
+    pub fn swap_in_loan(&mut self, incoming: &mut Self) {
+        self.begin_loan();
+        std::mem::swap(self, incoming);
     }
     /// Report the existing allocator's delayed zero-to-live id assignment.
     pub fn id_assigned(&self) {
-        self.emit_current(residency::Change::Spawned);
+        if let Some(binding) = &self.1 {
+            binding.all(self.0.as_slice(), residency::Change::Spawned);
+        }
     }
     /// Finish a consumed extraction after its terminal work has completed.
     pub fn retire_extracted(&self, id: u32, join: JoinSeq) {
         if let Some(binding) = &self.1 {
-            binding.identity(id, join, residency::Change::Remove);
+            binding.retire_identity(id, join);
         }
     }
     /// Physically discard the owner, if present.
     pub fn discard(&mut self) {
-        self.emit_current(residency::Change::Remove);
+        self.emit_current(PendingIdChange::Remove);
         self.0 = None;
     }
 }
@@ -340,18 +453,18 @@ impl<T: Joined> ResidentSlot<T> {
         JoinList::<T>::number(&mut entity);
         self.discard();
         self.0 = Some(entity);
-        self.emit_current(residency::Change::Install);
+        self.emit_current(PendingIdChange::Install);
     }
     /// Temporarily move the owner out without retiring its membership.
     pub fn extract(&mut self) -> Option<T> {
-        self.emit_current(residency::Change::Extract);
+        self.emit_current(PendingIdChange::Extract);
         self.0.take()
     }
     /// Return an extracted owner, replacing any intervening singleton as before.
     pub fn put_back(&mut self, entity: T) {
         self.discard();
         self.0 = Some(entity);
-        self.emit_current(residency::Change::PutBack);
+        self.emit_current(PendingIdChange::PutBack);
     }
     /// Borrow entity state; identity and whole-value replacement stay audited.
     pub fn as_mut(&mut self) -> Option<&mut T> {
@@ -508,7 +621,15 @@ impl<'a, T> IntoIterator for &'a ResidentList<T> {
 
 impl<T, const DIRECT: bool> Default for JoinList<T, DIRECT> {
     fn default() -> Self {
-        Self(Vec::new(), None, ListStamp::new(), None, None, Vec::new())
+        Self(
+            Vec::new(),
+            None,
+            ListStamp::new(),
+            None,
+            None,
+            Vec::new(),
+            SlotWriteLog::default(),
+        )
     }
 }
 
@@ -527,13 +648,87 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     pub fn visibility_lease(&self) -> Option<visibility::Lease> {
         self.3.as_ref().map(|b| b.sink.enter())
     }
+    /// Acquire the bound visibility lease, or a process-wide pass lease when unbound.
+    pub fn extraction_lease(&self) -> ExtractionLease {
+        ExtractionLease {
+            _lease: self
+                .visibility_lease()
+                .ok_or_else(visibility::PassLease::enter),
+        }
+    }
     /// This list's identity and write generation. Any mutable element access or
     /// structural operation invalidates earlier stamps, even if it is a no-op.
     pub fn stamp(&self) -> ListStamp {
         self.2
     }
+    /// If every write since `earlier` was a single-slot indexed write still
+    /// within the inline write log, visits each written slot in chronological
+    /// order and returns `true`. Returns `false` after any structural,
+    /// unclassified or multi-slot write, or if more writes occurred than the log
+    /// retains.
+    pub fn visit_indexed_writes_since(
+        &self,
+        earlier: ListStamp,
+        mut visit: impl FnMut(usize),
+    ) -> bool {
+        let Some(delta) = self.2.writes_since(earlier) else {
+            return false;
+        };
+        if delta == 0 {
+            return true;
+        }
+        if delta > SLOT_WRITE_LOG_LEN as u64 {
+            return false;
+        }
+        for step in 1..=delta {
+            let write = earlier.writes + step;
+            let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+            if self.6.writes[i] != write || self.6.slots[i] == u32::MAX {
+                return false;
+            }
+        }
+        for step in 1..=delta {
+            let write = earlier.writes + step;
+            let i = (write as usize) & SLOT_WRITE_LOG_MASK;
+            visit(self.6.slots[i] as usize);
+        }
+        true
+    }
+    #[inline(always)]
     fn written(&mut self) {
+        self.record_write(ListWrite::Unclassified);
+    }
+    #[inline(always)]
+    fn record_write(&mut self, write: ListWrite<'_>) {
         self.2.writes += 1;
+        match write {
+            ListWrite::Indexed(&[index]) => self.6.record_slot(self.2.writes, index),
+            ListWrite::AllKeptRetain => {
+                self.6.record_unclassified(self.2.writes);
+                self.2.writes += 1;
+                self.6.record_unclassified(self.2.writes);
+            }
+            ListWrite::Indexed(_) | ListWrite::Unclassified => {
+                self.6.record_unclassified(self.2.writes);
+            }
+        }
+        write_observer::record(self.2, write);
+    }
+    #[inline(always)]
+    fn written_at(&mut self, index: usize) {
+        self.2.writes += 1;
+        self.6.record_slot(self.2.writes, index);
+        if write_observer::is_watched(self.2) {
+            let write = if index < self.0.len() {
+                ListWrite::Indexed(std::slice::from_ref(&index))
+            } else {
+                ListWrite::Unclassified
+            };
+            write_observer::record_slow(self.2, write);
+        }
+    }
+    pub fn retain_all(&mut self) {
+        self.record_write(ListWrite::AllKeptRetain);
     }
     /// Associate storage with its owning dimension; old membership leaves first.
     pub fn bind_residency(
@@ -560,9 +755,9 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     fn bind_to(&mut self, binding: residency::Binding<T>) {
         self.written();
         if let Some(old) = &self.1 {
-            old.all(&self.0, residency::Change::Remove);
+            old.transition_entities(&self.0, || PendingIdChange::Remove);
         }
-        binding.all(&self.0, residency::Change::Install);
+        binding.transition_entities(&self.0, || PendingIdChange::Install);
         self.1 = Some(binding);
     }
     /// Report the existing allocator's delayed zero-to-live id assignment.
@@ -574,7 +769,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
     /// Finish a consumed extraction after its terminal work has completed.
     pub fn retire_extracted(&self, id: u32, join: JoinSeq) {
         if let Some(binding) = &self.1 {
-            binding.identity(id, join, residency::Change::Remove);
+            binding.retire_identity(id, join);
         }
     }
     /// Lift a whole pass, leaving an empty spawn buffer behind.
@@ -662,6 +857,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             None,
             None,
             Vec::new(),
+            SlotWriteLog::default(),
         )
     }
     /// Whether any inserted entity carried staged mod part registrations not yet drained.
@@ -688,10 +884,10 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         };
         if !same {
             if let Some(binding) = &other.1 {
-                binding.all(&other.0, residency::Change::Remove);
+                binding.transition_entities(&other.0, || PendingIdChange::Remove);
             }
             if let Some(binding) = &self.1 {
-                binding.all(&other.0, residency::Change::Install);
+                binding.transition_entities(&other.0, || PendingIdChange::Install);
             }
         }
         other.written();
@@ -702,7 +898,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         self.written();
         let entity = self.0.remove(index);
         if let Some(binding) = &self.1 {
-            binding.entity(&entity, residency::Change::Remove);
+            binding.transition_entity(&entity, PendingIdChange::Remove);
         }
         entity
     }
@@ -720,7 +916,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             let before = binding.as_ref().map(|binding| binding.read(entity));
             let removed = take(entity);
             if removed && let (Some(binding), Some((id, join))) = (binding, before) {
-                binding.identity(id, join, residency::Change::Remove);
+                binding.retire_identity(id, join);
             }
             removed
         })
@@ -729,7 +925,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         self.written();
         let entity = self.0.swap_remove(index);
         if let Some(binding) = &self.1 {
-            binding.entity(&entity, residency::Change::Remove);
+            binding.transition_entity(&entity, PendingIdChange::Remove);
         }
         entity
     }
@@ -737,7 +933,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         self.written();
         let entity = self.0.pop()?;
         if let Some(binding) = &self.1 {
-            binding.entity(&entity, residency::Change::Remove);
+            binding.transition_entity(&entity, PendingIdChange::Remove);
         }
         Some(entity)
     }
@@ -752,7 +948,8 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             self.5.clear();
         }
         if let Some(binding) = &self.1 {
-            binding.all(&self.0[len.min(self.0.len())..], residency::Change::Remove);
+            binding
+                .transition_entities(&self.0[len.min(self.0.len())..], || PendingIdChange::Remove);
         }
         self.0.truncate(len);
     }
@@ -767,7 +964,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
             let before = binding.as_ref().map(|b| b.read(entity));
             let retained = keep(entity);
             if !retained && let (Some(binding), Some((id, join))) = (binding, before) {
-                binding.identity(id, join, residency::Change::Remove);
+                binding.retire_identity(id, join);
             }
             retained
         });
@@ -777,7 +974,7 @@ impl<T, const DIRECT: bool> JoinList<T, DIRECT> {
         self.written();
         let drained: Vec<_> = self.0.drain(range).collect();
         if let Some(binding) = &self.1 {
-            binding.all(drained.as_slice(), residency::Change::Remove);
+            binding.transition_entities(drained.as_slice(), || PendingIdChange::Remove);
         }
         drained.into_iter()
     }
@@ -798,7 +995,7 @@ impl<T> JoinList<T> {
         if index >= self.0.len() {
             return None;
         }
-        self.written();
+        self.record_write(ListWrite::Indexed(&[index]));
         let (before, at_and_after) = self.0.split_at_mut(index);
         let (at, after) = at_and_after.split_first_mut()?;
         Some(edit(at, before, after))
@@ -816,7 +1013,7 @@ impl<T> JoinList<T> {
         if first == second || first >= self.0.len() || second >= self.0.len() {
             return None;
         }
-        self.written();
+        self.record_write(ListWrite::Indexed(&[first, second]));
         let (low, high) = (first.min(second), first.max(second));
         let (before, low_and_after) = self.0.split_at_mut(low);
         let (low_item, after_low) = low_and_after.split_first_mut()?;
@@ -850,7 +1047,7 @@ impl<T> JoinList<T> {
     /// let escaped = list.update(0, |entity| entity);
     /// ```
     pub fn update<R>(&mut self, index: usize, edit: impl FnOnce(&mut T) -> R) -> R {
-        self.written();
+        self.written_at(index);
         edit(&mut self.0[index])
     }
     /// Edit each entity in list order without lending out mutable iteration.
@@ -863,11 +1060,11 @@ impl<T> JoinList<T> {
         IterMut(self.0.iter_mut())
     }
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        self.written();
+        self.written_at(index);
         self.0.get_mut(index)
     }
     pub fn last_mut(&mut self) -> Option<&mut T> {
-        self.written();
+        self.written_at(self.0.len().wrapping_sub(1));
         self.0.last_mut()
     }
     /// Borrow distinct entities without lending out a mutable slice.
@@ -875,7 +1072,23 @@ impl<T> JoinList<T> {
         &mut self,
         indices: [usize; N],
     ) -> Result<[&mut T; N], std::slice::GetDisjointMutError> {
-        self.written();
+        self.2.writes += 1;
+        if N == 1 {
+            self.6.record_slot(self.2.writes, indices[0]);
+        } else {
+            self.6.record_unclassified(self.2.writes);
+        }
+        if write_observer::is_watched(self.2) {
+            let write =
+                if indices.iter().enumerate().all(|(offset, index)| {
+                    *index < self.0.len() && !indices[..offset].contains(index)
+                }) {
+                    ListWrite::Indexed(&indices)
+                } else {
+                    ListWrite::Unclassified
+                };
+            write_observer::record_slow(self.2, write);
+        }
         self.0.get_disjoint_mut(indices)
     }
 }
@@ -986,7 +1199,7 @@ impl<T, I: SliceIndex<[T]>, const DIRECT: bool> Index<I> for JoinList<T, DIRECT>
 }
 impl<T> IndexMut<usize> for JoinList<T> {
     fn index_mut(&mut self, index: usize) -> &mut T {
-        self.written();
+        self.written_at(index);
         &mut self.0[index]
     }
 }
@@ -1008,7 +1221,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         let index = self.locate(join)?;
         let entity = self.0.remove(index);
         if let Some(binding) = &self.1 {
-            binding.entity(&entity, residency::Change::Extract);
+            binding.transition_entity(&entity, PendingIdChange::Extract);
         }
         Some(entity)
     }
@@ -1023,8 +1236,17 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         }
         self.0.insert(index, entity);
         if let Some(binding) = &self.1 {
-            binding.entity(&self.0[index], residency::Change::PutBack);
+            binding.transition_entity(&self.0[index], PendingIdChange::PutBack);
         }
+    }
+    /// Move an existing numbered owner to the end without retiring its identity.
+    pub fn reposition_to_end(&mut self, join: JoinSeq) -> bool {
+        let Some(owner) = self.extract(join) else {
+            return false;
+        };
+        let end = self.len();
+        self.put_back(end, owner);
+        true
     }
 
     fn number(entity: &mut T) {
@@ -1040,7 +1262,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         }
         self.0.push(entity);
         if let Some(binding) = &self.1 {
-            binding.entity(self.0.last().unwrap(), residency::Change::Install);
+            binding.transition_entity(self.0.last().unwrap(), PendingIdChange::Install);
         }
     }
     pub fn insert(&mut self, index: usize, mut entity: T) {
@@ -1051,7 +1273,7 @@ impl<T: Joined, const DIRECT: bool> JoinList<T, DIRECT> {
         }
         self.0.insert(index, entity);
         if let Some(binding) = &self.1 {
-            binding.entity(&self.0[index], residency::Change::Install);
+            binding.transition_entity(&self.0[index], PendingIdChange::Install);
         }
     }
     pub fn extend(&mut self, entities: impl IntoIterator<Item = T>) {
@@ -1118,7 +1340,7 @@ impl<T, const DIRECT: bool> IntoIterator for JoinList<T, DIRECT> {
     fn into_iter(mut self) -> Self::IntoIter {
         self.written();
         if let Some(binding) = &self.1 {
-            binding.all(&self.0, residency::Change::Remove);
+            binding.transition_entities(&self.0, || PendingIdChange::Remove);
         }
         IntoIter {
             rows: std::mem::take(&mut self.0).into_iter(),
@@ -1167,6 +1389,20 @@ mod tests {
         join: JoinSeq,
     }
     crate::impl_joined!(E);
+
+    #[test]
+    fn write_delta_requires_the_same_list_identity() {
+        let mut list = JoinList::<()>::default();
+        let before = list.stamp();
+        assert!(list.get_mut(0).is_none());
+        assert_eq!(list.stamp().writes_since(before), Some(1));
+        list.retain(|_| true);
+        assert_eq!(
+            list.stamp().writes_since(before),
+            Some(1 + super::ListWrite::AllKeptRetain.count())
+        );
+        assert_eq!(JoinList::<()>::default().stamp().writes_since(before), None);
+    }
 
     /// A numbered entity put back lands by its join number; a new one goes last.
     #[test]
@@ -1656,6 +1892,649 @@ mod tests {
             .collect()
     }
 
+    fn pending_address(
+        owner: residency::Owner,
+        join: JoinSeq,
+    ) -> residency::table::MembershipAddress {
+        use residency::table::{Location, MembershipAddress};
+        MembershipAddress::pending(Location {
+            owner,
+            join,
+            source: residency::Source::Ordinary,
+        })
+    }
+
+    #[test]
+    fn pending_list_terminals_retire_only_removed_rows() {
+        use residency::table::{EntityTable, MembershipSnapshot};
+
+        type Terminal = fn(JoinList<Entity>) -> JoinList<Entity>;
+        let cases: &[(&str, Terminal, &[usize])] = &[
+            (
+                "remove",
+                |mut l| {
+                    l.remove(1);
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "swap_remove",
+                |mut l| {
+                    l.swap_remove(1);
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "pop",
+                |mut l| {
+                    l.pop();
+                    l
+                },
+                &[0, 1],
+            ),
+            (
+                "truncate",
+                |mut l| {
+                    l.truncate(1);
+                    l
+                },
+                &[0],
+            ),
+            (
+                "clear",
+                |mut l| {
+                    l.clear();
+                    l
+                },
+                &[],
+            ),
+            (
+                "drain",
+                |mut l| {
+                    drop(l.drain(1..2));
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "retain",
+                |mut l| {
+                    let join = l[1].join;
+                    l.retain(|e| e.join != join);
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "retain_mut",
+                |mut l| {
+                    let join = l[1].join;
+                    l.retain_mut(|e| {
+                        if e.join == join {
+                            e.value = 17;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "extract_if",
+                |mut l| {
+                    let join = l[1].join;
+                    drop(l.extract_if(|e| e.join == join));
+                    l
+                },
+                &[0, 2],
+            ),
+            (
+                "extract_if_mut",
+                |mut l| {
+                    let original = l[0].join;
+                    let mut extracted = l.extract_if_mut(|e| {
+                        e.value = 17;
+                        e.join = JoinSeq::UNJOINED;
+                        true
+                    });
+                    assert_eq!(extracted.next().unwrap().value, 17);
+                    drop(extracted);
+                    assert_eq!(l[0].value, 0);
+                    assert_ne!(l[0].join, original);
+                    l
+                },
+                &[1, 2],
+            ),
+            (
+                "into_iter",
+                |l| {
+                    drop(l.into_iter());
+                    JoinList::default()
+                },
+                &[],
+            ),
+            (
+                "drop",
+                |l| {
+                    drop(l);
+                    JoinList::default()
+                },
+                &[],
+            ),
+        ];
+
+        let owner = journal_owner();
+        for &(name, terminal, survivors) in cases {
+            let journal = residency::Journal::default();
+            let observer = journal.observe_structural_events();
+            let mut table = EntityTable::new(journal.clone());
+            let mut scratch = MembershipSnapshot::default();
+            let mut list: JoinList<_> = (0..3).map(|_| entity(0)).collect();
+            list.bind_residency(&journal, owner, |e| (e.value, e.join));
+            let addresses: Vec<_> = list
+                .iter()
+                .map(|e| pending_address(owner, e.join))
+                .collect();
+            table.drain();
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert_eq!(view.records().count(), 3, "{name}");
+            let before = TEST_JOIN_ALLOCATIONS.get();
+
+            let list = terminal(list);
+            assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before, "{name}");
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            for (i, &address) in addresses.iter().enumerate() {
+                assert_eq!(
+                    view.get(address).is_some(),
+                    survivors.contains(&i),
+                    "{name}"
+                );
+            }
+            assert_eq!(view.records().count(), survivors.len(), "{name}");
+            assert!(changes(&observer).is_empty(), "{name}");
+            drop(list);
+            table.drain();
+            assert_eq!(
+                table
+                    .membership_snapshot(owner.dimension, &mut scratch)
+                    .records()
+                    .count(),
+                0,
+                "{name}"
+            );
+            assert!(changes(&observer).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn pending_list_rebind_and_append_move_the_exact_membership() {
+        use residency::table::{EntityTable, MembershipSnapshot};
+
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let table = EntityTable::new(journal.clone());
+        let mut scratch = MembershipSnapshot::default();
+        let first = journal_owner();
+        let second = residency::Owner {
+            kind: residency::Kind::Projectile,
+            ..first
+        };
+        let mut list = JoinList::<Entity>::default();
+        let mut destination = JoinList::<Entity>::default();
+        list.bind_residency(&journal, first, |e| (e.value, e.join));
+        list.insert(0, entity(0));
+        let join = list[0].join;
+        let before = TEST_JOIN_ALLOCATIONS.get();
+        destination.bind_residency(&journal, second, |e| (e.value, e.join));
+        destination.append(&mut list);
+
+        let view = table.membership_snapshot(first.dimension, &mut scratch);
+        assert!(view.get(pending_address(first, join)).is_none());
+        assert!(view.get(pending_address(second, join)).is_some());
+        assert_eq!(view.records().count(), 1);
+
+        destination.bind_residency(&journal, first, |e| (e.value, e.join));
+        let view = table.membership_snapshot(first.dimension, &mut scratch);
+        assert!(view.get(pending_address(second, join)).is_none());
+        assert!(view.get(pending_address(first, join)).is_some());
+        assert_eq!(view.records().count(), 1);
+        assert_eq!(destination[0].join, join);
+        assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before);
+        assert!(changes(&observer).is_empty());
+    }
+
+    #[test]
+    fn pending_list_loans_keep_pass_order_and_legacy_spawn_trace() {
+        use residency::{
+            Change::{Lifted, Remove, Restored, Spawned},
+            table::{
+                EntityTable, MembershipAvailability, MembershipSnapshot, MembershipSourceError,
+            },
+        };
+        use std::num::NonZeroU32;
+
+        let owner = journal_owner();
+        for order in [RestoreOrder::SurvivorsFirst, RestoreOrder::SpawnsFirst] {
+            let journal = residency::Journal::default();
+            let observer = journal.observe_structural_events();
+            let table = EntityTable::new(journal.clone());
+            let mut scratch = MembershipSnapshot::default();
+            let mut list = JoinList::<Entity>::default();
+            list.bind_residency(&journal, owner, |e| (e.value, e.join));
+            list.push(entity(0));
+            let original = list[0].join;
+            let original_address = pending_address(owner, original);
+            list.push(entity(0));
+            let survivor = list[1].join;
+            let original_stamp = list.stamp();
+            let mut pass = list.lift();
+            assert_eq!(pass.stamp().writes, original_stamp.writes + 1);
+            assert_eq!(list.stamp().writes, 0);
+            list.push(entity(0));
+            let spawn = list[0].join;
+            let spawn_address = pending_address(owner, spawn);
+            let before = TEST_JOIN_ALLOCATIONS.get();
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert_eq!(
+                view.availability(original_address, None),
+                Ok(MembershipAvailability::Taken)
+            );
+            assert_eq!(
+                view.availability(spawn_address, Some(spawn_address)),
+                Ok(MembershipAvailability::Present)
+            );
+
+            let taken = pass.extract(original).unwrap();
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert_eq!(
+                view.availability(original_address, None),
+                Ok(MembershipAvailability::Taken)
+            );
+            list.restore(pass, order);
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert_eq!(
+                view.availability(original_address, None),
+                Ok(MembershipAvailability::Taken)
+            );
+            match order {
+                RestoreOrder::SurvivorsFirst => {
+                    assert_eq!(list.stamp().list, original_stamp.list);
+                    assert_eq!(list.stamp().writes, original_stamp.writes + 3);
+                }
+                RestoreOrder::SpawnsFirst => assert_eq!(list.stamp().writes, 3),
+            }
+
+            let restored = match order {
+                RestoreOrder::SurvivorsFirst => [survivor, spawn],
+                RestoreOrder::SpawnsFirst => [spawn, survivor],
+            };
+            assert_eq!(
+                list.iter().map(Joined::join_seq).collect::<Vec<_>>(),
+                restored
+            );
+
+            list.put_back(0, taken);
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert_eq!(
+                view.availability(original_address, None),
+                Err(MembershipSourceError::Missing)
+            );
+            assert_eq!(
+                list.iter().map(Joined::join_seq).collect::<Vec<_>>(),
+                [original, restored[0], restored[1]]
+            );
+            let old = list.extract(spawn).unwrap();
+            list.retire_extracted(0, old.join);
+            assert!(
+                table
+                    .membership_snapshot(owner.dimension, &mut scratch)
+                    .get(spawn_address)
+                    .is_none()
+            );
+            assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before);
+            assert_eq!(changes(&observer), [Lifted, Restored]);
+
+            list.update(0, |e| e.value = 7);
+            let stamp = list.stamp();
+            list.id_assigned(0);
+            let view = table.membership_snapshot(owner.dimension, &mut scratch);
+            assert!(view.get(original_address).is_none());
+            assert_eq!(
+                view.by_id(NonZeroU32::new(7).unwrap()).unwrap().location,
+                original_address.location
+            );
+            assert_eq!(list.stamp(), stamp);
+            assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before);
+            let assigned = key(&list[0]);
+            drop(list);
+            assert_eq!(changes(&observer), [Spawned(assigned), Remove(assigned)]);
+        }
+    }
+
+    #[test]
+    fn pending_slot_loans_replacement_and_discard_use_actual_body_metadata() {
+        use residency::{
+            Kind, Owner, Source,
+            table::{
+                EntityTable, Location, MembershipAddress, MembershipAvailability,
+                MembershipSnapshot, MembershipSourceError,
+            },
+        };
+
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let table = EntityTable::new(journal.clone());
+        let mut scratch = MembershipSnapshot::default();
+        let owner = Owner {
+            kind: Kind::Hook,
+            ..journal_owner()
+        };
+        let source = Source::Hook { caster: Some(3) };
+        let mut slot = ResidentSlot::<Entity>::default();
+        slot.replace(entity(0));
+        let join = slot.as_ref().unwrap().join;
+        let address = MembershipAddress::pending(Location {
+            owner,
+            join,
+            source,
+        });
+        slot.bind_residency_specialized(
+            &journal,
+            owner,
+            |e| (e.value, e.join),
+            source,
+            None,
+            Some(|_| Some([1, 2, 3, 4])),
+        );
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(
+            view.get(address).unwrap().details.known_uuid,
+            Some([1, 2, 3, 4])
+        );
+        slot.begin_loan();
+        let body = slot.extract().unwrap();
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(
+            view.availability(address, None),
+            Ok(MembershipAvailability::Taken)
+        );
+
+        slot.put_back(body);
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(
+            view.availability(address, None),
+            Ok(MembershipAvailability::Taken)
+        );
+        slot.finish_loan();
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(
+            view.availability(address, None),
+            Err(MembershipSourceError::Missing)
+        );
+        assert_eq!(
+            view.availability(address, Some(address)),
+            Ok(MembershipAvailability::Present)
+        );
+
+        slot.replace(entity(0));
+        let replacement = slot.as_ref().unwrap().join;
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert!(view.get(address).is_none());
+        assert_eq!(
+            view.by_owner_join(owner, replacement)
+                .unwrap()
+                .location
+                .source,
+            source
+        );
+        slot.discard();
+        assert_eq!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .records()
+                .count(),
+            0
+        );
+
+        slot.replace(entity(0));
+        let body = slot.extract().unwrap();
+        slot.retire_extracted(0, body.join);
+        assert_eq!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .records()
+                .count(),
+            0
+        );
+        let mut detached = ResidentSlot::default();
+        detached.replace(entity(0));
+        let body = detached.extract().unwrap();
+        let address = MembershipAddress::pending(Location {
+            owner,
+            join: body.join,
+            source,
+        });
+        slot.put_back(body);
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(
+            view.get(address).unwrap().details.known_uuid,
+            Some([1, 2, 3, 4])
+        );
+        slot.discard();
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn pending_wrapper_promotion_publishes_the_dragon_and_all_parts() {
+        use residency::{
+            Change, Kind, Owner, Source,
+            table::{EntityTable, MembershipSnapshot},
+        };
+
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let table = EntityTable::new(journal.clone());
+        let mut scratch = MembershipSnapshot::default();
+        let owner = Owner {
+            kind: Kind::Dragon,
+            ..journal_owner()
+        };
+        let parts = Owner {
+            kind: Kind::DragonPart,
+            ..owner
+        };
+        let mut slot = ResidentSlot::default();
+        slot.bind_residency_specialized(
+            &journal,
+            owner,
+            |e: &Entity| (e.value, e.join),
+            Source::Ordinary,
+            Some((Kind::DragonPart, 8, |_, offset| {
+                Some([i32::from(offset); 4])
+            })),
+            None,
+        );
+        slot.replace(entity(0));
+        let join = slot.as_ref().unwrap().join;
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(view.records().count(), 1);
+        assert_eq!(view.by_owner_join(owner, join).unwrap().id, None);
+
+        slot.as_mut().unwrap().value = 80;
+        slot.id_assigned();
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(view.records().count(), 9);
+        assert_eq!(
+            view.by_owner_join(owner, join).unwrap().id.unwrap().get(),
+            80
+        );
+        for offset in 0..8 {
+            let part = view.by_part(parts, join, offset).unwrap();
+            assert_eq!(part.id.unwrap().get(), 81 + u32::from(offset));
+            assert_eq!(part.details.known_uuid, Some([i32::from(offset); 4]));
+        }
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert_eq!(events.len(), 9);
+        for (index, event) in events.into_iter().enumerate() {
+            let Change::Spawned(identity) = event.change else {
+                panic!("unexpected event: {event:?}")
+            };
+            assert_eq!(event.owner, if index == 0 { owner } else { parts });
+            assert_eq!(identity.id.get(), 80 + index as u32);
+            assert_eq!(identity.join, join);
+        }
+
+        let mut list = ResidentList::default();
+        let projectiles = Owner {
+            kind: Kind::Projectile,
+            ..owner
+        };
+        list.bind_residency(&journal, projectiles, |e: &Entity| (e.value, e.join));
+        list.push(entity(0));
+        let pending = list[0].join;
+        assert!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .by_owner_join(projectiles, pending)
+                .is_some()
+        );
+        list.clear();
+        assert!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .by_owner_join(projectiles, pending)
+                .is_none()
+        );
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn pending_member_preserves_legacy_binding_results_and_generations() {
+        use residency::{
+            Change::{Install, Remove},
+            Event, Kind, Owner, Source,
+            member::Member,
+            table::{
+                EntityTable, Location, MembershipAddress, MembershipAvailability,
+                MembershipSnapshot, MembershipSourceError,
+            },
+        };
+
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let table = EntityTable::new(journal.clone());
+        let mut scratch = MembershipSnapshot::default();
+        let owner = Owner {
+            kind: Kind::Player,
+            ..journal_owner()
+        };
+        let uuid = Some([1, 2, 3, 4]);
+        let mut member = Member::default();
+        let join = member.join();
+        let before = TEST_JOIN_ALLOCATIONS.get();
+        let location = Location {
+            owner,
+            join,
+            source: Source::LocalPlayer,
+        };
+        let address = MembershipAddress::pending(location);
+        assert!(!member.bind(&journal, owner, 0, location.source, uuid));
+        assert!(!member.bind(&journal, owner, 0, location.source, uuid));
+        assert_eq!(member.identity(), None);
+        assert_eq!(member.location(), None);
+        member.extract();
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert_eq!(view.get(address).unwrap().details.known_uuid, uuid);
+        assert_eq!(
+            view.availability(address, None),
+            Ok(MembershipAvailability::Taken)
+        );
+        member.put_back();
+        assert_eq!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .availability(address, None),
+            Err(MembershipSourceError::Missing)
+        );
+
+        let fresh_journal = residency::Journal::default();
+        let fresh_table = EntityTable::new(fresh_journal.clone());
+        member.rebind(&fresh_journal);
+        assert!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .get(address)
+                .is_none()
+        );
+        assert_eq!(
+            fresh_table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .get(address)
+                .unwrap()
+                .details
+                .known_uuid,
+            uuid
+        );
+        member.rebind(&journal);
+
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert!(events.is_empty());
+        assert!(member.bind(&journal, owner, 7, location.source, uuid));
+        assert_eq!(member.location(), Some(location));
+        assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before);
+        let assigned = residency::Identity::new(7, join)
+            .unwrap()
+            .at_source(location.source)
+            .with_known_uuid(uuid);
+        assert_eq!(member.identity(), Some(assigned));
+        let view = table.membership_snapshot(owner.dimension, &mut scratch);
+        assert!(view.get(address).is_none());
+        assert_eq!(view.by_id(assigned.id).unwrap().location, location);
+
+        assert!(!member.bind(&journal, owner, 0, location.source, uuid));
+        assert_ne!(member.join(), join);
+        assert_eq!(TEST_JOIN_ALLOCATIONS.get(), before + 1);
+        let replacement = member.join();
+        assert!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .by_owner_join(owner, replacement)
+                .is_some()
+        );
+        drop(member);
+        assert_eq!(
+            table
+                .membership_snapshot(owner.dimension, &mut scratch)
+                .records()
+                .count(),
+            0
+        );
+        observer.drain_into(&mut events);
+        assert_eq!(
+            events,
+            [
+                Event {
+                    owner,
+                    change: Install(assigned)
+                },
+                Event {
+                    owner,
+                    change: Remove(assigned)
+                }
+            ]
+        );
+    }
+
     #[test]
     fn journal_owned_pass_handoff_closes_each_lift_exactly_once() {
         use residency::Change::{Lifted, Restored};
@@ -1977,6 +2856,71 @@ mod tests {
     }
 
     #[test]
+    fn list_and_slot_publish_removals_before_dropping_owners() {
+        use residency::Change::Remove;
+        use std::rc::Rc;
+
+        struct Owner {
+            id: u32,
+            join: JoinSeq,
+            journal: residency::Journal,
+            on_drop: Rc<std::cell::RefCell<Vec<(u32, Vec<residency::Change>)>>>,
+        }
+        impl Joined for Owner {
+            fn join_seq(&self) -> JoinSeq {
+                self.join
+            }
+            fn set_join_seq(&mut self, join: JoinSeq) {
+                self.join = join;
+            }
+        }
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                self.on_drop
+                    .borrow_mut()
+                    .push((self.id, changes(&self.journal)));
+            }
+        }
+        let journal = residency::Journal::default();
+        let on_drop = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let owner = |id| Owner {
+            id,
+            join: JoinSeq::UNJOINED,
+            journal: journal.clone(),
+            on_drop: on_drop.clone(),
+        };
+
+        let mut list = JoinList::<Owner>::default();
+        list.bind_residency(&journal, journal_owner(), |row| (row.id, row.join));
+        list.push(owner(1));
+        list.push(owner(2));
+        let first = residency::Identity::new(1, list[0].join).unwrap();
+        let second = residency::Identity::new(2, list[1].join).unwrap();
+        changes(&journal);
+        drop(list);
+        // Whichever owner drops first, both removals are already published, in list order, and
+        // the second owner finds nothing left.
+        {
+            let drops = on_drop.borrow();
+            assert_eq!(drops.len(), 2);
+            assert_eq!(drops[0].1, [Remove(first), Remove(second)]);
+            assert!(drops[1].1.is_empty());
+            let mut ids = [drops[0].0, drops[1].0];
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2]);
+        }
+
+        on_drop.borrow_mut().clear();
+        let mut slot = ResidentSlot::default();
+        slot.bind_residency(&journal, journal_owner(), |row: &Owner| (row.id, row.join));
+        assert!(slot.install(owner(3)).is_ok());
+        let third = residency::Identity::new(3, slot.as_ref().unwrap().join).unwrap();
+        changes(&journal);
+        drop(slot);
+        assert_eq!(*on_drop.borrow(), [(3, vec![Remove(third)])]);
+    }
+
+    #[test]
     fn journal_singleton_replacement_and_extraction_have_distinct_terminals() {
         use residency::Change::{Extract, Install, PutBack, Remove};
         let journal = residency::Journal::default();
@@ -2271,6 +3215,291 @@ mod tests {
         assert_eq!(events, expected);
         assert_eq!(target.iter().map(key).collect::<Vec<_>>(), keys);
     }
+
+    #[test]
+    fn lift_restore_order_with_spawns_and_unwind_preserves_unbalanced_contract() {
+        use residency::Change::{Install, Lifted, Remove, Restored};
+        use residency::table::{EntityLookup, EntityTable, SourceEntity, UnbalancedPass};
+        for (order, expected) in [
+            (RestoreOrder::SurvivorsFirst, [1, 3, 99]),
+            (RestoreOrder::SpawnsFirst, [99, 1, 3]),
+        ] {
+            let (mut list, journal) = journal_list();
+            let sink = visibility::Visibility::default();
+            list.bind_visibility(&sink);
+            changes(&journal);
+            let removed = key(&list[1]);
+
+            let mut taken = list.lift();
+            assert!(!sink.settled());
+            let _ = taken.remove(1);
+            list.push(entity(99));
+            let spawned = key(&list[0]);
+            list.restore(taken, order);
+            assert!(sink.settled());
+
+            assert_eq!(list.iter().map(|e| e.value).collect::<Vec<_>>(), expected);
+            assert_eq!(
+                changes(&journal),
+                [Lifted, Remove(removed), Install(spawned), Restored]
+            );
+        }
+
+        let journal = residency::Journal::default();
+        let mut table = EntityTable::new(journal.clone());
+        let sink = visibility::Visibility::default();
+        let mut list: JoinList<_> = (1..=2).map(entity).collect();
+        list.bind_residency(&journal, journal_owner(), |e| (e.value, e.join));
+        list.bind_visibility(&sink);
+        let keys: Vec<_> = list.iter().map(key).collect();
+        let mut settled_during = None;
+        let mut before_remove = None;
+        let mut after_remove = None;
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut taken = list.lift();
+            settled_during = Some(sink.settled());
+            before_remove = Some(table.entity_lookup(&journal_owner().dimension, 1, |_| None));
+            let _ = taken.remove(0);
+            after_remove = Some(table.entity_lookup(&journal_owner().dimension, 1, |_| None));
+            panic!("lifted pass panic");
+        }));
+        let payload = panicked.expect_err("lifted pass must unwind");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"lifted pass panic"));
+        assert_eq!(settled_during, Some(false));
+        assert_eq!(before_remove, Some(EntityLookup::<u32>::Taken));
+        assert_eq!(after_remove, Some(EntityLookup::<u32>::Missing));
+        assert!(sink.settled());
+        assert!(list.is_empty());
+        assert_eq!(
+            table.entity_lookup(&journal_owner().dimension, keys[1].id.get(), |at| {
+                list.locate(at.join).map(|i| SourceEntity {
+                    id: list[i].value,
+                    value: list[i].value,
+                })
+            }),
+            EntityLookup::Missing
+        );
+        let end_tick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.end_tick()));
+        assert_eq!(end_tick.is_err(), cfg!(debug_assertions));
+        if let Ok(result) = end_tick {
+            assert_eq!(
+                result,
+                Err(UnbalancedPass {
+                    extractions: 0,
+                    lifts: 1
+                })
+            );
+        }
+        table.end_tick().unwrap();
+
+        let r_journal = residency::Journal::default();
+        let r_sink = visibility::Visibility::default();
+        let mut r_list: ResidentList<_> = (1..=2).map(entity).collect();
+        r_list.bind_residency(&r_journal, journal_owner(), |e| (e.value, e.join));
+        r_list.bind_visibility(&r_sink);
+        changes(&r_journal);
+        let taken = r_list.lift();
+        assert!(!r_sink.settled());
+        r_list.push(entity(9));
+        let spawned = key(&r_list[0]);
+        r_list.restore(taken, RestoreOrder::SpawnsFirst);
+        assert!(r_sink.settled());
+        assert_eq!(
+            r_list.iter().map(|e| e.value).collect::<Vec<_>>(),
+            [9, 1, 2]
+        );
+        assert_eq!(changes(&r_journal), [Lifted, Install(spawned), Restored]);
+    }
+
+    #[test]
+    fn extraction_lease_and_reposition_match_raw_protocol() {
+        use residency::Change::{Extract, PutBack, Remove};
+        use residency::table::{EntityLookup, EntityTable, SourceEntity};
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let sink = visibility::Visibility::default();
+        let mut table = EntityTable::new(journal.clone());
+        let mut list: JoinList<_> = (1..=3).map(entity).collect();
+        list.bind_residency(&journal, journal_owner(), |e| (e.value, e.join));
+        list.bind_visibility(&sink);
+        let keys: Vec<_> = list.iter().map(key).collect();
+        let mut discard = Vec::new();
+        observer.drain_into(&mut discard);
+
+        let lease = list.extraction_lease();
+        assert!(!sink.settled());
+        let writes_before = list.stamp().writes;
+        let taken = list.extract(keys[0].join).unwrap();
+        assert_eq!(list.stamp().writes, writes_before + 1);
+        assert_eq!(
+            table.entity_lookup(&journal_owner().dimension, 1, |at| {
+                list.locate(at.join).map(|i| SourceEntity {
+                    id: list[i].value,
+                    value: list[i].value,
+                })
+            }),
+            EntityLookup::Taken
+        );
+        list.put_back(0, taken);
+        assert_eq!(list.stamp().writes, writes_before + 2);
+        drop(lease);
+        assert!(sink.settled());
+
+        let unbound: JoinList<Entity> = JoinList::default();
+        drop(unbound.extraction_lease());
+
+        let writes_before = list.stamp().writes;
+        assert!(list.reposition_to_end(keys[0].join));
+        assert_eq!(list.stamp().writes, writes_before + 2);
+        assert_eq!(list.iter().map(|e| e.value).collect::<Vec<_>>(), [2, 3, 1]);
+        assert!(!list.reposition_to_end(JoinSeq::UNJOINED));
+        assert_eq!(list.stamp().writes, writes_before + 3);
+
+        let writes_before = list.stamp().writes;
+        let _retired = list.extract(keys[1].join).unwrap();
+        assert_eq!(list.stamp().writes, writes_before + 1);
+        list.retire_extracted(2, keys[1].join);
+        assert_eq!(list.stamp().writes, writes_before + 1);
+        assert_eq!(
+            table.entity_lookup(&journal_owner().dimension, 2, |_| None),
+            EntityLookup::<u32>::Missing
+        );
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert_eq!(
+            events.into_iter().map(|e| e.change).collect::<Vec<_>>(),
+            [
+                Extract(keys[0]),
+                PutBack(keys[0]),
+                Extract(keys[0]),
+                PutBack(keys[0]),
+                Extract(keys[1]),
+                Remove(keys[1]),
+            ]
+        );
+        table.end_tick().unwrap();
+    }
+
+    #[test]
+    fn slot_swap_in_loan_and_member_preserve_guest_turn_marker_order() {
+        use residency::Change::{Extract, PutBack};
+        use residency::table::{EntityLookup, EntityTable, SourceEntity};
+        use residency::{Kind, Owner, Source};
+        let journal = residency::Journal::default();
+        let observer = journal.observe_structural_events();
+        let mut table = EntityTable::new(journal.clone());
+        let dim = mod_api::DimensionKey::OVERWORLD;
+        let player_owner = Owner {
+            dimension: dim,
+            kind: Kind::Player,
+        };
+        let hook_owner = Owner {
+            dimension: dim,
+            kind: Kind::Hook,
+        };
+        let mut outer_actor = residency::member::Member::default();
+        outer_actor.bind(&journal, player_owner, 1, Source::LocalPlayer, None);
+        let mut guest_actor = residency::member::Member::default();
+        guest_actor.bind(&journal, player_owner, 2, Source::Guest(7), None);
+
+        let mut active_hook = ResidentSlot::default();
+        active_hook.bind_residency_specialized(
+            &journal,
+            hook_owner,
+            |e: &Entity| (e.value, e.join),
+            Source::Hook { caster: None },
+            None,
+            None,
+        );
+        active_hook.replace(entity(11));
+
+        let mut guest_hook = ResidentSlot::default();
+        guest_hook.bind_residency_specialized(
+            &journal,
+            hook_owner,
+            |e: &Entity| (e.value, e.join),
+            Source::Hook { caster: Some(7) },
+            None,
+            None,
+        );
+        guest_hook.replace(entity(12));
+
+        let outer_id = outer_actor.identity().unwrap();
+        let guest_id = guest_actor.identity().unwrap();
+        let outer_hook_id =
+            key(active_hook.as_ref().unwrap()).at_source(Source::Hook { caster: None });
+        let guest_hook_id =
+            key(guest_hook.as_ref().unwrap()).at_source(Source::Hook { caster: Some(7) });
+        table.drain();
+        let mut discard = Vec::new();
+        observer.drain_into(&mut discard);
+
+        // Entry bracket in turns_server.rs order.
+        guest_actor.extract();
+        guest_hook.begin_loan();
+        outer_actor.extract();
+        active_hook.swap_in_loan(&mut guest_hook);
+        guest_actor.put_back();
+        active_hook.finish_loan();
+
+        // Mid-loan handle states: guest actor/hook Found, outer actor/hook Taken.
+        assert!(matches!(
+            table.entity_lookup(&dim, 2, |at| {
+                (at.join == guest_actor.join()).then_some(SourceEntity { id: 2, value: 2 })
+            }),
+            EntityLookup::Found { value: 2, .. }
+        ));
+        assert!(matches!(
+            table.entity_lookup(&dim, 12, |at| {
+                active_hook
+                    .locate(at.join)
+                    .map(|_| SourceEntity { id: 12, value: 12 })
+            }),
+            EntityLookup::Found { value: 12, .. }
+        ));
+        assert_eq!(
+            table.entity_lookup(&dim, 1, |_| None),
+            EntityLookup::<u32>::Taken
+        );
+        assert_eq!(
+            table.entity_lookup(&dim, 11, |at| {
+                active_hook
+                    .locate(at.join)
+                    .map(|_| SourceEntity { id: 11, value: 11 })
+            }),
+            EntityLookup::Taken
+        );
+
+        // Exit bracket in turns_server.rs order.
+        guest_actor.extract();
+        active_hook.begin_loan();
+        std::mem::swap(&mut active_hook, &mut guest_hook);
+        guest_actor.put_back();
+        guest_hook.finish_loan();
+        outer_actor.put_back();
+        active_hook.finish_loan();
+
+        let mut events = Vec::new();
+        observer.drain_into(&mut events);
+        assert_eq!(
+            events.into_iter().map(|e| e.change).collect::<Vec<_>>(),
+            [
+                Extract(guest_id),
+                Extract(guest_hook_id),
+                Extract(outer_id),
+                Extract(outer_hook_id),
+                PutBack(guest_id),
+                PutBack(guest_hook_id),
+                Extract(guest_id),
+                Extract(guest_hook_id),
+                PutBack(guest_id),
+                PutBack(guest_hook_id),
+                PutBack(outer_id),
+                PutBack(outer_hook_id),
+            ]
+        );
+        table.end_tick().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -2491,5 +3720,37 @@ mod resident_tests {
         list.push(Owner(dropped.clone(), JoinSeq::UNJOINED));
         drop(list);
         assert_eq!(dropped.get(), 5);
+    }
+
+    #[test]
+    fn indexed_write_log_tracks_slot_edits_and_rejects_structural_or_overflow() {
+        let mut list: super::JoinList<Numbered> =
+            [10, 20, 30].into_iter().map(Numbered::new).collect();
+        let s0 = list.stamp();
+        let mut seen = Vec::new();
+        assert!(list.visit_indexed_writes_since(s0, |i| seen.push(i)));
+        assert!(seen.is_empty());
+
+        list[1].value = 21;
+        list.get_mut(2).unwrap().value = 31;
+        list.update(0, |e| e.value = 11);
+        assert!(list.visit_indexed_writes_since(s0, |i| seen.push(i)));
+        assert_eq!(seen, vec![1, 2, 0]);
+
+        // Structural push invalidates indexed delta from s0.
+        let s1 = list.stamp();
+        list.push(Numbered::new(40));
+        seen.clear();
+        assert!(!list.visit_indexed_writes_since(s1, |i| seen.push(i)));
+        assert!(seen.is_empty());
+
+        // More than SLOT_WRITE_LOG_LEN indexed writes fall back cleanly.
+        let s2 = list.stamp();
+        let len = list.len();
+        for i in 0..=super::SLOT_WRITE_LOG_LEN {
+            list[i % len].value += 1;
+        }
+        assert!(!list.visit_indexed_writes_since(s2, |i| seen.push(i)));
+        assert!(seen.is_empty());
     }
 }

@@ -55,11 +55,11 @@ sunrise-level = { path = "../sunrise-level" }
 winit = "0.30.13"
 
 [dev-dependencies]
-sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 mod_platform = { package = "sunrise-mod-api", path = "../sunrise-mod-api", features = ["engine-test-platform"] }
 tempfile = "3"
+sunrise-core = { path = "../sunrise-core", features = ["test-support"] }
 sunrise-gameplay-common = { path = "../sunrise-gameplay-common", features = ["test-support"] }
-sunrise-client-lib = { path = "../sunrise-client-lib", default-features = false, features = ["test-dry-side", "test-menu-validity", "test-mob-kind", "test-pack-feedback", "test-payload-probe", "test-publication-scope", "test-residency-observer", "test-resource-cache", "test-still-clock", "test-tooltip-factories"] }
+sunrise-client-lib = { path = "../sunrise-client-lib", default-features = false, features = ["test-support", "test-dry-side", "test-menu-validity", "test-mob-kind", "test-pack-feedback", "test-payload-probe", "test-publication-scope", "test-residency-observer", "test-resource-cache", "test-still-clock", "test-tooltip-factories"] }
 sunrise-client-render = { path = "../sunrise-client-render", features = ["test-support"] }
 sunrise-hooks = { path = "../sunrise-hooks", features = ["test-support"] }
 sunrise-game-data = { path = "../sunrise-game-data", features = ["test-language-publication", "test-effect-registry"] }
@@ -82,7 +82,7 @@ rng-trace = ["sunrise-client-lib/rng-trace"]
 sunrise-extras = ["client", "friends"]
 friends = ["dep:sunrise-friends"]
 audio = ["client", "sunrise-client-lib/audio", "sunrise-client-render/audio"]
-test-support = ["sunrise-gameplay-common/test-support", "sunrise-level/test-support", "sunrise-client-render/test-support", "sunrise-hooks/test-support", "sunrise-game-data/test-language-publication", "sunrise-game-data/test-effect-registry", "sunrise-client-lib/test-menu-validity", "sunrise-client-lib/test-payload-probe", "sunrise-client-lib/test-publication-scope", "sunrise-client-lib/test-residency-observer", "sunrise-client-lib/test-dry-side", "sunrise-client-lib/test-tooltip-factories", "sunrise-client-lib/test-pack-feedback", "sunrise-client-lib/test-resource-cache", "sunrise-client-lib/test-still-clock", "sunrise-mod-runtime/test-work-count", "sunrise-threads/test-allocation-count", "sunrise-threads/test-game-dir", "mod_api/testing", "sunrise-items/test-support", "sunrise-world/test-support"]
+test-support = ["sunrise-gameplay-common/test-support", "sunrise-level/test-support", "sunrise-client-render/test-support", "sunrise-hooks/test-support", "sunrise-game-data/test-language-publication", "sunrise-game-data/test-effect-registry", "sunrise-client-lib/test-support", "sunrise-client-lib/test-menu-validity", "sunrise-client-lib/test-payload-probe", "sunrise-client-lib/test-publication-scope", "sunrise-client-lib/test-residency-observer", "sunrise-client-lib/test-dry-side", "sunrise-client-lib/test-tooltip-factories", "sunrise-client-lib/test-pack-feedback", "sunrise-client-lib/test-resource-cache", "sunrise-client-lib/test-still-clock", "sunrise-mod-runtime/test-work-count", "sunrise-threads/test-allocation-count", "sunrise-threads/test-game-dir", "mod_api/testing", "sunrise-items/test-support", "sunrise-world/test-support"]
 client = ["dep:sunrise-theme", "dep:sunrise-optifine", "dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:naga", "dep:ab_glyph", "dep:sunrise-mod-api-macros"]
 default = ["client"]
 

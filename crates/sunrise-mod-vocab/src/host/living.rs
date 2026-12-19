@@ -678,13 +678,23 @@ pub trait LivingBackendMut {
     /// dragon, a stale handle and a client.
     fn living_set_waypoint_color(&mut self, living: LivingRef, rgb: Option<u32>) -> bool;
     /// Side: server.
-    /// `LivingEntity.startAutoSpinAttack(ticks, damage)`: the player spins
+    /// `Player.startAutoSpinAttack(ticks, damage, stack)`: the player spins
     /// like a Riptide launch for `ticks` ticks, hitting the first mob its box
     /// touches for `damage` (the damage Riptide uses is 8), and the players
     /// around see the spin. It moves the player not at all: a Riptide launch
-    /// adds its own velocity. A `ticks` of 0 or less ends a spin under way
-    /// and clears its damage. False for a mob, an armor stand and the dragon
-    /// (Sunrise runs no spin for them), a dead player, a non-finite `damage`,
-    /// a stale handle and a client.
-    fn living_set_riptiding(&mut self, living: LivingRef, ticks: i32, damage: f32) -> bool;
+    /// adds its own velocity. `stack` is the item that started the spin, as a
+    /// trident's release passes its own: a copy is recorded, and a kill made
+    /// during the spin is the death loot's weapon, as a trident's is. With
+    /// `None` nothing is recorded, and death loot reads the main hand. A
+    /// `ticks` of 0 or less ends a spin under way and clears its damage and
+    /// stack. False for a mob, an armor stand and the dragon (Sunrise runs no
+    /// spin for them), a dead player, a non-finite `damage`, a stack the game
+    /// cannot hold, a stale handle and a client.
+    fn living_set_riptiding(
+        &mut self,
+        living: LivingRef,
+        ticks: i32,
+        damage: f32,
+        stack: Option<&ItemStack>,
+    ) -> bool;
 }

@@ -390,7 +390,7 @@ def main():
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
     oh.run_logged(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
-                   '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'], build, 'compile-rust')
+                   '--bin', 'sunrise-client', '--bin', 'sunrise-ctl', *lab.VANILLA_GAME], build, 'compile-rust')
     os.environ.update(lab.game_env())
     exe = '.exe' if os.name == 'nt' else ''
     fast = lab.cargo_target() / 'fast'

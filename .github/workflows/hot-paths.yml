@@ -44,7 +44,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             tools/ci/hot_paths_schedule.py
-            tools/ci/dyna_ci_pool_watch.py
             tools/ci/pr_gate.py
       - name: Dispatch only if the heavy workflows are idle
         env:

@@ -108,7 +108,9 @@ impl<'a, T: ?Sized> BlockCapabilityOffer<'a, T> {
 
 /// Project the first answer into a presence result without constructing any handler.
 pub fn item_capability_present(view: &dyn LevelHost, site: BlockCapabilitySite) -> bool {
-    BlockProviders::at(&ITEMS, site).map_or(site.builtin_items, |providers| providers.present(view))
+    BlockProviders::at(&ITEMS, site).map_or(site.builtin_items, |providers| {
+        !matches!(providers.presence(view, site.builtin_items), Answer::Nobody)
+    })
 }
 
 /// A position a capability is asked of (its block, and the block entity there if any), by its

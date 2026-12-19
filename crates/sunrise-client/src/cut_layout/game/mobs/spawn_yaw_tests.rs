@@ -70,7 +70,7 @@ fn yaw_of(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> f32 {
     game.entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .expect("spawned")
         .yaw
 }

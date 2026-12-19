@@ -92,22 +92,22 @@ fn set_laying_egg(m: &mut Mob, on: bool) {
 /// loading all set a home; one made any other way is at home where it stands.
 fn close_to_home(m: &Mob, distance: f64) -> bool {
     let home = m.extra.home.unwrap_or([
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]);
     let d = [
-        f64::from(home[0]) + 0.5 - m.position.x,
-        f64::from(home[1]) + 0.5 - m.position.y,
-        f64::from(home[2]) + 0.5 - m.position.z,
+        f64::from(home[0]) + 0.5 - m.core.position.x,
+        f64::from(home[1]) + 0.5 - m.core.position.y,
+        f64::from(home[2]) + 0.5 - m.core.position.z,
     ];
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < distance * distance
 }
 fn block_of(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// `TurtleEggBlock.isSand`.
@@ -118,7 +118,7 @@ fn is_sand(w: &MobWorld, p: [i32; 3]) -> bool {
 /// (slower still as a baby), and halved every tick on land, never under 0.06.
 fn update_speed(m: &mut Mob) {
     if m.fluids.in_water {
-        m.velocity.y += 0.005;
+        m.core.velocity.y += 0.005;
         if !close_to_home(m, 16.0) {
             m.set_speed((m.ai.speed / 2.0).max(0.08));
         }
@@ -139,7 +139,11 @@ pub fn move_control(m: &mut Mob) {
         return;
     }
     let [wx, wy, wz] = m.ai.mov.wanted;
-    let (xd, yd, zd) = (wx - m.position.x, wy - m.position.y, wz - m.position.z);
+    let (xd, yd, zd) = (
+        wx - m.core.position.x,
+        wy - m.core.position.y,
+        wz - m.core.position.z,
+    );
     let dist = (xd * xd + yd * yd + zd * zd).sqrt();
     if dist < EPSILON {
         m.set_speed(0.0);
@@ -151,7 +155,7 @@ pub fn move_control(m: &mut Mob) {
     let wanted = (m.ai.mov.speed_modifier * m.movement_speed()) as f32;
     // Mth.lerp(0.125F, getSpeed(), wanted).
     m.set_speed(m.ai.speed + 0.125 * (wanted - m.ai.speed));
-    m.velocity.y += f64::from(m.ai.speed) * (yd / dist) * 0.1;
+    m.core.velocity.y += f64::from(m.ai.speed) * (yd / dist) * 0.1;
 }
 /// `Turtle.travelInWater`: swims at 0.1 move speed with 0.9 drag, and sinks
 /// slowly unless it has a target or is going home and near its home. On
@@ -172,9 +176,13 @@ pub(super) fn travel(
         pause,
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
-            m.set_velocity(m.velocity.scale(0.9));
+            m.set_velocity(m.core.velocity.scale(0.9));
             if m.ai.target.is_none() && (!going_home(m) || !close_to_home(m, 20.0)) {
-                m.set_velocity(m.velocity.with_component(Axis::Y, m.velocity.y - 0.005));
+                m.set_velocity(
+                    m.core
+                        .velocity
+                        .with_component(Axis::Y, m.core.velocity.y - 0.005),
+                );
             }
         },
     )
@@ -192,8 +200,8 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             // Turtle.aiStep: `gameEvent(GameEvent.ENTITY_ACTION)` after the level event.
             events.push(MobEvent::GameEvent {
                 event: "minecraft:entity_action",
-                at: [m.position.x, m.position.y, m.position.z],
-                source: m.id,
+                at: [m.core.position.x, m.core.position.y, m.core.position.z],
+                source: m.core.id,
                 state: sunrise_world::registry::BlockStateId(0),
             });
         }
@@ -254,7 +262,7 @@ impl Goal for LayEgg {
         if m.extra.counter < 1 {
             set_laying_egg(m, true);
         } else if m.extra.counter > 200 {
-            let at = [m.position.x, m.position.y, m.position.z];
+            let at = [m.core.position.x, m.core.position.y, m.core.position.z];
             // `TurtleLayEggGoal` plays the sound with the level's random, then
             // draws the egg count from the turtle's own.
             let pitch = 0.9 + cx.level.random().next_float() * 0.2;
@@ -281,7 +289,7 @@ impl Goal for LayEgg {
                         f64::from(pos[1]) + 0.5,
                         f64::from(pos[2]) + 0.5,
                     ],
-                    source: m.id,
+                    source: m.core.id,
                     state,
                 });
             }
@@ -427,9 +435,9 @@ impl Goal for GoToWater {
         // MoveToBlockGoal.tick, with shouldRecalculatePath every 160 ticks.
         let b = self.0.block;
         let d = [
-            f64::from(b[0]) + 0.5 - m.position.x,
-            f64::from(b[1] + 1) + 0.5 - m.position.y,
-            f64::from(b[2]) + 0.5 - m.position.z,
+            f64::from(b[0]) + 0.5 - m.core.position.x,
+            f64::from(b[1] + 1) + 0.5 - m.core.position.y,
+            f64::from(b[2]) + 0.5 - m.core.position.z,
         ];
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] >= 1.0 {
             self.0.reached = false;
@@ -474,13 +482,13 @@ impl Goal for Travel {
         let xt = m.random.next_int_bound(1025).unwrap_or(0) - 512;
         let mut yt = m.random.next_int_bound(9).unwrap_or(0) - 4;
         let zt = m.random.next_int_bound(1025).unwrap_or(0) - 512;
-        if f64::from(yt) + m.position.y > f64::from(cx.w.sea_level - 1) {
+        if f64::from(yt) + m.core.position.y > f64::from(cx.w.sea_level - 1) {
             yt = 0;
         }
         m.extra.point = Some([
-            (f64::from(xt) + m.position.x).floor(),
-            (f64::from(yt) + m.position.y).floor(),
-            (f64::from(zt) + m.position.z).floor(),
+            (f64::from(xt) + m.core.position.x).floor(),
+            (f64::from(yt) + m.core.position.y).floor(),
+            (f64::from(zt) + m.core.position.z).floor(),
         ]);
         self.stuck = false;
     }
@@ -622,7 +630,7 @@ mod tests {
         assert!(crate::mobs::living::wrap(m.yaw).abs() < 1.0e-3);
         assert!(!m.ai.jump);
         assert_eq!(m.ai.mov.operation, Operation::MoveTo);
-        assert_eq!(m.velocity.y, 0.0);
+        assert_eq!(m.core.velocity.y, 0.0);
     }
 
     #[test]
@@ -633,7 +641,7 @@ mod tests {
         // of the walk. The turtle walks at its own pace, so the animation
         // runs at vanilla's rate instead of at the maximum (#1776).
         let mut m = strolling_turtle();
-        let mut last = m.position;
+        let mut last = m.core.position;
         let mut distance = 0.0_f64;
         for _ in 0..40 {
             // Entity.tick keeps the position the tick started at.
@@ -647,18 +655,18 @@ mod tests {
             // drag (0.91). The move itself needs a world, so the flat
             // ground is stepped here.
             m.move_relative(m.ai.speed, Vec3::new(0.0, 0.0, 1.0));
-            m.position.x += m.velocity.x;
-            m.position.z += m.velocity.z;
+            m.core.position.x += m.core.velocity.x;
+            m.core.position.z += m.core.velocity.z;
             let drag = f64::from(0.6_f32 * 0.91_f32);
-            m.velocity.x *= drag;
-            m.velocity.z *= drag;
+            m.core.velocity.x *= drag;
+            m.core.velocity.z *= drag;
             // LivingEntity.updateWalkAnimation.
             m.update_walk_animation();
             distance = sunrise_core::geometry::length(
-                m.position.x - m.previous.x,
-                m.position.z - m.previous.z,
+                m.core.position.x - m.previous.x,
+                m.core.position.z - m.previous.z,
             );
-            last = m.position;
+            last = m.core.position;
         }
         // The ground speed: the input (0.06 + 0.125 * (0.25 - 0.06) =
         // 0.08375) over one minus the drag (0.546) = 0.18447 blocks a tick.
@@ -680,7 +688,7 @@ mod tests {
         let s = speeds(&mut m, 60);
         assert_eq!(s[0], 0.125 * 0.25);
         assert!(s.windows(2).all(|w| w[1] > w[0]) && s[59] > 0.24 && s[59] < 0.25);
-        assert!((m.velocity.y - 60.0 * 0.005).abs() < 1.0e-9);
+        assert!((m.core.velocity.y - 60.0 * 0.005).abs() < 1.0e-9);
         // More than 16 blocks from home: max(speed / 2, 0.08) first.
         let mut m = strolling_turtle();
         m.ground.on_ground = false;
@@ -711,12 +719,12 @@ mod tests {
         m.fluids.in_water = true;
         m.ai.nav.stop();
         assert_eq!(speeds(&mut m, 1), vec![0.0]);
-        assert_eq!(m.velocity.y, 0.005);
+        assert_eq!(m.core.velocity.y, 0.005);
         let mut m = strolling_turtle();
         m.fluids.in_water = true;
         m.ai.mov.operation = Operation::Wait;
         assert_eq!(speeds(&mut m, 1), vec![0.0]);
-        assert_eq!(m.velocity.y, 0.005);
+        assert_eq!(m.core.velocity.y, 0.005);
     }
 
     #[test]
@@ -727,8 +735,8 @@ mod tests {
         m.ai.mov.set_wanted(3.0, 2.0, 10.0, 1.0);
         let speed = speeds(&mut m, 1)[0];
         let dist = (3.0_f64 * 3.0 + 2.0 * 2.0 + 10.0 * 10.0).sqrt();
-        assert_eq!(m.velocity.y, f64::from(speed) * (2.0 / dist) * 0.1);
-        assert!(m.velocity.y > 0.0);
+        assert_eq!(m.core.velocity.y, f64::from(speed) * (2.0 / dist) * 0.1);
+        assert!(m.core.velocity.y > 0.0);
     }
 
     #[test]
@@ -758,7 +766,7 @@ mod tests {
         let ran = crate::mobs::world::with_test_world(&[], |w, _| {
             use sunrise_core::random::LegacyRandom;
             let mut m = strolling_turtle();
-            m.position = Vec3::new(0.5, 0.0, 0.5);
+            m.core.position = Vec3::new(0.5, 0.0, 0.5);
             m.extra.flag = true;
             m.extra.counter = 201;
             m.random = LegacyRandom::new(7);

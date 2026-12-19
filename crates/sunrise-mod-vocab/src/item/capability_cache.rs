@@ -7,6 +7,10 @@ use crate::{
     BlockEntityRef, BlockSide, BlockState, Capability, CapabilityKey, Direction, LevelRef,
     ServerHost,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// A block capability looked up once and kept. [`get`](Self::get) gives the kept handler while
 /// the level is as in place as it was ([`LevelRef::in_place`]: a parked level lends nothing, as a
@@ -27,6 +31,11 @@ pub struct BlockCapabilityCache<T: ?Sized + 'static> {
 
 /// What a lookup found, and what it was valid for.
 struct Kept<T: ?Sized> {
+    /// Push-invalidated `(pos_valid, session_valid)` flags registered with the level (NeoForge's
+    /// `BlockCapabilityCache` listener): both stay `true` until a block, block-entity, capability,
+    /// chunk-unload, park, epoch-change, or close event invalidates this position. `None` when
+    /// parked/unloaded or on a mock backend.
+    listener: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
     in_place: bool,
     entity: Option<BlockEntityRef>,
     state: Option<BlockState>,
@@ -51,14 +60,55 @@ impl<T: ?Sized + 'static> BlockCapabilityCache<T> {
     }
     /// The handler there, if any: the kept one while what it was valid for still holds, else
     /// looked up again ([`LevelRef::capability`]).
+    #[inline]
     pub fn get(&mut self, host: &mut dyn ServerHost) -> Option<&Capability<T>> {
+        // Fast path (NeoForge `BlockCapabilityCache`): when a push listener is armed and still
+        // valid and no mod was switched, return the cached handler with zero host calls.
+        let hit = self.kept.as_ref().is_some_and(|kept| {
+            kept.listener
+                .as_ref()
+                .is_some_and(|(pos_ok, session_retired)| {
+                    pos_ok.load(Ordering::Acquire) && !session_retired.load(Ordering::Acquire)
+                })
+                && kept.mods == crate::runtime::mods_switched()
+        });
+        if !hit {
+            self.refresh(host);
+        }
+        self.kept.as_ref()?.handler.as_ref()
+    }
+
+    #[cold]
+    fn refresh(&mut self, host: &mut dyn ServerHost) {
+        // Try push-listener registration first (in-place loaded level on the real server).
+        let listener = crate::backend_mut_of(host)
+            .and_then(|backend| backend.level_register_capability_listener(self.at));
+        if let Some(listener) = listener {
+            let mods = crate::runtime::mods_switched();
+            let handler = self
+                .at
+                .level
+                .capability(host, self.key, self.at.pos, self.at.side);
+            self.kept = Some(Kept {
+                listener: Some(listener),
+                in_place: true,
+                entity: None,
+                state: None,
+                generation: None,
+                mods,
+                handler,
+            });
+            return;
+        }
+        // Fallback for parked/unloaded/stale levels or mock backends without push listeners.
         let in_place = self.at.level.in_place(&*host);
         let entity = host.block_entity(self.at.level, self.at.pos);
         let state = self.at.level.block_state(&*host, self.at.pos);
         let generation = self.at.level.capability_generation(&*host, self.at.pos);
         let mods = host.capability_providers().mods_switched();
         let valid = |kept: &Kept<T>| {
-            kept.in_place == in_place
+            kept.listener.is_none()
+                && kept.in_place == in_place
                 && kept.entity == entity
                 && kept.state == state
                 && kept.generation == generation
@@ -70,6 +120,7 @@ impl<T: ?Sized + 'static> BlockCapabilityCache<T> {
                 .level
                 .capability(host, self.key, self.at.pos, self.at.side);
             self.kept = Some(Kept {
+                listener: None,
                 in_place,
                 entity,
                 state,
@@ -78,7 +129,6 @@ impl<T: ?Sized + 'static> BlockCapabilityCache<T> {
                 handler,
             });
         }
-        self.kept.as_ref()?.handler.as_ref()
     }
     /// Forgets the kept handler, so the next [`get`](Self::get) looks it up again.
     pub fn invalidate(&mut self) {

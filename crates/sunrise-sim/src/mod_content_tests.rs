@@ -6030,8 +6030,8 @@ fn edit_in_place(path: &Path, bytes: &[u8]) {
     file.write_all(bytes).unwrap();
 }
 
-/// The overlay looks like the base, and shares its files (a hard link on Windows, a symlink elsewhere) rather than
-/// holding copies of them.
+/// The overlay looks like the base, and shares its files (a junction or a hard link on Windows, a symlink elsewhere)
+/// rather than holding copies of them.
 #[test]
 fn the_overlay_shares_the_base_files() {
     let scratch = std::env::temp_dir().join(format!("sunrise-mod-share-{}", std::process::id()));
@@ -6121,6 +6121,191 @@ fn a_file_is_linked_or_else_copied() {
         |from, to| fs::hard_link(from, to),
     );
     assert!(missing.is_err());
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Whether `path` itself is a real folder, not a link to one.
+#[cfg(windows)]
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Whether `path` itself is a directory link to the folder `to`. The overlay makes no directory symlinks on Windows,
+/// so a directory link there is a junction.
+#[cfg(windows)]
+fn links_to(path: &Path, to: &Path) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink_dir());
+    let (Ok(link), Ok(to)) = (fs::read_link(path), fs::canonicalize(to)) else {
+        return false;
+    };
+    is_link && fs::canonicalize(link).is_ok_and(|link| link == to)
+}
+
+/// On Windows a folder of the overlay is an NTFS junction to the base's (one name, made without the privilege a
+/// symlink needs), as it is a symlink elsewhere, not a folder of links file by file (#7144); a file is a hard link.
+#[cfg(windows)]
+#[test]
+fn the_overlay_links_the_base_folders_as_junctions() {
+    let scratch = std::env::temp_dir().join(format!("sunrise-mod-junction-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    Overlay::new(&base, &out).unwrap();
+    for name in ["assets", "data", "worldgen"] {
+        assert!(
+            links_to(&out.join(name), &base.join(name)),
+            "{name} is not a junction to the base's"
+        );
+    }
+    for name in ["items.json", "empty.log"] {
+        let meta = fs::symlink_metadata(out.join(name)).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink(), "{name}");
+    }
+    assert_eq!(tree(&out), tree(&base));
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Writing under a junction makes each folder on the way real, holding junctions and links to the base's, so the
+/// base's own folder never sees the write and the folders nothing was written under stay junctions. `Overlay::dir`
+/// removes a junction with `remove_dir`: with `remove_file`, as for a file link, the first write here fails.
+#[cfg(windows)]
+#[test]
+fn writing_under_a_junction_makes_its_folder_real_and_leaves_the_base_alone() {
+    let scratch =
+        std::env::temp_dir().join(format!("sunrise-mod-junction-write-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    fs::create_dir_all(base.join("assets/minecraft/models")).unwrap();
+    fs::write(base.join("assets/minecraft/models/stone.json"), b"{}").unwrap();
+    let overlay = Overlay::new(&base, &out).unwrap();
+    let before = tree(&base);
+    assert!(links_to(&out.join("assets"), &base.join("assets")));
+    overlay
+        .write("assets/minecraft/lang/en_us.json", b"{\"a\": 9}")
+        .unwrap();
+    overlay
+        .write("assets/minecraft/lang/mod.json", b"{}")
+        .unwrap();
+    assert_eq!(tree(&base), before, "a write reached the base");
+    for folder in ["assets", "assets/minecraft", "assets/minecraft/lang"] {
+        assert!(
+            is_real_folder(&out.join(folder)),
+            "{folder} is still a link"
+        );
+    }
+    for folder in ["data", "worldgen", "assets/minecraft/models"] {
+        assert!(
+            links_to(&out.join(folder), &base.join(folder)),
+            "{folder} is not a junction to the base's"
+        );
+    }
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 9}"
+    );
+    assert_eq!(
+        fs::read(base.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 1}"
+    );
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/models/stone.json")).unwrap(),
+        b"{}"
+    );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Removing an old root removes its junctions, not what they point at, both at the top and inside folders a write
+/// made real: std's `remove_dir_all` opens each entry without following a reparse point, so a junction is the empty
+/// folder it is to NTFS and is never followed into the base.
+#[cfg(windows)]
+#[test]
+fn removing_the_root_leaves_every_base_file_in_place() {
+    let scratch = std::env::temp_dir().join(format!(
+        "sunrise-mod-junction-remove-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    let (base, out) = (scratch.join("base"), scratch.join("root"));
+    small_base(&base);
+    let before = tree(&base);
+    let overlay = Overlay::new(&base, &out).unwrap();
+    overlay
+        .write(
+            "data/minecraft/tags/item/planks.json",
+            b"{\"values\": [\"mod:planks\"]}",
+        )
+        .unwrap();
+    // The root being removed: junctions at the top, and a junction inside real folders.
+    for folder in ["assets", "worldgen", "data/minecraft/tags/block"] {
+        assert!(
+            links_to(&out.join(folder), &base.join(folder)),
+            "{folder} is not a junction to the base's"
+        );
+    }
+    for folder in ["data", "data/minecraft", "data/minecraft/tags"] {
+        assert!(is_real_folder(&out.join(folder)), "{folder} is not real");
+    }
+    fs::remove_dir_all(&out).unwrap();
+    assert!(fs::symlink_metadata(&out).is_err(), "the root stays");
+    assert_eq!(tree(&base), before, "removing the root reached the base");
+    // A rebuild over an old root: `Overlay::new` removes it first.
+    Overlay::new(&base, &out).unwrap();
+    Overlay::new(&base, &out).unwrap();
+    assert_eq!(tree(&base), before, "a rebuild reached the base");
+    assert_eq!(tree(&out), before);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// Where no junction can be made a folder is linked file by file, as it always was on Windows: real folders holding
+/// hard links to the base's files. Here the base's path is too long for a reparse point, so `make` refuses every
+/// folder with `InvalidInput` before making anything.
+#[cfg(windows)]
+#[test]
+fn a_folder_is_linked_file_by_file_where_no_junction_can_be_made() {
+    let scratch = std::env::temp_dir().join(format!(
+        "sunrise-mod-junction-fallback-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    // A verbatim (`\\?\C:\…`) path of about 8,400 units: a reparse point holds a name of at most 8,182.
+    let mut base = fs::canonicalize(&scratch).unwrap();
+    for _ in 0..38 {
+        base.push("d".repeat(220));
+    }
+    let out = scratch.join("root");
+    small_base(&base);
+
+    let refused = sunrise_threads::junction::make(&base.join("assets"), &scratch.join("refused"))
+        .unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        fs::symlink_metadata(scratch.join("refused")).is_err(),
+        "a refused junction left a folder"
+    );
+
+    Overlay::new(&base, &out).unwrap();
+    for folder in [
+        "assets",
+        "assets/minecraft",
+        "assets/minecraft/lang",
+        "data/minecraft/tags/block",
+        "worldgen/empty-folder",
+    ] {
+        assert!(is_real_folder(&out.join(folder)), "{folder} is a link");
+    }
+    assert_eq!(tree(&out), tree(&base));
+    edit_in_place(
+        &base.join("assets/minecraft/lang/en_us.json"),
+        b"{\"a\": 4}",
+    );
+    assert_eq!(
+        fs::read(out.join("assets/minecraft/lang/en_us.json")).unwrap(),
+        b"{\"a\": 4}",
+        "the file was copied, not hard-linked"
+    );
     let _ = fs::remove_dir_all(&scratch);
 }
 
@@ -6892,6 +7077,7 @@ fn structure_modifiers_bundle_spawns_without_modifier_preserve_individual_files(
 fn declared_solid_reaches_the_behaviour_table() {
     // Templates, one state each but `axis` (two): `plain` is not solid, `keeps` is, and the two
     // forcing ones carry the opposite bit to what they force. Every row has the marker bit 64.
+    // `plain` and `axis` x conduct (bit 4), as stone does, so a thin declared shape must clear it.
     let facts = r#"{"states":[
       ["minecraft:plain",false,false,"",{"id":"minecraft:plain"}],
       ["minecraft:forced_on",false,false,"",{"id":"minecraft:forced_on"}],
@@ -6902,7 +7088,7 @@ fn declared_solid_reaches_the_behaviour_table() {
       "defaults":{"minecraft:plain":0,"minecraft:forced_on":1,"minecraft:forced_off":2,
         "minecraft:keeps":3,"minecraft:axis":4}}"#;
     let (base, _) = block_base_of("declared-solid", &[], facts);
-    let template_flags = [64, 64, 64 | 1, 64 | 1, 64, 64 | 1];
+    let template_flags = [64 | 4, 64, 64 | 1, 64 | 1, 64 | 4, 64 | 1];
     let row = |name: &str, flags: i32| format!(r#"["{name}",{flags},0,0,false,{{"id":"{name}"}}]"#);
     let rows: Vec<String> = ["plain", "forced_on", "forced_off", "keeps", "axis", "axis"]
         .iter()
@@ -7020,21 +7206,57 @@ fn declared_solid_reaches_the_behaviour_table() {
             .rename
             .first as usize
     };
-    // The marker bit stays in every declared row; only bit 0 is recomputed.
-    for (id, solid) in [
-        ("testmod:collision_wins", 0),
-        ("testmod:outline_only", 1),
-        ("testmod:no_shape", 1),
-        ("testmod:force_on", 1),
-        ("testmod:force_off", 0),
-        ("testmod:cleared", 0),
+    // The marker bit stays in every declared row; only bit 0 (solid) and bit 2 (conductor, the
+    // declared collision shape is the full cube, #7154) are recomputed. A forced solid bit does
+    // not force the conductor one, and a block that declares no shape keeps its template's bits.
+    for (id, solid, conductor) in [
+        ("testmod:collision_wins", 0, 0),
+        ("testmod:outline_only", 1, 4),
+        ("testmod:no_shape", 1, 0),
+        ("testmod:force_on", 1, 0),
+        ("testmod:force_off", 0, 4),
+        ("testmod:cleared", 0, 0),
     ] {
-        assert_eq!(flags(first(id)), 64 | solid, "{id}");
+        assert_eq!(flags(first(id)), 64 | solid | conductor, "{id}");
     }
     // One row per state, in state order: x is the full shape, y the thin one.
     let axis = first("testmod:per_state");
-    assert_eq!((flags(axis), flags(axis + 1)), (64 | 1, 64));
+    assert_eq!((flags(axis), flags(axis + 1)), (64 | 1 | 4, 64));
     fs::remove_dir_all(base.parent().unwrap()).unwrap();
+}
+
+/// The conductor bit follows the declared collision shape alone (#7154): set for the full cube,
+/// however it is built, and cleared for anything less or more; the other bits stay.
+#[test]
+fn a_declared_shape_decides_the_conductor_bit() {
+    let boxed = |min: Vec3, max: Vec3| VoxelShape::from_box(Aabb::new(min, max)).unwrap();
+    let flags = 64 | 1;
+    assert_eq!(
+        with_conductor_bit(flags, &VoxelShape::block()).unwrap(),
+        flags | 4
+    );
+    assert_eq!(
+        with_conductor_bit(flags, &boxed(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0))).unwrap(),
+        flags | 4
+    );
+    // Two slabs that make up a cube conduct.
+    let halves = boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0))
+        .join_unoptimized(
+            &boxed(Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 1.0, 1.0)),
+            ShapeOp::OR,
+        )
+        .unwrap();
+    assert_eq!(with_conductor_bit(flags, &halves).unwrap(), flags | 4);
+    // A pipe, a slab, an empty shape and a box a block and a half tall do not.
+    let pipe = boxed(Vec3::new(0.25, 0.0, 0.25), Vec3::new(0.75, 1.0, 0.75));
+    for shape in [
+        pipe,
+        boxed(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0)),
+        VoxelShape::empty(),
+        boxed(Vec3::ZERO, Vec3::new(1.0, 1.5, 1.0)),
+    ] {
+        assert_eq!(with_conductor_bit(flags | 4, &shape).unwrap(), flags);
+    }
 }
 
 #[test]

@@ -65,7 +65,9 @@ pub(in crate::game) struct FramedItem {
 /// with the frame entity): `ItemFrame.position` and
 /// `ItemFrame.getVisualRotationYInDegrees`.
 pub(in crate::game) fn frame_owner(f: &ItemFrame) -> OwnerState {
-    super::item_draw::owner_at(center(f), visual_rotation_y_degrees(f), f.kind())
+    let mut owner = super::item_draw::owner_at(center(f), visual_rotation_y_degrees(f), f.kind());
+    owner.entity_id = Some(f.id);
+    owner
 }
 /// `ItemFrame.getVisualRotationYInDegrees`: the frame's own yaw, as an item
 /// model's owner reads it (a framed compass's needle turns with it).
@@ -131,7 +133,10 @@ impl ClientGame<'_> {
                 entity_start,
                 sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(f.id),
             );
-            if let Some(resolved) = super::native_entity_renderers::item_frame_renderer(f.glow) {
+            let resolved = super::native_entity_renderers::item_frame_renderer(f.glow);
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers(f.kind())
+            {
                 let step = f.step().map(f64::from);
                 let at = glam::DVec3::new(
                     f64::from(f.pos[0]) + 0.5 - step[0] * 0.46875,
@@ -147,7 +152,7 @@ impl ClientGame<'_> {
                     _ => (0.0, 0.0),
                 };
                 let facing = mod_api::Direction::ALL[usize::from(f.facing.min(5))];
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: f.id,
                         partial,
@@ -172,28 +177,39 @@ impl ClientGame<'_> {
                             has_map: map.is_some(),
                         }),
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(f.pos[0], f.pos[1], f.pos[2]);
-                let frame_light = if f.glow {
-                    (light & 0xF0) | (light & 15).max(5)
-                } else {
-                    light
-                };
-                let packed =
-                    (u32::from(frame_light >> 4) * 16) | ((u32::from(frame_light & 15) * 16) << 8);
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     f.kind(),
-                    at - camera,
-                    Some(at),
-                    f.pos,
-                    packed,
-                    out,
-                ) {
-                    self.finish_entity_occlusion(culling, f, out, entity_start);
-                    continue;
+                    None,
+                    (f.id != 0).then_some(f.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let light = self.common.world.light(f.pos[0], f.pos[1], f.pos[2]);
+                    let frame_light = if f.glow {
+                        (light & 0xF0) | (light & 15).max(5)
+                    } else {
+                        light
+                    };
+                    let packed = (u32::from(frame_light >> 4) * 16)
+                        | ((u32::from(frame_light & 15) * 16) << 8);
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        f.kind(),
+                        at - camera,
+                        Some(at),
+                        camera,
+                        None,
+                        f.pos,
+                        packed,
+                        out,
+                    ) {
+                        self.finish_entity_occlusion(culling, f, out, entity_start);
+                        continue;
+                    }
                 }
             }
             let s = f.step();

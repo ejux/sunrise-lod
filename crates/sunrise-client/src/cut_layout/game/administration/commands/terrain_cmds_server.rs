@@ -80,8 +80,9 @@ pub(crate) mod loot_mine_component_tests {
             .entities
             .armor_stands
             .iter()
-            .find(|s| game.persist.uuids.get(&s.id) == Some(&[60, 0, 0, 1]))
+            .find(|s| game.persist.uuids.get(&s.core.id) == Some(&[60, 0, 0, 1]))
             .unwrap()
+            .core
             .id;
         let before_stand = game.command_target_nbt(Target::Stand(id)).unwrap();
         assert_eq!(

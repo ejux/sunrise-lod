@@ -76,7 +76,7 @@ impl Mob {
         }
         let resistance = self.knockback_resistance();
         if !knock.apply(
-            &mut self.velocity,
+            &mut self.core.velocity,
             resistance,
             self.ground.on_ground,
             &mut self.random,

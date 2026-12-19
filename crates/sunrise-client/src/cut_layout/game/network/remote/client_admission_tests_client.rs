@@ -40,8 +40,9 @@ fn add_player_requires_info_before_replacing_a_tracked_entity() {
                 .entities
                 .carts
                 .iter()
-                .find(|cart| cart.id == id as u32)
+                .find(|cart| cart.core.id == id as u32)
                 .unwrap()
+                .core
                 .join;
             let sound = SoundEntity::new(id as u32, cart_at, false);
             game.client.audio.0.engine.add(
@@ -66,8 +67,9 @@ fn add_player_requires_info_before_replacing_a_tracked_entity() {
                 game.entities
                     .carts
                     .iter()
-                    .find(|cart| cart.id == id as u32)
+                    .find(|cart| cart.core.id == id as u32)
                     .unwrap()
+                    .core
                     .join,
                 cart
             );
@@ -96,7 +98,12 @@ fn add_player_requires_info_before_replacing_a_tracked_entity() {
             assert_eq!(remote.level_player(id), Some((uuid, Some("Unlisted"))));
             assert_eq!(game.live_remote_camera_id(), None);
             assert_eq!(game.remote_camera_id(), Some(id as u32));
-            assert!(game.entities.carts.iter().all(|cart| cart.id != id as u32));
+            assert!(
+                game.entities
+                    .carts
+                    .iter()
+                    .all(|cart| cart.core.id != id as u32)
+            );
 
             deliver(
                 game,

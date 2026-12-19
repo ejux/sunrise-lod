@@ -37,12 +37,12 @@ pub use sunrise_client_render::{
     cit, cit_armor, cit_assets, cit_glint, client_resources, clouds, collisions, columns,
     command_block, containers, crash, custom_lightmap, custom_sky, datapack, dynamic_light,
     dynamic_resolution, effects, environment, extras, fast_hash, fluid_models, fluid_render, fog,
-    font, gfx, graphics, graphics_style, graphics_ui, hdr_calibration, hud, hud_kit, hud_layout,
-    hud_overlays, inventory_effects, java_text, jigsaw_block, json_folder, level_loading, light,
-    logging, mark_sprite, menu_blur, menu_style, mesher, mipmap, mod_chunk_tickets, mod_hooks,
-    mod_list, mod_pipelines, model_library, models, mods_screen, monitor, multiline_edit,
-    native_emissive, options_file, options_fixes, options_ui, overlay, pack_formats, pack_hooks,
-    pack_image, pack_palette, pack_screen, packs, par, particle_options, particles, poi_sections,
+    font, gfx, graphics, graphics_style, hdr_calibration, hud, hud_kit, hud_layout, hud_overlays,
+    inventory_effects, java_text, jigsaw_block, json_folder, level_loading, light, logging,
+    mark_sprite, menu_blur, menu_style, mesher, mipmap, mod_chunk_tickets, mod_hooks, mod_list,
+    mod_pipelines, model_library, models, mods_screen, monitor, multiline_edit, native_emissive,
+    options_file, options_fixes, options_ui, overlay, pack_formats, pack_hooks, pack_image,
+    pack_palette, pack_screen, packs, par, particle_options, particles, poi_sections,
     polytone_creative_tabs, polytone_post, post_chain, potent_sulfur, preedit, providers,
     random_source, resource_source, screen_draw, screen_effects, sculk, section_mask, settings,
     shader_options, shader_pack_list, shulker_box, signs, skins, social, sound_engine,
@@ -110,7 +110,6 @@ pub mod gui_layers;
 pub use sunrise_sim::health;
 pub use sunrise_sim::hotbar;
 pub use sunrise_sim::hunger;
-pub use sunrise_sim::inv_sort;
 pub mod item_activation;
 pub use sunrise_sim::item_attributes;
 pub use sunrise_sim::item_models;

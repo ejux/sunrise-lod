@@ -287,7 +287,7 @@ impl crate::game::ServerGame<'_> {
         let Some(layers) = self.compostable(stack) else {
             return;
         };
-        let interacting = Some(Target::Mob(self.common.entities.mobs[mob].id));
+        let interacting = Some(Target::Mob(self.common.entities.mobs[mob].core.id));
         let layers = self.composter_layers(pos, &layers, interacting);
         let at = BlockPos::new(pos[0], pos[1], pos[2]);
         self.with_level(|b, level, ticks| b.composter_layer(level, ticks, at, layers));

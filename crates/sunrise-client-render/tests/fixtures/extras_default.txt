@@ -4,10 +4,6 @@ uiSoundReserve:false
 ownNameTag:false
 skipModdedSplashesIfVanillaModified:true
 hideBlockParticles:false
-mouseTweaks:false
-mouseTweaksWheel:true
-sort:false
-sortKey:key.keyboard.unknown
 shaderPackKey:key.keyboard.k
 lastShaderPack:
 chatAnimation:false

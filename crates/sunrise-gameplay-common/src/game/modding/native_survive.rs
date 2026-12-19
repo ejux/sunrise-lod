@@ -128,6 +128,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for SurvivalReadLevel<'_, 'g, G
     fn is_raining_at(&self, pos: [i32; 3]) -> bool {
         LevelHost::is_raining_at(&self.read, pos)
     }
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        LevelHost::dimension(&self.read)
+    }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         LevelHost::enabled_features(&self.read)
     }

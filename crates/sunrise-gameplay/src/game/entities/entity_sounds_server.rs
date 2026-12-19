@@ -53,9 +53,15 @@ impl ServerGame<'_> {
                 removed: false,
             });
         }
-        if let Some(t) = self.common.entities.tridents.iter().find(|t| t.id == id) {
+        if let Some(t) = self
+            .common
+            .entities
+            .tridents
+            .iter()
+            .find(|t| t.core.id == id)
+        {
             return Some(SoundEntityState {
-                position: [t.position.x, t.position.y, t.position.z],
+                position: [t.core.position.x, t.core.position.y, t.core.position.z],
                 silent: false,
                 removed: false,
             });
@@ -64,9 +70,9 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| SoundEntityState {
-                position: [m.position.x, m.position.y, m.position.z],
+                position: [m.core.position.x, m.core.position.y, m.core.position.z],
                 silent: m.silent,
                 removed: m.removed,
             })

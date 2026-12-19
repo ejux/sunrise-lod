@@ -126,7 +126,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .map(|m| (m.id, m.removed, m.bounds())),
+                .map(|m| (m.core.id, m.removed, m.bounds())),
         ) else {
             return;
         };
@@ -346,7 +346,14 @@ impl crate::game::ServerGame<'_> {
         let mut recorded = std::mem::take(&mut host.play.entry(conn).or_default().score_recorded);
         let _ = self.as_guest_at(gi, conn, |g| {
             // Exercise a panic in a normal borrowed tick, not in player placement.
-            crate::game::dedicated::crash_fixture("guest", || true);
+            crate::game::dedicated::crash_fixture("guest", || {
+                let only = std::env::var("SUNRISE_CRASH_FIXTURE_GUEST").ok();
+                g.server.lan.as_ref().is_some_and(|host| {
+                    host.hub.guest(conn).is_some_and(|guest| {
+                        guest.placed && only.as_deref().is_none_or(|name| guest.name == name)
+                    })
+                })
+            });
             g.tick_fishing();
             // Player.aiStep's Inventory.tick and doTick's statistics are the body's.
             if body {
@@ -744,13 +751,13 @@ impl crate::game::ServerGame<'_> {
                             let _ = g.tick_mining();
                             g.server.forced_hit = None;
                         });
-                        // Instant STARTs complete without a STOP; do not break a later
-                        // block planted in the same position again.
+                        // A dig whose mining ended has nothing left to tick. A guest who
+                        // turned creative keeps its begun dig: `ServerPlayerGameMode.tick`
+                        // goes on advancing its feedback whatever the mode (#7119).
                         if digging.is_some()
                             && let Some(host) = self.server.lan.as_mut()
                             && let Some(play) = host.play.get_mut(&conn)
-                            && (host.hub.guest(conn).is_some_and(|g| g.creative())
-                                || play.mining.is_none())
+                            && play.mining.is_none()
                         {
                             play.digging = None;
                         }

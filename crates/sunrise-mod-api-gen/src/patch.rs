@@ -190,6 +190,7 @@ pub(crate) struct Source {
 /// function of the game.
 #[derive(Default)]
 struct Cache {
+    staged_declarations: BTreeSet<String>,
     /// Workspace-wide trait resolver for cross-crate trait declarations.
     traits: Option<crate::replace::WorkspaceTraits>,
     /// The macro names the modules on each path define.
@@ -271,7 +272,10 @@ impl Source {
             local_macros: BTreeSet::new(),
             libraries,
             owners: BTreeMap::new(),
-            cache: Cache::default(),
+            cache: Cache {
+                staged_declarations: index.staged_declarations.clone(),
+                ..Cache::default()
+            },
             hashes,
             stale: None,
         })
@@ -780,9 +784,10 @@ pub(crate) fn find(source: &mut Source, target: &str) -> Result<Found, (&'static
             )
         }
     };
-    // Below the game crate, a method is named by the module that declares its type, so its
+    // Below the game crate, an inherent method is named by the module that declares its type, so its
     // `impl` may be in any module of the crate.
-    let by_type = source.layout.domain(krate).is_none() && !owner.is_empty();
+    let by_type =
+        source.layout.domain(krate).is_none() && !owner.is_empty() && trait_name.is_none();
     let modules: Vec<String> = if by_type {
         source
             .files
@@ -1199,10 +1204,8 @@ pub(crate) fn generate_with_layout(
         };
         let name = found.function.sig.ident.clone();
         let source_crate = found.module.split("::").next().expect("a crate").to_owned();
-        if layout.domain(&source_crate).is_none()
-            && extras.lower_crate_cfg.is_some()
-            && source.cfg(&source_crate).is_none()
-        {
+        let lower_crate = layout.domain(&source_crate).is_none();
+        if lower_crate && extras.lower_crate_cfg.is_some() && source.cfg(&source_crate).is_none() {
             refusals.push(refuse(
                 target,
                 "E_MIXIN_SOURCE",
@@ -1263,7 +1266,10 @@ pub(crate) fn generate_with_layout(
             .unwrap_or(&found.function.block);
         let install = format_ident!("__fnr_install_{}", name);
         let constructor = format_ident!("__fnr_{}", name);
-        let module_path = found.module.split("::").skip(1).collect::<Vec<_>>();
+        let patch_module = match found.module.split_once("::") {
+            Some((_, module)) => format!("{patch_name}::{module}"),
+            None => patch_name,
+        };
         let (copy, id, install) = match &found.owner {
             None => {
                 node.own.insert(name.to_string());
@@ -1283,7 +1289,7 @@ pub(crate) fn generate_with_layout(
                             #original::#constructor(#name)
                         }
                     },
-                    format!("{patch_name}::{}::{name}", module_path.join("::")),
+                    format!("{patch_module}::{name}"),
                     install,
                 )
             }
@@ -1302,7 +1308,11 @@ pub(crate) fn generate_with_layout(
                         format_ident!("__Fnr_{}_as_{}_{}", owner_name, tr, name),
                         format_ident!("__fnr_install_{}_as_{}_{}", owner_name, tr, name),
                         format_ident!("__fnr_{}", name),
-                        format_ident!("__fnr_as_{}_{}", tr, name),
+                        if lower_crate {
+                            crate::replace::lower_trait_installer(&index.target_key(target))
+                        } else {
+                            format_ident!("__fnr_as_{}_{}", tr, name)
+                        },
                     ),
                     None => (
                         format_ident!("__Fnr_{}_{}", owner_name, name),
@@ -1379,10 +1389,7 @@ pub(crate) fn generate_with_layout(
 
                         #installer
                     },
-                    format!(
-                        "{patch_name}::{}::<{id_type} as {id_trait}>::{method}",
-                        module_path.join("::")
-                    ),
+                    format!("{patch_module}::<{id_type} as {id_trait}>::{method}"),
                     install,
                 )
             }
@@ -1391,8 +1398,7 @@ pub(crate) fn generate_with_layout(
         patched.push(Patched {
             target: target.clone(),
             id,
-            install: (!loop_generic)
-                .then(|| format!("{patch_name}::{}::{install}()", module_path.join("::"))),
+            install: (!loop_generic).then(|| format!("{patch_module}::{install}()")),
         });
     }
     for module in &extras.modules {
@@ -2006,7 +2012,14 @@ fn mirror(
                 .map(|(ident, cfg)| (ident, cfg, true)),
         )
         .filter(|(ident, ..)| !own(&ident.to_string()))
-        .filter(|(ident, ..)| !only_public || public.contains(&ident.to_string()))
+        .filter(|(ident, ..)| {
+            !only_public
+                || public.contains(&ident.to_string())
+                || source
+                    .cache
+                    .staged_declarations
+                    .contains(&format!("{path}::{ident}"))
+        })
     {
         let exported = if mirrored(&ident.to_string()) {
             if !value {

@@ -24,7 +24,7 @@ pub fn client_ai_step(m: &mut Mob, out: &mut Vec<MobEvent>) {
         return;
     }
     let (w, h) = (f64::from(m.width()), f64::from(m.height()));
-    let p = m.position;
+    let p = m.core.position;
     if species == Species::Blaze && m.random.next_int_bound(24).unwrap_or(1) == 0 && !m.silent {
         let volume = 1.0 + m.random.next_float();
         let pitch = m.random.next_float() * 0.7 + 0.3;
@@ -65,7 +65,7 @@ pub fn client_ai_step(m: &mut Mob, out: &mut Vec<MobEvent>) {
 /// speed over 0.03) leaves four dolphin particles a tick behind it, two on
 /// each side, set back along its view by a distance from its own random.
 fn dolphin_trail(m: &mut Mob, out: &mut Vec<MobEvent>) {
-    if m.no_ai || !m.fluids.in_water || m.velocity.length_squared() <= 0.03 {
+    if m.no_ai || !m.fluids.in_water || m.core.velocity.length_squared() <= 0.03 {
         return;
     }
     // Entity.getViewVector(0).
@@ -73,7 +73,7 @@ fn dolphin_trail(m: &mut Mob, out: &mut Vec<MobEvent>) {
     let yaw = m.yaw * (PI / 180.0);
     let (c, s) = (f64::from(yaw.mcos() * 0.3), f64::from(yaw.msin() * 0.3));
     let back = f64::from(1.2 - m.random.next_float() * 0.7);
-    let p = m.position;
+    let p = m.core.position;
     let (x, y, z) = (p.x - view[0] * back, p.y - view[1], p.z - view[2] * back);
     for _ in 0..2 {
         for (dx, dz) in [(c, s), (-c, -s)] {
@@ -96,7 +96,7 @@ pub fn client_particles(m: &Mob, random: &mut impl RandomSource, out: &mut Vec<M
         Species::Phantom => {
             // The wings flap every phantom in a different phase
             // (`getUniqueFlapTickOffset`).
-            let flap = ((m.id.wrapping_mul(3).wrapping_add(m.age)) as i32 as f32
+            let flap = ((m.core.id.wrapping_mul(3).wrapping_add(m.age)) as i32 as f32
                 * 7.448451
                 * (PI / 180.0)
                 + PI)
@@ -105,7 +105,7 @@ pub fn client_particles(m: &Mob, random: &mut impl RandomSource, out: &mut Vec<M
             let yaw = m.yaw * (PI / 180.0);
             let (c, s) = (yaw.mcos() * width, yaw.msin() * width);
             let h = (0.3 + flap * 0.45) * m.height() * 2.5;
-            let p = m.position;
+            let p = m.core.position;
             for (dx, dz) in [(c, s), (-c, -s)] {
                 out.push(MobEvent::ParticleAt {
                     kind: "mycelium",
@@ -129,18 +129,18 @@ pub fn client_particles(m: &Mob, random: &mut impl RandomSource, out: &mut Vec<M
                 let lerp = |delta: f64, from: f64, to: f64| from + delta * (to - from);
                 let x = lerp(
                     random.next_double(),
-                    m.position.x - spread,
-                    m.position.x + spread,
+                    m.core.position.x - spread,
+                    m.core.position.x + spread,
                 );
                 let z = lerp(
                     random.next_double(),
-                    m.position.z - spread,
-                    m.position.z + spread,
+                    m.core.position.z - spread,
+                    m.core.position.z + spread,
                 );
                 out.push(MobEvent::ParticleAt {
                     kind: "falling_nectar",
                     // getY(0.5).
-                    at: [x, m.position.y + f64::from(m.height()) * 0.5, z],
+                    at: [x, m.core.position.y + f64::from(m.height()) * 0.5, z],
                     velocity: [0.0; 3],
                 });
                 i += 1;
@@ -163,7 +163,7 @@ mod tests {
         k.species = Species::Dolphin;
         let mut m = Mob::new(1, kind, Vec3::new(10.0, 60.0, 20.0), 0.0);
         m.fluids.in_water = true;
-        m.velocity = Vec3::new(0.0, 0.0, 0.2);
+        m.core.velocity = Vec3::new(0.0, 0.0, 0.2);
         m
     }
 
@@ -205,7 +205,7 @@ mod tests {
         m.fluids.in_water = false;
         assert!(trail(&mut m).is_empty());
         let mut m = dolphin();
-        m.velocity = Vec3::new(0.0, 0.0, 0.17);
+        m.core.velocity = Vec3::new(0.0, 0.0, 0.17);
         assert!(trail(&mut m).is_empty());
         let mut m = dolphin();
         m.no_ai = true;

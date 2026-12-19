@@ -10,6 +10,7 @@ sunrise-mod-api-gen dispatch::tests::one_borrowed_game_adapter_compiles_for_both
 sunrise-mod-api-gen dispatch::tests::scoped_native_hook_uses_selected_host_and_game_hooks_keep_their_receiver lib daily slow
 sunrise-mod-api-gen dispatch::tests::setting_changes_notify_only_the_owner lib daily slow
 sunrise-mod-api-gen dispatch::writeback_tests::untouched_writeback_runtime_and_mutants lib daily slow
+sunrise-mod-api-gen functions::tests::the_motion_tables_loader_is_replaceable lib daily slow
 sunrise-mod-api-gen gameplay::tests::nominal_packages_compile_and_dispatch_without_a_peer_edge lib daily child-process
 sunrise-mod-api-gen host::state_write_tests::boolean_state_writes_refuse_before_mutation_without_changing_the_bool_contract lib daily child-process
 sunrise-mod-api-gen host::tests::forwarder_routes_compile_without_recursing_on_either_side lib daily child-process

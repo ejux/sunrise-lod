@@ -198,6 +198,8 @@ def describe_case(case, facts):
     parts = [case['mode'], facts.describe(next(c[3] for c in case['cells'] if c[:3] == pos))]
     if case['mode'] == 'shape':
         parts.append(f'dir={case["dir"]} neighbor={facts.describe(case["neighbor"])}')
+    if case.get('block_entities'):
+        parts.append('block_entities=' + json.dumps(case['block_entities'], separators=(',', ':')))
     if case['mode'] == 'neighbor':
         parts.append(f'from={case["from"]}')
     if case.get('light') not in (None, [15, 0]):

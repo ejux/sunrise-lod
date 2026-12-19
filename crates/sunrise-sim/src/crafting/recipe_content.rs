@@ -109,7 +109,9 @@ impl ResolvedRecipe {
                 out.insert("category".into(), json!(category));
                 out.insert("show_notification".into(), json!(show_notification));
                 let template = match recipe {
-                    Recipe::Shaped { result, .. } => {
+                    Recipe::Shaped {
+                        result, mirrored, ..
+                    } => {
                         let pattern = shaped_pattern.as_ref().expect("decoded shaped pattern");
                         let keys: Map<_, _> = pattern
                             .keys
@@ -120,6 +122,11 @@ impl ResolvedRecipe {
                             .collect();
                         out.insert("key".into(), Value::Object(keys));
                         out.insert("pattern".into(), json!(pattern.rows));
+                        // Vanilla recipes default to mirrored and omit the key;
+                        // only `mirrored: false` needs to say so.
+                        if !*mirrored {
+                            out.insert("mirrored".into(), Value::Bool(false));
+                        }
                         result
                     }
                     Recipe::Shapeless {

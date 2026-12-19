@@ -95,8 +95,10 @@ fn drop_pig(x: f64) -> (f32, Option<[i32; 3]>, f64) {
         .expect("the pig");
     assert!(pig.ground.on_ground, "the pig has landed");
     let support = pig.ground.supporting_block.map(|p| [p.x, p.y, p.z]);
-    let (health, y) = (pig.health, pig.position.y);
-    let handle = game.entity(pig.id).expect("the landed pig's live handle");
+    let (health, y) = (pig.health, pig.core.position.y);
+    let handle = game
+        .entity(pig.core.id)
+        .expect("the landed pig's live handle");
     assert!(game.run_command("fill 8 99 8 9 99 8 air"));
     assert_eq!(
         game.entity_on_block(handle),

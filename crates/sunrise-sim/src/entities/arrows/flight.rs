@@ -299,7 +299,7 @@ pub fn apply_pierce_hit(p: &mut Projectile, outcome: EntityHit) {
             }
         }
         EntityHit::Refused => {
-            deflect_reverse(&mut p.velocity, &mut p.yaw, &mut st, &mut p.random.0);
+            deflect_reverse(&mut p.core.velocity, &mut p.yaw, &mut st, &mut p.random.0);
         }
         EntityHit::Dodged | EntityHit::Deflected => {}
     }
@@ -381,14 +381,14 @@ struct Ticker<'p, 's, 'a, 'r> {
 }
 impl Ticker<'_, '_, '_, '_> {
     fn position(&self) -> Vec3 {
-        self.p.position
+        self.p.core.position
     }
     fn block_position(&self) -> BlockPos {
-        BlockPos::containing(self.p.position)
+        BlockPos::containing(self.p.core.position)
     }
     /// `Entity.isInRain`: at the block position or the top of the box.
     fn in_rain(&self) -> bool {
-        self.scene.in_rain(self.p.position)
+        self.scene.in_rain(self.p.core.position)
     }
     /// Whether this is a `ThrownTrident` (`AbstractArrow` with its own water
     /// inertia, sounds and hit).
@@ -407,7 +407,7 @@ impl Ticker<'_, '_, '_, '_> {
             self.st.dealt_damage = true;
         }
         let physics = !self.st.no_physics;
-        let movement = self.p.velocity;
+        let movement = self.p.core.velocity;
         let block_pos = self.block_position();
         let state = self.scene.block(block_pos);
         if !self.scene.is_air(state) && physics {
@@ -423,7 +423,7 @@ impl Ticker<'_, '_, '_, '_> {
                 .iter()
                 .any(|b| b.move_by(origin).contains(at));
             if inside && !self.st.canceled_impact_inside {
-                self.p.velocity = Vec3::ZERO;
+                self.p.core.velocity = Vec3::ZERO;
                 self.st.in_ground = true;
             }
             self.st.canceled_impact_inside &= inside;
@@ -462,7 +462,7 @@ impl Ticker<'_, '_, '_, '_> {
                 && let Some(color) = self.st.potion_color()
             {
                 self.st.events.push(ArrowEvent::PotionPuff {
-                    id: self.p.id,
+                    id: self.p.core.id,
                     color,
                 });
                 self.st.pickup_item = crate::items::ItemStack::new("minecraft:arrow", 1);
@@ -474,8 +474,8 @@ impl Ticker<'_, '_, '_, '_> {
         if self.st.was_touching_water {
             // getWaterInertia (0.99 for a trident), then the bubbles behind it.
             let inertia = if self.trident() { 0.99f32 } else { 0.6f32 };
-            self.p.velocity = self.p.velocity.scale(f64::from(inertia));
-            let v = self.p.velocity;
+            self.p.core.velocity = self.p.core.velocity.scale(f64::from(inertia));
+            let v = self.p.core.velocity;
             for _ in 0..4 {
                 self.st.events.push(ArrowEvent::Particle {
                     kind: ArrowParticle::Bubble,
@@ -525,7 +525,7 @@ impl Ticker<'_, '_, '_, '_> {
                 return hit;
             }
         } else {
-            self.p.position = end;
+            self.p.core.position = end;
             self.apply_effects_from_blocks(original, end);
             if physics {
                 self.st.canceled_impact_inside = true;
@@ -540,7 +540,7 @@ impl Ticker<'_, '_, '_, '_> {
         self.st.pierce_step = None;
         let physics = !self.st.no_physics;
         if !self.st.was_touching_water {
-            self.p.velocity = self.p.velocity.scale(f64::from(0.99f32));
+            self.p.core.velocity = self.p.core.velocity.scale(f64::from(0.99f32));
         }
         let gravity = self.p.get_gravity();
         if physics && !self.st.in_ground && gravity != 0.0 {
@@ -574,8 +574,8 @@ impl Ticker<'_, '_, '_, '_> {
     /// `getDeltaMovement().add(0, y, 0)`: the zeros added to x and z also
     /// turn a negative zero positive.
     fn add_velocity(&mut self, y: f64) {
-        let v = self.p.velocity;
-        self.p.velocity = Vec3::new(v.x + 0.0, v.y + y, v.z + 0.0);
+        let v = self.p.core.velocity;
+        self.p.core.velocity = Vec3::new(v.x + 0.0, v.y + y, v.z + 0.0);
     }
     /// `Projectile.checkLeftOwner`: out of the owner's vehicle tree once the arrow's
     /// box, swept by its motion and grown by 1, no longer touches any pickable member.
@@ -583,8 +583,8 @@ impl Ticker<'_, '_, '_, '_> {
         if self.p.left_owner {
             return;
         }
-        let swept = bounds(self.p.position)
-            .expand_towards(self.p.velocity)
+        let swept = bounds(self.p.core.position)
+            .expand_towards(self.p.core.velocity)
             .inflate(Vec3::new(1.0, 1.0, 1.0));
         self.p.left_owner = self
             .p
@@ -602,11 +602,11 @@ impl Ticker<'_, '_, '_, '_> {
     /// `AbstractArrow.startFalling`.
     fn start_falling(&mut self) {
         self.st.in_ground = false;
-        let v = self.p.velocity;
+        let v = self.p.core.velocity;
         let x = f64::from(self.p.entity_random().next_float() * 0.2);
         let y = f64::from(self.p.entity_random().next_float() * 0.2);
         let z = f64::from(self.p.entity_random().next_float() * 0.2);
-        self.p.velocity = Vec3::new(v.x * x, v.y * y, v.z * z);
+        self.p.core.velocity = Vec3::new(v.x * x, v.y * y, v.z * z);
         self.st.life = 0;
     }
     /// `AbstractArrow.findHitEntities` (or `ThrownTrident.findHitEntity` singleton sweep)
@@ -625,7 +625,7 @@ impl Ticker<'_, '_, '_, '_> {
         }
         let margin = compute_margin(self.p.age as i32);
         let area = bounds(from)
-            .expand_towards(self.p.velocity)
+            .expand_towards(self.p.core.velocity)
             .inflate(Vec3::new(1.0, 1.0, 1.0));
         let owner = self.p.collision_owner();
         let left_owner = self.p.left_owner;
@@ -673,7 +673,7 @@ impl Ticker<'_, '_, '_, '_> {
     ) -> (Hit, Vec<(Who, Vec3)>) {
         self.find_hit_entities(from, end, targets, scratch);
         let next = scratch.first().map_or(end, |h| h.1);
-        self.p.position = next;
+        self.p.core.position = next;
         self.apply_effects_from_blocks(from, next);
         if let Some(&(who, at, _, _)) = scratch.first() {
             let rest = if scratch.len() > 1 {
@@ -782,8 +782,8 @@ impl Ticker<'_, '_, '_, '_> {
         });
         // ProjectileDeflection.REVERSE.
         let rotation = 170.0 + self.p.entity_random().next_float() * 20.0;
-        let v = self.p.velocity;
-        self.p.velocity = Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
+        let v = self.p.core.velocity;
+        self.p.core.velocity = Vec3::new(v.x * (-0.02 * 0.5), v.y * (-0.2 * 0.5), v.z * (-0.02 * 0.5));
         self.p.yaw += rotation;
     }
     /// `onHitEntity` when the entity took no damage: `deflect(REVERSE, 0.2)`,
@@ -791,7 +791,7 @@ impl Ticker<'_, '_, '_, '_> {
     /// left almost still drops its pickup (ALLOWED) and is discarded.
     fn turn_back(&mut self) {
         deflect_reverse(
-            &mut self.p.velocity,
+            &mut self.p.core.velocity,
             &mut self.p.yaw,
             self.st,
             &mut self.p.random.0,
@@ -802,7 +802,7 @@ impl Ticker<'_, '_, '_, '_> {
     fn on_hit_block(&mut self, pos: BlockPos, state: BlockStateId) {
         self.st.last_state = Some(state);
         // BlockState.onProjectileHit still sees the deltaMovement it hit at.
-        self.st.hit_speed = self.p.velocity.length();
+        self.st.hit_speed = self.p.core.velocity.length();
         // Projectile.onHitBlock: BlockState.onProjectileHit.
         if !self.client
             && self.st.on_fire()
@@ -814,14 +814,14 @@ impl Ticker<'_, '_, '_, '_> {
                 owner: self.p.owner,
             });
         }
-        let v = self.p.velocity;
+        let v = self.p.core.velocity;
         let offset = f64::from(0.05f32);
-        self.p.position = Vec3::new(
-            self.p.position.x - signum(v.x) * offset,
-            self.p.position.y - signum(v.y) * offset,
-            self.p.position.z - signum(v.z) * offset,
+        self.p.core.position = Vec3::new(
+            self.p.core.position.x - signum(v.x) * offset,
+            self.p.core.position.y - signum(v.y) * offset,
+            self.p.core.position.z - signum(v.z) * offset,
         );
-        self.p.velocity = Vec3::ZERO;
+        self.p.core.velocity = Vec3::ZERO;
         self.hit_sound();
         self.st.in_ground = true;
         self.st.shake = 7;
@@ -1212,13 +1212,13 @@ impl CurrentTarget for Ticker<'_, '_, '_, '_> {
         false
     }
     fn velocity(&mut self) -> Result<Vec3, Error> {
-        Ok(self.p.velocity)
+        Ok(self.p.core.velocity)
     }
     fn add_delta_movement(&mut self, delta: Vec3) -> Result<(), Error> {
-        let v = self.p.velocity;
+        let v = self.p.core.velocity;
         let sum = Vec3::new(v.x + delta.x, v.y + delta.y, v.z + delta.z);
         if delta.is_finite() && sum.is_finite() {
-            self.p.velocity = sum;
+            self.p.core.velocity = sum;
         }
         Ok(())
     }
@@ -1228,7 +1228,7 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
     type Chunk = ();
     fn interaction_box(&mut self) -> Result<Option<Aabb>, Error> {
         Ok(Some(
-            bounds(self.p.position).deflate(Vec3::new(0.001, 0.001, 0.001)),
+            bounds(self.p.core.position).deflate(Vec3::new(0.001, 0.001, 0.001)),
         ))
     }
     fn loaded_chunk(&mut self, x: i32, z: i32) -> Result<Option<()>, Error> {
@@ -1242,16 +1242,16 @@ impl FluidInteractionWorld for Ticker<'_, '_, '_, '_> {
         })
     }
     fn bounding_box_min_y(&self) -> f64 {
-        self.p.position.y
+        self.p.core.position.y
     }
     fn block_x(&self) -> i32 {
-        self.p.position.x.floor() as i32
+        self.p.core.position.x.floor() as i32
     }
     fn eye_y(&mut self) -> Result<f64, Error> {
-        Ok(self.p.position.y + f64::from(EYE_HEIGHT))
+        Ok(self.p.core.position.y + f64::from(EYE_HEIGHT))
     }
     fn block_z(&self) -> i32 {
-        self.p.position.z.floor() as i32
+        self.p.core.position.z.floor() as i32
     }
     fn fluid_state(&mut self, p: BlockPos) -> Result<FluidState, Error> {
         Ok(self.scene.fluids.fluid(self.scene.block(p)))
@@ -1339,7 +1339,7 @@ impl WaterSplashWorld for Ticker<'_, '_, '_, '_> {
         Ok(None)
     }
     fn velocity(&mut self, _: ()) -> Result<Vec3, Error> {
-        Ok(self.p.velocity)
+        Ok(self.p.core.velocity)
     }
     fn splash_sound(&mut self, _: bool) -> Result<(), Error> {
         Ok(())
@@ -1359,7 +1359,7 @@ impl WaterSplashWorld for Ticker<'_, '_, '_, '_> {
         Ok(())
     }
     fn position(&self) -> Vec3 {
-        self.p.position
+        self.p.core.position
     }
     fn width(&self) -> f32 {
         WIDTH

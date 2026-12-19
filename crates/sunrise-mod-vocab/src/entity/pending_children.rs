@@ -47,13 +47,13 @@ impl PendingMobSpec {
 }
 
 /// Engine backing for mutable access to a pending child, adding spatial and form writes beyond
-/// [`UnspawnedMobWrite`](crate::UnspawnedMobWrite).
+/// [`UnspawnedMobWrite`](crate::UnspawnedMobWrite), whose `set_baby` a pending child refuses
+/// with `Invalid` for a species that cannot be a baby.
 // hidden: the engine owns pending-child mutable access; listeners use [`UnspawnedMob`] and [`PendingChildEditor`].
 #[doc(hidden)]
 pub trait PendingChildWrite: crate::UnspawnedMobWrite {
     fn set_position(&mut self, position: [f64; 3]) -> Result<(), UnspawnedMobError>;
     fn set_yaw(&mut self, yaw: f32) -> Result<(), UnspawnedMobError>;
-    fn set_baby(&mut self, baby: bool) -> Result<(), UnspawnedMobError>;
     fn set_size(&mut self, size: u32) -> Result<(), UnspawnedMobError>;
     fn as_any(self: Box<Self>) -> Box<dyn std::any::Any>;
 }

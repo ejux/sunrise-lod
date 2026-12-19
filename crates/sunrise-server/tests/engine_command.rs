@@ -7,6 +7,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+use sunrise_server_launch::prepared_profile;
 
 #[test]
 #[ignore = "daily"]
@@ -30,7 +31,9 @@ fn init_prepares_the_pending_slot_without_changing_existing_settings() {
     .unwrap();
     let preparer = release.join("sunrise-prepare");
     // Real supervisor and CLI, with a packaged preparer stub that verifies the server-mode
-    // invocation and writes a current server profile without Mojang's files or a download.
+    // invocation and writes a current server profile without Mojang's files or a download. Its
+    // layout schema and stamp version are the ones this build checks, so a version bump can't
+    // leave the stub writing a profile the supervisor refuses (#7088).
     fs::write(
         &preparer,
         r#"#!/bin/sh
@@ -47,9 +50,14 @@ mkdir -p "$out"
 for name in facts.json block-tags.json commands.json registries.json; do
     printf '{}\n' > "$out/$name"
 done
-printf '%s\n' '{"schema":7,"minecraft":"26.3","profile":"server","server_files":["facts.json","block-tags.json","commands.json","registries.json"]}' > "$out/sunrise-resources.json"
-printf '%s\n' '{"output_version":1}' > "$out/sunrise-prepare.json"
-"#,
+printf '%s\n' '{"schema":SCHEMA,"minecraft":"26.3","profile":"server","server_files":["facts.json","block-tags.json","commands.json","registries.json"]}' > "$out/sunrise-resources.json"
+printf '%s\n' '{"output_version":OUTPUT_VERSION}' > "$out/sunrise-prepare.json"
+"#
+        .replace("SCHEMA", &prepared_profile::SCHEMA.to_string())
+        .replace(
+            "OUTPUT_VERSION",
+            &prepared_profile::Profile::Server.output_version().to_string(),
+        ),
     )
     .unwrap();
     fs::set_permissions(&preparer, fs::Permissions::from_mode(0o755)).unwrap();

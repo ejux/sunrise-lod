@@ -61,6 +61,7 @@ pub(crate) mod pack_finders;
 pub(crate) mod particle_providers;
 pub(crate) mod particles;
 pub(crate) mod phase;
+pub(crate) mod render_controls;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod player_chat;
@@ -77,6 +78,7 @@ pub(crate) mod skull_models;
 pub(crate) mod special_model_renderers;
 pub(crate) mod standalone_models;
 pub(crate) mod terrain_draw;
+pub(crate) mod text_mesh;
 // hidden: module of API-owned label layout values; mods use the re-export
 #[doc(hidden)]
 pub mod text_layout;

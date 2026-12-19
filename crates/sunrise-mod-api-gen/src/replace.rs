@@ -402,7 +402,7 @@ pub fn pointer_type(sig: &syn::Signature) -> proc_macro2::TokenStream {
 /// A replaceable function, as found in a parsed file.
 struct Found<'a> {
     module: String,
-    /// The module its target names it under: `module`, or for a method of a crate below the
+    /// The module its target names it under: `module`, or for an inherent method below the
     /// game crate the module that declares its type ([`owner_module`]).
     named_in: String,
     attrs: &'a [syn::Attribute],
@@ -628,33 +628,35 @@ fn inventory(
     }
 }
 
-/// Marked lower-crate functions and their source locations.
-pub(crate) fn marked(
-    root: &Path,
-    layout: source::SourceLayout,
-) -> Result<Vec<(String, String)>, String> {
-    marked_by(root, layout, true)
+/// Lower-crate trait installers live on the nominal receiver, even when their methods are
+/// declared in different modules. Derive their names from the entire published target.
+pub(crate) fn lower_trait_installer(target: &str) -> syn::Ident {
+    quote::format_ident!(
+        "__fnr_trait_{}",
+        crate::functions::sha256(target.as_bytes())
+    )
 }
 
-/// [`marked`], with each method under the module of the file its `impl` is in rather than its
-/// type's: where the item is, for a pass that reads it there.
-pub(crate) fn marked_items(
-    root: &Path,
-    layout: source::SourceLayout,
-) -> Result<Vec<(String, String)>, String> {
-    marked_by(root, layout, false)
+/// A marked lower-crate function, including the declaration scope needed by a copy.
+pub(crate) struct Marked {
+    pub(crate) target: String,
+    pub(crate) source: String,
+    pub(crate) trait_binding: Option<TraitSlotEvidence>,
 }
 
-fn marked_by(
-    root: &Path,
-    layout: source::SourceLayout,
-    by_type: bool,
-) -> Result<Vec<(String, String)>, String> {
+impl Marked {
+    fn marker(&self) -> String {
+        format!("#[sunrise_mod_api_macros::replaceable] on {}", self.target)
+    }
+}
+
+pub(crate) fn marked(root: &Path, layout: source::SourceLayout) -> Result<Vec<Marked>, String> {
     fn scan(
         module: &str,
         items: &[Item],
-        types: Option<&OwnerTypes>,
-        out: &mut Vec<(String, String)>,
+        types: &OwnerTypes,
+        workspace: &WorkspaceTraits,
+        out: &mut Vec<Marked>,
     ) -> Result<(), String> {
         for item in items {
             match item {
@@ -665,25 +667,37 @@ fn marked_by(
                             "#[sunrise_mod_api_macros::replaceable] on {path}: {reason}"
                         ));
                     }
-                    out.push((
-                        format!("#[sunrise_mod_api_macros::replaceable] on {path}"),
-                        path,
-                    ));
+                    out.push(Marked {
+                        target: path.clone(),
+                        source: path,
+                        trait_binding: None,
+                    });
                 }
                 Item::Impl(block) => {
                     for member in &block.items {
                         if let ImplItem::Fn(f) = member
                             && source::marker(&f.attrs, "replaceable").is_some()
                         {
-                            let path = source::plain_path(&format!(
-                                "{}::{}::{}",
-                                types.map_or_else(
-                                    || module.to_owned(),
-                                    |types| owner_module(types, module, &block.self_ty)
+                            let owner = source::plain_path(&source::owner(&block.self_ty));
+                            let method = &f.sig.ident;
+                            let (target, item) = match &block.trait_ {
+                                Some((_, path, _)) => {
+                                    let name = &path
+                                        .segments
+                                        .last()
+                                        .expect("a trait path has a name")
+                                        .ident;
+                                    let path = format!("{module}::<{owner} as {name}>::{method}");
+                                    (path.clone(), path)
+                                }
+                                None => (
+                                    format!(
+                                        "{}::{owner}::{method}",
+                                        owner_module(types, module, &block.self_ty)
+                                    ),
+                                    format!("{module}::{owner}::{method}"),
                                 ),
-                                source::owner(&block.self_ty),
-                                f.sig.ident
-                            ));
+                            };
                             let reason =
                                 match candidate_exclusion(&f.attrs, &f.sig, Some(block), false) {
                                     Some(CandidateExclusion::Signature(reason)) => Some(reason),
@@ -698,19 +712,54 @@ fn marked_by(
                                 });
                             if let Some(reason) = reason {
                                 return Err(format!(
-                                    "#[sunrise_mod_api_macros::replaceable] on {path}: {reason}"
+                                    "#[sunrise_mod_api_macros::replaceable] on {target}: {reason}"
                                 ));
                             }
-                            out.push((
-                                format!("#[sunrise_mod_api_macros::replaceable] on {path}"),
-                                path,
-                            ));
+                            let trait_binding = if let Some((_, path, _)) = &block.trait_ {
+                                let binding = resolve_trait_binding(
+                                    module, block, method, types, workspace,
+                                )
+                                .map_err(|why| {
+                                    format!(
+                                        "#[sunrise_mod_api_macros::replaceable] on {target}: {why}"
+                                    )
+                                })?;
+                                let name =
+                                    &path.segments.last().expect("a trait path has a name").ident;
+                                if binding.trait_decl.item != source::unraw(name) {
+                                    return Err(format!(
+                                        "#[sunrise_mod_api_macros::replaceable] on {target}: use the trait's declared name `{}`",
+                                        binding.trait_decl.item
+                                    ));
+                                }
+                                if binding.owner.module.split("::").next()
+                                    != module.split("::").next()
+                                {
+                                    return Err(format!(
+                                        "#[sunrise_mod_api_macros::replaceable] on {target}: the implementing crate must own the type"
+                                    ));
+                                }
+                                Some(binding)
+                            } else {
+                                None
+                            };
+                            out.push(Marked {
+                                target,
+                                source: item,
+                                trait_binding,
+                            });
                         }
                     }
                 }
                 Item::Mod(m) => {
                     if let Some((_, items)) = &m.content {
-                        scan(&format!("{module}::{}", m.ident), items, types, out)?;
+                        scan(
+                            &format!("{module}::{}", m.ident),
+                            items,
+                            types,
+                            workspace,
+                            out,
+                        )?;
                     }
                 }
                 _ => {}
@@ -719,6 +768,7 @@ fn marked_by(
         Ok(())
     }
     let mut out = Vec::new();
+    let workspace = WorkspaceTraits::load(root)?;
     let crates = root.join("crates");
     if !crates.exists() {
         return Ok(out);
@@ -769,14 +819,14 @@ fn marked_by(
         if marking.is_empty() {
             continue;
         }
-        // A method is named by its type's module, which may be another file's.
-        let types = by_type.then(|| OwnerTypes::of(&files)).transpose()?;
+        // An inherent method is named by its type's module, which may be another file's.
+        let types = OwnerTypes::of(&files)?;
         for (module, items) in &marking {
-            scan(module, items, types.as_ref(), &mut out)?;
+            scan(module, items, &types, &workspace, &mut out)?;
         }
     }
-    out.sort();
-    out.dedup();
+    out.sort_by(|left, right| (&left.target, &left.source).cmp(&(&right.target, &right.source)));
+    out.dedup_by(|left, right| left.target == right.target && left.source == right.source);
     Ok(out)
 }
 
@@ -876,7 +926,7 @@ pub(crate) fn stage_with_context(
     }
     let lower: BTreeSet<&str> = list
         .iter()
-        .map(|(_, path)| path.split("::").next().unwrap_or_default())
+        .map(|item| item.target.split("::").next().unwrap_or_default())
         .collect();
     for name in lower {
         if layout.domain(name).is_some() {
@@ -950,17 +1000,28 @@ pub(crate) fn stage_with_context(
             }
             if krate.marked_only {
                 for found in &mut found {
-                    if let Some(block) = found.owner {
+                    let target = crate::functions::key(&found.target());
+                    if let Some(binding) = &mut found.trait_binding {
+                        binding.installer = lower_trait_installer(&target).to_string();
+                    } else if let Some(block) = found.owner {
                         found.named_in = owner_module(&types, &found.module, &block.self_ty);
                     }
                 }
+                let mut duplicate = None;
                 found.retain(|found| {
-                    let target = source::plain_path(&found.target());
-                    list.iter()
-                        .position(|(_, path)| *path == target)
-                        .inspect(|&index| used[index] = true)
-                        .is_some()
+                    let target = crate::functions::key(&found.target());
+                    let Some(index) = list.iter().position(|item| item.target == target) else {
+                        return false;
+                    };
+                    if used[index] && found.trait_name.is_some() {
+                        duplicate = Some(target);
+                    }
+                    used[index] = true;
+                    true
                 });
+                if let Some(target) = duplicate {
+                    return Err(format!("ambiguous marked replacement target `{target}`"));
+                }
             }
             let Some(text) = rewrite(&file.path, text, &mut found, &mut cells)? else {
                 continue;
@@ -1036,9 +1097,10 @@ pub(crate) fn stage_with_context(
         staged.functions += count;
         staged.crates += 1;
     }
-    if let Some(((origin, path), _)) = list.iter().zip(&used).find(|(_, used)| !**used) {
+    if let Some((item, _)) = list.iter().zip(&used).find(|(_, used)| !**used) {
         return Err(format!(
-            "{origin}: {path}: no free function or inherent method every build compiles that can be replaced"
+            "{}: no eligible function or method that every build compiles",
+            item.marker()
         ));
     }
     if !runtime_slots.is_empty() {
@@ -1349,7 +1411,10 @@ fn rewrite(
         let slot = *cells;
         *cells += 1;
         let name = source::unraw(&function.sig.ident);
-        let installer = installer(function.trait_name, &function.sig.ident);
+        let installer = function.trait_binding.as_ref().map_or_else(
+            || installer(function.trait_name, &function.sig.ident),
+            |binding| quote::format_ident!("{}", binding.installer),
+        );
         let reader = quote::format_ident!("__fnr_read_slot_{slot}");
         if let Some(binding) = &mut function.trait_binding {
             binding.reader = Some(reader.to_string());

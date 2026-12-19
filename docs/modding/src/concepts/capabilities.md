@@ -24,7 +24,7 @@ handler. A `Capability` wraps that handler and names its provider through `owner
 | Offer storage by block entity type, including vanilla types | Register with `block_entity_capability`. |
 | Offer storage by block type, with or without a block entity | Register with `block_capability`. |
 | Get a handler at a position and face | Use `level.capability(host, &ITEMS, pos, side)`; a `None` side is unsided, not all faces. |
-| Check for an offer without constructing a handler | Use the read-only `LevelHost::has_item_capability`. |
+| Check for an offer without constructing a handler | Use the read-only `LevelHost::has_item_capability`, or `LevelHost::has_energy_capability` for `ENERGY`. |
 | Check whether a type is already covered | Use the registrar's coverage queries for a block, entity or item type. |
 
 For block lookups the first offer wins: `_before_game` providers, then the game's provider, then
@@ -33,8 +33,11 @@ registration order. Disabled mods are skipped. A stale or inactive level cannot 
 
 Coverage queries see built-ins and registrations so far, including earlier declarations by the
 same mod. They do not run future callbacks or promise that a provider will answer at a specific
-position or face. A read-only item probe distinguishes an offer, no offer and an unavailable
+position or face. A read-only item or energy probe distinguishes an offer, no offer and an unavailable
 position. It does not load chunks or open loot; a client probes its local view, not the server's.
+The declared-buffer table is built only by the server's block entity pass, so a client view
+cannot resolve the game's buffer: its energy probe answers unavailable where that buffer would
+decide, as a server's does before its first block entity pass.
 Look up a neighbour again on the next tick, or use a
 [kept capability](capabilities/keeping-a-block-capability.md) to handle invalidation explicitly.
 

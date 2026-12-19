@@ -86,7 +86,7 @@ pub fn main() -> Result<()> {
         };
         let mut arrow = Projectile::new(kind, vector(&f["position"]), None)
             .with_entity_random(LegacyRandom::new(seed(&f["seed"])));
-        arrow.velocity = vector(&f["velocity"]);
+        arrow.core.velocity = vector(&f["velocity"]);
         arrow.arrow.as_mut().unwrap().no_physics = f["no_physics"].as_bool().unwrap();
         // ProjectileWeaponItem.useAmmo's stack, intangible when no ammo was used.
         arrow.arrow.as_mut().unwrap().set_item(&arrows::drawn_ammo(
@@ -133,7 +133,7 @@ pub fn main() -> Result<()> {
                         }
                     }
                     let a = arrow.arrow.as_mut().unwrap();
-                    let (drop_at, dropped) = (arrow.position, a.pickup_item.count);
+                    let (drop_at, dropped) = (arrow.core.position, a.pickup_item.count);
                     let raised = std::mem::take(&mut a.events);
                     let count = raised.len();
                     for (i, event) in raised.into_iter().map(Some).chain([None]).enumerate() {
@@ -281,7 +281,7 @@ pub fn main() -> Result<()> {
                         state,
                     )?;
                 }
-                "velocity" => arrow.velocity = vector(&op["value"]),
+                "velocity" => arrow.core.velocity = vector(&op["value"]),
                 "ignite" => arrow
                     .arrow
                     .as_mut()
@@ -325,8 +325,8 @@ pub fn main() -> Result<()> {
             writeln!(
                 out,
                 "arrow {} {} {:08x} {:08x} {} {} {} {} {} {} {} {} {} {:016x} {:016x} {} {} {:016x} {}",
-                bits(arrow.position),
-                bits(arrow.velocity),
+                bits(arrow.core.position),
+                bits(arrow.core.velocity),
                 arrow.pitch.to_bits(),
                 arrow.yaw.to_bits(),
                 a.in_ground,

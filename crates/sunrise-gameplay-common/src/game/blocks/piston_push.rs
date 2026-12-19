@@ -10,12 +10,12 @@ use crate::game::entity::{Entity, EntityHandle, with_entity, with_entity_mut};
 pub use sunrise_core::geometry::{Aabb, Direction, Vec3, border::BorderGeometry};
 use sunrise_core::position::BlockPos;
 use sunrise_level::collisions::{EntityCollisions, SceneCollisions, no_collision_empty};
-use sunrise_sim::join_seq::JoinSeq;
+use sunrise_sim::join_seq::{JoinSeq, Joined as _};
 use sunrise_sim::mobs::Species;
 use sunrise_world::{
     block_collision_scan::BlockCollisionWorld, collision_context::CollisionContext,
     entity_move::MoverType, level::data::PushReaction, level::pistons::MovingPiston,
-    move_gate::MoveGate, world_movement::EntityMovementWorld,
+    move_gate::MoveGate, piston_movement::PistonMovement, world_movement::EntityMovementWorld,
 };
 
 /// What one piston asks for this tick: where it is, its state, and the progress
@@ -172,6 +172,29 @@ impl crate::game::CommonGame<'_> {
             piston_reaction: entity.get_piston_push_reaction(),
             supported: pos.is_some_and(|pos| entity.is_supported_by(pos)),
         })
+    }
+
+    /// `Entity.limitPistonMovement` for a listed entity: each axis may travel at most 0.51
+    /// blocks per game tick, shared across engine piston passes and mod `move_by` on both sides.
+    pub fn limit_listed_piston(&mut self, handle: EntityHandle, movement: Vec3) -> Option<Vec3> {
+        let time = self.world.game_time;
+        let limit = |state: &mut PistonMovement| state.limit(movement, || Ok::<i64, ()>(time)).ok();
+        match handle {
+            EntityHandle::Mob(i) => limit(&mut self.entities.mobs[i].piston),
+            _ => {
+                let (id, join) =
+                    with_entity!(self, handle, entity => (entity.id(), entity.join_seq()));
+                let entry = self
+                    .persist
+                    .piston_movement
+                    .entry(id)
+                    .or_insert_with(|| (join, PistonMovement::default()));
+                if entry.0 != join {
+                    *entry = (join, PistonMovement::default());
+                }
+                limit(&mut entry.1)
+            }
+        }
     }
 
     /// `AbstractArrow.move` with a mover other than the arrow itself (a

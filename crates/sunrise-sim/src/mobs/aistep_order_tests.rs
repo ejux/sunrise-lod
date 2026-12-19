@@ -29,7 +29,7 @@ fn frozen_enderman(types: &crate::mobs::MobTypes, seed: i64, no_ai: bool) -> Mob
     let mut m = enderman(types, seed * 104_729 + 1_234_567);
     m.no_ai = no_ai;
     m.ai.ai_paused = !no_ai;
-    m.previous = m.position;
+    m.previous = m.core.position;
     m.ticks_frozen = 140;
     m.age = 40;
     m
@@ -72,7 +72,7 @@ fn a_crammed_frozen_enderman_is_hurt_by_the_freeze_first() {
                             1.0,
                             Damage::of(DamageKind::Freeze),
                         );
-                        if expected.position != START {
+                        if expected.core.position != START {
                             seen_cases[path][0] += 1;
                         } else if expected.random.next_int_bound(4).unwrap() == 0 {
                             hurt(
@@ -92,7 +92,7 @@ fn a_crammed_frozen_enderman_is_hurt_by_the_freeze_first() {
                             None,
                         );
                         let at = format!("no_ai {no_ai}, seed {seed}");
-                        assert_eq!(m.position, expected.position, "{at}");
+                        assert_eq!(m.core.position, expected.core.position, "{at}");
                         assert_eq!(
                             steps(&from, &m.random),
                             steps(&from, &expected.random),

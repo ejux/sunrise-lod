@@ -684,7 +684,7 @@ fn a_block_part_keeps_its_block_from_a_dangerous_skull_cap() {
                     Vec3::new(1.5, 64.25, 0.5),
                     None,
                 );
-                skull.velocity = Vec3::new(0.6, 0.0, 0.0);
+                skull.core.velocity = Vec3::new(0.6, 0.0, 0.0);
                 game.spawn_mob_projectile(skull);
                 for _ in 0..5 {
                     game.tick_projectiles_now().unwrap();

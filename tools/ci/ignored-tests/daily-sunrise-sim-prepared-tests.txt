@@ -22,5 +22,7 @@ sunrise-sim save::tests::states_a_mod_added_to_a_poi_type_save_as_its_records li
 sunrise-sim save::tests::unopened_pending_containers_save_their_loot_table lib daily child-process
 sunrise-sim vanillagen::structure_mobs::tests::bastion_chunk_mobs_match_vanilla lib daily child-process
 sunrise-sim vanillagen::structure_mobs::tests::bastion_crossbow_piglin_finalizes_as_structure lib daily resources
+sunrise-sim vanillagen::structure_mobs::tests::mob_save_catalog_keeps_structure_mob_nbt_byte_identical lib daily resources
 sunrise-sim vanillagen::structure_mobs::tests::ocean_ruin_drowned_match_vanilla lib daily child-process
+sunrise-sim vanillagen::structure_mobs::tests::structure_mob_catalog_is_shared_across_dimensions lib daily resources
 sunrise-sim vanillagen::structure_mobs::tests::structure_zombie_preserves_unknown_profession lib daily resources

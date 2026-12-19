@@ -128,7 +128,7 @@ fn set_hook() -> (crate::health::DamageHooks, fn(i32) -> Vec<(String, f32)>) {
             | Hurting::Dragon(e, s)
             | Hurting::ArmorStand(e, s)
             | Hurting::Entity(e, _, s) => (e, format!("{} {}", s.damage_type, s.causing)),
-            Hurting::Mob(mob, source) => (mob.id as i32, format!("{:?}", source.kind)),
+            Hurting::Mob(mob, source) => (mob.core.id as i32, format!("{:?}", source.kind)),
         };
         if !matches!(entity, 9001..=9005 | 9011..=9013) {
             return false;
@@ -186,6 +186,7 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
         kind: DamageKind::PlayerAttack,
         attacker: None,
         from: Some([3.0, 0.0, 0.0]),
+        direct_on_fire: false,
         attacker_species: None,
     };
     // Canceled: no damage, cooldown, sound or knockback.
@@ -195,7 +196,7 @@ fn the_native_damage_hook_changes_or_cancels_a_mobs_hit() {
         (kept.health, kept.invulnerable, kept.hurt_time),
         (10.0, 0, 0)
     );
-    assert!(kept.outbox.is_empty() && kept.velocity == Default::default());
+    assert!(kept.outbox.is_empty() && kept.core.velocity == Default::default());
     assert_eq!(seen(9001), [("PlayerAttack".to_owned(), 2.0)]);
     let mut doubled = mob(9002);
     assert!(doubled.damage(level, 2.0, hit));
@@ -233,7 +234,7 @@ fn set_knockback_hook() -> (
         let Hurting::Mob(mob, source) = pushed else {
             return false;
         };
-        let entity = mob.id as i32;
+        let entity = mob.core.id as i32;
         if !(9101..=9106).contains(&entity) {
             return false;
         }
@@ -291,7 +292,7 @@ fn a_mobs_gear_resists_knockback() {
             })
         });
         m.knockback(level, 0.4, 3.0, 0.0, &hit, 0.0);
-        m.velocity.x
+        m.core.velocity.x
     };
     assert_eq!(pushed(None, 0.0), -0.4);
     assert_eq!(pushed(None, 0.5), -0.2);
@@ -322,7 +323,7 @@ fn the_native_knockback_hook_changes_or_cancels_a_mobs_push() {
         m.attrs.knockback_resistance = resistance;
         m
     };
-    let velocity = |m: &Mob| (m.velocity.x, m.velocity.y, m.velocity.z);
+    let velocity = |m: &Mob| (m.core.velocity.x, m.core.velocity.y, m.core.velocity.z);
     let hit = Damage::player([3.0, 0.0, 0.0]);
     let mut push = |id, resistance| {
         let mut m = mob(id, resistance);

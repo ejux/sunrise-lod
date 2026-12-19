@@ -98,10 +98,10 @@ pub(crate) mod off_level_tests {
             resident.extra.vehicle_order = 1;
             game.entities.mobs.push(resident);
             game.position_riders();
-            let position = game.mob_object(103).unwrap().position;
+            let position = game.mob_object(103).unwrap().core.position;
             assert_eq!(position.x, 9.0);
             assert_eq!(position.z, 25.0);
-            assert_eq!(game.mob_object(102).unwrap().position, Vec3::ZERO);
+            assert_eq!(game.mob_object(102).unwrap().core.position, Vec3::ZERO);
         });
     }
 
@@ -114,7 +114,7 @@ pub(crate) mod off_level_tests {
                 let kind = game.res.mob_types().get(name).unwrap().clone();
                 let mut root = Mob::new(70, pig.clone(), Vec3::new(10.0, 200.0, 20.0), 0.0);
                 root.removed = true;
-                let mut vehicle = Mob::new(71, kind, root.position, 0.0);
+                let mut vehicle = Mob::new(71, kind, root.core.position, 0.0);
                 vehicle.extra.mount = Some(70);
                 game.entities.mobs.push(root);
                 game.persist.off_level.insert(71, OffLevel::Mob(vehicle));
@@ -149,20 +149,24 @@ pub(crate) mod off_level_tests {
                 assert_eq!(vehicle.extra.mount, None);
                 for (seat, &(x, z)) in expected.iter().enumerate() {
                     let rider = game.mob_object(72 + seat as u32).unwrap();
-                    assert!((rider.position.x - vehicle.position.x - x).abs() < 1e-6);
-                    assert!((rider.position.z - vehicle.position.z - z).abs() < 1e-6);
-                    assert_eq!(rider.previous, rider.position);
+                    assert!((rider.core.position.x - vehicle.core.position.x - x).abs() < 1e-6);
+                    assert!((rider.core.position.z - vehicle.core.position.z - z).abs() < 1e-6);
+                    assert_eq!(rider.previous, rider.core.position);
                     assert_eq!(rider.age, 19);
                     if name == "minecraft:happy_ghast" {
-                        assert!((rider.position.y - vehicle.position.y - 4.0).abs() < 1e-6);
+                        assert!(
+                            (rider.core.position.y - vehicle.core.position.y - 4.0).abs() < 1e-6
+                        );
                     }
                 }
                 if name == "minecraft:happy_ghast" {
                     let parent = game.mob_object(74).unwrap();
                     let child = game.mob_object(80).unwrap();
-                    assert_eq!(child.position.x, parent.position.x);
-                    assert_eq!(child.position.z, parent.position.z);
-                    assert!((child.position.y - parent.position.y - 0.86875).abs() < 1e-6);
+                    assert_eq!(child.core.position.x, parent.core.position.x);
+                    assert_eq!(child.core.position.z, parent.core.position.z);
+                    assert!(
+                        (child.core.position.y - parent.core.position.y - 0.86875).abs() < 1e-6
+                    );
                     assert_eq!(child.age, 23);
                 }
             });
@@ -230,15 +234,15 @@ pub(crate) mod off_level_tests {
                     game.sync_riders();
                     let rider = game.mob_object(72).unwrap();
                     assert_eq!(rider.extra.mount, Some(71));
-                    assert_eq!(rider.position, Vec3::new(5.0, 190.0, 6.0));
+                    assert_eq!(rider.core.position, Vec3::new(5.0, 190.0, 6.0));
                     let child = game.mob_object(73).unwrap();
-                    assert_eq!(child.position, Vec3::ZERO);
+                    assert_eq!(child.core.position, Vec3::ZERO);
                     assert_eq!(child.age, 19);
                     game.prune_entity_memory();
                     assert!(game.persist.removed_vehicles.contains_key(&71));
                     assert!(game.persist.off_level.contains_key(&72));
-                    assert!(game.entities.mobs.iter().any(|m| m.id == 73));
-                    assert!(!game.entities.mobs.iter().any(|m| m.id == 72));
+                    assert!(game.entities.mobs.iter().any(|m| m.core.id == 73));
+                    assert!(!game.entities.mobs.iter().any(|m| m.core.id == 72));
                     assert_eq!(cancel.load(Ordering::Relaxed), 1);
                 });
             });
@@ -281,7 +285,7 @@ pub(crate) mod off_level_tests {
                     let mut rider = Mob::new(72, pig.clone(), Vec3::new(1.0, 190.0, 0.5), 0.0);
                     rider.extra.mount = Some(71);
                     rider.extra.passenger = true;
-                    let mut child = Mob::new(73, pig, rider.position, 0.0);
+                    let mut child = Mob::new(73, pig, rider.core.position, 0.0);
                     child.extra.mount = Some(72);
                     child.age = 19;
                     game.entities.mobs.push(child);
@@ -292,9 +296,9 @@ pub(crate) mod off_level_tests {
                     if cancel {
                         assert_eq!(rider.extra.mount, Some(71));
                         assert!(rider.extra.passenger);
-                        assert_eq!(rider.position.y, 190.0);
+                        assert_eq!(rider.core.position.y, 190.0);
                         assert_eq!(game.mob_object(71).unwrap().extra.rider, Some(72));
-                        assert_eq!(game.mob_object(73).unwrap().position.y, 190.0);
+                        assert_eq!(game.mob_object(73).unwrap().core.position.y, 190.0);
                     } else {
                         assert_eq!(rider.extra.mount, None);
                         assert!(!rider.extra.passenger);
@@ -302,9 +306,9 @@ pub(crate) mod off_level_tests {
                             rider.extra.boarding_cooldown,
                             sunrise_gameplay::game::server_side::boat_passengers::BOARDING_COOLDOWN
                         );
-                        assert_eq!(rider.position.y, 200.0);
+                        assert_eq!(rider.core.position.y, 200.0);
                         assert_eq!(game.mob_object(71).unwrap().extra.rider, None);
-                        assert!(game.mob_object(73).unwrap().position.y > 200.0);
+                        assert!(game.mob_object(73).unwrap().core.position.y > 200.0);
                     }
                     let child = game.mob_object(73).unwrap();
                     assert_eq!(child.age, 19);
@@ -321,9 +325,9 @@ pub(crate) mod off_level_tests {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             let mut root = Mob::new(71, pig.clone(), Vec3::new(1.0, 200.0, 0.5), 0.0);
             root.health = 0.0;
-            let mut parent = Mob::new(72, pig.clone(), root.position, 0.0);
+            let mut parent = Mob::new(72, pig.clone(), root.core.position, 0.0);
             parent.extra.mount = Some(71);
-            let mut child = Mob::new(73, pig, root.position, 0.0);
+            let mut child = Mob::new(73, pig, root.core.position, 0.0);
             child.extra.mount = Some(72);
             game.entities.mobs.push(root);
             game.entities.mobs.push(child);
@@ -337,7 +341,7 @@ pub(crate) mod off_level_tests {
                 assert_eq!(game.mob_object(71).unwrap().extra.rider, Some(72));
                 assert_eq!(game.mob_object(73).unwrap().extra.mount, Some(72));
                 assert_eq!(game.mob_object(72).unwrap().extra.rider, Some(73));
-                assert_eq!(game.mob_object(73).unwrap().position.y, 200.0);
+                assert_eq!(game.mob_object(73).unwrap().core.position.y, 200.0);
             }
         });
     }
@@ -349,14 +353,14 @@ pub(crate) mod off_level_tests {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             let mut root = Mob::new(71, pig.clone(), Vec3::new(1.0, 80.0, 0.5), 0.0);
             root.extra.rider = Some(72);
-            let mut parent = Mob::new(72, pig.clone(), root.position, 0.0);
+            let mut parent = Mob::new(72, pig.clone(), root.core.position, 0.0);
             parent.extra.mount = Some(71);
             parent.extra.rider = Some(73);
             let mut child = Mob::new(73, pig, Vec3::new(7.0, 90.0, 4.0), 0.0);
             child.extra.mount = Some(72);
             child.extra.passenger = true;
             child.extra.boarding_cooldown = 12;
-            let before = child.position;
+            let before = child.core.position;
             game.entities.mobs.push(root);
             game.entities.mobs.push(child);
             game.persist.off_level.insert(72, OffLevel::Mob(parent));
@@ -367,7 +371,7 @@ pub(crate) mod off_level_tests {
             assert_eq!(child.extra.mount, Some(72));
             assert!(child.extra.passenger);
             assert_eq!(child.extra.boarding_cooldown, 12);
-            assert_eq!(child.position, before);
+            assert_eq!(child.core.position, before);
         });
     }
 }
@@ -634,9 +638,12 @@ pub(crate) mod nested_vehicle_discard_tests {
         }
         fn entity_leave_level(
             &self,
-            host: &mut dyn mod_api::ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             if event.entity == 71 {
                 self.leaves.fetch_add(1, Ordering::Relaxed);
                 let key = self.key.lock().unwrap().clone().unwrap();
@@ -868,12 +875,12 @@ pub(crate) mod nested_vehicle_discard_tests {
                 );
                 assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
                 assert_eq!(
-                    game.mob_object(72).unwrap().position,
+                    game.mob_object(72).unwrap().core.position,
                     Vec3::new(2.0, 190.0, 3.0)
                 );
                 let child = game.mob_object(73).unwrap();
                 assert_eq!(child.extra.mount, Some(72));
-                assert_eq!(child.position, Vec3::ZERO);
+                assert_eq!(child.core.position, Vec3::ZERO);
                 assert_eq!(child.age, 19);
                 assert!(game.entity(73).is_none());
                 game.native_removals_flush();
@@ -991,7 +998,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                     }
                     assert_eq!(calls.load(Ordering::Relaxed), 1);
                     cancel_mount.store(false, Ordering::Relaxed);
-                    game.mob_object_mut(72).unwrap().position = Vec3::new(136.0, 190.0, 3.0);
+                    game.mob_object_mut(72).unwrap().core.position = Vec3::new(136.0, 190.0, 3.0);
                     game.tick_creature_entities().unwrap();
                     assert_eq!(
                         calls.load(Ordering::Relaxed),
@@ -999,7 +1006,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                         "non-ticking resident must not retry"
                     );
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
-                    game.mob_object_mut(72).unwrap().position = Vec3::new(2.0, 190.0, 3.0);
+                    game.mob_object_mut(72).unwrap().core.position = Vec3::new(2.0, 190.0, 3.0);
                     game.tick_creature_entities().unwrap();
                     assert_eq!(
                         calls.load(Ordering::Relaxed),
@@ -1150,14 +1157,14 @@ pub(crate) mod nested_vehicle_discard_tests {
                     assert_eq!(calls.load(Ordering::Relaxed), 1);
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
                     assert_eq!(
-                        game.mob_object(72).unwrap().position,
+                        game.mob_object(72).unwrap().core.position,
                         Vec3::new(30.5, 180.0, 40.5)
                     );
                     game.dismount_mob(72);
                     assert_eq!(calls.load(Ordering::Relaxed), 2);
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, None);
                     assert_eq!(
-                        game.mob_object(72).unwrap().position,
+                        game.mob_object(72).unwrap().core.position,
                         Vec3::new(30.5, 200.0, 40.5)
                     );
                     assert!(!game.persist.removed_vehicles.contains_key(&71));
@@ -1564,7 +1571,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                         Some(11)
                     );
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
-                    assert_eq!(game.mob_object(73).unwrap().position, Vec3::ZERO);
+                    assert_eq!(game.mob_object(73).unwrap().core.position, Vec3::ZERO);
                     game.sync_riders();
                     assert_eq!(
                         calls.load(Ordering::Relaxed),
@@ -1577,14 +1584,14 @@ pub(crate) mod nested_vehicle_discard_tests {
                     assert_eq!(calls.load(Ordering::Relaxed), 2);
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, None);
                     assert_eq!(
-                        game.mob_object(72).unwrap().position,
+                        game.mob_object(72).unwrap().core.position,
                         Vec3::new(2.0, 200.0, 3.0)
                     );
                     let child = game.mob_object(73).unwrap();
                     assert_eq!(child.extra.mount, Some(72));
-                    assert_eq!(child.position.x, 2.0);
-                    assert_eq!(child.position.z, 3.0);
-                    assert!((child.position.y - 200.86875).abs() < 1e-6);
+                    assert_eq!(child.core.position.x, 2.0);
+                    assert_eq!(child.core.position.z, 3.0);
+                    assert!((child.core.position.y - 200.86875).abs() < 1e-6);
                     assert!(!game.persist.removed_vehicles.contains_key(&71));
                 });
             });
@@ -1630,11 +1637,13 @@ pub(crate) mod nested_vehicle_discard_tests {
                     let front = game.mob_object(74).unwrap();
                     let back = game.mob_object(73).unwrap();
                     let grandchild = game.mob_object(75).unwrap();
-                    assert!((front.position.z - parent.position.z - 0.7).abs() < 1e-6);
-                    assert!((back.position.z - parent.position.z + 0.5).abs() < 1e-6);
-                    assert_eq!(grandchild.position.x, back.position.x);
-                    assert_eq!(grandchild.position.z, back.position.z);
-                    assert!((grandchild.position.y - back.position.y - 0.86875).abs() < 1e-6);
+                    assert!((front.core.position.z - parent.core.position.z - 0.7).abs() < 1e-6);
+                    assert!((back.core.position.z - parent.core.position.z + 0.5).abs() < 1e-6);
+                    assert_eq!(grandchild.core.position.x, back.core.position.x);
+                    assert_eq!(grandchild.core.position.z, back.core.position.z);
+                    assert!(
+                        (grandchild.core.position.y - back.core.position.y - 0.86875).abs() < 1e-6
+                    );
                     assert!(!game.persist.removed_vehicles.contains_key(&71));
                 });
             });
@@ -1670,7 +1679,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                     assert!(game.entity_stop_riding(rider));
                     assert_eq!(calls.load(Ordering::Relaxed), 2);
                     assert_eq!(
-                        game.mob_object(72).unwrap().position,
+                        game.mob_object(72).unwrap().core.position,
                         Vec3::new(2.0, 200.0, 3.0)
                     );
                     assert!(!game.persist.removed_vehicles.contains_key(&71));
@@ -1708,7 +1717,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                         assert!(game.entity(71).is_none());
                         assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
                         assert_eq!(
-                            game.mob_object(72).unwrap().position,
+                            game.mob_object(72).unwrap().core.position,
                             Vec3::new(2.0, 190.0, 3.0)
                         );
                         assert!(game.persist.removed_vehicles.contains_key(&71));
@@ -1716,7 +1725,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                         assert!(game.persist.off_level.contains_key(&72));
                         let child = game.mob_object(73).unwrap();
                         assert_eq!(child.extra.mount, Some(72));
-                        assert_eq!(child.position, Vec3::ZERO);
+                        assert_eq!(child.core.position, Vec3::ZERO);
                         assert_eq!(child.age, 19);
                         assert!(game.entity(73).is_some());
                         assert!(game.persist.mount_notifications.is_empty());
@@ -1810,7 +1819,7 @@ pub(crate) mod nested_vehicle_discard_tests {
                     assert_eq!(count.load(Ordering::Relaxed), n);
                     assert_eq!(game.mob_object(72).unwrap().extra.mount, Some(71));
                     assert_eq!(
-                        game.mob_object(72).unwrap().position,
+                        game.mob_object(72).unwrap().core.position,
                         Vec3::new(2.0, 190.0, 3.0)
                     );
                     assert!(game.persist.mount_notifications.is_empty());
@@ -1956,7 +1965,8 @@ pub(crate) mod trap_scatter_tests {
         use sunrise_level::chunk::Chunk;
 
         let mut resources = None;
-        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         // Mounting resolves epoch-scoped resident handles, just as in an open world.
         game.native_lifecycle
             .begin_open(Some(mod_api::Authority::IntegratedServer));
@@ -1968,7 +1978,7 @@ pub(crate) mod trap_scatter_tests {
             .spawn_mob_raw("minecraft:skeleton_horse", at, false)
             .unwrap();
         let mut expected_horse_rng = LegacyRandom::new(777);
-        if let Some(horse) = game.entities.mobs.iter_mut().find(|m| m.id == trap_id) {
+        if let Some(horse) = game.entities.mobs.iter_mut().find(|m| m.core.id == trap_id) {
             horse.extra.trap = true;
             horse.random = expected_horse_rng.clone();
         }
@@ -1981,7 +1991,7 @@ pub(crate) mod trap_scatter_tests {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == trap_id)
+            .find(|m| m.core.id == trap_id)
             .unwrap();
         assert!(!horse.extra.trap);
         assert_eq!(horse.random.next_long(), expected_horse_rng.next_long());
@@ -1990,11 +2000,11 @@ pub(crate) mod trap_scatter_tests {
             .entities
             .mobs
             .iter()
-            .filter(|m| m.species() == Species::SkeletonHorse && m.id != trap_id)
+            .filter(|m| m.species() == Species::SkeletonHorse && m.core.id != trap_id)
             .collect();
         assert_eq!(extra_horses.len(), 3);
         for (h, (dx, dz)) in extra_horses.iter().zip(expected_pushes) {
-            assert_eq!((h.velocity.x, h.velocity.z), (dx, dz));
+            assert_eq!((h.core.velocity.x, h.core.velocity.z), (dx, dz));
             assert!(h.extra.rider.is_some());
         }
     }
@@ -2004,7 +2014,8 @@ pub(crate) mod trap_scatter_tests {
     #[ignore = "daily"]
     fn enchant_item_on_an_empty_slot_draws_nothing() {
         let mut resources = None;
-        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let id = game
             .spawn_mob_raw("minecraft:skeleton_horse", [8.5, 64.0, 8.5], false)
             .unwrap();
@@ -2012,11 +2023,16 @@ pub(crate) mod trap_scatter_tests {
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .random = seeded();
         game.enchant_item(id, sunrise_sim::mobs::finalize::MAINHAND, 0.5);
-        let m = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        let m = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap();
         assert_eq!(m.random.next_long(), seeded().next_long());
     }
 }

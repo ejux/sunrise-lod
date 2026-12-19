@@ -3,29 +3,6 @@
 use super::*;
 use crate::{DataMapSync, DatapackRegistrySync, Identifier, RawDataMap};
 
-/// Engine built-in NeoForge data maps (`NeoForgeDataMaps.java`): mods may read them,
-/// never re-register them.
-const RESERVED_BUILTIN_DATA_MAPS: &[(&str, &str)] = &[
-    ("minecraft:block", "neoforge:flammable"),
-    ("minecraft:block", "neoforge:oxidizables"),
-    ("minecraft:block", "neoforge:waxables"),
-    ("minecraft:block", "neoforge:transformables"),
-    (
-        "minecraft:block_transformer",
-        "neoforge:block_transform_appenders",
-    ),
-    (
-        "minecraft:entity_type",
-        "neoforge:acceptable_villager_distances",
-    ),
-    ("minecraft:entity_type", "neoforge:monster_room_mobs"),
-    ("minecraft:entity_type", "neoforge:parrot_imitations"),
-    ("minecraft:worldgen/biome", "neoforge:villager_types"),
-    ("minecraft:villager_profession", "neoforge:raid_hero_gifts"),
-    ("minecraft:game_event", "neoforge:vibration_frequencies"),
-    ("minecraft:item", "neoforge:villager_compostables"),
-];
-
 /// Vanilla 26.3 `RegistryDataLoader.RELOADABLE_REGISTRIES`: reloadable datapack registries
 /// do not support synced data maps (`RegisterDataMapTypesEvent.java:40-41`).
 const RELOADABLE_DATAPACK_REGISTRIES: &[&str] = &[
@@ -88,7 +65,10 @@ impl DataMapsRegistrar for PartRegistrar {
         let registry_str = registry.to_string();
         let id_str = id.to_string();
 
-        if RESERVED_BUILTIN_DATA_MAPS.contains(&(registry_str.as_str(), id_str.as_str())) {
+        if mod_vocab::__private::BUILTIN_DATA_MAPS
+            .iter()
+            .any(|spec| spec.registry == registry_str && spec.id == id_str)
+        {
             self.refused.push(format!(
                 "mod {} cannot register reserved built-in data map {id_str} on {registry_str}",
                 self.mod_id

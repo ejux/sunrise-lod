@@ -16,7 +16,12 @@ pub fn target_exists(game: &crate::game::ServerGame<'_>, target: Target) -> bool
             .breath_clouds
             .iter()
             .any(|c| c.id == id),
-        Target::Projectile(id) => game.common.entities.projectiles.iter().any(|p| p.id == id),
+        Target::Projectile(id) => game
+            .common
+            .entities
+            .projectiles
+            .iter()
+            .any(|p| p.core.id == id),
         _ => false,
     }
 }

@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 
 
 def main(argv=None):
@@ -59,38 +59,22 @@ def main(argv=None):
         print('\n'.join(rows))
         return
     env['SUNRISE_REPUTATION_ORACLE'] = str(expected.resolve())
-    artifacts = {}
     executed = {}
-    for package, group, count in [
-        ('sunrise-client-lib', 'mobs::villager_brain::reputation_witness_tests', 1),
-        ('sunrise-client', 'game::server_side::villagers::witness_tests', 4),
-        ('sunrise-client', 'game::server_side::lan::merchant_packet_tests', 1),
+    # sunrise-client's witness tests run from the fixtures program: a parity runner can't hold its lib test (#4896).
+    for artifact, group, count in [
+        (oracle_harness.lib_test_binary(build, 'sunrise-sim', env), 'mobs::villager_brain::reputation_witness_tests', 1),
+        (lab.parity_fixtures(), 'cut_layout::game::server_side::villagers::witness_tests', 4),
+        (oracle_harness.lib_test_binary(build, 'sunrise-gameplay', env), 'game::server_side::lan::merchant_packet_tests', 1),
     ]:
-        if package not in artifacts:
-            source = (lab.ROOT / 'crates/sunrise-client/src' / ('client_lib.rs' if package == 'sunrise-client-lib' else 'lib.rs')).resolve()
-            built = subprocess.run(['cargo', 'test', '--locked', '-p', package, '--lib', '--no-run', '--message-format=json'],
-                                   cwd=lab.ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8')
-            (build / (package + '-build.jsonl')).write_text(built.stdout, encoding='utf-8')
-            found = []
-            for line in built.stdout.splitlines():
-                try: value = json.loads(line)
-                except json.JSONDecodeError: continue
-                if value.get('reason') == 'compiler-artifact' and value.get('executable') and value.get('profile', {}).get('test') and value.get('target', {}).get('kind') == ['lib'] and Path(value['target']['src_path']).resolve() == source:
-                    found.append(value['executable'])
-            if built.returncode or len(set(found)) != 1:
-                raise RuntimeError(f'{package} --lib artifact failure; see build log')
-            artifacts[package] = found[0]
-        artifact = artifacts[package]
         listed = subprocess.run([artifact, group, '--list'], cwd=scratch, env=env, capture_output=True, text=True, check=True).stdout
         if len([line for line in listed.splitlines() if line.startswith(group + '::') and line.endswith(': test')]) != count:
             raise AssertionError(f'{group}: wrong listed test count')
-        ran = subprocess.run([artifact, group, '--include-ignored', '--nocapture'], cwd=scratch,
-                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8')
-        (build / (group.replace('::', '-') + '.log')).write_text(ran.stdout, encoding='utf-8')
-        print(ran.stdout)
+        ran = oracle_harness.run_tests([artifact, group, '--include-ignored', '--nocapture'], build,
+                                        group.replace('::', '-'), timeout=3600, cwd=scratch, env=env)
+        print(ran)
         # Fresh-process fixtures print their own summaries before the outer suite does.
-        summaries = re.findall(r'^test result: ok\. (\d+) passed; 0 failed;', ran.stdout, re.MULTILINE)
-        if ran.returncode or not summaries or int(summaries[-1]) != count:
+        summaries = re.findall(r'^test result: ok\. (\d+) passed; 0 failed;', ran, re.MULTILINE)
+        if not summaries or int(summaries[-1]) != count:
             raise AssertionError(f'{group}: execution did not pass all {count} tests')
         executed[group] = count
     base.ensure_sources_unchanged(sources, hashes)

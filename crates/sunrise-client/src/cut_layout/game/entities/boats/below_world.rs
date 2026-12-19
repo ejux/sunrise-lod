@@ -38,9 +38,9 @@ pub(crate) mod tests {
                 g.sync_tick_chunks();
                 g.tick_boats();
                 g.tick_carts();
-                let boats: Vec<f64> = g.entities.boats.iter().map(|b| b.position.x).collect();
+                let boats: Vec<f64> = g.entities.boats.iter().map(|b| b.core.position.x).collect();
                 assert_eq!(boats, [0.5]);
-                let carts: Vec<f64> = g.entities.carts.iter().map(|c| c.position.x).collect();
+                let carts: Vec<f64> = g.entities.carts.iter().map(|c| c.core.position.x).collect();
                 assert_eq!(carts, [6.5]);
                 let spilled: u32 = g
                     .entities
@@ -76,9 +76,9 @@ pub(crate) mod tests {
                 ]);
                 g.load_boat(tag, None, "minecraft:oak_boat");
                 assert_eq!(g.entities.boats.len(), 1);
-                assert_eq!(g.entities.boats[0].position.y, -20_000_000.0);
+                assert_eq!(g.entities.boats[0].core.position.y, -20_000_000.0);
                 assert_eq!(
-                    g.entities.boats[0].velocity,
+                    g.entities.boats[0].core.velocity,
                     Vec3::new(-2e-323, 0.0, -2e-323)
                 );
                 g.player = Some(PlayerMotion::new(g.motion, Vec3::new(-77.75, 64.0, -55.67)));

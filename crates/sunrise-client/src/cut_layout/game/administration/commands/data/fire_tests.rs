@@ -280,7 +280,7 @@ pub(crate) fn run_fire_changes_on_eyes_fangs_spawners_clouds_and_bullets() {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == neg_id)
+            .position(|p| p.core.id == neg_id)
             .unwrap();
         let keys: HashSet<(i32, i32)> = HashSet::from([(0, 0)]);
         let (_, saved_bullet) = game.save_projectile(idx, &keys).unwrap();
@@ -401,7 +401,7 @@ pub(crate) fn run_fire_changes_on_eyes_fangs_spawners_clouds_and_bullets() {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == sa_id)
+            .position(|p| p.core.id == sa_id)
             .unwrap();
         let _ = game.destroy_shulker_bullet(sa_idx);
         assert!(!target_exists(game, silent_attack));
@@ -427,7 +427,7 @@ pub(crate) fn run_fire_changes_on_eyes_fangs_spawners_clouds_and_bullets() {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == bv_id)
+                .find(|p| p.core.id == bv_id)
                 .unwrap()
                 .on_fire(),
             "shulker bullets must never render flames"

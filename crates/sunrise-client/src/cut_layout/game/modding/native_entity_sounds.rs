@@ -46,7 +46,7 @@ mod tests {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == 15)
+                .find(|m| m.core.id == 15)
                 .unwrap()
                 .extra
                 .variant = sunrise_sim::mobs::rabbit::EVIL;

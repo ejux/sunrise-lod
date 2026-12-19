@@ -1,7 +1,7 @@
 //! A general row's attachment snapshot (NeoForge `AttachmentSync`): no empty packet when
 //! nothing is synced, and a `replace: true` snapshot with the current value when synced
 //! attachments are present.
-use super::transport_tests::VALUE_CODEC;
+use super::transport_tests::{VALUE_CODEC, VALUE_SYNC_CODEC};
 use mod_api::{AttachmentKey, GeneralEntityCategory, GeneralSavePolicy};
 use std::sync::{Arc, Mutex};
 use sunrise_core::nbt::Tag;
@@ -20,7 +20,7 @@ impl mod_api::Hooks for Declare {
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:value", || 0i32)
                     .serialize(VALUE_CODEC)
-                    .sync(VALUE_CODEC),
+                    .sync(VALUE_SYNC_CODEC),
             )
             .unwrap();
         *self.0.lock().unwrap() = Some(value);
@@ -92,7 +92,7 @@ fn robot(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
     };
     game.load_listed("sync_route:robot", None, None, record.to_tag())
         .unwrap();
-    game.entities.general.rows[0].id
+    game.entities.general.rows[0].core.id
 }
 
 fn value_of(changes: &[sunrise_mod_runtime::attachments::AttachmentSync]) -> Option<i32> {

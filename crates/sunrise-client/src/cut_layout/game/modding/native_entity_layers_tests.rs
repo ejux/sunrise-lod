@@ -603,7 +603,7 @@ fn this_windows_player_is_told_its_own_entity_id() {
             assert_eq!(own, 4321);
             // Drawn from a model made for the frame, with id 0, as `tick_player_model` makes it.
             let mut model = mob(game, "minecraft:player", false);
-            model.id = 0;
+            model.core.id = 0;
             let who = sunrise_client_gameplay::game::native_mob_draw::PlayerRender {
                 name: "own",
                 local: true,

@@ -76,7 +76,7 @@ pub fn due(choice: &mut Choice, textures: &RandomTextures, stagger: u32) -> bool
 /// significant first); its entity id when the UUID is unknown.
 pub fn seed(m: &Mob, uuid: Option<[i32; 4]>) -> i32 {
     let long = |hi: i32, lo: i32| (i64::from(hi) << 32) | i64::from(lo as u32);
-    uuid.map_or(m.id as i32, |u| {
+    uuid.map_or(m.core.id as i32, |u| {
         random::seed(long(u[0], u[1]), long(u[2], u[3]))
     })
 }
@@ -327,7 +327,7 @@ mod tests {
         let mut m = mob(Species::Sheep);
         assert_eq!(texture(&m, &t, SHEEP), None, "not chosen yet");
         // Entity 1: chosen at first sight, then 1 tick later (the stagger), then every 20.
-        assert!(due(&mut m.random_textures, &t, m.id));
+        assert!(due(&mut m.random_textures, &t, m.core.id));
         m.extra.color = 14; // red
         choose_for_test(&mut m, &t, &data, Some(seen("minecraft:plains")), 0);
         let sheep3 = variant("entity/sheep/sheep3");
@@ -353,7 +353,7 @@ mod tests {
             ],
         );
         assert_eq!(texture(&m, &reloaded, SHEEP), None);
-        assert!(due(&mut m.random_textures, &reloaded, m.id));
+        assert!(due(&mut m.random_textures, &reloaded, m.core.id));
         choose_for_test(&mut m, &reloaded, &data, None, 0);
         assert_eq!(texture(&m, &reloaded, SHEEP), Some(sheep2.as_str()));
     }

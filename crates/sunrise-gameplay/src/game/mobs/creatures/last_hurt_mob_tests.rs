@@ -23,10 +23,10 @@ pub fn add_mob(game: &mut crate::game::ServerGame<'_>, id: u32, kind: &str, x: f
 }
 
 pub fn shoot(game: &mut crate::game::ServerGame<'_>, owner: Who, kind: ProjectileKind) {
-    let at = game.common.entities.mobs[0].position;
+    let at = game.common.entities.mobs[0].core.position;
     let mut shot = Projectile::new(kind, at, Some(owner));
-    shot.velocity = Vec3::new(0.0, 0.0, 2.0);
-    shot.id = 77;
+    shot.core.velocity = Vec3::new(0.0, 0.0, 2.0);
+    shot.core.id = 77;
     game.apply_projectile_hit(
         &shot,
         Hit::Entity {

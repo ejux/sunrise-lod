@@ -92,7 +92,7 @@ pub struct BakedFrameModel {
 }
 
 impl BakedFrameModel {
-    pub(in crate::mobs) fn bake(root: &Part) -> Self {
+    pub fn bake(root: &Part) -> Self {
         let mut nodes = Vec::new();
         let mut by_name = FxHashMap::default();
         let mut by_part = FxHashMap::default();
@@ -245,6 +245,38 @@ impl FrameModel for FrameModelPose {
 
     fn part_at(&self, index: usize) -> Option<FrameModelPart<'_>> {
         Some(self.view(index, self.layout.nodes.get(index)?))
+    }
+}
+
+/// A borrowed read-only [`FrameModel`] view over a [`BakedFrameModel`] and an existing [`anim::Poses`].
+pub struct BorrowedFrameModel<'a> {
+    layout: &'a BakedFrameModel,
+    poses: &'a anim::Poses,
+}
+
+impl<'a> BorrowedFrameModel<'a> {
+    pub fn new(layout: &'a BakedFrameModel, poses: &'a anim::Poses) -> Self {
+        Self { layout, poses }
+    }
+}
+
+impl FrameModel for BorrowedFrameModel<'_> {
+    fn root(&self) -> FrameModelPart<'_> {
+        view_part(self.layout, self.poses, false, 0, &self.layout.nodes[0])
+    }
+
+    fn part(&self, name: &str) -> Option<FrameModelPart<'_>> {
+        self.part_at(self.layout.find(name)?)
+    }
+
+    fn part_at(&self, index: usize) -> Option<FrameModelPart<'_>> {
+        Some(view_part(
+            self.layout,
+            self.poses,
+            false,
+            index,
+            self.layout.nodes.get(index)?,
+        ))
     }
 }
 

@@ -452,6 +452,22 @@ impl crate::game::ClientGame<'_> {
             )
     }
 
+    /// `Tags::registry_tag_names` of a registry whose tags the server synced to this client: the
+    /// names in the server's tag packet, each checked as an identifier (#7327).
+    pub(in crate::game) fn client_registry_tag_names(
+        &self,
+        registry: &mod_api::Identifier,
+    ) -> Option<Vec<mod_api::Identifier>> {
+        let remote = self.client.remote.as_ref()?;
+        remote
+            .registries
+            .tags
+            .get(registry.as_str())?
+            .keys()
+            .map(|name| mod_api::Identifier::parse(name).ok())
+            .collect()
+    }
+
     fn client_command_item_stack(
         &self,
         sunrise_command::args::ItemInput { id, components, .. }: &sunrise_command::args::ItemInput,

@@ -327,8 +327,8 @@ pub(crate) fn prepare_work(
     game.world.day_time = WORK_TICK;
     *game.world.random = LegacyRandom::new(4096);
     let mob = &mut game.entities.mobs[0];
-    mob.position = Vec3::new(1.5, 80.0, 0.5);
-    mob.previous = mob.position;
+    mob.core.position = Vec3::new(1.5, 80.0, 0.5);
+    mob.previous = mob.core.position;
     mob.no_gravity = true;
     mob.extra.home = Some(site);
     villager_brain::init(mob, WORK_TICK, WORK_TICK, 40);

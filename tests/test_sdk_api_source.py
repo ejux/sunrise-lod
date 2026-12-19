@@ -463,5 +463,53 @@ class LockTests(unittest.TestCase):
         self.assertEqual(api_source.lock_disagreements(game, game), [])
 
 
+class BuiltinLibraryStagingTests(unittest.TestCase):
+    def test_builtin_library_is_staged_under_builtin_prefix_and_passes_check_files(self):
+        import json
+        import shutil
+        import subprocess
+        import tomllib
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is not on PATH")
+        workspace_root = api_source.ROOT
+        metadata = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--format-version", "1"],
+                cwd=workspace_root,
+                text=True,
+            )
+        )
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=workspace_root, text=True
+        ).strip()
+        crates = api_source.closure(metadata)
+        by_name = {c.name: c for c in crates}
+        workspace = tomllib.loads((workspace_root / "Cargo.toml").read_text())
+        game = api_source.target_features(
+            api_source.tree(workspace_root, api_source.prebuilt_game.GAME)
+        )
+        staged, builtin_dirs = api_source.stage_builtin_libraries(
+            metadata, workspace, by_name, game, workspace_root, commit
+        )
+        self.assertIn("builtin/geckolib", builtin_dirs)
+        self.assertEqual(builtin_dirs["builtin/geckolib"], "extras/libraries/geckolib")
+        self.assertIn("builtin/geckolib/Cargo.toml", staged)
+        self.assertIn("builtin/geckolib/sunrise-mod.toml", staged)
+        self.assertIn("builtin/geckolib/src/lib.rs", staged)
+        cargo_text = staged["builtin/geckolib/Cargo.toml"].decode()
+        self.assertIn("../../crates/sunrise-mod-api", cargo_text)
+        tracked = set(
+            filter(
+                None,
+                subprocess.check_output(
+                    ["git", "ls-files", "-z"], cwd=workspace_root, text=True
+                ).split("\0"),
+            )
+        )
+        api_source.check_files(
+            staged, crates, tracked, ["/nonexistent/local/folder"], builtin_dirs=builtin_dirs
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 //! Read-only generations of a holder's synced bindings, detached from the holder itself.
 use super::{
-    AttachmentEntry, AttachmentError, AttachmentKeyView, AttachmentType, Attachments,
-    CheckedAttachmentType, index::AttachmentKey,
+    AttachmentDescriptorRef, AttachmentEntry, AttachmentError, AttachmentKeyView, AttachmentType,
+    Attachments, CheckedAttachmentType, SharedCodecContext, index::AttachmentKey,
 };
 use std::{fmt, sync::Arc};
 
@@ -10,19 +10,31 @@ type Binding = (AttachmentKey, Arc<AttachmentEntry>);
 /// A whole generation in attachment key order. Clones share the same backing slice.
 // no wire: in-process shared bindings; attachment sync owns their network codec.
 #[derive(Clone, Default)]
-pub struct SyncedAttachmentSnapshot(Arc<[Binding]>);
+pub struct SyncedAttachmentSnapshot {
+    entries: Arc<[Binding]>,
+    decode_context: SharedCodecContext,
+}
 
 impl SyncedAttachmentSnapshot {
     /// Capture every synced binding on `holder` in attachment key order, sharing each
     /// immutable [`AttachmentEntry`] directly without re-encoding decoded values.
     pub fn capture(holder: &Attachments) -> Self {
+        Self::capture_with_context(holder, SharedCodecContext::empty())
+    }
+
+    /// Capture every synced binding on `holder` together with a read-only registry decode context.
+    #[doc(hidden)]
+    pub fn capture_with_context(holder: &Attachments, decode_context: SharedCodecContext) -> Self {
         let entries: Vec<Binding> = holder
             .entries
             .iter()
             .filter(|(_, binding)| binding.synced_value().is_some())
             .map(|(key, binding)| (key.clone(), Arc::clone(binding)))
             .collect();
-        Self(entries.into())
+        Self {
+            entries: entries.into(),
+            decode_context,
+        }
     }
 
     /// Read a captured binding, without inserting a default or consulting its old holder.
@@ -31,12 +43,16 @@ impl SyncedAttachmentSnapshot {
         key: &AttachmentType<T>,
     ) -> Result<Option<&T>, AttachmentError> {
         let lookup = (key.namespace, key.name);
-        self.0
+        self.entries
             .binary_search_by(|(key, _)| {
                 (key as &dyn AttachmentKeyView).cmp(&lookup as &dyn AttachmentKeyView)
             })
             .ok()
-            .map(|i| self.0[i].1.read(key))
+            .map(|i| {
+                self.entries[i]
+                    .1
+                    .read_with_context(key, self.decode_context.as_ref())
+            })
             .transpose()
     }
 
@@ -47,12 +63,18 @@ impl SyncedAttachmentSnapshot {
         epoch: u64,
     ) -> Result<Option<&T>, AttachmentError> {
         let lookup = (key.namespace(), key.name());
-        self.0
+        self.entries
             .binary_search_by(|(key, _)| {
                 (key as &dyn AttachmentKeyView).cmp(&lookup as &dyn AttachmentKeyView)
             })
             .ok()
-            .map(|i| self.0[i].1.read_in_installation(key.as_type(), Some(epoch)))
+            .map(|i| {
+                self.entries[i].1.read_in_installation(
+                    AttachmentDescriptorRef::Checked(key),
+                    Some(epoch),
+                    self.decode_context.as_ref(),
+                )
+            })
             .transpose()
     }
 }
@@ -60,16 +82,16 @@ impl SyncedAttachmentSnapshot {
 impl fmt::Debug for SyncedAttachmentSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncedAttachmentSnapshot")
-            .field("fields", &self.0.len())
+            .field("fields", &self.entries.len())
             .finish()
     }
 }
 
 impl PartialEq for SyncedAttachmentSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-            || (self.0.len() == other.0.len()
-                && self.0.iter().zip(other.0.iter()).all(
+        Arc::ptr_eq(&self.entries, &other.entries)
+            || (self.entries.len() == other.entries.len()
+                && self.entries.iter().zip(other.entries.iter()).all(
                     |((key, value), (other_key, other_value))| {
                         key == other_key
                             && (Arc::ptr_eq(value, other_value)
@@ -82,7 +104,7 @@ impl PartialEq for SyncedAttachmentSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{AttachmentCodec, AttachmentSync, Holder};
+    use crate::attachments::{AttachmentCodec, AttachmentSync, AttachmentSyncCodec, Holder};
     use sunrise_core::nbt::{Compound, Tag};
 
     static FUEL: AttachmentType<i32> = AttachmentType {
@@ -91,9 +113,9 @@ mod tests {
         default: || 99,
         codec: None,
         copy_on_death: false,
-        sync_codec: Some(AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"n".into()) {
+        sync_codec: Some(AttachmentSyncCodec {
+            encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -115,11 +137,11 @@ mod tests {
         sync(&mut holder, "fuel", value(7));
         let first = SyncedAttachmentSnapshot::capture(&holder);
         assert!(Arc::ptr_eq(
-            &first.0[0].1,
+            &first.entries[0].1,
             holder.entry("test", "fuel").unwrap().unwrap()
         ));
         let frame = first.clone();
-        assert!(Arc::ptr_eq(&frame.0, &first.0));
+        assert!(Arc::ptr_eq(&frame.entries, &first.entries));
 
         sync(&mut holder, "fuel", value(11));
         let next = SyncedAttachmentSnapshot::capture(&holder);
@@ -183,13 +205,13 @@ mod tests {
             name: "fuel",
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n| Ok([("disk".into(), Tag::Int(*n))].into()),
-                decode: |_| panic!("render snapshot must use sync_codec, not persistence codec"),
+                encode: |n, _| Ok(Some([("disk".into(), Tag::Int(*n))].into())),
+                decode: |_, _| panic!("render snapshot must use sync_codec, not persistence codec"),
             }),
             copy_on_death: false,
-            sync_codec: Some(AttachmentCodec {
-                encode: |n| Ok([("n".into(), Tag::Int(n / 10))].into()),
-                decode: |c| match c.get(&"n".into()) {
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(n / 10))].into())),
+                decode: |c, _| match c.get(&"n".into()) {
                     Some(Tag::Int(n)) => Ok(*n * 10),
                     _ => Err(AttachmentError::Decode),
                 },

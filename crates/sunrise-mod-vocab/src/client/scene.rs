@@ -73,7 +73,8 @@ impl ResidentBlockEntityReadOnly for SceneBlockEntity {
 #[non_exhaustive]
 #[derive(sunrise_mod_api_macros::Wire)]
 pub struct SceneBlock {
-    /// Position in the scene, independent of the world's blocks.
+    /// Position in the scene, independent of the world's blocks. A face whose neighbour lies
+    /// outside the `i32` coordinate range is not occluded by a scene block.
     pub pos: [i32; 3],
     /// Owned block state, including properties, whose baked model is drawn.
     /// An invalid or unavailable state refuses the entire scene before drawing.

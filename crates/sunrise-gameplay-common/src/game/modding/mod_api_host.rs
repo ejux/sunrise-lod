@@ -150,6 +150,13 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
         mod_api::LevelHost::has_item_capability(self.level, pos, side)
     }
+    fn has_energy_capability(
+        &self,
+        pos: [i32; 3],
+        side: Option<mod_api::Direction>,
+    ) -> Option<bool> {
+        mod_api::LevelHost::has_energy_capability(self.level, pos, side)
+    }
     fn container_size(&self, at: mod_api::BlockSide) -> Option<usize> {
         mod_api::LevelHost::container_size(self.level, at)
     }
@@ -226,6 +233,9 @@ impl mod_api::LevelHost for super::native_hooks::LevelView<'_> {
     }
     fn is_raining_at(&self, pos: [i32; 3]) -> bool {
         mod_api::LevelHost::is_raining_at(self.level, pos)
+    }
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        mod_api::LevelHost::dimension(self.level)
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(self.level)
@@ -359,6 +369,7 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
         fn enabled_features() -> mod_api::FeatureFlags;
         fn is_raining() -> Option<bool>;
         fn sky_darken() -> Option<i32>;
+        fn dimension() -> Option<mod_api::DimensionKey>;
     }
 
     #[inline]
@@ -369,6 +380,28 @@ impl mod_api::LevelHost for FireOddsLevel<'_> {
             .base
             .fire_capability_site(at, self.block_entity_removed(pos))?;
         Some(mod_api::__private::item_capability_present(self, site))
+    }
+    #[inline]
+    fn has_energy_capability(
+        &self,
+        pos: [i32; 3],
+        side: Option<mod_api::Direction>,
+    ) -> Option<bool> {
+        let level = self.base.fire_api_level()?;
+        let at = mod_api::BlockSide { level, pos, side };
+        let removed = self.block_entity_removed(pos);
+        let site = self.base.fire_capability_site(at, removed)?;
+        // The base state, not the prediction's, as `fire_capability_site` reads it.
+        let world = self.base.fire_world();
+        let [x, y, z] = pos;
+        let game = crate::game::machine_containers::builtin_energy(
+            world,
+            pos,
+            world.block(x, y, z),
+            removed,
+            side,
+        );
+        mod_api::__private::energy_capability_present(self, site, game)
     }
     #[inline]
     fn block_entity(&self, pos: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
@@ -507,6 +540,21 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         Some(mod_api::__private::item_capability_present(self, site))
     }
     #[inline]
+    fn has_energy_capability(
+        &self,
+        pos: [i32; 3],
+        side: Option<mod_api::Direction>,
+    ) -> Option<bool> {
+        let level = self.api_level?;
+        let [x, y, z] = pos;
+        let at = mod_api::BlockSide { level, pos, side };
+        let state = self.world.block(x, y, z);
+        let site = self.containers().capability_site(at, state, false)?;
+        let game =
+            crate::game::machine_containers::builtin_energy(self.world, pos, state, false, side);
+        mod_api::__private::energy_capability_present(self, site, game)
+    }
+    #[inline]
     fn block_entity(&self, pos: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
         crate::game::native_block_entity_read::world_block_entity(self.world, self.api_level?, pos)
     }
@@ -545,6 +593,7 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             self.native_authoritative,
             self.part_state_index,
             self.attachment_query_scopes,
+            self.attachment_decode_context.clone(),
             entity,
             (namespace, name),
         )
@@ -675,6 +724,10 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         Some(self.darken)
     }
     #[inline]
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        self.api_level.map(mod_api::LevelRef::dimension)
+    }
+    #[inline]
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
     }
@@ -706,6 +759,10 @@ impl mod_api::AttachmentHost for super::GameLevel<'_> {
             return Err(AttachmentError::MissingHolder);
         }
         world_attachment_ref(self.world, holder)
+    }
+    #[inline]
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.attachment_decode_context.clone()
     }
     #[inline]
     fn attachment_changed(&mut self, holder: Holder, persist: bool, sync: bool) {
@@ -1128,6 +1185,25 @@ impl<
         )?;
         Some(mod_api::__private::item_capability_present(self, site))
     }
+    fn has_energy_capability(&self, pos: [i32; 3], side: Option<Direction>) -> Option<bool> {
+        let level = self.level.api_level?;
+        let [x, y, z] = pos;
+        let preview = self.previewed(BlockPos::new(x, y, z));
+        let state = preview.unwrap_or_else(|| self.level.world.block(x, y, z));
+        let site = self.level.containers().capability_site(
+            mod_api::BlockSide { level, pos, side },
+            state,
+            preview.is_some(),
+        )?;
+        let game = crate::game::machine_containers::builtin_energy(
+            self.level.world,
+            pos,
+            state,
+            preview.is_some(),
+            side,
+        );
+        mod_api::__private::energy_capability_present(self, site, game)
+    }
     fn block_entity(&self, pos: [i32; 3]) -> Option<mod_api::BlockEntityRef> {
         // A block the preview changed has no block entity left.
         if self
@@ -1243,6 +1319,9 @@ impl<
     }
     fn sky_darken(&self) -> Option<i32> {
         mod_api::LevelHost::sky_darken(&*self.level)
+    }
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        mod_api::LevelHost::dimension(&*self.level)
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
@@ -1578,5 +1657,38 @@ impl super::GameLevel<'_> {
             source: None,
         });
         true
+    }
+}
+
+#[cfg(test)]
+mod level_view_dimension_tests {
+    use super::SidedLevel;
+
+    struct StubLevel(mod_api::DimensionKey);
+
+    impl mod_api::LevelHost for StubLevel {
+        fn block_entity_data(&self, _: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+            None
+        }
+        fn dimension(&self) -> Option<mod_api::DimensionKey> {
+            Some(self.0)
+        }
+    }
+
+    impl SidedLevel for StubLevel {
+        fn client_side(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_level_view_answers_its_levels_dimension() {
+        let world = sunrise_level::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
+        let level = StubLevel(mod_api::DimensionKey::NETHER);
+        let view = super::super::native_hooks::LevelView::new(&level, &world);
+        assert_eq!(
+            mod_api::LevelHost::dimension(&view),
+            Some(mod_api::DimensionKey::NETHER)
+        );
     }
 }

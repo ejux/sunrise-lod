@@ -163,16 +163,16 @@ fn a_loaded_sulfur_cube_launch_does_not_reach_the_living_listener() {
                 mob.attacker_aim = Some(aim);
                 mob.knockback(level, 0.4, 1.0, 0.0, &hit, 4.0);
                 assert_eq!(
-                    mob.velocity.x,
+                    mob.core.velocity.x,
                     -f64::from(expected_speed),
                     "{body} (r={resistance_attr})"
                 );
 
-                mob.velocity = Vec3::ZERO;
+                mob.core.velocity = Vec3::ZERO;
                 mob.attacker_aim = Some(aim);
                 mob.knockback_full(level, 1.0, 1.0, 0.0, &hit, 4.0, true);
                 assert_eq!(
-                    mob.velocity.x,
+                    mob.core.velocity.x,
                     -f64::from(expected_speed) / 4.0,
                     "{body} (r={resistance_attr})"
                 );
@@ -220,7 +220,7 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
             let plan = game.prepare_knockback_credit(42, None, &attack);
             let mut credit = plan.lend(&mut game.server.last_hurt_by_player);
             let mob = &mut game.common.entities.mobs[0];
-            mob.velocity = Vec3::ZERO;
+            mob.core.velocity = Vec3::ZERO;
             mob.ground.on_ground = false;
             mob.knockback(
                 damage_level_of!(game, &attack, &mut credit, None),
@@ -230,7 +230,7 @@ fn knockback_fires_and_lends_views_when_stacks_have_unprojectable_components_or_
                 &by_player,
                 0.0,
             );
-            mob.velocity
+            mob.core.velocity
         };
 
         let doubled_push_velocity = Vec3::new(f64::from(0.8_f32), 0.0, 0.0);

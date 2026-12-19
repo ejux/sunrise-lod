@@ -17,19 +17,24 @@ pub(crate) mod nested_orb_spawn_tests {
                 game.add_orb([x, 80.0, 3.5], value);
             }
             let _ = game.entities.orbs.remove(1);
-            let mut expected: Vec<_> = game.entities.orbs.iter().map(|o| (o.id, o.join)).collect();
+            let mut expected: Vec<_> = game
+                .entities
+                .orbs
+                .iter()
+                .map(|o| (o.core.id, o.core.join))
+                .collect();
             sunrise_gameplay::game::entity_server::taken_pass_tests::with_spawn(
                 |g| g.add_orb([3.5, 80.0, 3.5], 1),
                 || game.tick_experience(),
             );
             assert_eq!(game.entities.orbs.len(), 3);
-            let join = game.entities.orbs[2].join;
-            expected.push((game.entities.orbs[2].id, join));
+            let join = game.entities.orbs[2].core.join;
+            expected.push((game.entities.orbs[2].core.id, join));
             assert_eq!(
                 game.entities
                     .orbs
                     .iter()
-                    .map(|o| (o.id, o.join))
+                    .map(|o| (o.core.id, o.core.join))
                     .collect::<Vec<_>>(),
                 expected
             );
@@ -39,13 +44,18 @@ pub(crate) mod nested_orb_spawn_tests {
             game.begin_ordered_ticks();
             game.run_ordered_ticks(sunrise_sim::join_seq::JoinSeq::MAX, false)
                 .unwrap();
-            let spawned = game.entities.orbs.iter().find(|o| o.join == join).unwrap();
+            let spawned = game
+                .entities
+                .orbs
+                .iter()
+                .find(|o| o.core.join == join)
+                .unwrap();
             assert_eq!(spawned.age, 1);
             assert_eq!(
                 game.entities
                     .orbs
                     .iter()
-                    .map(|o| (o.id, o.join))
+                    .map(|o| (o.core.id, o.core.join))
                     .collect::<Vec<_>>(),
                 expected
             );

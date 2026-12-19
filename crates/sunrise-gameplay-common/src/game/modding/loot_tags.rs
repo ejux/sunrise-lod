@@ -27,6 +27,12 @@ impl Tags for LootTags<'_> {
     fn item_tag_names(&self) -> Option<Vec<Identifier>> {
         super::native_tags::item_tag_names(self.0)
     }
+    fn registry_tag_names(&self, registry: &Identifier) -> Option<Vec<Identifier>> {
+        // The loot evaluator keeps tag names for the item registry only.
+        (registry.as_str() == "minecraft:item")
+            .then(|| super::native_tags::item_tag_names(self.0))
+            .flatten()
+    }
     fn block_in_tag(&self, block: BlockKey, tag: TagKey<BlockKey>) -> Option<bool> {
         let block = mod_api::__private::block_key_id(block)?;
         mod_api::__private::with_tag_name(tag.untyped(), |tag| {

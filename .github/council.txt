@@ -4,5 +4,4 @@
 # A council poll changes this list (GOVERNANCE.md 4.3). An ID: `gh api users/<login> --jq .id`.
 11256132 UMCEKO          # Sunrise, 2026-11-15
 94451745 reservedbytes   # Sunrise, 2026-11-15
-19542195 arismoko        # Sunrise, 2026-11-15
 185131663 Xmilon         # Sunrise, 2026-11-15

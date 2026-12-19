@@ -128,7 +128,7 @@ impl VillageSiege {
         };
         let parts = l.parts();
         let yaw = parts.world.random.next_float() * 360.0;
-        if let Some(m) = parts.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = parts.mobs.iter_mut().find(|m| m.core.id == id) {
             (m.yaw, m.previous_yaw, m.body_yaw, m.previous_body_yaw) = (yaw, yaw, yaw, yaw);
             (m.head_yaw, m.previous_head_yaw) = (yaw, yaw);
         }

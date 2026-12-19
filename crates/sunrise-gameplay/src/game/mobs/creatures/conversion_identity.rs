@@ -31,20 +31,18 @@ impl crate::game::ServerGame<'_> {
     /// gave it. A value without a codec stays behind. The copy is not synced on its own: the new
     /// mob's spawn carries its synced values. A mob with no attachments costs one lookup.
     pub(in crate::game) fn copy_conversion_attachments(&mut self, from: u32, to: u32, kind: &str) {
-        let Some(saved) =
-            self.common
-                .entity_attachments
-                .get(&from)
-                .and_then(|map| match map.try_to_nbt() {
-                    Ok(saved) => Some(saved),
-                    Err(error) => {
-                        log::error!(
-                            "Sunrise: conversion attachment copy skipped for entity {from}: {error}"
-                        );
-                        None
-                    }
-                })
-        else {
+        let encode_context = self.attachment_codec_context();
+        let Some(saved) = self.common.entity_attachments.get(&from).map(|map| {
+            map.to_nbt_for_save(encode_context.as_ref(), |owner, namespace, name, error| {
+                mod_api::__private::report_attachment_clone_error(
+                    mod_api::Holder::Entity(from),
+                    owner,
+                    namespace,
+                    name,
+                    error,
+                );
+            })
+        }) else {
             return;
         };
         if saved.is_empty() {

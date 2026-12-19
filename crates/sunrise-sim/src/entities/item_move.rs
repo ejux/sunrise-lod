@@ -42,7 +42,7 @@ impl ItemEntity {
             side: None,
         };
         if let Some(response) = self.move_restitution(motion, step) {
-            self.velocity = response.velocity;
+            self.core.velocity = response.velocity;
         }
         if !no_physics {
             self.apply_move_and_vanilla_step(motion, step);
@@ -69,12 +69,12 @@ impl ItemEntity {
         context: &sunrise_world::native_load_context::LoopContext,
     ) -> ItemStep {
         self.ticks += 1;
-        self.previous = self.position;
+        self.previous = self.core.position;
         if self.pickup_delay > 0 && !self.has_infinite_pickup_delay() {
             self.pickup_delay -= 1;
         }
         let prior_fall = self.fall_distance;
-        let old_velocity = self.velocity;
+        let old_velocity = self.core.velocity;
         // Entity.updateInWaterStateAndDoFluidPushing: touching water resets the fall.
         if water_height > 0.0 {
             self.fall_distance = 0.0;
@@ -87,35 +87,36 @@ impl ItemEntity {
             // ItemEntity.setUnderLavaMovement: 0.95F, 5.0E-4F, 0.06F.
             self.set_fluid_movement(0.95_f32);
         } else {
-            self.velocity.y -= self.get_gravity();
+            self.core.velocity.y -= self.get_gravity();
         }
         // ItemEntity.tick: out of a block placed on it after gravity, so the
         // escape's 0.75 scales the fallen vertical speed (#12018).
         if let Some(speed) = escape_speed {
             self.move_towards_closest_space(world, facts, speed);
         }
-        let horizontal = self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z;
+        let horizontal = self.core.velocity.x * self.core.velocity.x
+            + self.core.velocity.z * self.core.velocity.z;
         // ItemEntity.tick: skip move 3 of 4 ticks while grounded with no
         // horizontal speed. The idle branch still runs bubble-column push
         // (`applyEffectsFromBlocksForLastMovements`), so lift builds up and
         // the item moves on the next wake-up (#4558).
         if !self.ground.on_ground
             || horizontal > 1.0e-5
-            || self.ticks.wrapping_add(self.id).is_multiple_of(4)
+            || self.ticks.wrapping_add(self.core.id).is_multiple_of(4)
         {
             let scene = SceneCollisions {
                 world,
                 binding: collision,
                 subject: None,
             };
-            let from = self.position;
-            let wanted = self.velocity;
+            let from = self.core.position;
+            let wanted = self.core.velocity;
             // The item's Entity.move goes through the move gate (#2414): armed
             // before the move's own handling, no-physics and the stuck
             // multiplier included. PR 1a records the movement unchanged.
             let mut gate = crate::move_gate::armed(
                 context,
-                self.id,
+                self.core.id,
                 "minecraft:item",
                 sunrise_world::entity_move::MoverType::SelfMovement,
                 wanted,
@@ -132,7 +133,7 @@ impl ItemEntity {
                 if self.stuck.length_squared() > 1.0e-7 {
                     wanted = wanted.multiply(self.stuck);
                     self.stuck = Vec3::ZERO;
-                    self.velocity = Vec3::ZERO;
+                    self.core.velocity = Vec3::ZERO;
                 }
                 // `Entity.collide`: the entities that `canBeCollidedWith` the item stop it
                 // too (a boat, a shulker, a happy ghast held still; not a minecart), and
@@ -140,7 +141,7 @@ impl ItemEntity {
                 let mut collisions = crate::collisions::EntityCollisions {
                     blocks: scene,
                     entities: entity_boxes,
-                    border: border.map(|b| (b, [self.position.x, self.position.z])),
+                    border: border.map(|b| (b, [self.core.position.x, self.core.position.z])),
                 };
                 crate::move_gate::entities_resolve_with_context(
                     &mut gate,
@@ -155,10 +156,10 @@ impl ItemEntity {
             };
             let applied = move_applies(wanted, moved);
             if applied {
-                self.position = Vec3::new(
-                    self.position.x + moved.x,
-                    self.position.y + moved.y,
-                    self.position.z + moved.z,
+                self.core.position = Vec3::new(
+                    self.core.position.x + moved.x,
+                    self.core.position.y + moved.y,
+                    self.core.position.z + moved.z,
                 );
             }
             let physics = !no_physics && !gate.skipped();
@@ -178,7 +179,7 @@ impl ItemEntity {
                 }
                 .record_move(
                     crate::motion::BodyCollision {
-                        footprint: (self.position, self.bounds()),
+                        footprint: (self.core.position, self.bounds()),
                         movement: (wanted, moved),
                         authoritative,
                         context: self.collision_context(),
@@ -199,7 +200,7 @@ impl ItemEntity {
                         context,
                         side: None,
                     }
-                    .legacy_contact(self.position, &self.ground);
+                    .legacy_contact(self.core.position, &self.ground);
                     (wanted, moved, effect)
                 });
             let mut landed = None;
@@ -249,7 +250,7 @@ impl ItemEntity {
     ) -> Option<crate::motion::BodyRestitution> {
         let (wanted, moved, effect) = step.restitution?;
         Some(motion.restitute(
-            (self.id, "minecraft:item"),
+            (self.core.id, "minecraft:item"),
             crate::motion::BodyMove {
                 wanted,
                 moved,
@@ -257,7 +258,7 @@ impl ItemEntity {
             },
             self.get_gravity(),
             0.98_f32,
-            self.velocity,
+            self.core.velocity,
             self.fall_distance,
         ))
     }
@@ -265,7 +266,7 @@ impl ItemEntity {
     /// The speed factor from `Entity.move`, which an idle item did not run.
     pub fn apply_move_speed(&mut self, motion: BodyMotion<'_>, step: ItemStep) {
         if step.movement.is_some() {
-            motion.apply_block_speed(self.position, &mut self.velocity);
+            motion.apply_block_speed(self.core.position, &mut self.core.velocity);
         }
     }
 
@@ -273,23 +274,17 @@ impl ItemEntity {
     pub fn apply_move_and_vanilla_step(&mut self, motion: BodyMotion<'_>, step: ItemStep) {
         self.apply_move_speed(motion, step);
         let _ = motion.step_contact(
-            (self.id, "minecraft:item"),
-            (self.position, self.bounds()),
+            (self.core.id, "minecraft:item"),
+            (self.core.position, self.bounds()),
             &self.ground,
-            &mut self.velocity,
+            &mut self.core.velocity,
         );
     }
 
     /// The item-specific inside effects of a move, after the grounded step.
     pub fn finish_move_block_effects(&mut self, world: &World, facts: &BlockFacts, step: ItemStep) {
         if step.movement.is_some() {
-            self.apply_honey_slide(world, facts);
-            if let Some(stuck) = self.stuck_multiplier(world, facts) {
-                // Entity.makeStuckInBlock resets the fall. No contact leaves
-                // a multiplier already set by step-on or an inside Part alone.
-                self.fall_distance = 0.0;
-                self.stuck = stuck;
-            }
+            self.apply_move_block_effects(world, facts);
         }
     }
 }

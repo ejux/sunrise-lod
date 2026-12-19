@@ -104,7 +104,6 @@ fn the_renderers_device_reaches_the_options_page_and_the_refusals() {
         // Made again on the same device.
         let again = (game.renderer_for(
             window.clone(),
-            &game.common.pack,
             &game.client.client_pack,
             &game.client.gui,
             None,
@@ -125,7 +124,6 @@ fn the_renderers_device_reaches_the_options_page_and_the_refusals() {
         .unwrap();
         let other = (game.renderer_for(
             window.clone(),
-            &game.common.pack,
             &game.client.client_pack,
             &game.client.gui,
             Some(opened),

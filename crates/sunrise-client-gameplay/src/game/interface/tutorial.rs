@@ -371,12 +371,13 @@ impl HintToast {
         (sound, finished)
     }
 
+    /// The hint at `y`; the rectangle drawn, `[x, y, width, height]`.
     pub(in crate::game::client_side) fn draw(
         &self,
         atlas: &HudAtlas,
         batch: &mut HudBatch,
         y: f32,
-    ) {
+    ) -> [f32; 4] {
         let height = (10 + 11 * self.lines.len().max(2)) as f32;
         let x = batch.width - 160.0 * self.slide.portion;
         sunrise_client::ui::nine_slice(
@@ -437,6 +438,7 @@ impl HintToast {
                 color,
             );
         }
+        [x, y, 160.0, height]
     }
 }
 

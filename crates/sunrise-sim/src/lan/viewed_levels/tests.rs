@@ -633,6 +633,7 @@ fn a_column_too_large_to_wrap_is_not_counted_as_sent() {
                 entries: vec![Entry {
                     cell: Cell::of([0, 0, 0]),
                     group: Some(30),
+                    appearance: None,
                 }],
             }
             .encode()

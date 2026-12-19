@@ -345,11 +345,11 @@ fn link(target: &Path, at: &Path) -> io::Result<()> {
         fs::hard_link(target, at).or_else(|_| fs::copy(target, at).map(|_| ()))
     }
 }
-/// A directory junction (`sunrise_threads::junction`); the mirror falls back to copying the
+/// A directory junction (`sunrise_threads::junction::make`); the mirror falls back to copying the
 /// tree when it fails.
 #[cfg(windows)]
 fn junction(target: &Path, at: &Path) -> io::Result<()> {
-    sunrise_threads::junction(target, at)
+    sunrise_threads::junction::make(target, at)
 }
 #[cfg(not(windows))]
 fn junction(_: &Path, _: &Path) -> io::Result<()> {
@@ -463,25 +463,29 @@ pub fn resources(
     } = resolve(packs)?;
     let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
     let merged = merged_resources(&base, packs, &stacks);
-    let index_base = |source: &ResourceSource| -> BTreeMap<_, _> {
+    let mut filtered_leaves = base.cached_get::<FilteredLeaves>().is_some_and(|f| f.0);
+    let mut index_base = |source: &ResourceSource, track_filtered: bool| -> BTreeMap<_, _> {
         source
             .list("")
             .into_iter()
             .filter(|name| {
-                !filters.iter().any(|filter| filter.blocks(name))
-                    && name != sunrise_core::prepared_files::FILE_NAME
+                let blocked = filters.iter().any(|filter| filter.blocks(name));
+                if track_filtered && blocked && is_base_leaf_path(name) {
+                    filtered_leaves = true;
+                }
+                !blocked && name != sunrise_core::prepared_files::FILE_NAME
             })
             .map(|name| (name.clone(), Resource::file(source.clone(), name)))
             .collect()
     };
-    let mut index = index_base(&base);
+    let mut index = index_base(&base, !filters.is_empty());
     // The same resolver already keeps each pack's original files in order.
     // Publish those winners before the renderer hides or synthesizes files.
     let raw_base = base.raw_pack_files();
     let mut raw = if base.same_generation(raw_base) {
         index.clone()
     } else {
-        index_base(raw_base)
+        index_base(raw_base, false)
     };
     raw.extend(layers.iter().filter_map(|(name, provided)| {
         let (_, (_, source, inner)) = provided.last()?;
@@ -519,11 +523,12 @@ pub fn resources(
         stacked.insert(name, below.into_iter().chain(copies).collect());
     }
     stacked.retain(|name, _| index.contains_key(name));
-    Ok(ResourceSource::indexed_with_layers(
-        index,
-        stacked,
-        Some(ResourceSource::indexed(raw)),
-    ))
+    let out =
+        ResourceSource::indexed_with_layers(index, stacked, Some(ResourceSource::indexed(raw)));
+    if filtered_leaves {
+        out.cached(|| FilteredLeaves(true));
+    }
+    Ok(out)
 }
 
 fn merged_resources(
@@ -893,6 +898,140 @@ pub fn has_optional_pack(selected: &[Pack]) -> bool {
         .iter()
         .any(|pack| !pack.selection.as_ref().is_some_and(|info| info.required))
 }
+#[derive(Clone, Copy)]
+struct FilteredLeaves(bool);
+
+/// The answer of [`replaces_leaves`], kept on the composed source it was computed for.
+#[derive(Clone, Copy)]
+struct ReplacesLeaves(bool);
+
+/// Whether the active pack layers replace or filter a leaf blockstate, model, texture, metadata or
+/// connected-texture file. The answer is computed once per composed source: `apply_settings`
+/// asks on every settings change, and the walk reads and parses each connected-texture file.
+pub fn replaces_leaves(source: &crate::resource_source::ResourceSource) -> bool {
+    if let Some(known) = source.cached_get::<ReplacesLeaves>() {
+        return known.0;
+    }
+    let replaces = source.cached_get::<FilteredLeaves>().is_some_and(|f| f.0)
+        || source.layers().is_some_and(|layers| {
+            layers
+                .iter()
+                .any(|(name, stack)| layer_affects_leaves(source, layers, name, stack))
+        });
+    source.cached(|| ReplacesLeaves(replaces)).0
+}
+
+fn split_asset_path(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix("assets/")?;
+    let (namespace, rest) = rest.split_once('/')?;
+    (!namespace.is_empty()).then_some((namespace, rest))
+}
+
+fn is_vanilla_leaf_subpath(rest: &str) -> bool {
+    ["blockstates/", "models/", "textures/"]
+        .iter()
+        .any(|directory| rest.starts_with(directory))
+        && rest
+            .rsplit('/')
+            .next()
+            .is_some_and(|file| file.contains("leaves"))
+}
+
+fn is_base_leaf_path(name: &str) -> bool {
+    let Some((_, rest)) = split_asset_path(name) else {
+        return false;
+    };
+    is_vanilla_leaf_subpath(rest)
+        || ((rest.starts_with("optifine/") || rest.starts_with("mcpatcher/"))
+            && rest.contains("leaves"))
+}
+
+fn layer_affects_leaves(
+    source: &crate::resource_source::ResourceSource,
+    layers: &BTreeMap<String, Vec<crate::resource_source::Resource>>,
+    name: &str,
+    stack: &[crate::resource_source::Resource],
+) -> bool {
+    let Some((namespace, rest)) = split_asset_path(name) else {
+        return false;
+    };
+    if rest.starts_with("optifine/") || rest.starts_with("mcpatcher/") {
+        if (rest.starts_with("optifine/ctm/") || rest.starts_with("mcpatcher/ctm/"))
+            && rest.ends_with(".properties")
+            && let Some(top) = stack.last()
+        {
+            return ctm_properties_affect_leaves(name, namespace, rest, top);
+        }
+        return rest.contains("leaves");
+    }
+    if !is_vanilla_leaf_subpath(rest) {
+        return false;
+    }
+    if stack.len() > 1 {
+        return true;
+    }
+    // A `.png.mcmeta` (such as Fusion CTM or animation metadata) has no vanilla counterpart when
+    // added over a base/vanilla leaf texture that was not newly introduced by this pack.
+    rest.starts_with("textures/")
+        && name
+            .strip_suffix(".mcmeta")
+            .is_some_and(|tex| source.contains(tex) && layers.get(tex).is_none_or(|s| s.len() > 1))
+}
+
+fn ctm_properties_affect_leaves(
+    path: &str,
+    namespace: &str,
+    rest: &str,
+    resource: &crate::resource_source::Resource,
+) -> bool {
+    let Ok(bytes) = resource.read_limited(1024 * 1024) else {
+        return rest.contains("leaves");
+    };
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.into_bytes().iter().map(|&b| char::from(b)).collect());
+    let props = sunrise_optifine::Properties::parse(&text);
+    let get = |key| props.get(key).filter(|v| !v.is_empty());
+    if namespace == "minecraft"
+        && get("optifineOnly").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    let match_blocks = get("matchBlocks");
+    let match_tiles = get("matchTiles");
+    if match_blocks.is_none() && match_tiles.is_none() {
+        return rest
+            .rsplit('/')
+            .next()
+            .is_some_and(|file| file.contains("leaves"));
+    }
+    if let Some(blocks) = match_blocks
+        && sunrise_optifine::BlockMatch::parse_list(blocks)
+            .iter()
+            .any(|block| {
+                block
+                    .id
+                    .split_once(':')
+                    .map_or(block.id.as_str(), |(_, id)| id)
+                    .contains("leaves")
+            })
+    {
+        return true;
+    }
+    if let Some(tiles) = match_tiles {
+        return tiles.split_whitespace().any(|tile| {
+            let resolved = if tile.starts_with("./") || tile.starts_with("~/") {
+                let trimmed = tile.strip_suffix(".png").unwrap_or(tile);
+                sunrise_optifine::resolve(path, &format!("{trimmed}.png"))
+            } else {
+                sunrise_optifine::ctm::sprite_path(tile)
+            };
+            resolved
+                .as_deref()
+                .is_some_and(|target| target.contains("leaves"))
+        });
+    }
+    false
+}
 /// Resource root for a pack selection: vanilla itself when no pack is on.
 pub fn resource_root(vanilla: &Path, packs: &[Pack], cache: &Path) -> io::Result<PathBuf> {
     if packs.is_empty() {
@@ -917,6 +1056,228 @@ pub fn resource_root(vanilla: &Path, packs: &[Pack], cache: &Path) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_packs_with_vanilla_leaf_files_replace_leaves() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let base = ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/minecraft/textures/block/oak_leaves.png".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+            (
+                "assets/minecraft/blockstates/cherry_leaves.json".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+            (
+                "assets/minecraft/models/block/leaves.json".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+            (
+                "assets/mymod/textures/block/maple_leaves.png".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+        ]));
+        let with = |files: &[&str]| {
+            let layer = ResourceSource::indexed(
+                files
+                    .iter()
+                    .map(|name| ((*name).to_owned(), Resource::bytes(b"x".to_vec())))
+                    .collect(),
+            );
+            resources(
+                base.clone(),
+                &[Pack::mod_layer("p".into(), Source::Opened(layer))],
+            )
+            .unwrap()
+        };
+
+        assert!(!replaces_leaves(&resources(base.clone(), &[]).unwrap()));
+        assert!(!replaces_leaves(&with(&[
+            "assets/minecraft/textures/block/short_grass.png",
+            "assets/minecraft/models/block/short_grass.json",
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/textures/block/oak_leaves.png"
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/blockstates/cherry_leaves.json"
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/models/block/leaves.json"
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/mymod/textures/block/maple_leaves.png"
+        ])));
+        assert!(!replaces_leaves(&with(&[
+            "assets/mymod/textures/block/new_maple_leaves.png"
+        ])));
+        assert!(!replaces_leaves(&with(&[
+            "assets/minecraft/lang/leaves_names.json"
+        ])));
+        assert!(!replaces_leaves(&with(&[
+            "assets/minecraft/textures/block/birch_leaves.png"
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/optifine/ctm/oak_leaves/0.png"
+        ])));
+    }
+
+    #[test]
+    fn optifine_and_mcpatcher_leaf_files_count_without_vanilla_counterpart() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let base = ResourceSource::indexed(BTreeMap::from([(
+            "assets/minecraft/textures/block/oak_leaves.png".to_owned(),
+            Resource::bytes(b"vanilla".to_vec()),
+        )]));
+        let with = |files: &[&str]| {
+            let layer = ResourceSource::indexed(
+                files
+                    .iter()
+                    .map(|name| ((*name).to_owned(), Resource::bytes(b"x".to_vec())))
+                    .collect(),
+            );
+            resources(
+                base.clone(),
+                &[Pack::mod_layer("p".into(), Source::Opened(layer))],
+            )
+            .unwrap()
+        };
+
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/optifine/ctm/oak_leaves/0.png"
+        ])));
+        assert!(replaces_leaves(&with(&[
+            "assets/minecraft/mcpatcher/ctm/birch_leaves/0.png"
+        ])));
+        assert!(!replaces_leaves(&with(&[
+            "assets/minecraft/optifine/ctm/glass/0.png"
+        ])));
+        assert!(!replaces_leaves(&with(&[
+            "assets/minecraft/mcpatcher/ctm/glass/0.png"
+        ])));
+    }
+
+    #[test]
+    fn ctm_properties_targeting_leaves_by_match_blocks_or_tiles_replace_leaves() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let base = ResourceSource::indexed(BTreeMap::from([(
+            "assets/minecraft/textures/block/oak_leaves.png".to_owned(),
+            Resource::bytes(b"vanilla".to_vec()),
+        )]));
+        let with_props = |path: &str, body: &[u8]| {
+            let layer = ResourceSource::indexed(BTreeMap::from([(
+                path.to_owned(),
+                Resource::bytes(body.to_vec()),
+            )]));
+            resources(
+                base.clone(),
+                &[Pack::mod_layer("p".into(), Source::Opened(layer))],
+            )
+            .unwrap()
+        };
+
+        assert!(replaces_leaves(&with_props(
+            "assets/minecraft/optifine/ctm/foliage/custom.properties",
+            b"matchBlocks=oak_leaves\nmethod=random\ntiles=0-3\n",
+        )));
+        assert!(replaces_leaves(&with_props(
+            "assets/minecraft/mcpatcher/ctm/foliage/tiles.properties",
+            b"matchTiles=block/birch_leaves\nmethod=fixed\ntiles=0\n",
+        )));
+        assert!(replaces_leaves(&with_props(
+            "assets/minecraft/optifine/ctm/foliage/states.properties",
+            b"matchBlocks=minecraft:cherry_leaves:persistent=false\nmethod=fixed\ntiles=0\n",
+        )));
+        assert!(!replaces_leaves(&with_props(
+            "assets/minecraft/optifine/ctm/foliage/stone.properties",
+            b"matchBlocks=stone\nmethod=fixed\ntiles=0\n",
+        )));
+        assert!(!replaces_leaves(&with_props(
+            "assets/minecraft/optifine/ctm/oak_leaves/only_optifine.properties",
+            b"optifineOnly=true\nmatchBlocks=oak_leaves\nmethod=fixed\ntiles=0\n",
+        )));
+    }
+
+    #[test]
+    fn leaf_texture_mcmeta_without_replacing_png_replaces_leaves() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let base = ResourceSource::indexed(BTreeMap::from([(
+            "assets/minecraft/textures/block/oak_leaves.png".to_owned(),
+            Resource::bytes(b"vanilla".to_vec()),
+        )]));
+        let with = |files: &[(&str, &[u8])]| {
+            let layer = ResourceSource::indexed(
+                files
+                    .iter()
+                    .map(|(name, bytes)| ((*name).to_owned(), Resource::bytes(bytes.to_vec())))
+                    .collect(),
+            );
+            resources(
+                base.clone(),
+                &[Pack::mod_layer("p".into(), Source::Opened(layer))],
+            )
+            .unwrap()
+        };
+
+        assert!(replaces_leaves(&with(&[(
+            "assets/minecraft/textures/block/oak_leaves.png.mcmeta",
+            br#"{"fusion":{"type":"connecting","layout":"simple"}}"#,
+        )])));
+        assert!(!replaces_leaves(&with(&[
+            ("assets/mymod/textures/block/new_maple_leaves.png", b"x"),
+            (
+                "assets/mymod/textures/block/new_maple_leaves.png.mcmeta",
+                br#"{"fusion":{"type":"connecting","layout":"simple"}}"#,
+            ),
+        ])));
+    }
+
+    #[test]
+    fn pack_filter_blocking_vanilla_leaves_replaces_leaves() {
+        use crate::resource_source::{Resource, ResourceSource};
+
+        let base = ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/minecraft/textures/block/oak_leaves.png".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+            (
+                "assets/minecraft/textures/block/stone.png".to_owned(),
+                Resource::bytes(b"vanilla".to_vec()),
+            ),
+        ]));
+        let with_filter = |path_pattern: &str, files: &[&str]| {
+            let layer = ResourceSource::indexed(
+                files
+                    .iter()
+                    .map(|name| ((*name).to_owned(), Resource::bytes(b"x".to_vec())))
+                    .collect(),
+            );
+            let mut pack = Pack::mod_layer("p".into(), Source::Opened(layer));
+            pack.filter = filter_of(&serde_json::json!({
+                "filter": {"block": [{"namespace": "minecraft", "path": path_pattern}]}
+            }));
+            resources(base.clone(), &[pack]).unwrap()
+        };
+
+        assert!(replaces_leaves(&with_filter(
+            r"textures/block/oak_leaves\.png",
+            &["assets/minecraft/textures/block/oak_leaves.png"],
+        )));
+        assert!(replaces_leaves(&with_filter(
+            r"textures/block/oak_leaves\.png",
+            &[],
+        )));
+        assert!(!replaces_leaves(&with_filter(
+            r"textures/block/stone\.png",
+            &[],
+        )));
+    }
 
     #[test]
     fn raw_language_resource_is_the_winner_not_the_render_merge() {

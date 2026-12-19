@@ -46,6 +46,9 @@ fn game<'a>(
     )
     .unwrap();
     game.build_registries();
+    // What a world open publishes of its data-driven registries (the sulfur cube archetypes
+    // among them), through the same step: this game opens no world.
+    game.install_root_registry_snapshots();
     game.set_allow_commands(true);
     game.world
         .chunks

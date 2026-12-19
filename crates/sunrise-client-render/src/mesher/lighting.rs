@@ -248,8 +248,8 @@ const ADJACENCY: [Adjacency; 6] = [
     adjacency(D::West),
     adjacency(D::East),
 ];
-fn shape(positions: &[[f32; 3]; 4], face: D, full: bool) -> QuadShape {
-    QuadShape::new(positions, face, full)
+fn shape(positions: &[[f32; 3]; 4], face: D) -> QuadShape {
+    QuadShape::new(positions, face)
 }
 /// `prepareQuadFlat` for a quad without a cull face: light from the
 /// neighbour when the quad is flush with the face (cubic), else from the block
@@ -261,7 +261,11 @@ pub(super) fn flat_shaped(
     face: D,
     shape: &QuadShape,
 ) -> u32 {
-    let at = if shape.cubic { step(pos, face) } else { pos };
+    let at = if shape.is_cubic(own.full) {
+        step(pos, face)
+    } else {
+        pos
+    };
     coords(pad, own, at)
 }
 /// Where `tesselateFlat` reads the light of a quad of a block at `pos`: the
@@ -277,7 +281,7 @@ pub(super) fn flat_position(
 ) -> [i32; 3] {
     match cull {
         Some(d) => step(pos, d),
-        None if shape(positions, face, full).cubic => step(pos, face),
+        None if shape(positions, face).is_cubic(full) => step(pos, face),
         None => pos,
     }
 }
@@ -337,14 +341,11 @@ pub(super) fn ambient_occlusion(
     face: D,
 ) -> ([f32; 4], [u32; 4]) {
     let samples = &SAMPLES[face as usize];
+    let cubic = shape.is_cubic(own.full);
     // The block's own cell and the sample base (the neighbour when the quad is
     // cubic): every corner and diagonal is a constant step from it.
     let cell = pi(pos[0], pos[1], pos[2]) as isize;
-    let base = if shape.cubic {
-        cell + samples.step
-    } else {
-        cell
-    };
+    let base = if cubic { cell + samples.step } else { cell };
     let adjacency = &ADJACENCY[face as usize];
     let corner = |i: usize| base + samples.corners[i];
     let sample = |i: isize| {
@@ -371,12 +372,12 @@ pub(super) fn ambient_occlusion(
     let (light13, shade13) = diagonal(1, 3, p3 || p1);
     let next = (cell + samples.step) as usize;
     let next_state = state_at(pad, info, next);
-    let light_center = if shape.cubic || !next_state.solid {
+    let light_center = if cubic || !next_state.solid {
         coords_at(pad, next_state, next)
     } else {
         coords_at(pad, own, cell as usize)
     };
-    let shade_center = if shape.cubic {
+    let shade_center = if cubic {
         state_at(pad, info, base as usize).shade
     } else {
         own.shade
@@ -574,16 +575,100 @@ mod tests {
             [1.0, 1.0, 1.0],
             [1.0, 1.0, 0.0],
         ];
-        let s = shape(&full_top, D::Up, false);
-        assert!(s.cubic && !s.partial);
+        let s = shape(&full_top, D::Up);
+        assert!(s.is_cubic(false) && s.is_cubic(true) && !s.partial);
         let slab_top = full_top.map(|[x, _, z]| [x, 0.5, z]);
-        let s = shape(&slab_top, D::Up, false);
-        assert!(!s.cubic && !s.partial);
-        assert!(shape(&slab_top, D::Up, true).cubic);
+        let s = shape(&slab_top, D::Up);
+        assert!(!s.is_cubic(false) && s.is_cubic(true) && !s.partial);
+        let sloped = [
+            [0.0, 0.5, 0.0],
+            [0.0, 0.5, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let s = shape(&sloped, D::Up);
+        assert!(!s.is_cubic(false) && !s.is_cubic(true));
         let small = slab_top.map(|[x, y, z]| [x * 0.5, y, z]);
-        let s = shape(&small, D::Up, false);
+        let s = shape(&small, D::Up);
         assert!(s.partial);
         assert_eq!(s.bounds[EAST as usize], 0.5);
         assert_eq!(s.bounds[FLIP_EAST as usize], 0.5);
+    }
+
+    #[test]
+    fn inset_flat_shape_uses_own_full_flag_for_flat_and_ao_lighting() {
+        let make_info = |full: bool, shade: f32| Info {
+            air: false,
+            solid: false,
+            full,
+            permeable: true,
+            shade,
+            emission: 0,
+            tier: 0,
+            emissive: false,
+            fluid: super::super::FluidState::EMPTY,
+            model: true,
+            block_entity: false,
+            tints: [super::super::Tint::None; 2],
+            tint_count: 0,
+            colormap: None,
+            offset: None,
+            legacy_solid: false,
+            overlay: false,
+            leaves: false,
+            pane: false,
+            opaque_cube: false,
+            blocks_flow: false,
+            ice: false,
+            opaque_ice: false,
+            sturdy: 0,
+            face: [0; 6],
+            cover: [0.0; 6],
+        };
+        let info = [
+            make_info(false, 1.0), // 0: bright air / open neighbour
+            make_info(false, 0.2), // 1: non-full shaded cell
+            make_info(true, 0.2),  // 2: full shaded cell
+        ];
+        let mut pad = Padded {
+            blocks: vec![0; 18 * 18 * 18],
+            light: vec![0xF0; 18 * 18 * 18],
+        };
+        let pos = [4, 4, 4];
+        let above = [4, 5, 4];
+        // Own cell has block light 4, sky 0; neighbour above has block 12, sky 15.
+        pad.light[pi(pos[0], pos[1], pos[2])] = 0x04;
+        pad.light[pi(above[0], above[1], above[2])] = 0xFC;
+        // Darken one lateral neighbour beside `pos` so AO differs between own base and `above` base.
+        pad.blocks[pi(pos[0] + 1, pos[1], pos[2])] = 1;
+        pad.light[pi(pos[0] + 1, pos[1], pos[2])] = 0x00;
+
+        let inset_top = [
+            [0.0, 0.5, 0.0],
+            [0.0, 0.5, 1.0],
+            [1.0, 0.5, 1.0],
+            [1.0, 0.5, 0.0],
+        ];
+        let inset_shape = shape(&inset_top, D::Up);
+        assert!(!inset_shape.is_cubic(false));
+        assert!(inset_shape.is_cubic(true));
+
+        assert_eq!(
+            flat_shaped(&pad, &info[1], pos, D::Up, &inset_shape),
+            packed(4, 0)
+        );
+        assert_eq!(
+            flat_shaped(&pad, &info[2], pos, D::Up, &inset_shape),
+            packed(12, 15)
+        );
+
+        let (shade_non_full, light_non_full) =
+            ambient_occlusion(&pad, &info, &info[1], pos, &inset_shape, D::Up);
+        let (shade_full, light_full) =
+            ambient_occlusion(&pad, &info, &info[2], pos, &inset_shape, D::Up);
+        // Non-full uses `own.shade` (0.2) and lateral neighbour at `pos`; full uses `above` (1.0).
+        assert_eq!(shade_full, [1.0; 4]);
+        assert!(shade_non_full.iter().all(|&s| s < 1.0));
+        assert_ne!(light_non_full, light_full);
     }
 }

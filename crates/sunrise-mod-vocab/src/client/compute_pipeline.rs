@@ -222,7 +222,9 @@ pub enum ComputePipelineError {
     /// limits). The log names the pipeline and the reason.
     Invalid,
     /// The shader uses subgroup operations and the adapter lacks them
-    /// ([`crate::RenderCapabilities::subgroup`]): never a silent wrong result.
+    /// ([`crate::RenderCapabilities::subgroup`]), or it uses `subgroupBarrier()` and the adapter
+    /// lacks subgroup barrier support (which DirectX 12 adapters lack even when `subgroup` is
+    /// `true`): never a silent wrong result.
     UnsupportedFeature,
     /// A successful resource reload superseded the handle's generation.
     Stale,

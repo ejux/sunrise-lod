@@ -77,7 +77,10 @@ when they hold, and the condition metadata isn't part of the value. A top-level
 ```
 
 Read an entry with its key's `data` (`item.data(host, &Emc)`, `entity_type.data(host, &map)`).
-A typed read returns an owned decoded value. To read raw NBT by name, use
+A typed read returns an owned decoded value. For the whole map, `Emc.entries(host)?` yields
+`(entry ID, Result<value, DataMapError>)` in entry-ID order (`IRegistryExtension.getDataMap`),
+decoding each value with the map's own `decode` as it goes; a value `decode` refuses is
+`Err(DataMapError::Undecodable)` and the walk goes on. To read raw NBT by name, use
 `data_map_value(host, "minecraft:worldgen/biome", "minecraft:plains", "mymod:heat")?`
 for an `Option<&Tag>`, or `data_map_entries(host, registry, map)?` for a
 `&[(String, Tag)]` with every entry/value pair sorted by entry ID (`IRegistryExtension.getDataMap`).
@@ -120,6 +123,7 @@ Their files are `data/neoforge/data_maps/<registry path>/<name>.json`:
 | Name | Registry path | Codec field |
 | --- | --- | --- |
 | `acceptable_villager_distances` | `entity_type` | `acceptable_villager_distance` |
+| `monster_room_mobs` | `entity_type` | `weight` |
 | `parrot_imitations` | `entity_type` | `sound` |
 | `villager_types` | `worldgen/biome` | `villager_type` |
 | `raid_hero_gifts` | `villager_profession` | `loot_table` |
@@ -134,19 +138,30 @@ value, even for an unknown target, refuses the whole file. Valid unknown targets
 removals are skipped. Tags use the target registry, including profession and game-event tags.
 
 Distances parse the original decimal directly to `f32`, including negative values,
-signed zero and overflow to infinity (`1e500`). Frequencies truncate the exact decimal,
-retain the low 32 bits as a signed integer, then require 1 through 15: `4294967297`
-becomes 1, `4294967311` becomes 15, and `15.999999999999999999999` becomes 15.
+signed zero and overflow to infinity (`1e500`). Monster-room mob weights and vibration
+frequencies truncate the exact decimal and retain the low 32 bits as a signed integer: weights
+require `0..=i32::MAX` (`ExtraCodecs.NON_NEGATIVE_INT`), and frequencies require 1 through 15
+(`4294967297` becomes 1, `4294967311` becomes 15, and `15.999999999999999999999` becomes 15).
+When the merged `neoforge:monster_room_mobs` map equals vanilla's starting entries (`skeleton`
+100, `spider` 100, `zombie` 200), dungeon generation keeps vanilla's exact `Util.getRandom(MOBS)`
+draw for worldgen RNG parity. Any other merged table must have a positive total weight within
+`i32::MAX` (`WeightedRandom.getTotalWeight`): empty, all-zero, or overflowing tables are refused
+at load (keeping the previous valid generation on reload). Non-vanilla overrides draw from the
+weighted list in lexicographic order by qualified entity identifier (Sunrise does not claim bit-exact mob choices against
+NeoForge's iteration order for overridden tables).
 Sound and villager-type values must name registered sounds and supported villager types;
 loot tables are resource identifiers. Compostability is boolean.
 
 Builtin reads return canonical NBT compounds with the field above, rather than the
-input's shorthand: distances are `Float`, frequencies `Int`, compostability `Byte`, and
-identifiers `String`. Infinity remains an NBT Float, never JSON null. Use `BiomeKey`
-to query biome values and `GameEventKey` to query game-event values. The built-in NeoForge maps other
-than `villager_compostables` (the remaining five and the three block maps below) are optional synced maps
-(`DataMapSync::Optional`) sent to Sunrise clients on join and on every `/reload`. `villager_compostables`
-is server-only: NeoForge builds it without a network codec.
+input's shorthand: distances are `Float`, frequencies `Int`, compostability `Byte`,
+and identifiers `String`. `neoforge:monster_room_mobs` follows NeoForge's `MonsterRoomMob`
+scalar `WEIGHT_CODEC` (`Int`) for both stored and network forms. Infinity remains an NBT Float,
+never JSON null. Use `BiomeKey`
+to query biome values, `ProfessionKey` to query villager professions (unregistered professions
+return `DataMapError::InvalidKey`), and `GameEventKey` to query game-event values. The built-in
+NeoForge maps listed in these two sections other than `villager_compostables` are optional synced
+maps (`DataMapSync::Optional`) sent to Sunrise clients on join and on every `/reload`.
+`villager_compostables` is server-only: NeoForge builds it without a network codec.
 
 The gameplay readers and structure generation use immutable world-owned snapshots.
 Villager types apply to finalizeSpawn only; bred villagers retain the existing biome-facts
@@ -188,9 +203,27 @@ back to a block it already passed. Lightning's waxed check, the carved pumpkin a
 keep vanilla's own lists. A block the maps don't name keeps vanilla's behaviour.
 
 Oxidation and waxing targets must be registered blocks. If `generate_block_transform` is present,
-it must be a boolean. An invalid target or flag skips the whole file layer, even with `replace`.
-Sunrise still derives its axe steps from the inverse maps, not from `generate_block_transform`.
-`neoforge:transformables` and `block_transform_appenders` are not read.
+it must be a boolean (default `true`). An invalid target or flag skips the whole file layer, even
+with `replace`. Following NeoForge's `DataMapHooks.onDataMapsUpdated`, each `neoforge:oxidizables`
+or `neoforge:waxables` entry with `generate_block_transform` true adds a generated axe transform
+(target default state, `minecraft:item.axe.scrape` / `minecraft:item.axe.wax_off`, `scrape` /
+`wax_off` particle, `consume_on_use = true`, `item_damage_per_use = 1`) into `minecraft:axe`
+between `neoforge:block_transform_appenders` and `neoforge:transformables` (oxidizables before
+waxables, in block-id order). Setting `generate_block_transform` to `false` opts out of the
+generated axe rule while keeping random-tick oxidation, honeycomb waxing, and lightning.
+
+The game also reads `neoforge:transformables` (`data/neoforge/data_maps/block/transformables.json`)
+and `neoforge:block_transform_appenders`
+(`data/neoforge/data_maps/block_transformer/block_transform_appenders.json`) and appends their
+entries to each `minecraft:block_transformer` after its base transforms (`block_transform_appenders`,
+then generated oxidizable/waxable axe rules, then `transformables`):
+
+- `neoforge:transformables` attaches `{ "transformer": "<id>", "transform_data": ... }` or
+  `{ "transformers": { "<id>": ... } }` to individual blocks (`supports_tags = false`; `#tag`
+  entries are ignored), merges layers by transformer id, and supports partial removal by
+  transformer id.
+- `neoforge:block_transform_appenders` attaches a list of `BlockTransformData` entries to a
+  `minecraft:block_transformer` id (or tag) and concatenates entries across layers.
 
 `BiomeKey` is the persistent registered biome identifier in `minecraft:worldgen/biome`
 (vanilla's `ResourceKey<Biome>`). Construct one with `BiomeKey::new(identifier)` or

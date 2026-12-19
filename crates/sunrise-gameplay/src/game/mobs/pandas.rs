@@ -29,17 +29,17 @@ impl ServerGame<'_> {
             let m = &self.common.entities.mobs[i];
             if m.species() != Species::Panda
                 || !m.alive()
-                || !self.common.creatures.ticked.contains(&m.id)
+                || !self.common.creatures.ticked.contains(&m.core.id)
             {
                 continue;
             }
-            let id = m.id;
+            let id = m.core.id;
             let wants = |g: &Self, e: &sunrise_sim::entities::ItemEntity| {
                 e.pickup_delay == 0 && g.panda_eats_from_ground(&e.stack.item)
             };
             // Mob.aiStep: the items within the box grown by (1, 0, 1).
             if m.can_pick_up_loot()
-                && self.entity_grief(m.id, griefing)
+                && self.entity_grief(m.core.id, griefing)
                 && m.extra.main_hand_id().is_none()
             {
                 let reach = m.bounds().inflate(Vec3::new(1.0, 0.0, 1.0));
@@ -79,7 +79,7 @@ impl ServerGame<'_> {
                 .dropped
                 .iter()
                 .find(|e| wants(self, e) && wide.intersects(e.bounds()))
-                .map(|e| [e.position.x, e.position.y, e.position.z]);
+                .map(|e| [e.core.position.x, e.core.position.y, e.core.position.z]);
             panda::set_food(&mut self.common.entities.mobs[i], food_near, food_at);
         }
     }
@@ -106,8 +106,8 @@ impl ServerGame<'_> {
         if m.ai.target.is_some() {
             panda::got_bamboo(m);
         }
-        let at = [m.position.x, m.position.y, m.position.z];
-        let id = m.id;
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+        let id = m.core.id;
         let mut dropped = None;
         let mut loved = false;
         if m.is_baby() {
@@ -143,7 +143,7 @@ impl ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(sunrise_gameplay_common::game::native_hooks::mob_kind)
                 .unwrap_or_default();
             self.native_entity_enter_love_mode(id, &kind, self.server.lan_acting_uuid);
@@ -163,35 +163,35 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(|m| m.bounds().inflate(Vec3::new(10.0, 10.0, 10.0)))
         else {
             return;
         };
-        let mut mobs = self.common.entities.mobs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let w = self.mob_world_base(&[]);
-        for m in &mut mobs {
-            if m.species() == Species::Panda
-                && !m.is_baby()
-                && m.ground.on_ground
-                && !m.fluids.in_water
-                && panda::can_perform_action(m, panda::scared(m))
-                && area.intersects(m.bounds())
-            {
-                // LivingEntity.jumpFromGround.
-                m.needs_sync = true;
-                let power = f64::from(m.jump_power(&w));
-                if power > 1.0e-5 {
-                    m.velocity.y = power.max(m.velocity.y);
+        self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let w = game.mob_world_base(&[]);
+                for m in mobs.iter_mut() {
+                    if m.species() == Species::Panda
+                        && !m.is_baby()
+                        && m.ground.on_ground
+                        && !m.fluids.in_water
+                        && panda::can_perform_action(m, panda::scared(m))
+                        && area.intersects(m.bounds())
+                    {
+                        // LivingEntity.jumpFromGround.
+                        m.needs_sync = true;
+                        let power = f64::from(m.jump_power(&w));
+                        if power > 1.0e-5 {
+                            m.core.velocity.y = power.max(m.core.velocity.y);
+                        }
+                    }
                 }
-            }
-        }
-        self.common
-            .entities
-            .mobs
-            .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+            },
+        );
     }
 }
 

@@ -152,8 +152,13 @@ pub(crate) mod tests {
             None,
         )
         .unwrap();
-        let id = game.entities.mobs.last().unwrap().id;
-        let pig = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+        let id = game.entities.mobs.last().unwrap().core.id;
+        let pig = game
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap();
         pig.extra.mount = Some(vehicle);
         pig.extra.vehicle_order = 0;
         id
@@ -326,7 +331,7 @@ pub(crate) mod tests {
             );
             assert!(game.server.others.0.iter().all(|o| o.id != DISPLAY));
             assert!(
-                game.entities.mobs.iter().any(|m| m.id == pig),
+                game.entities.mobs.iter().any(|m| m.core.id == pig),
                 "the rider stays in the level"
             );
         });
@@ -395,7 +400,10 @@ pub(crate) mod tests {
             assert_eq!((c.age, c.radius), (42, 5.0));
             let potion = c.potion.as_ref().unwrap();
             assert!(
-                potion.effects.iter().any(|(id, ..)| *id == "speed"),
+                potion
+                    .contents
+                    .effects()
+                    .any(|e| e.id == "speed" || e.id == "minecraft:speed"),
                 "the live swiftness effect survives the unrelated merge"
             );
             assert_eq!(potion.settings.wait_time, 20);
@@ -692,7 +700,7 @@ pub(crate) mod falling_live_adoption_tests {
                 .entities
                 .falling
                 .iter()
-                .position(|f| game.persist.uuid_of(f.id) == Some([980, 0, 0, 1]))
+                .position(|f| game.persist.uuid_of(f.core.id) == Some([980, 0, 0, 1]))
                 .unwrap();
             game.entities.falling.update(index, |falling| {
                 falling.start_pos = BlockPos::new(9, 201, 11);
@@ -705,7 +713,7 @@ pub(crate) mod falling_live_adoption_tests {
                 });
             });
             let before = game.entities.falling[index].clone();
-            assert!(before.join.is_joined());
+            assert!(before.core.join.is_joined());
             assert_eq!((before.age, before.drop_item), (5, true));
             let next_id = game.server.next_entity;
             let clock = game.world.game_time;
@@ -719,14 +727,19 @@ pub(crate) mod falling_live_adoption_tests {
             assert!(!game.entities.falling[index].drop_item);
             let f = &game.entities.falling[index];
             assert_eq!(
-                (f.id, f.join, f.start_pos, f.stuck),
-                (before.id, before.join, before.start_pos, before.stuck)
+                (f.core.id, f.core.join, f.start_pos, f.stuck),
+                (
+                    before.core.id,
+                    before.core.join,
+                    before.start_pos,
+                    before.stuck
+                )
             );
             assert_eq!(
                 (
-                    f.position,
+                    f.core.position,
                     f.previous,
-                    f.velocity,
+                    f.core.velocity,
                     f.rotation,
                     f.state,
                     f.no_gravity,
@@ -734,9 +747,9 @@ pub(crate) mod falling_live_adoption_tests {
                     f.fall_distance
                 ),
                 (
-                    before.position,
-                    before.position,
-                    before.velocity,
+                    before.core.position,
+                    before.core.position,
+                    before.core.velocity,
                     before.rotation,
                     before.state,
                     before.no_gravity,
@@ -748,8 +761,8 @@ pub(crate) mod falling_live_adoption_tests {
             let (a, b) = (f.portal.process.unwrap(), before.portal.process.unwrap());
             assert_eq!((a.entry, a.time, a.inside), (b.entry, b.time, b.inside));
             assert_eq!(f.saved.as_ref().unwrap().0, [980, 0, 0, 1]);
-            assert_eq!(game.persist.uuid_of(f.id), Some([980, 0, 0, 1]));
-            let saved = game.command_target_nbt(Target::Falling(f.id)).unwrap();
+            assert_eq!(game.persist.uuid_of(f.core.id), Some([980, 0, 0, 1]));
+            let saved = game.command_target_nbt(Target::Falling(f.core.id)).unwrap();
             assert_eq!(saved.get("Time"), Some(&Tag::Int(12)));
             assert_eq!(saved.get("DropItem"), Some(&Tag::Byte(0)));
             assert_eq!(

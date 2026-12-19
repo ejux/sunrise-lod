@@ -97,11 +97,12 @@ fn mid_tex_coord_follows_each_quads_mapped_corners() {
         })
         .collect();
     let mut failures = Vec::new();
-    // Positive origins encode fade bits beside the power-of-two scale. Negative origins
-    // use the older fractional scale encoding. Both must match the mapped vertex UVs.
+    // An instance's `w` is the power-of-two UV step, bare for a whole section and with
+    // fade bits in its mantissa while it fades in (`section_instance`). Both must match
+    // the mapped vertex UVs.
     for origin in [
+        1. / UV_STEPS,
         f32::from_bits((1. / UV_STEPS).to_bits() | 0x12345),
-        -3. - 1. / UV_STEPS,
     ] {
         for flat in [true, false] {
             for shadow in [false, true] {

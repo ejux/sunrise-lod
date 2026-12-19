@@ -17,7 +17,7 @@ use sunrise_items::{
     items::{ItemStack, Items},
 };
 use sunrise_level::{
-    containers::{BlockEntity, ModContainer},
+    containers::{BlockEntity, ModBlockEntity, ModContainer, ModEnergyBuffer},
     world::World,
 };
 use sunrise_sim::{mobs::Mob, save};
@@ -832,6 +832,53 @@ fn valid_resident_position(world: &sunrise_level::world::World, [x, y, z]: [i32;
         && world.is_loaded_at(x, y, z)
 }
 
+/// The buffer the game's own `ENERGY` reaches in `world` through `side`
+/// (`native_block_entity_energy`, as NeoForge's `SimpleEnergyHandler`): the one `state`'s mod
+/// block declared, with the mod block entity `entity` resident there, where `side` reaches a fill
+/// or a drain (none: every side does). `Some(None)` where the game has none, and `None` where
+/// that cannot be told: a mod block entity is resident but the declared-buffer table is not
+/// built. The table is built only by the server's block entity pass, so a client view, or a
+/// server before its first pass, cannot resolve the game's buffer. The one rule for both
+/// acquisition (the server's `energy_amount`) and presence ([`builtin_energy`]).
+#[inline]
+pub fn mod_energy_buffer<'w>(
+    world: &'w World,
+    state: BlockStateId,
+    entity: Option<&'w BlockEntity>,
+    side: Option<Direction>,
+) -> Option<Option<(&'w Arc<ModEnergyBuffer>, &'w ModBlockEntity)>> {
+    let Some(BlockEntity::Mod(entity)) = entity else {
+        return Some(None);
+    };
+    if !world.block_entities.has_mod_energy_table() {
+        return None;
+    }
+    let buffer = world.block_entities.mod_energy(state.0).filter(|buffer| {
+        side.is_none_or(|face| {
+            buffer.insert_faces[face as usize] || buffer.extract_faces[face as usize]
+        })
+    });
+    Some(buffer.map(|buffer| (buffer, &**entity)))
+}
+
+/// Whether the game's own `ENERGY` answers at `pos` through `side` with `state` there
+/// ([`mod_energy_buffer`]), the block entity there left out when `entity_removed`. `None` where
+/// that cannot be told from `world`.
+#[inline]
+pub fn builtin_energy(
+    world: &World,
+    [x, y, z]: [i32; 3],
+    state: BlockStateId,
+    entity_removed: bool,
+    side: Option<Direction>,
+) -> Option<bool> {
+    let entity = match entity_removed {
+        true => None,
+        false => world.block_entities.get(&(x, y, z)),
+    };
+    Some(mod_energy_buffer(world, state, entity, side)?.is_some())
+}
+
 impl Containers<'_> {
     fn item_target(
         &self,
@@ -952,5 +999,79 @@ impl Containers<'_> {
     pub fn capability_slot_backing(&self, at: BlockSide, slot: usize) -> Option<StorageSlot> {
         let view = self.capability_view(at)?;
         view.slot_backing(at, slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sunrise_level::{chunk::Chunk, containers::ModBlockEntityFields, fast_hash::FxHashMap};
+
+    #[test]
+    fn the_games_energy_answer_is_unknown_until_the_declared_buffers_are_built() {
+        let (battery, plain) = (BlockStateId(1), BlockStateId(2));
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let (pos, air) = ([0, 64, 0], [2, 64, 0]);
+        let fields = ModBlockEntityFields::default();
+        let entity = ModBlockEntity::new("test:battery".into(), fields);
+        world
+            .block_entities
+            .insert((0, 64, 0), BlockEntity::Mod(Box::new(entity)));
+        // A client's world: the declared buffers are never built there, so only a block with
+        // no mod block entity can be told apart.
+        assert_eq!(builtin_energy(&world, pos, battery, false, None), None);
+        assert_eq!(
+            builtin_energy(&world, pos, battery, true, None),
+            Some(false)
+        );
+        assert_eq!(
+            builtin_energy(&world, air, battery, false, None),
+            Some(false)
+        );
+        // A fill through the top only, a drain by the north only, neither by the bottom.
+        let mut insert_faces = [false; 6];
+        insert_faces[Direction::Up as usize] = true;
+        let mut extract_faces = [false; 6];
+        extract_faces[Direction::North as usize] = true;
+        let buffer = Arc::new(ModEnergyBuffer {
+            capacity: 1000,
+            max_insert: 1000,
+            max_extract: 1000,
+            insert_faces,
+            extract_faces,
+        });
+        world
+            .block_entities
+            .set_mod_energy(FxHashMap::from_iter([(battery.0, Arc::clone(&buffer))]));
+        for (side, expected) in [
+            (None, Some(true)),
+            (Some(Direction::Up), Some(true)),
+            (Some(Direction::North), Some(true)),
+            (Some(Direction::Down), Some(false)),
+            (Some(Direction::South), Some(false)),
+        ] {
+            assert_eq!(
+                builtin_energy(&world, pos, battery, false, side),
+                expected,
+                "{side:?}"
+            );
+        }
+        // The block entity a preview replaced, a state with no buffer, and no block entity.
+        assert_eq!(
+            builtin_energy(&world, pos, battery, true, None),
+            Some(false)
+        );
+        assert_eq!(builtin_energy(&world, pos, plain, false, None), Some(false));
+        assert_eq!(
+            builtin_energy(&world, air, battery, false, None),
+            Some(false)
+        );
+        // Acquisition borrows the declared buffer itself.
+        let entity = world.block_entities.get(&(0, 64, 0));
+        let (found, _) = mod_energy_buffer(&world, battery, entity, None)
+            .flatten()
+            .unwrap();
+        assert!(Arc::ptr_eq(found, &buffer));
     }
 }

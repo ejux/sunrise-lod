@@ -192,47 +192,6 @@ impl Providers {
             _ => None,
         }
     }
-    fn eval(v: &Value, fast: bool, table: &BTreeMap<String, Value>, depth: u32) -> f64 {
-        if depth > 16 {
-            return 0.0;
-        }
-        match v {
-            Value::Number(n) => n.as_f64().unwrap_or(0.0),
-            Value::String(name) => table
-                .get(name)
-                .map_or(0.0, |v| Self::eval(v, fast, table, depth + 1)),
-            Value::Object(o) => {
-                let f =
-                    |k: &str| Self::eval(o.get(k).unwrap_or(&Value::Null), fast, table, depth + 1);
-                match o.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "minecraft:div" => {
-                        let r = f("right");
-                        if r == 0.0 {
-                            0.0
-                        } else {
-                            (f("left") / r).trunc()
-                        }
-                    }
-                    "minecraft:mul" => f("left") * f("right"),
-                    "minecraft:add" | "minecraft:sum" => f("left") + f("right"),
-                    "minecraft:sub" => f("left") - f("right"),
-                    "minecraft:constant" => f("value"),
-                    "minecraft:conditional" => {
-                        // The only condition in the pinned data: block/fast_cooking.
-                        let condition = o.get("condition").and_then(Value::as_str)
-                            == Some("minecraft:block/fast_cooking");
-                        if condition && fast {
-                            f("on_true")
-                        } else {
-                            f("on_false")
-                        }
-                    }
-                    _ => 0.0,
-                }
-            }
-            _ => 0.0,
-        }
-    }
     /// The chance that a `compostable` layers provider adds a layer: the weight of its non-zero
     /// layers in the default distribution (the composter's empty-level case is left out), or its
     /// plain number.
@@ -264,17 +223,30 @@ impl Providers {
             .sum::<f64>()
             / total) as f32
     }
-    /// A plain `context_int_provider` value or reference (no context conditions).
+    /// A plain `context_int_provider` value or reference, through [`Evaluation`]
+    /// with no loot-condition context (every condition reads false).
     pub fn int_value(&self, v: &Value) -> i32 {
-        Self::eval(v, false, &self.0.ints, 0) as i32
+        // shortcut: a fixed seed-0 random (counted as level draws under rng-count) and no condition context; pass the level's random and block context once a caller has them (`item_burn_time`, the mod API's burn-time read, is the only caller).
+        let mut random = sunrise_core::random::LevelRandom::for_level(
+            sunrise_core::random::LegacyRandom::new(0),
+        );
+        Evaluation::new(self, &mut random)
+            .int(v, &mut |_: &Value| false)
+            .unwrap_or(0)
     }
-    /// A plain `context_float_provider` value or reference; `default` when absent.
+    /// A plain `context_float_provider` value or reference, through [`Evaluation`]
+    /// with no loot-condition context (every condition reads false); `default` when absent.
     pub fn float_value(&self, v: &Value, default: f32) -> f32 {
         if v.is_null() {
-            default
-        } else {
-            Self::eval(v, false, &self.0.floats, 0) as f32
+            return default;
         }
+        // shortcut: a fixed seed-0 random (counted as level draws under rng-count) and no condition context; pass the level's random and block context once a caller has them (`item_burn_time`, the mod API's burn-time read, is the only caller).
+        let mut random = sunrise_core::random::LevelRandom::for_level(
+            sunrise_core::random::LegacyRandom::new(0),
+        );
+        evaluation::finite_or_zero(
+            Evaluation::new(self, &mut random).float(v, &mut |_: &Value| false),
+        )
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn empty() -> Self {
@@ -286,6 +258,9 @@ impl Providers {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Arc;
+    use sunrise_core::random::{LegacyRandom, LevelRandom};
+    use sunrise_items::item_data::cooking_fuel::{CookingFuel, Resolvable};
 
     #[test]
     fn a_compost_chance_is_the_weight_of_the_non_zero_layers() {
@@ -301,8 +276,53 @@ mod tests {
     fn a_burn_time_is_the_provider_resolved() {
         let providers = Providers::empty();
         assert_eq!(providers.int_value(&json!(200)), 200);
-        let sum = json!({"type": "minecraft:add", "left": 100, "right": 50});
+        let sum = json!({"type": "minecraft:add", "inputs": [100, 50]});
         assert_eq!(providers.int_value(&sum), 150);
+    }
+
+    #[test]
+    fn a_mod_burn_time_reads_what_the_furnace_reads() {
+        let mut defs = Definitions::default();
+        defs.ints.insert(
+            "example:abs".into(),
+            json!({"type": "minecraft:abs", "input": -20}),
+        );
+        defs.ints.insert(
+            "example:fast".into(),
+            json!({"type": "minecraft:conditional",
+                "condition": "minecraft:block/fast_cooking", "on_true": 50, "on_false": 100}),
+        );
+        defs.floats.insert(
+            "example:half".into(),
+            json!({"type": "minecraft:div", "left": 1.0, "right": 2.0}),
+        );
+        defs.floats.insert(
+            "example:div_zero".into(),
+            json!({"type": "minecraft:div", "left": 1.0, "right": 0.0}),
+        );
+        let providers = Providers(Arc::new(defs));
+        // The issue's case: abs(-20) is 20, by reference and inline (a stack patch read through `item_burn_time`).
+        assert_eq!(providers.int_value(&json!("example:abs")), 20);
+        assert_eq!(
+            providers.int_value(&json!({"type": "minecraft:abs", "input": -20})),
+            20
+        );
+        // With no block context a condition is false.
+        assert_eq!(providers.int_value(&json!("example:fast")), 100);
+        // Float div is not truncated, and non-finite division drops to 0.0.
+        assert_eq!(providers.float_value(&json!("example:half"), 1.0), 0.5);
+        assert_eq!(providers.float_value(&json!("example:div_zero"), 1.0), 0.0);
+        assert_eq!(providers.float_value(&Value::Null, 1.0), 1.0);
+        // Same number as the furnace's path.
+        let fuel = CookingFuel {
+            burn_time: Resolvable::Reference("example:abs".into()),
+            speed_multiplier: Resolvable::Constant(1.0),
+        };
+        let mut random = LevelRandom::for_level(LegacyRandom::new(0));
+        let (furnace, _) =
+            Evaluation::new(&providers, &mut random).cooking_fuel(&fuel, &mut |_: &Value| false);
+        assert_eq!(furnace, 20);
+        assert_eq!(providers.int_value(&json!("example:abs")), furnace);
     }
 
     #[test]

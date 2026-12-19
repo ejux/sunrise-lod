@@ -61,7 +61,7 @@ LivingEntity.breakItem	port	crates/sunrise-gameplay/src/game/items/item_durabili
 LivingEntity.dropExperience	inline	crates/sunrise-sim/src/mobs/drops.rs::die	orbs only when a player killed it and mob_drops is on
 LivingEntity.getKnockback	port	crates/sunrise-gameplay/src/game/items/enchant_effects.rs::Game::extra_knockback	gap: minor: the Knockback enchant halved (player and gear::knockback for mobs); the attack_knockback attribute counts only for the hoglin shove
 LivingEntity.dropFromLootTable	port	crates/sunrise-sim/src/mobs/drops.rs::roll_death_table	the entity table from its seed, named random sequence, or level random
-LivingEntity.dropFromEntityInteractLootTable	port	crates/sunrise-gameplay/src/game/mobs/creatures/mod_client_server.rs::Game::interact_armadillo	brush/armadillo is the only table that uses it
+LivingEntity.dropFromEntityInteractLootTable	port	crates/sunrise-gameplay/src/game/blocks/spill.rs::Game::entity_interact_loot_at	brush/armadillo is the only table that uses it
 LivingEntity.dropFromShearingLootTable	port	crates/sunrise-gameplay/src/game/mobs/creatures/mod_server.rs::Game::interact_mob	sheep by colour; snow golem and bogged in interact_shear_mob; gap: minor: a mooshroom's five mushrooms are hardcoded, not read from the table
 LivingEntity.getFallDamageSound	inline	crates/sunrise-sim/src/mobs/landing.rs::MobLanding::living_fall_sound	a monster gets entity.hostile.big_fall and entity.hostile.small_fall, anything else the generic pair; a player's comes from landing.rs
 LivingEntity.getHitbox	missing		minor: a rider's hitbox is not cut at its seat height; spear and melee tests use the full box

@@ -31,19 +31,20 @@ pub(crate) mod tests {
                     );
                     game.spawn_item(ItemStack::new("minecraft:stick", 1), [0.0; 3], [0.0; 3], 0);
                     let peer = game
-                        .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                        .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                         .unwrap();
                     game.server.next_entity += 1;
                     let id = game.server.next_entity;
                     let epoch = game.native_lifecycle.epoch().unwrap();
                     game.entities.general.rows.push(GeneralRow {
-                        id,
+                        core: sunrise_sim::entity_core::EntityCore::new(
+                            id,
+                            Vec3::ZERO,
+                            Vec3::new(1.0, 2.0, 3.0),
+                        ),
                         uuid: [1, 2, 3, 4],
-                        join: Default::default(),
                         type_slot: 0,
-                        position: Vec3::ZERO,
                         previous: Vec3::ZERO,
-                        velocity: Vec3::new(1.0, 2.0, 3.0),
                         rotation: [4.0, 5.0],
                         previous_rotation: [4.0, 5.0],
                         owner: None,
@@ -72,18 +73,19 @@ pub(crate) mod tests {
                             game: &mut *game,
                             subject: EntityRef::new(epoch, id),
                             kind: "test:robot",
+                            kind_key: None,
                         };
                         let mut scope = EntityServerScope::new(&mut access);
                         let result = scope.transaction(|scope, _| {
                             assert_eq!(
-                                scope.with_view(|mut view| view.set_velocity([7.0; 3])),
+                                scope.with_view(|mut view| view.set_delta_movement([7.0; 3])),
                                 Some(true)
                             );
                             scope
                                 .transaction(|scope, _| {
                                     scope
                                         .with_view(|mut view| {
-                                            assert!(view.set_velocity([8.0; 3]));
+                                            assert!(view.set_delta_movement([8.0; 3]));
                                             assert!(view.set_rotation(9.0, 10.0));
                                             view.reset_fall_distance();
                                         })
@@ -106,7 +108,7 @@ pub(crate) mod tests {
                         let row = game.entities.general.row(id).unwrap();
                         assert_eq!(
                             (
-                                row.velocity.components(),
+                                row.core.velocity.components(),
                                 row.rotation,
                                 row.fall_distance,
                                 game.entities.dropped[0].stack.count

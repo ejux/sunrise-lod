@@ -262,11 +262,7 @@ impl Options {
                             "--seed" => {
                                 o.seed = Some(value.parse().unwrap_or_else(|_| {
                                     // Text seeds hash like String.hashCode.
-                                    value
-                                        .encode_utf16()
-                                        .fold(0i32, |h, c| {
-                                            h.wrapping_mul(31).wrapping_add(i32::from(c))
-                                        })
+                                    sunrise_core::random::java_string_hash(value.encode_utf16())
                                         .into()
                                 }))
                             }

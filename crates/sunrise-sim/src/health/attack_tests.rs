@@ -85,6 +85,7 @@ fn is_direct_compares_causing_and_direct_entities_not_damage_type() {
         attacker: Some(Who::Mob(5)),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     let melee = Damage::mob(5, [0.0; 3]);
@@ -125,6 +126,7 @@ fn is_direct_compares_causing_and_direct_entities_not_damage_type() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     }));
 }
@@ -160,6 +162,7 @@ fn direct_entity_and_large_fireball_follow_entities_not_damage_type() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     let generic_kind = Damage {
@@ -167,6 +170,7 @@ fn direct_entity_and_large_fireball_follow_entities_not_damage_type() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     assert!(large_fireball.direct_is_large_fireball(&generic_kind));

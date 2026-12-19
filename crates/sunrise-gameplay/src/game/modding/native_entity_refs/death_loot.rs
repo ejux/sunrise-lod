@@ -52,7 +52,7 @@ impl ServerGame<'_> {
                 self.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .ok_or(DeathLootError::StaleEntity)?,
             ),
             _ => None,

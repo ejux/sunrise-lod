@@ -50,14 +50,18 @@ fn converted_place(
                 .iter_mut()
                 .find(|m| m.species() != into)
                 .expect("the mob was summoned");
-            let id = m.id;
-            m.velocity = Vec3::new(0.3, 0.0, 0.0);
+            let id = m.core.id;
+            m.core.velocity = Vec3::new(0.3, 0.0, 0.0);
             setup(m);
-            let at = m.position;
+            let at = m.core.position;
             assert!(game.run_command("tick step 1"));
             game.tick_server(false).unwrap();
             assert!(
-                !game.entities.mobs.iter().any(|m| m.id == id && !m.removed),
+                !game
+                    .entities
+                    .mobs
+                    .iter()
+                    .any(|m| m.core.id == id && !m.removed),
                 "the mob converted"
             );
             let new = game
@@ -66,7 +70,7 @@ fn converted_place(
                 .iter()
                 .find(|m| m.species() == into)
                 .expect("the new mob joined");
-            outcome = Some((at, new.position));
+            outcome = Some((at, new.core.position));
         })
     });
     outcome.unwrap()

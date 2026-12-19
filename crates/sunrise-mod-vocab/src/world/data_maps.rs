@@ -32,9 +32,12 @@ pub enum DataMapSync {
 /// and mod-declared custom static registries ([`EntryKey<T>`] where `T: CustomRegistryEntry`)
 /// (NeoForge's `DataMapType<R, T>` / `AdvancedDataMapType<R, T, V>`).
 ///
-/// Builtin maps are already registered. They return canonical codec NBT compounds,
-/// including Float distances (with infinity preserved) and Int frequencies.
-/// Mod-defined maps retain the JSON-to-NBT mapping below.
+/// Built-in NeoForge maps are already registered. They return each map's canonical
+/// codec NBT representation (compounds for object codecs such as Float distances with
+/// infinity preserved and Int frequencies, scalar `Int` weights for
+/// `neoforge:monster_room_mobs`, and a `List` of transform compounds for
+/// `neoforge:block_transform_appenders`). Mod-defined maps retain the JSON-to-NBT
+/// mapping below.
 ///
 /// Register a mod-defined map during [`Hooks::register`](crate::Hooks::register) with
 /// [`Registrar::register_data_map`](crate::Registrar::register_data_map), then read an
@@ -121,7 +124,53 @@ pub trait DataMap: Send + Sync + 'static {
     fn supports_tags(&self) -> bool {
         true
     }
+    /// Every entry of this map with its value decoded through [`decode`](Self::decode), in
+    /// entry-ID order (`IRegistryExtension.getDataMap`): the typed counterpart of
+    /// [`data_map_entries`]. Each item is the entry's full ID and its value, or
+    /// [`DataMapError::Undecodable`] for an entry whose value `decode` refuses, as the
+    /// per-entry `data` read reports it; the other entries still follow. An unavailable map or
+    /// one this host does not hold is the outer error. Values are decoded as the iterator
+    /// advances, not stored; build the decoded map once in `data_maps_updated` if a mod reads
+    /// it often.
+    fn entries<'host>(
+        &'host self,
+        host: &'host dyn Host,
+    ) -> Result<DataMapEntries<'host, Self>, DataMapError>
+    where
+        Self: Sized,
+    {
+        let rows = data_map_entries(host, <Self::Entry as entry::Entry>::REGISTRY, self.id())?;
+        Ok(DataMapEntries {
+            rows: rows.iter(),
+            map: self,
+        })
+    }
 }
+
+/// The decoded rows of a whole data map, from [`DataMap::entries`]: `(entry ID, value)` in
+/// entry-ID order, a refused decode as [`DataMapError::Undecodable`].
+// no wire: a borrowed iterator over the host's published rows, read in the calling mod.
+// exhaustive: its fields are private; only DataMap::entries builds one.
+pub struct DataMapEntries<'host, M: DataMap> {
+    rows: std::slice::Iter<'host, (String, Tag)>,
+    map: &'host M,
+}
+
+impl<'host, M: DataMap> Iterator for DataMapEntries<'host, M> {
+    type Item = (&'host str, Result<M::Value, DataMapError>);
+    fn next(&mut self) -> Option<Self::Item> {
+        let (id, value) = self.rows.next()?;
+        Some((
+            id.as_str(),
+            self.map.decode(value).ok_or(DataMapError::Undecodable),
+        ))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+impl<M: DataMap> ExactSizeIterator for DataMapEntries<'_, M> {}
 
 type NetworkValueFn = Box<dyn Fn(&Tag) -> Option<Tag> + Send + Sync>;
 type MergeFn = Box<dyn Fn(&Identifier, &Tag, &Tag) -> Result<Tag, String> + Send + Sync>;
@@ -505,11 +554,10 @@ pub trait DataMapEntry: entry::Entry {}
 mod entry {
     use super::*;
 
-    // exhaustive: the sealed lookup represents only resident, pinned or owned registry names.
+    // exhaustive: the sealed lookup represents only resident or pinned registry names.
     pub enum EntryName<'a> {
         Borrowed(&'a str),
         Pinned(RegistryName),
-        Owned(String),
     }
 
     impl EntryName<'_> {
@@ -517,7 +565,6 @@ mod entry {
             match self {
                 Self::Borrowed(id) => id,
                 Self::Pinned(id) => id.as_str(),
-                Self::Owned(id) => id,
             }
         }
     }
@@ -542,6 +589,7 @@ mod entry {
         fn enchantment_key_id(&self, key: EnchantmentKey) -> Option<RegistryName>;
         fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> Option<&str>;
         fn biome_key_id(&self, key: &BiomeKey) -> Result<&str, crate::BiomeKeyError>;
+        fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError>;
     }
 
     impl DataMapReader for &(dyn Backend + '_) {
@@ -583,6 +631,9 @@ mod entry {
         fn biome_key_id(&self, key: &BiomeKey) -> Result<&str, crate::BiomeKeyError> {
             crate::prelude::KeysBackend::biome_view(*self, key).map(|view| view.id())
         }
+        fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError> {
+            crate::prelude::KeysBackend::profession_key_id(*self, key)
+        }
     }
 
     impl DataMapReader for &(dyn crate::ReloadContext + '_) {
@@ -623,6 +674,9 @@ mod entry {
         }
         fn biome_key_id(&self, key: &BiomeKey) -> Result<&str, crate::BiomeKeyError> {
             crate::ReloadContext::biome_key_id(*self, key)
+        }
+        fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError> {
+            crate::ReloadContext::profession_key_id(*self, key)
         }
     }
 
@@ -758,12 +812,15 @@ impl BiomeView<'_> {
 impl DataMapEntry for ProfessionKey {}
 impl entry::Entry for ProfessionKey {
     const REGISTRY: &'static str = "minecraft:villager_profession";
-    fn id<'a>(&self, _: &'a dyn entry::DataMapReader) -> Result<EntryName<'a>, DataMapError> {
-        Ok(EntryName::Owned(self.0.to_string()))
+    fn id<'a>(&self, reader: &'a dyn entry::DataMapReader) -> Result<EntryName<'a>, DataMapError> {
+        reader.profession_key_id(self).map(EntryName::Borrowed)
     }
 }
 impl ProfessionKey {
-    /// This profession's value in data map `map`, as for [`ItemKey::data`].
+    /// This profession's value in data map `map`, as for [`ItemKey::data`], validating the
+    /// key's name against the installed villager profession table. Returns
+    /// [`DataMapError::Unavailable`] if no profession table is installed, or
+    /// [`DataMapError::InvalidKey`] if the profession is not registered in the active table.
     pub fn data<M: DataMap<Entry = ProfessionKey>>(
         &self,
         host: &dyn Host,
@@ -984,6 +1041,30 @@ mod tests {
             number(value)
         }
     }
+    /// #7369: the whole map, decoded with the map's own `decode`, in entry-ID order; the
+    /// stick's string refuses as `Undecodable` and the walk goes on. An unregistered map and a
+    /// host with no game are the outer error.
+    #[test]
+    fn a_whole_map_reads_decoded_in_entry_order() {
+        let maps = Maps::new();
+        let rows: Vec<_> = Emc.entries(&maps).unwrap().collect();
+        assert_eq!(
+            rows,
+            [
+                ("test:coal", Ok(10)),
+                ("test:stick", Err(DataMapError::Undecodable)),
+            ]
+        );
+        assert_eq!(Emc.entries(&maps).unwrap().len(), 2);
+        let stone: Vec<_> = Hardness.entries(&maps).unwrap().collect();
+        assert_eq!(stone, [("test:stone", Ok(3))]);
+        assert!(matches!(
+            Unregistered.entries(&maps),
+            Err(DataMapError::UnknownType)
+        ));
+        assert!(matches!(Emc.entries(&Bare), Err(DataMapError::Unavailable)));
+    }
+
     /// A map no mod registered.
     struct Unregistered;
     impl DataMap for Unregistered {
@@ -1190,5 +1271,302 @@ mod tests {
         assert!(crate::runtime::take_hook_panics().is_empty());
 
         crate::runtime::TEST_MODS.set(previous);
+    }
+
+    /// Exercises 5 typed key types (`EntityTypeKey`, `BiomeKey`, `ProfessionKey`, `GameEventKey`,
+    /// `ItemKey`) across 7 built-in NeoForge data maps using mock backends; production
+    /// `ResolvedProfessions` validation through `ReloadContext` is tested in `server_reload_tests`.
+    #[test]
+    fn builtin_typed_key_queries_and_profession_key_validation() {
+        use crate::{BiomeKeyError, GameEventKey, GameEventKeyError};
+
+        struct Builtins {
+            biomes: crate::world::biome_key::BiomeKeys,
+            professions: Option<Vec<&'static str>>,
+            entries: std::collections::BTreeMap<(&'static str, &'static str, &'static str), Tag>,
+        }
+        impl Builtins {
+            fn new() -> Self {
+                let mut entries = std::collections::BTreeMap::new();
+                entries.insert(
+                    (
+                        "minecraft:entity_type",
+                        "neoforge:acceptable_villager_distances",
+                        "minecraft:zombie",
+                    ),
+                    Tag::compound([("acceptable_villager_distance", Tag::Float(8.0f32.to_bits()))]),
+                );
+                entries.insert(
+                    (
+                        "minecraft:entity_type",
+                        "neoforge:parrot_imitations",
+                        "minecraft:zombie",
+                    ),
+                    Tag::compound([(
+                        "sound",
+                        Tag::String("minecraft:entity.parrot.imitate.zombie".into()),
+                    )]),
+                );
+                entries.insert(
+                    (
+                        "minecraft:entity_type",
+                        "neoforge:monster_room_mobs",
+                        "minecraft:zombie",
+                    ),
+                    Tag::Int(200),
+                );
+                entries.insert(
+                    (
+                        "minecraft:worldgen/biome",
+                        "neoforge:villager_types",
+                        "minecraft:desert",
+                    ),
+                    Tag::compound([("villager_type", Tag::String("minecraft:desert".into()))]),
+                );
+                entries.insert(
+                    (
+                        "minecraft:villager_profession",
+                        "neoforge:raid_hero_gifts",
+                        "minecraft:farmer",
+                    ),
+                    Tag::compound([(
+                        "loot_table",
+                        Tag::String("minecraft:gameplay/hero_of_the_village/farmer_gift".into()),
+                    )]),
+                );
+                entries.insert(
+                    (
+                        "minecraft:game_event",
+                        "neoforge:vibration_frequencies",
+                        "minecraft:step",
+                    ),
+                    Tag::compound([("frequency", Tag::Int(1))]),
+                );
+                entries.insert(
+                    (
+                        "minecraft:item",
+                        "neoforge:villager_compostables",
+                        "minecraft:wheat_seeds",
+                    ),
+                    Tag::compound([("can_villager_compost", Tag::Byte(1))]),
+                );
+                Self {
+                    biomes: crate::world::biome_key::BiomeKeys::new(
+                        1,
+                        [BiomeKey::parse("minecraft:desert").unwrap()],
+                    ),
+                    professions: Some(vec!["minecraft:farmer", "test:smith"]),
+                    entries,
+                }
+            }
+        }
+        impl crate::host::data_maps::DataMapsBackend for Builtins {
+            fn data_map_value(
+                &self,
+                registry: &str,
+                entry: &str,
+                map: &str,
+            ) -> Result<Option<&Tag>, DataMapError> {
+                Ok(self.entries.iter().find_map(|((r, m, e), tag)| {
+                    (*r == registry && *m == map && *e == entry).then_some(tag)
+                }))
+            }
+            fn data_map_entries(&self, _: &str, _: &str) -> Result<&[(String, Tag)], DataMapError> {
+                Ok(&[])
+            }
+        }
+        impl crate::host::keys::KeysBackend for Builtins {
+            fn item_key_id(&self, key: ItemKey) -> Option<&str> {
+                (key.0 == 0).then_some("minecraft:wheat_seeds")
+            }
+            fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName> {
+                (key.0 == 0).then_some(RegistryName::from_static("minecraft:zombie"))
+            }
+            fn game_event_key_id(
+                &self,
+                key: GameEventKey,
+            ) -> Result<RegistryName, GameEventKeyError> {
+                if key.0 == 0 {
+                    Ok(RegistryName::from_static("minecraft:step"))
+                } else {
+                    Err(GameEventKeyError::InvalidKey)
+                }
+            }
+            fn biome_view(&self, key: &BiomeKey) -> Result<BiomeView<'_>, BiomeKeyError> {
+                self.biomes.view_key(key)
+            }
+            fn biome_view_id(&self, view: BiomeView<'_>) -> Result<&str, BiomeKeyError> {
+                self.biomes.id(view)
+            }
+            fn profession_key_id(&self, key: &ProfessionKey) -> Result<&str, DataMapError> {
+                let table = self
+                    .professions
+                    .as_deref()
+                    .ok_or(DataMapError::Unavailable)?;
+                let id = key.0.to_string();
+                table
+                    .iter()
+                    .copied()
+                    .find(|known| *known == id)
+                    .ok_or(DataMapError::InvalidKey)
+            }
+        }
+        impl Host for Builtins {
+            fn backend(&self) -> Option<crate::BackendRef<'_>> {
+                Some(crate::BackendRef::of(self))
+            }
+        }
+        crate::impl_host_areas!(Builtins);
+        crate::impl_backend_areas!(Builtins, except(data_maps, keys));
+        impl Backend for Builtins {}
+
+        macro_rules! field_map {
+            ($name:ident, $entry:ty, $id:literal, $out:ty, $decode:expr) => {
+                struct $name;
+                impl DataMap for $name {
+                    type Entry = $entry;
+                    type Value = $out;
+                    fn id(&self) -> &str {
+                        $id
+                    }
+                    fn decode(&self, value: &Tag) -> Option<$out> {
+                        ($decode)(value)
+                    }
+                }
+            };
+        }
+        field_map!(
+            VillagerDistances,
+            EntityTypeKey,
+            "neoforge:acceptable_villager_distances",
+            f32,
+            |v: &Tag| match v.get("acceptable_villager_distance") {
+                Some(Tag::Float(bits)) => Some(f32::from_bits(*bits)),
+                _ => None,
+            }
+        );
+        field_map!(
+            ParrotImitations,
+            EntityTypeKey,
+            "neoforge:parrot_imitations",
+            String,
+            |v: &Tag| match v.get("sound") {
+                Some(Tag::String(s)) => s.to_string().ok(),
+                _ => None,
+            }
+        );
+        field_map!(
+            MonsterRoomMobsMap,
+            EntityTypeKey,
+            "neoforge:monster_room_mobs",
+            i32,
+            |v: &Tag| match v {
+                Tag::Int(w) => Some(*w),
+                _ => None,
+            }
+        );
+        field_map!(
+            VillagerTypes,
+            BiomeKey,
+            "neoforge:villager_types",
+            String,
+            |v: &Tag| match v.get("villager_type") {
+                Some(Tag::String(s)) => s.to_string().ok(),
+                _ => None,
+            }
+        );
+        field_map!(
+            RaidHeroGifts,
+            ProfessionKey,
+            "neoforge:raid_hero_gifts",
+            String,
+            |v: &Tag| match v.get("loot_table") {
+                Some(Tag::String(s)) => s.to_string().ok(),
+                _ => None,
+            }
+        );
+        field_map!(
+            VibrationFrequencies,
+            GameEventKey,
+            "neoforge:vibration_frequencies",
+            i32,
+            |v: &Tag| match v.get("frequency") {
+                Some(Tag::Int(n)) => Some(*n),
+                _ => None,
+            }
+        );
+        field_map!(
+            VillagerCompostables,
+            ItemKey,
+            "neoforge:villager_compostables",
+            bool,
+            |v: &Tag| match v.get("can_villager_compost") {
+                Some(Tag::Byte(b)) => Some(*b != 0),
+                _ => None,
+            }
+        );
+
+        let mut host = Builtins::new();
+        assert_eq!(
+            EntityTypeKey(0).data(&host, &VillagerDistances),
+            Ok(Some(8.0))
+        );
+        assert_eq!(
+            EntityTypeKey(0).data(&host, &ParrotImitations),
+            Ok(Some("minecraft:entity.parrot.imitate.zombie".into()))
+        );
+        assert_eq!(
+            EntityTypeKey(0).data(&host, &MonsterRoomMobsMap),
+            Ok(Some(200))
+        );
+        let desert = BiomeKey::parse("minecraft:desert").unwrap();
+        assert_eq!(
+            desert.data(&host, &VillagerTypes),
+            Ok(Some("minecraft:desert".into()))
+        );
+        let farmer = ProfessionKey(Identifier::parse("minecraft:farmer").unwrap());
+        let smith = ProfessionKey(Identifier::parse("test:smith").unwrap());
+        assert_eq!(
+            farmer.data(&host, &RaidHeroGifts),
+            Ok(Some(
+                "minecraft:gameplay/hero_of_the_village/farmer_gift".into()
+            ))
+        );
+        assert_eq!(smith.data(&host, &RaidHeroGifts), Ok(None));
+        let unknown_profession = ProfessionKey(Identifier::parse("test:ghost").unwrap());
+        assert_eq!(
+            unknown_profession.data(&host, &RaidHeroGifts),
+            Err(DataMapError::InvalidKey)
+        );
+        // Reload dropping `test:smith` invalidates the dropped profession key while keeping `farmer`.
+        host.professions = Some(vec!["minecraft:farmer"]);
+        assert_eq!(
+            smith.data(&host, &RaidHeroGifts),
+            Err(DataMapError::InvalidKey)
+        );
+        assert_eq!(
+            farmer.data(&host, &RaidHeroGifts),
+            Ok(Some(
+                "minecraft:gameplay/hero_of_the_village/farmer_gift".into()
+            ))
+        );
+        // Pre-publication (backend present, no profession table installed) returns `Unavailable`.
+        host.professions = None;
+        assert_eq!(
+            farmer.data(&host, &RaidHeroGifts),
+            Err(DataMapError::Unavailable)
+        );
+        assert_eq!(
+            farmer.data(&Bare, &RaidHeroGifts),
+            Err(DataMapError::Unavailable)
+        );
+        assert_eq!(
+            GameEventKey(0).data(&host, &VibrationFrequencies),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            ItemKey(0).data(&host, &VillagerCompostables),
+            Ok(Some(true))
+        );
     }
 }

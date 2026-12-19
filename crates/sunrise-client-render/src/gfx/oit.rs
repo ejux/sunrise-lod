@@ -42,6 +42,69 @@ pub(super) struct CloudSamples<'a> {
     pub views: [&'a wgpu::TextureView; 3],
 }
 
+/// A 2D float texture at `binding` and its matching sampler at `binding + 1`, both visible to
+/// `visibility`.
+pub(super) fn texture_sampler_layout(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    filterable: bool,
+) -> [wgpu::BindGroupLayoutEntry; 2] {
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: binding + 1,
+            visibility,
+            ty: wgpu::BindingType::Sampler(if filterable {
+                wgpu::SamplerBindingType::Filtering
+            } else {
+                wgpu::SamplerBindingType::NonFiltering
+            }),
+            count: None,
+        },
+    ]
+}
+
+/// The layout of one stage sample (`OitRenderPassProvider.createTransmittancePass` /
+/// `createAccumulatePass`): an unfilterable 2D float texture at `binding` and its
+/// non-filtering sampler at `binding + 1`, both visible to `visibility`.
+pub(super) fn sample_layout(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> [wgpu::BindGroupLayoutEntry; 2] {
+    texture_sampler_layout(binding, visibility, false)
+}
+
+/// The group entries for `samplers` (`(binding, index into views)`): each view and `sampler`.
+pub(super) fn sample_entries<'a>(
+    samplers: &[(u32, usize)],
+    views: &[&'a wgpu::TextureView; 3],
+    sampler: &'a wgpu::Sampler,
+) -> Vec<wgpu::BindGroupEntry<'a>> {
+    (samplers.iter())
+        .flat_map(|&(binding, i)| {
+            [
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(views[i]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: binding + 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ]
+        })
+        .collect()
+}
+
 /// What the device must support: max blending on 32-bit float targets.
 ///
 /// `FLOAT32_BLENDABLE` is a Vulkan/WebGPU feature. wgpu's Metal adapter reports

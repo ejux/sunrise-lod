@@ -89,8 +89,9 @@ pub(crate) fn owner(game: &sunrise_gameplay::game::ServerGame<'_>) -> u32 {
     game.entities
         .mobs
         .iter()
-        .find(|m| game.persist.uuid_of(m.id) == Some([114, 0, 0, 99]))
+        .find(|m| game.persist.uuid_of(m.core.id) == Some([114, 0, 0, 99]))
         .unwrap()
+        .core
         .id
 }
 /// #14440: an orb's move adds its drop to the fall outside water; landing
@@ -165,30 +166,31 @@ fn loaded_arrow_first_tick_dispatches_once_with_its_real_owner() {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| game.persist.uuid_of(p.id) == Some([114, 0, 0, n]))
+                .find(|p| game.persist.uuid_of(p.core.id) == Some([114, 0, 0, n]))
                 .unwrap()
+                .core
                 .id;
             let p = game
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .unwrap();
             assert_eq!(p.owner_uuid, Some([114, 0, 0, 99]));
             assert_eq!(p.arrow.as_ref().unwrap().has_been_shot, flag == Some(1));
             assert!(p.no_gravity);
-            assert_eq!(p.velocity, Vec3::ZERO);
+            assert_eq!(p.core.velocity, Vec3::ZERO);
             start_events();
             game.tick_projectiles().unwrap();
             let p = game
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .unwrap();
             assert!(p.arrow.as_ref().unwrap().has_been_shot);
-            assert_eq!(p.position, Vec3::new(6.5, 201.5, 10.5));
-            assert_eq!(p.velocity, Vec3::ZERO);
+            assert_eq!(p.core.position, Vec3::new(6.5, 201.5, 10.5));
+            assert_eq!(p.core.velocity, Vec3::ZERO);
             let first = take_shots();
             game.tick_projectiles().unwrap();
             let second = take_shots();
@@ -245,14 +247,14 @@ pub(crate) fn natural(kind: &str) {
                     Vec3::new(6.5, 201.5, 6.5),
                     Some(Who::Mob(shooter)),
                 );
-                p.velocity = Vec3::new(0.0, 0.0, 1.0);
+                p.core.velocity = Vec3::new(0.0, 0.0, 1.0);
                 game.launch_mob_projectile(p);
             }
             _ => unreachable!(),
         }
         assert_eq!(game.entities.projectiles.len(), 1, "real launch {kind}");
         let p = &game.entities.projectiles[0];
-        let id = p.id;
+        let id = p.core.id;
         assert!(id > 0);
         assert!(
             !p.arrow.as_ref().unwrap().has_been_shot,
@@ -264,10 +266,10 @@ pub(crate) fn natural(kind: &str) {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.core.id == id)
             .unwrap();
         assert!(p.arrow.as_ref().unwrap().has_been_shot);
-        let at = [p.position.x, p.position.y, p.position.z];
+        let at = [p.core.position.x, p.core.position.y, p.core.position.z];
         let first = take_shots();
         game.tick_projectiles().unwrap();
         let second = take_shots();
@@ -335,10 +337,10 @@ fn rocket_and_mob_trident_post_only_on_their_first_tick() {
                 Vec3::new(6.5, 201.5, 6.5),
                 Some(Who::Mob(owner(game))),
             );
-            p.velocity = Vec3::new(0.0, 0.0, 1.0);
+            p.core.velocity = Vec3::new(0.0, 0.0, 1.0);
             start_events();
             game.launch_mob_projectile(p);
-            let id = game.entities.projectiles.last().unwrap().id;
+            let id = game.entities.projectiles.last().unwrap().core.id;
             assert!(
                 take_shots().is_empty(),
                 "no trident shot before its tick: {route}"
@@ -355,10 +357,10 @@ fn rocket_and_mob_trident_post_only_on_their_first_tick() {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)
+                    .find(|p| p.core.id == id)
                     .unwrap();
                 assert!(
-                    p.velocity.z < 0.0,
+                    p.core.velocity.z < 0.0,
                     "the actual breeze deflected the trident"
                 );
             }
@@ -380,7 +382,7 @@ fn finish_hit_dispatches_once_and_the_next_tick_does_not_repeat_it() {
         arrow.owner = game.who_by_uuid(arrow.owner_uuid.unwrap());
         assert_eq!(arrow.owner, Some(Who::Mob(owner)));
         assert!(!arrow.arrow.as_ref().unwrap().has_been_shot);
-        let id = arrow.id;
+        let id = arrow.core.id;
         start_events();
         game.finish_arrow_hit(arrow, sunrise_sim::entities::arrows::EntityHit::Deflected);
         let first = take_shots();
@@ -388,7 +390,7 @@ fn finish_hit_dispatches_once_and_the_next_tick_does_not_repeat_it() {
             game.entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .unwrap()
                 .arrow
                 .as_ref()

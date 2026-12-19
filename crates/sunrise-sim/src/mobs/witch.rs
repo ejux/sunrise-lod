@@ -191,9 +191,9 @@ fn witch_attack(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
         Who::Player => cx.w.selected_player().map_or(Vec3::ZERO, |p| p.velocity),
         Who::Mob(id) => cx.w.seen(id).map_or(Vec3::ZERO, |s| s.velocity),
     };
-    let xd = t.position.x + motion.x - m.position.x;
-    let yd = t.eye_y - f64::from(1.1_f32) - m.position.y;
-    let zd = t.position.z + motion.z - m.position.z;
+    let xd = t.position.x + motion.x - m.core.position.x;
+    let yd = t.eye_y - f64::from(1.1_f32) - m.core.position.y;
+    let zd = t.position.z + motion.z - m.core.position.z;
     let dist = (xd * xd + zd * zd).sqrt();
     let health = if t.is_player {
         20.0
@@ -236,13 +236,13 @@ fn witch_attack(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     } else {
         "minecraft:harming"
     };
-    let start = Vec3::new(m.position.x, m.eye_y() - 0.1, m.position.z);
+    let start = Vec3::new(m.core.position.x, m.eye_y() - 0.1, m.core.position.z);
     let mut p = Projectile::new(
         ProjectileKind::potion(
             crate::items::ItemStack::new("minecraft:splash_potion", 1).with_potion(potion),
         ),
         start,
-        Some(Who::Mob(m.id)),
+        Some(Who::Mob(m.core.id)),
     );
     // Splash potions throw with gravity 0.05.
     p.shoot_own(
@@ -285,9 +285,9 @@ pub(super) fn after_drink(m: &mut Mob, events: &mut Vec<MobEvent>) {
     // `broadcastEntityEvent(this, 15)`: the magic puffs over its hat on every client.
     if m.random.next_float() < 7.5E-4 {
         events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event: 15,
-            at: [m.position.x, m.position.y, m.position.z],
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
         });
     }
 }
@@ -372,7 +372,7 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses) {
         "left_leg",
         (s.pos * 0.6662 + std::f32::consts::PI).mcos() * 1.4 * s.speed * 0.5,
     );
-    let speed = 0.01 * (m.id % 10) as f32;
+    let speed = 0.01 * (m.core.id % 10) as f32;
     let deg = sunrise_core::geometry::trig::DEG_TO_RAD;
     p.xrot("nose", (s.age * speed).msin() * 4.5 * deg);
     p.zrot("nose", (s.age * speed).mcos() * 2.5 * deg);

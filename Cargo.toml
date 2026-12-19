@@ -9,8 +9,7 @@ members = [
     "crates/sunrise-game",
     "crates/sunrise-official",
     "extras/mods/*",
-    # Enable once the first library crate lands under extras/libraries/ (Cargo errors on an empty glob):
-    # "extras/libraries/*",
+    "extras/libraries/*",
     "crates/sunrise-heartbeat",
 
     "crates/sunrise-core",

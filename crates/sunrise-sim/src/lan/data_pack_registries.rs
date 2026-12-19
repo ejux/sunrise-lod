@@ -1,5 +1,5 @@
 //! Winning definitions for the synchronized registries that read world packs.
-use super::{condition_filter, json_to_nbt, synchronized_entries};
+use super::{condition_filter, json_to_nbt, synchronized_entries, unreadable_entries};
 use crate::dialog::Reference;
 use serde_json::Value;
 use std::{
@@ -226,7 +226,10 @@ pub struct PackRegistryDefinitions {
 /// Keep the admitted item definitions alongside the exact wire encoding.
 enum Definition {
     Encoded(Tag),
-    Enchantment(Value),
+    Enchantment {
+        raw: Value,
+        resolved: Value,
+    },
     EnchantmentProvider(EnchantmentProvider),
     Instrument(Instrument, Tag),
     JukeboxSong(Song, Tag),
@@ -299,6 +302,55 @@ impl PackRegistryDefinitions {
         text_registries: &crate::command::Registries,
         sound_exists: impl Fn(&str) -> bool,
     ) -> (Self, Result<(), String>) {
+        Self::stage_kinds(
+            resources,
+            defaults,
+            overlay,
+            read_errors,
+            text_registries,
+            sound_exists,
+            |_| true,
+            false,
+        )
+    }
+
+    /// The resource root's own entries of the registry kinds `registries` names, for a game
+    /// before a world opens: staged as a world open stages them ([`Self::stage`]), through each
+    /// kind's own codec, with no pack over the root. Reads only the root's files of those kinds,
+    /// and refuses one of them that can't be read or doesn't parse; a missing folder is empty.
+    pub fn stage_prepared(
+        resources: &Path,
+        defaults: &ItemDefaults,
+        text_registries: &crate::command::Registries,
+        sound_exists: impl Fn(&str) -> bool,
+        registries: &[&str],
+    ) -> Result<Self, String> {
+        let (definitions, admitted) = Self::stage_kinds(
+            resources,
+            defaults,
+            &PackOverlay::NONE,
+            &BTreeMap::new(),
+            text_registries,
+            sound_exists,
+            |registry| registries.contains(&registry),
+            true,
+        );
+        admitted.map(|()| definitions)
+    }
+
+    /// [`Self::stage`] for the registry kinds `staged` takes; `strict` refuses a resource file of
+    /// one that can't be read or doesn't parse, which a world open leaves out.
+    #[allow(clippy::too_many_arguments)]
+    fn stage_kinds(
+        resources: &Path,
+        defaults: &ItemDefaults,
+        overlay: &PackOverlay<'_>,
+        read_errors: &BTreeMap<String, String>,
+        text_registries: &crate::command::Registries,
+        sound_exists: impl Fn(&str) -> bool,
+        staged: impl Fn(&str) -> bool,
+        strict: bool,
+    ) -> (Self, Result<(), String>) {
         let mut definitions = Self::default();
         let mut errors = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut decoder = Decoder {
@@ -308,7 +360,7 @@ impl PackRegistryDefinitions {
             dialog_references: Vec::new(),
             holder_references: Vec::new(),
         };
-        for table in REGISTRY_KINDS {
+        for table in REGISTRY_KINDS.iter().filter(|table| staged(table.key)) {
             let registry = table.key;
             let kind = registry.trim_start_matches("minecraft:");
             let entries = definitions.entries.entry(registry).or_default();
@@ -359,6 +411,13 @@ impl PackRegistryDefinitions {
                 }
             }
             if Self::includes_prepared_entries(registry) {
+                if strict {
+                    for (id, error) in
+                        unreadable_entries(&resources.join("data/minecraft"), registry)
+                    {
+                        errors.entry(registry).or_default().insert(id, error);
+                    }
+                }
                 let mut prepared =
                     synchronized_entries(&resources.join("data/minecraft"), resources, registry);
                 let had_candidates = !entries.is_empty() || !prepared.is_empty();
@@ -373,7 +432,10 @@ impl PackRegistryDefinitions {
                         continue;
                     }
                     let definition = if kind == "enchantment" {
-                        Definition::Enchantment(value)
+                        Definition::Enchantment {
+                            raw: value.clone(),
+                            resolved: value,
+                        }
                     } else if from_pack || Self::decodes_prepared(registry) || is_variant_kind(kind)
                     {
                         let id = format!("{}:{}", key.0, key.1);
@@ -415,15 +477,16 @@ impl PackRegistryDefinitions {
             let enchantments: Vec<_> = entries
                 .iter_mut()
                 .filter_map(|((namespace, path), entry)| {
-                    let (Definition::Enchantment(value), from_pack) = entry.as_mut()? else {
+                    let (Definition::Enchantment { raw, resolved }, from_pack) = entry.as_mut()?
+                    else {
                         return None;
                     };
-                    Some(((namespace.clone(), path.clone()), value, *from_pack))
+                    Some(((namespace.clone(), path.clone()), raw, resolved, *from_pack))
                 })
                 .collect();
             let binding = enchantments
                 .iter()
-                .any(|(_, value, _)| HolderSetBinding::needed(value))
+                .any(|(_, raw, _, _)| HolderSetBinding::needed(raw))
                 .then(|| {
                     HolderSetBinding::load(
                         resources,
@@ -431,28 +494,33 @@ impl PackRegistryDefinitions {
                         defaults,
                         enchantments
                             .iter()
-                            .map(|((namespace, path), _, _)| format!("{namespace}:{path}"))
+                            .map(|((namespace, path), _, _, _)| format!("{namespace}:{path}"))
                             .collect(),
                     )
                 });
             let mut rejected = Vec::new();
-            for (key, value, from_pack) in enchantments {
+            for (key, raw, resolved, from_pack) in enchantments {
                 let id = format!("{}:{}", key.0, key.1);
                 let result = if let Some(binding) =
-                    binding.as_ref().filter(|_| HolderSetBinding::needed(value))
+                    binding.as_ref().filter(|_| HolderSetBinding::needed(raw))
                 {
                     match binding {
-                        Ok(binding) => binding.bind(&id, value).map_err(|error| error.to_string()),
+                        Ok(binding) => binding
+                            .bind(&id, resolved)
+                            .map_err(|error| error.to_string()),
                         Err(error) => Err(error.to_string()),
                     }
                 } else {
                     Ok(())
                 };
-                // Holder binding may change the transmitted shape. Preflight
-                // the exact JSON-to-NBT projection the registry packet uses.
+                // Holder binding may change the transmitted shape. Preflight both the
+                // resolved NBT (Other peers) and the preserved object NBT (Sunrise peers).
                 let result = result.and_then(|()| {
                     if from_pack {
-                        check_network_nbt(&json_to_nbt(value))?;
+                        check_network_nbt(&json_to_nbt(resolved))?;
+                        if HolderSetBinding::needed(raw) {
+                            check_network_nbt(&json_to_nbt(raw))?;
+                        }
                     }
                     Ok(())
                 });
@@ -534,61 +602,75 @@ impl PackRegistryDefinitions {
                 provider_entries.insert(key, None);
             }
         }
-        // RegistryDataLoader.validateRegistry: every dialog a winner names is bound.
-        let dialogs = definitions.entries.get("minecraft:dialog");
+        // RegistryDataLoader.validateRegistry's dialog binding, where dialogs are staged or named.
         let root = resources.join("data/minecraft");
-        let mut prepared = synchronized_entries(&root, resources, "minecraft:dialog");
-        prepared.retain(|(key, ..)| !dialogs.is_some_and(|d| d.contains_key(key)));
-        condition_filter::filter(&mut prepared, false, overlay.conditions, "dialog");
-        let held: BTreeSet<String> = dialogs
-            .into_iter()
-            .flatten()
-            .filter(|(_, entry)| entry.is_some())
-            .map(|((namespace, path), _)| format!("{namespace}:{path}"))
-            .chain(
-                prepared
-                    .into_iter()
-                    .map(|((namespace, path), ..)| format!("{namespace}:{path}")),
-            )
-            .collect();
-        let (tags, mut unbound) = bind_dialog_tags(&root, overlay, |id| held.contains(id));
-        let mut unbound_tags = BTreeSet::new();
-        for reference in decoder.dialog_references.into_iter().flatten() {
-            match reference {
-                Reference::Id(id) if !held.contains(&id) => unbound.insert(id),
-                Reference::Tag(tag) if !tags.contains_key(&tag) => unbound_tags.insert(tag),
-                _ => false,
-            };
-        }
-        for (what, names) in [("values", unbound), ("tags", unbound_tags)] {
-            if !names.is_empty() {
-                errors.entry("minecraft:dialog").or_default().insert(
-                    format!("(unbound {what})"),
-                    format!("unbound {what} in registry: {names:?}"),
-                );
+        let dialog_references: Vec<_> = decoder.dialog_references.into_iter().flatten().collect();
+        if staged("minecraft:dialog") || !dialog_references.is_empty() {
+            let dialogs = definitions.entries.get("minecraft:dialog");
+            let mut prepared = synchronized_entries(&root, resources, "minecraft:dialog");
+            prepared.retain(|(key, ..)| !dialogs.is_some_and(|d| d.contains_key(key)));
+            condition_filter::filter(&mut prepared, false, overlay.conditions, "dialog");
+            let held: BTreeSet<String> = dialogs
+                .into_iter()
+                .flatten()
+                .filter(|(_, entry)| entry.is_some())
+                .map(|((namespace, path), _)| format!("{namespace}:{path}"))
+                .chain(
+                    prepared
+                        .into_iter()
+                        .map(|((namespace, path), ..)| format!("{namespace}:{path}")),
+                )
+                .collect();
+            let (tags, mut unbound) = bind_dialog_tags(&root, overlay, |id| held.contains(id));
+            let mut unbound_tags = BTreeSet::new();
+            for reference in dialog_references {
+                match reference {
+                    Reference::Id(id) if !held.contains(&id) => unbound.insert(id),
+                    Reference::Tag(tag) if !tags.contains_key(&tag) => unbound_tags.insert(tag),
+                    _ => false,
+                };
+            }
+            for (what, names) in [("values", unbound), ("tags", unbound_tags)] {
+                if !names.is_empty() {
+                    errors.entry("minecraft:dialog").or_default().insert(
+                        format!("(unbound {what})"),
+                        format!("unbound {what} in registry: {names:?}"),
+                    );
+                }
             }
         }
-        // WorldClock.CODEC holder binding and Timeline.validateRegistry.
-        let clocks = definitions.entries.get("minecraft:world_clock");
-        let mut prepared_clocks = synchronized_entries(&root, resources, "minecraft:world_clock");
-        prepared_clocks.retain(|(key, ..)| !clocks.is_some_and(|c| c.contains_key(key)));
-        condition_filter::filter(
-            &mut prepared_clocks,
-            false,
-            overlay.conditions,
-            "world_clock",
-        );
-        let held_clocks: BTreeSet<String> = clocks
-            .into_iter()
-            .flatten()
-            .filter(|(_, entry)| entry.is_some())
-            .map(|((namespace, path), _)| format!("{namespace}:{path}"))
-            .chain(
-                prepared_clocks
-                    .into_iter()
-                    .map(|((namespace, path), ..)| format!("{namespace}:{path}")),
-            )
-            .collect();
+        // WorldClock.CODEC holder binding and Timeline.validateRegistry, for kinds that need clocks.
+        let needs_clocks = staged("minecraft:world_clock")
+            || staged("minecraft:timeline")
+            || decoder
+                .holder_references
+                .iter()
+                .any(|reference| reference.target_registry == "minecraft:world_clock");
+        let held_clocks: BTreeSet<String> = if needs_clocks {
+            let clocks = definitions.entries.get("minecraft:world_clock");
+            let mut prepared_clocks =
+                synchronized_entries(&root, resources, "minecraft:world_clock");
+            prepared_clocks.retain(|(key, ..)| !clocks.is_some_and(|c| c.contains_key(key)));
+            condition_filter::filter(
+                &mut prepared_clocks,
+                false,
+                overlay.conditions,
+                "world_clock",
+            );
+            clocks
+                .into_iter()
+                .flatten()
+                .filter(|(_, entry)| entry.is_some())
+                .map(|((namespace, path), _)| format!("{namespace}:{path}"))
+                .chain(
+                    prepared_clocks
+                        .into_iter()
+                        .map(|((namespace, path), ..)| format!("{namespace}:{path}")),
+                )
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         if let Some(entries) = definitions.entries.get_mut("minecraft:timeline") {
             let mut rejected = Vec::new();
             let mut valid_timelines: Vec<(String, (String, String), Arc<Timeline>)> = Vec::new();
@@ -764,12 +846,23 @@ impl PackRegistryDefinitions {
                     | Definition::FrogVariant(_, tag)
                     | Definition::ZombieNautilusVariant(_, tag) => tag.clone(),
                     Definition::Validated(_, tag) => tag.clone()?,
-                    Definition::Enchantment(json) => json_to_nbt(json),
+                    Definition::Enchantment { resolved, .. } => json_to_nbt(resolved),
                     Definition::EnchantmentProvider(_) => return None,
                 };
                 Some((key.clone(), tag, *from_pack))
             }));
         }
+    }
+
+    /// Preserved custom-object NBT for a `minecraft:enchantment` entry when sending
+    /// `RegistryData` to a `ConnectionType::Sunrise` peer (`HolderSetCodec` object dispatch).
+    /// Returns `None` when the entry uses only vanilla holder-set forms.
+    pub fn sunrise_enchantment_nbt(&self, key: &(String, String)) -> Option<Tag> {
+        let entry = self.entries.get("minecraft:enchantment")?.get(key)?;
+        let (Definition::Enchantment { raw, .. }, _) = entry.as_ref()? else {
+            return None;
+        };
+        HolderSetBinding::needed(raw).then(|| json_to_nbt(raw))
     }
 
     /// The `painting_variant` registry this load holds: `prepared` (the root's
@@ -969,8 +1062,8 @@ impl PackRegistryDefinitions {
             .into_iter()
             .flatten()
             .filter_map(|((namespace, path), entry)| match entry {
-                Some((Definition::Enchantment(value), _)) => {
-                    Some((format!("{namespace}:{path}"), value))
+                Some((Definition::Enchantment { resolved, .. }, _)) => {
+                    Some((format!("{namespace}:{path}"), resolved))
                 }
                 _ => None,
             })
@@ -1007,18 +1100,19 @@ impl PackRegistryDefinitions {
             })
             .collect();
         items.install_registries(enchantments, instruments);
-        items.songs = self
-            .entries
-            .get("minecraft:jukebox_song")
-            .into_iter()
-            .flatten()
-            .filter_map(|((namespace, path), entry)| match entry {
-                Some((Definition::JukeboxSong(song, _), _)) => {
-                    Some((format!("{namespace}:{path}"), song.clone()))
-                }
-                _ => None,
-            })
-            .collect();
+        items.songs = Arc::new(
+            self.entries
+                .get("minecraft:jukebox_song")
+                .into_iter()
+                .flatten()
+                .filter_map(|((namespace, path), entry)| match entry {
+                    Some((Definition::JukeboxSong(song, _), _)) => {
+                        Some((format!("{namespace}:{path}"), song.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
         Ok(())
     }
 }
@@ -1075,7 +1169,9 @@ pub(super) fn bind_registry_tags<T: Clone + Ord>(
             .or_default()
             .extend(versions.iter().map(Vec::as_slice));
     }
-    let mut definitions = TagDefinitions::default();
+    // Built-in c: convention tags sit below every pack layer, as in tag_layers::load (#6208).
+    let mut definitions =
+        TagDefinitions::with_conventions(kind).expect("built-in convention tags decode");
     for ((path, namespace), stack) in files {
         let id = format!("{namespace}:{}", path.strip_suffix(".json").unwrap());
         for bytes in stack {
@@ -1327,7 +1423,10 @@ fn decode_enchantment(
 ) -> Result<Definition, String> {
     let mut value = sunrise_items::enchant::decode_pack_definition(value)?;
     value["description"] = decoder.text("description", &value["description"])?;
-    Ok(Definition::Enchantment(value))
+    Ok(Definition::Enchantment {
+        raw: value.clone(),
+        resolved: value,
+    })
 }
 
 fn decode_enchantment_provider(
@@ -2396,6 +2495,7 @@ mod tests {
     /// (`Dialog.DIRECT_CODEC` for each case, `RegistryDataLoader` for each pack),
     /// recorded by `tools/test_dialog_codec_parity.py`.
     #[test]
+    #[ignore = "daily"]
     fn dialog_admission_answers_as_the_real_codecs_do() {
         let fixture: Value = serde_json::from_str(DIALOG_FIXTURE).unwrap();
         let mut wrong = Vec::new();
@@ -2885,6 +2985,111 @@ mod tests {
             |_| true,
         );
         assert!(refused.unwrap_err().contains("spawn_range"));
+    }
+
+    #[test]
+    fn a_resource_root_s_named_kinds_stage_alone_through_their_codecs() {
+        // `stage_prepared`: the root's own files of the named kinds only, each through its
+        // world-open codec, so a file that codec refuses refuses the stage.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("items.json"), b"{}").unwrap();
+        let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+        let write = |kind: &str, name: &str, value: Value| {
+            let dir = root.path().join("data/minecraft").join(kind);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+        };
+        write(
+            "trial_spawner",
+            "husks",
+            json!({
+                "spawn_range": 6,
+                "spawn_potentials": [{"weight": 1, "data": {"entity": {"id": "minecraft:husk"}}}]
+            }),
+        );
+        write(
+            "decorated_pot_pattern",
+            "flame",
+            json!({"asset_id": "minecraft:flame_pottery_pattern"}),
+        );
+        // A dialog tag naming no dialog: a world open refuses it, but no named kind reads dialogs.
+        write(
+            "tags/dialog",
+            "unrelated",
+            json!({"values": ["minecraft:nowhere"]}),
+        );
+        let (_, whole) = PackRegistryDefinitions::stage(
+            root.path(),
+            &defaults,
+            &PackOverlay::NONE,
+            &BTreeMap::new(),
+            &Default::default(),
+            |_| true,
+        );
+        assert!(whole.unwrap_err().contains("unbound values"));
+        let stage = || {
+            PackRegistryDefinitions::stage_prepared(
+                root.path(),
+                &defaults,
+                &Default::default(),
+                |_| true,
+                &["minecraft:trial_spawner"],
+            )
+        };
+        let staged = stage().unwrap();
+        let held: Vec<_> = staged
+            .validated("minecraft:trial_spawner")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(held, ["minecraft:husks"]);
+        let registries: BTreeSet<_> = staged.entries().map(|(registry, ..)| registry).collect();
+        assert_eq!(registries, BTreeSet::from(["minecraft:trial_spawner"]));
+        write("trial_spawner", "far", json!({"spawn_range": 129}));
+        let refused = stage()
+            .err()
+            .expect("a spawn range of 129 refuses the stage");
+        assert!(refused.contains("spawn_range"));
+    }
+
+    #[test]
+    fn a_resource_root_s_broken_file_of_a_named_kind_refuses_the_stage() {
+        // A file of a named kind that doesn't parse refuses with its path; a missing folder is empty.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("items.json"), b"{}").unwrap();
+        let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+        let stage = |registries: &[&str]| {
+            PackRegistryDefinitions::stage_prepared(
+                root.path(),
+                &defaults,
+                &Default::default(),
+                |_| true,
+                registries,
+            )
+        };
+        assert!(stage(&["minecraft:block_transformer"]).is_ok());
+        let dir = root.path().join("data/minecraft/block_transformer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("broken.json"), b"{").unwrap();
+        let refused = stage(&["minecraft:block_transformer"])
+            .err()
+            .expect("a file that doesn't parse refuses the stage");
+        assert!(refused.contains("broken.json"), "{refused}");
+        assert!(stage(&["minecraft:trial_spawner"]).is_ok());
+        // A world open still leaves the file out, as before.
+        let (_, whole) = PackRegistryDefinitions::stage(
+            root.path(),
+            &defaults,
+            &PackOverlay::NONE,
+            &BTreeMap::new(),
+            &Default::default(),
+            |_| true,
+        );
+        assert!(
+            whole
+                .err()
+                .is_none_or(|error| !error.contains("broken.json"))
+        );
     }
 
     fn archetype_file(items: &str) -> Value {

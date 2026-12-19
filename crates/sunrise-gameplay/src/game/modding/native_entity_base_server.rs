@@ -35,7 +35,7 @@ impl ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)?
+                    .find(|p| p.core.id == id)?
                     .kind
                 {
                     ProjectileKind::WitherSkull { .. } => Some(BuiltinKind::WitherSkull),
@@ -83,7 +83,13 @@ impl ServerGame<'_> {
         match t {
             Target::Falling(id) => {
                 let uuid = self.uuid_for(id);
-                let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .falling
+                    .iter()
+                    .position(|f| f.core.id == id)
+                else {
                     return false;
                 };
                 self.common.entities.falling.update(i, |f| {
@@ -134,7 +140,7 @@ impl ServerGame<'_> {
                 (FIRE | INVULNERABLE, p.mod_fire_immune)
             }
             Target::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 *base = EntityBase {
                     fire_ticks: m.fire_ticks,
                     invulnerable: m.invulnerable_flag,
@@ -150,13 +156,18 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?;
+                    .find(|s| s.core.id == id)?;
                 base.fire_ticks = s.fire_ticks;
                 base.no_gravity = s.no_gravity;
                 (FIRE | NO_GRAVITY, s.mod_fire_immune)
             }
             Target::Item(id) => {
-                let i = self.common.entities.dropped.iter().find(|i| i.id == id)?;
+                let i = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter()
+                    .find(|i| i.core.id == id)?;
                 base.fire_ticks = i.fire_ticks;
                 base.no_gravity = i.no_gravity;
                 // `ItemEntity.fireImmune`: a stack that fire cannot hurt.
@@ -165,19 +176,29 @@ impl ServerGame<'_> {
                 (FIRE | NO_GRAVITY, immune)
             }
             Target::Orb(id) => {
-                let o = self.common.entities.orbs.iter().find(|o| o.id == id)?;
+                let o = self.common.entities.orbs.iter().find(|o| o.core.id == id)?;
                 base.fire_ticks = o.fire_ticks;
                 base.no_gravity = o.no_gravity;
                 (FIRE | NO_GRAVITY, false)
             }
             Target::Boat(id) => {
-                let b = self.common.entities.boats.iter().find(|b| b.id == id)?;
+                let b = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .find(|b| b.core.id == id)?;
                 base.fire_ticks = b.fire_ticks;
                 base.no_gravity = b.no_gravity;
                 (FIRE | NO_GRAVITY, false)
             }
             Target::Cart(id) => {
-                let c = self.common.entities.carts.iter().find(|c| c.id == id)?;
+                let c = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .find(|c| c.core.id == id)?;
                 base.no_gravity = c.no_gravity;
                 (NO_GRAVITY, false)
             }
@@ -187,7 +208,7 @@ impl ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .find(|p| p.id == id)?;
+                    .find(|p| p.core.id == id)?;
                 base.no_gravity = p.no_gravity;
                 match p.arrow.as_ref() {
                     Some(a) => {
@@ -202,18 +223,28 @@ impl ServerGame<'_> {
                 }
             }
             Target::Trident(id) => {
-                let t = self.common.entities.tridents.iter().find(|t| t.id == id)?;
+                let t = self
+                    .common
+                    .entities
+                    .tridents
+                    .iter()
+                    .find(|t| t.core.id == id)?;
                 base.fire_ticks = t.fire_ticks;
                 base.no_gravity = t.no_gravity;
                 (FIRE | NO_GRAVITY, false)
             }
             Target::Tnt(id) => {
-                let t = self.common.entities.tnts.iter().find(|t| t.id == id)?;
+                let t = self.common.entities.tnts.iter().find(|t| t.core.id == id)?;
                 base.no_gravity = t.no_gravity;
                 (NO_GRAVITY, BuiltinKind::Tnt.fire_immune())
             }
             Target::Falling(id) => {
-                let f = self.common.entities.falling.iter().find(|f| f.id == id)?;
+                let f = self
+                    .common
+                    .entities
+                    .falling
+                    .iter()
+                    .find(|f| f.core.id == id)?;
                 base.fire_ticks = f.fire_ticks;
                 base.no_gravity = f.no_gravity;
                 (FIRE | NO_GRAVITY, false)
@@ -236,7 +267,12 @@ impl ServerGame<'_> {
                 (ALL, false)
             }
             Target::Rocket(id) => {
-                let r = self.common.entities.rockets.iter().find(|r| r.id == id)?;
+                let r = self
+                    .common
+                    .entities
+                    .rockets
+                    .iter()
+                    .find(|r| r.core.id == id)?;
                 base.silent = r.silent;
                 (SILENT, false)
             }
@@ -298,7 +334,13 @@ impl ServerGame<'_> {
                 p.health.permanently_invulnerable = new.invulnerable;
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 m.fire_ticks = new.fire_ticks;
@@ -314,7 +356,7 @@ impl ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|s| s.id == id)
+                    .find(|s| s.core.id == id)
                 else {
                     return false;
                 };
@@ -322,7 +364,13 @@ impl ServerGame<'_> {
                 s.no_gravity = new.no_gravity;
             }
             Target::Item(id) => {
-                let Some(i) = self.common.entities.dropped.iter_mut().find(|i| i.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter_mut()
+                    .find(|i| i.core.id == id)
+                else {
                     return false;
                 };
                 i.fire_ticks = new.fire_ticks;
@@ -330,14 +378,26 @@ impl ServerGame<'_> {
                 i.needs_sync |= changed & owned::NO_GRAVITY != 0;
             }
             Target::Orb(id) => {
-                let Some(o) = self.common.entities.orbs.iter_mut().find(|o| o.id == id) else {
+                let Some(o) = self
+                    .common
+                    .entities
+                    .orbs
+                    .iter_mut()
+                    .find(|o| o.core.id == id)
+                else {
                     return false;
                 };
                 o.fire_ticks = new.fire_ticks;
                 o.no_gravity = new.no_gravity;
             }
             Target::Boat(id) => {
-                let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                else {
                     return false;
                 };
                 self.common.entities.boats.update(i, |b| {
@@ -346,7 +406,13 @@ impl ServerGame<'_> {
                 });
             }
             Target::Cart(id) => {
-                let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                else {
                     return false;
                 };
                 self.common
@@ -360,7 +426,7 @@ impl ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .position(|p| p.id == id)
+                    .position(|p| p.core.id == id)
                 else {
                     return false;
                 };
@@ -379,7 +445,7 @@ impl ServerGame<'_> {
                     .entities
                     .tridents
                     .iter()
-                    .position(|t| t.id == id)
+                    .position(|t| t.core.id == id)
                 else {
                     return false;
                 };
@@ -389,7 +455,13 @@ impl ServerGame<'_> {
                 });
             }
             Target::Tnt(id) => {
-                let Some(i) = self.common.entities.tnts.iter().position(|t| t.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .tnts
+                    .iter()
+                    .position(|t| t.core.id == id)
+                else {
                     return false;
                 };
                 self.common
@@ -398,7 +470,13 @@ impl ServerGame<'_> {
                     .update(i, |t| t.no_gravity = new.no_gravity);
             }
             Target::Falling(id) => {
-                let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .falling
+                    .iter()
+                    .position(|f| f.core.id == id)
+                else {
                     return false;
                 };
                 self.common.entities.falling.update(i, |f| {
@@ -434,7 +512,13 @@ impl ServerGame<'_> {
                 });
             }
             Target::Rocket(id) => {
-                let Some(i) = self.common.entities.rockets.iter().position(|r| r.id == id) else {
+                let Some(i) = self
+                    .common
+                    .entities
+                    .rockets
+                    .iter()
+                    .position(|r| r.core.id == id)
+                else {
                     return false;
                 };
                 self.common

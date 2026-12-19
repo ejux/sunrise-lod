@@ -237,7 +237,7 @@ fn every_walk_family_of_the_entity_lists_fires_its_case() {
                 10.0,
                 0.0,
             );
-            trident.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
+            trident.core.velocity = sunrise_core::geometry::Vec3::new(1.0, 0.0, 0.0);
             game.entities.tridents.push(trident);
             // The general row: the declared type's own record, loaded as the
             // game loads one from a save.
@@ -630,17 +630,17 @@ fn a_general_rows_collided_move_writes_its_flags_for_every_cause() {
                     .unwrap();
                 let row = game.entities.general.rows.iter_mut().last().unwrap();
                 row.no_physics = no_physics;
-                let id = row.id;
+                let id = row.core.id;
                 let moved = game
                     .entity_move_by(EntityRef::new(epoch, id), [0.0, -0.4, 0.0], cause)
                     .unwrap();
                 let row = game.entities.general.row(id).unwrap();
                 assert!(!row.horizontal_collision, "{cause:?}");
-                assert_eq!(row.velocity.x, 0.3, "{cause:?}");
+                assert_eq!(row.core.velocity.x, 0.3, "{cause:?}");
                 if no_physics {
                     assert!((moved[1] + 0.4).abs() < 1.0e-9, "{cause:?}: {moved:?}");
                     assert!(!row.on_ground && !row.vertical_collision, "{cause:?}");
-                    assert_eq!(row.velocity.y, -0.4, "{cause:?}");
+                    assert_eq!(row.core.velocity.y, -0.4, "{cause:?}");
                 } else {
                     assert!((moved[1] + 0.3).abs() < 1.0e-9, "{cause:?}: {moved:?}");
                     assert!(row.on_ground, "{cause:?}");
@@ -648,7 +648,7 @@ fn a_general_rows_collided_move_writes_its_flags_for_every_cause() {
                         row.vertical_collision && row.vertical_collision_below,
                         "{cause:?}"
                     );
-                    assert_eq!(row.velocity.y, 0.0, "{cause:?}");
+                    assert_eq!(row.core.velocity.y, 0.0, "{cause:?}");
                     assert_eq!(row.fall_distance, 0.0, "{cause:?}");
                 }
             }
@@ -722,7 +722,7 @@ fn load_general_row(
     };
     game.load_listed("mymod:robot", None, None, record.to_tag())
         .unwrap();
-    game.entities.general.rows.iter().last().unwrap().id
+    game.entities.general.rows.iter().last().unwrap().core.id
 }
 
 /// `Entity.move`'s fall-reset ray: a general row that moves a block or more through a block of
@@ -805,12 +805,12 @@ fn a_general_row_landing_on_slime_bounces_and_on_stone_stops() {
                 let drag = 1.0 + 0.75 * (f64::from(0.98_f32) - 1.0);
                 let expected = 0.4 * drag * f64::from(0.8_f32);
                 assert!(
-                    (row.velocity.y - expected).abs() < 1.0e-9,
+                    (row.core.velocity.y - expected).abs() < 1.0e-9,
                     "bounced at {}, wanted {expected}",
-                    row.velocity.y
+                    row.core.velocity.y
                 );
             } else {
-                assert_eq!(row.velocity.y, 0.0);
+                assert_eq!(row.core.velocity.y, 0.0);
             }
         });
     }
@@ -834,16 +834,16 @@ fn a_general_row_moving_over_soul_sand_is_slowed() {
             .unwrap();
             let row = game.entities.general.row(id).unwrap();
             assert!(
-                (row.velocity.x - 0.3 * factor).abs() < 1.0e-6,
+                (row.core.velocity.x - 0.3 * factor).abs() < 1.0e-6,
                 "{floor}: {:?}",
-                row.velocity
+                row.core.velocity
             );
             assert!(
-                (row.velocity.z - 0.2 * factor).abs() < 1.0e-6,
+                (row.core.velocity.z - 0.2 * factor).abs() < 1.0e-6,
                 "{floor}: {:?}",
-                row.velocity
+                row.core.velocity
             );
-            assert_eq!(row.velocity.y, -0.05, "{floor}");
+            assert_eq!(row.core.velocity.y, -0.05, "{floor}");
         });
     }
 }

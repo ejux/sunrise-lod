@@ -20,7 +20,9 @@
 //!      (attaching heat data to `boiler:steam`, filtered by `chemlib:has_gas`);
 //!    - verifies `coal_key.data(host, &chemlib::FuelMap)`, `stick_key.data(host, &chemlib::FuelMap)`,
 //!      `steam_key.data(host, &chemlib::GasHeatMap)`, `oxygen_key.data(host, &chemlib::GasHeatMap)`,
-//!      and `ReloadContext::data_map(&steam_key, &chemlib::GasHeatMap)` in `data_maps_updated`.
+//!      and `ReloadContext::data_map(&steam_key, &chemlib::GasHeatMap)` in `data_maps_updated`,
+//!      then drives a real `/reload` from `server_tick` over a newly written world datapack
+//!      override and checks the updated rows and second `ServerReload` callback.
 
 use std::{
     fs,
@@ -197,18 +199,30 @@ impl Hooks for ChemLib {
 }
 "#;
 
-const BOILER_SOURCE: &str = r#"
+const BOILER_SOURCE: &str = r##"
 use mod_api::{
     DataMapsUpdateCause, DataMapsUpdatedEvent, Hooks, Identifier, Registrar, RegistrationContext,
-    ReloadContext, ServerHost, ServerStartedEvent,
+    ReloadContext, ServerHost, ServerStartedEvent, ServerTickEvent, ServerTickPhase,
 };
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
+    },
 };
 
 static STEAM: OnceLock<mod_api::EntryKey<chemlib::Gas>> = OnceLock::new();
-static RELOAD_GAS_OK: AtomicBool = AtomicBool::new(false);
+static RELOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static RELOAD_LAST_STEAM: AtomicI32 = AtomicI32::new(0);
+static INITIAL_OK: AtomicBool = AtomicBool::new(false);
+static TICK_DONE: AtomicBool = AtomicBool::new(false);
+
+fn write_pack_file(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
 
 #[derive(Default)]
 struct Boiler;
@@ -234,8 +248,9 @@ impl Hooks for Boiler {
     ) {
         if event.registry == "chemlib:gas" && event.cause == DataMapsUpdateCause::ServerReload {
             let steam_key = *STEAM.get().expect("boiler:steam registered");
-            if context.data_map(&steam_key, &chemlib::GasHeatMap) == Ok(Some(373)) {
-                RELOAD_GAS_OK.store(true, Ordering::SeqCst);
+            if let Ok(Some(heat)) = context.data_map(&steam_key, &chemlib::GasHeatMap) {
+                RELOAD_LAST_STEAM.store(heat, Ordering::SeqCst);
+                RELOAD_COUNT.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -255,13 +270,60 @@ impl Hooks for Boiler {
         let secret_ok = coal_key.data(host, &chemlib::SecretMap) == Ok(Some(999));
         let gas_ok = steam_key.data(host, &chemlib::GasHeatMap) == Ok(Some(373));
         let cond_ok = oxygen_key.data(host, &chemlib::GasHeatMap) == Ok(None);
-        let reload_ok = RELOAD_GAS_OK.load(Ordering::SeqCst);
+        let first_open_ok =
+            RELOAD_COUNT.load(Ordering::SeqCst) == 1 && RELOAD_LAST_STEAM.load(Ordering::SeqCst) == 373;
 
-        println!("m2m_data_maps item_ok={item_ok} secret_ok={secret_ok} gas_ok={gas_ok} reload_ok={reload_ok} cond_ok={cond_ok}");
+        INITIAL_OK.store(
+            item_ok && secret_ok && gas_ok && cond_ok && first_open_ok,
+            Ordering::SeqCst,
+        );
+    }
+
+    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
+        if !matches!(event.phase, ServerTickPhase::ServerTickStart { .. }) {
+            return;
+        }
+        if TICK_DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let world = std::env::current_dir().unwrap().join("world");
+        let pack = world.join("datapacks/reload_override");
+        write_pack_file(
+            &pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"m2m reload override","min_format":94,"max_format":94}}"#,
+        );
+        write_pack_file(
+            &pack.join("data/chemlib/data_maps/chemlib/gas/gas_heat.json"),
+            r#"{"values":{"boiler:steam":450}}"#,
+        );
+        write_pack_file(
+            &pack.join("data/chemlib/data_maps/item/fuel.json"),
+            r#"{"replace":true,"values":{"minecraft:coal":[900]}}"#,
+        );
+        write_pack_file(
+            &world.join("datapacks.json"),
+            r#"{"enabled":["vanilla","file/reload_override"],"disabled":[]}"#,
+        );
+
+        let reload_cmd_ok = host.commands().run_command("reload");
+
+        let coal_key = host
+            .item_key(&Identifier::parse("minecraft:coal").unwrap())
+            .expect("minecraft:coal key");
+        let steam_key = *STEAM.get().expect("boiler:steam registered");
+        let initial_ok = INITIAL_OK.load(Ordering::SeqCst);
+        let reload_gas_ok = steam_key.data(host, &chemlib::GasHeatMap) == Ok(Some(450));
+        let reload_item_ok = coal_key.data(host, &chemlib::FuelMap) == Ok(Some(vec![900]));
+        let reload_event_ok =
+            RELOAD_COUNT.load(Ordering::SeqCst) == 2 && RELOAD_LAST_STEAM.load(Ordering::SeqCst) == 450;
+
+        println!(
+            "m2m_data_maps initial_ok={initial_ok} reload_cmd_ok={reload_cmd_ok} reload_gas_ok={reload_gas_ok} reload_item_ok={reload_item_ok} reload_event_ok={reload_event_ok}"
+        );
         std::process::exit(0);
     }
 }
-"#;
+"##;
 
 #[test]
 #[ignore = "daily"]
@@ -373,7 +435,8 @@ fn two_separately_built_mods_share_data_maps_mergers_and_load_conditions() {
         .find(|l| l.starts_with("m2m_data_maps "))
         .unwrap_or_else(|| panic!("missing marker in output:\n{out}"));
     assert_eq!(
-        line, "m2m_data_maps item_ok=true secret_ok=true gas_ok=true reload_ok=true cond_ok=true",
+        line,
+        "m2m_data_maps initial_ok=true reload_cmd_ok=true reload_gas_ok=true reload_item_ok=true reload_event_ok=true",
         "two-mod data maps test failed: {line}"
     );
 }

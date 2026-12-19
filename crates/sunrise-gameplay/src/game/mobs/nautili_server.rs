@@ -7,7 +7,7 @@ impl ServerGame<'_> {
     /// `AbstractNautilus.mobInteract`. Returns whether the click was used.
     pub fn interact_nautilus(&mut self, index: usize, item: &str) -> bool {
         let m = &self.common.entities.mobs[index];
-        if !m.alive() || Some(m.id) == self.common.riding {
+        if !m.alive() || Some(m.core.id) == self.common.riding {
             return false;
         }
         let taming: Vec<String> = self
@@ -63,7 +63,7 @@ impl ServerGame<'_> {
                 }
                 if tamed {
                     self.set_event_ai_target(
-                        self.common.entities.mobs[index].id,
+                        self.common.entities.mobs[index].core.id,
                         None,
                         self.server.lan_acting,
                     );
@@ -71,7 +71,7 @@ impl ServerGame<'_> {
                 let sound = nautilus::eat_sound(&self.common.entities.mobs[index]);
                 // TamableAnimal.spawnTamingParticles (entity event 7 or 6).
                 self.mob_event_particles(
-                    self.common.entities.mobs[index].id,
+                    self.common.entities.mobs[index].core.id,
                     if tamed { 7 } else { 6 },
                 );
                 self.nautilus_sound(index, sound);
@@ -126,8 +126,8 @@ impl ServerGame<'_> {
                 let sound = nautilus::saddle_sound(m);
                 self.nautilus_sound(index, sound);
                 self.consume_held();
-                let id = self.common.entities.mobs[index].id;
-                let pos = self.common.entities.mobs[index].position;
+                let id = self.common.entities.mobs[index].core.id;
+                let pos = self.common.entities.mobs[index].core.position;
                 self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
                 return true;
             }
@@ -137,8 +137,8 @@ impl ServerGame<'_> {
                     .set_body_stack(held.map(|s| ItemStack { count: 1, ..s }));
                 self.nautilus_sound(index, "item.armor.equip_nautilus");
                 self.consume_held();
-                let id = self.common.entities.mobs[index].id;
-                let pos = self.common.entities.mobs[index].position;
+                let id = self.common.entities.mobs[index].core.id;
+                let pos = self.common.entities.mobs[index].core.position;
                 self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
                 return true;
             }
@@ -146,7 +146,7 @@ impl ServerGame<'_> {
         if tame && !food {
             // doPlayerRide: `player.startRiding(this)`, which keeps the
             // rider's view (`ServerPlayer.startRiding`'s `Relative.ROTATION`).
-            let id = self.common.entities.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             if !self.native_may_board(id) {
                 return true;
             }
@@ -163,14 +163,14 @@ impl ServerGame<'_> {
             m.extra.in_love = 600;
             m.extra.love_player = true;
             let sound = nautilus::eat_sound(m);
-            let id = m.id;
+            let id = m.core.id;
             self.server.love_cause.insert(id, self.server.lan_acting);
             let kind = self.common.entities.mobs[index].kind.id.clone();
             self.native_entity_enter_love_mode(id, &kind, self.server.lan_acting_uuid);
             self.use_nautilus_food(item);
             self.nautilus_sound(index, sound);
             // Animal.setInLove: entity event 18.
-            self.mob_event_particles(self.common.entities.mobs[index].id, 18);
+            self.mob_event_particles(self.common.entities.mobs[index].core.id, 18);
             return true;
         }
         false
@@ -191,7 +191,7 @@ impl ServerGame<'_> {
             sunrise_gameplay_common::game::item_actions::named_entity(
                 &self.common.entities.mobs,
                 id,
-                |m| m.id,
+                |m| m.core.id,
             )
         }) else {
             return;

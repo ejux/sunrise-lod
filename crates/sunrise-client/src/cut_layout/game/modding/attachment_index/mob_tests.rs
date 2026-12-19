@@ -154,7 +154,7 @@ fn saved_mob_binding_tracks_serialized_transfer_and_parked_levels() {
         );
         // Serialized portals discard the source owner before destination load.
         let state = game.take_transferred_entity_state(id);
-        game.entities.mobs.retain(|m| m.id != id);
+        game.entities.mobs.retain(|m| m.core.id != id);
         game.detach_entity(id);
         assert!(source.lock().unwrap().snapshot(&key).is_empty());
         game.enter_level(Dim::Nether).unwrap();
@@ -366,7 +366,7 @@ fn tnt_with_real_lifetime_accepts_first_store() {
         game.summon_with_nbt("minecraft:tnt", [0.5, 70.0, 0.5], "{}")
             .unwrap();
         game.lan_assign_ids();
-        let id = game.entities.tnts[0].id;
+        let id = game.entities.tnts[0].core.id;
         assert_eq!(value_key.set(game, Holder::Entity(id), 7), Ok(()));
     });
 }

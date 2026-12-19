@@ -94,7 +94,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .and_then(|m| {
                 m.extra
                     .effects
@@ -151,7 +151,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                     .map(|m| {
                         m.extra
                             .effects

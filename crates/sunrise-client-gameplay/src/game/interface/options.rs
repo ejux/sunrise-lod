@@ -19,6 +19,38 @@ use sunrise_gameplay_common::game::pack_finders_common::CommonGameExt1 as _;
 use winit::{event::MouseButton, keyboard::KeyCode, window::Fullscreen};
 
 const UNLIMITED_FRAMERATE: i32 = 260;
+
+/// A Sunrise setting that lowers the frame limit below vanilla's own (#7242), for the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum FrameCap {
+    /// The graphics settings' battery mode: 60 in a world, 30 elsewhere.
+    Battery,
+    /// A mod's `framerate_limit` hook.
+    Mod,
+}
+
+impl FrameCap {
+    /// How the debug overlay names it, after the limit.
+    pub(in crate::game) fn label(self) -> &'static str {
+        match self {
+            Self::Battery => "battery mode",
+            Self::Mod => "a mod",
+        }
+    }
+}
+
+/// Which Sunrise setting lowered `vanilla` (vanilla's own limit) to `hooked`: battery mode when
+/// it took the limit down to `battery`, else a mod's hook when that lowered it further. A limit
+/// no Sunrise setting lowered names nothing, nor does a mod that raised it.
+fn frame_cap(vanilla: i32, battery: i32, hooked: i32) -> Option<FrameCap> {
+    if hooked < battery {
+        Some(FrameCap::Mod)
+    } else if battery < vanilla && hooked == battery {
+        Some(FrameCap::Battery)
+    } else {
+        None
+    }
+}
 const SKIPPED_FRAME_RATE: i32 = 10;
 
 /// `CommonLinks.ACCESSIBILITY_HELP`, the Accessibility page's footer link.
@@ -132,6 +164,13 @@ impl crate::game::ClientGame<'_> {
     /// were opened: the recipe book's settings, World Options, the title or
     /// the pause menu.
     pub fn leave_options(&mut self) {
+        if let Some(crate::game::client_side::ParentScreen::Mod(parent_mod)) =
+            self.client.screen_parent_stack.pop()
+        {
+            self.apply_screen_keeping_parents(Screen::Mod, Some(&parent_mod));
+            self.show_calibration((0.0, 0.0));
+            return;
+        }
         let to_game = self.client.options_from_title;
         let back = if let Some(screen) = self.client.panel.recipes_settings_return.take() {
             screen
@@ -161,7 +200,6 @@ impl crate::game::ClientGame<'_> {
         // Gameplay keys must not stay held behind the options screen, where
         // bindings can also change before the physical key is released.
         self.clear_device_keys();
-        self.set_screen(Screen::Options);
         self.client.options_from_title = from_title;
         let minecart_improvements = self.minecart_improvements();
         let ui = &mut self.client.chat_ui.options;
@@ -169,6 +207,7 @@ impl crate::game::ClientGame<'_> {
         ui.capture_video_atlas(&self.client.settings);
         ui.minecart_improvements = minecart_improvements;
         ui.languages = lang::available(&[&self.common.pack.source]);
+        self.set_screen(Screen::Options);
         self.refresh_pack_lists();
         if let Page::NativeMod(index) = page {
             self.native_settings_refresh(index);
@@ -609,7 +648,7 @@ impl crate::game::ClientGame<'_> {
                     };
                     match mod_api::__private::create_config_screen(self, &id) {
                         Some(Ok(true)) => {
-                            self.client.native_mod_screen_parent = self.mod_screen_open(&id);
+                            self.mod_screen_open_child(&id);
                         }
                         Some(Err(reason)) => log::error!("mod {id}: {reason}"),
                         Some(Ok(false)) | None => {}
@@ -625,6 +664,9 @@ impl crate::game::ClientGame<'_> {
                 Event::Narrator => self.narrator_status_changed(),
             }
         }
+        // Settle any deferred Options subscreen transition immediately so input and drawing
+        // see the exact same identity, including the first click before the next draw.
+        self.settle_options_page();
         Ok(())
     }
     /// LanguageManager.setSelected + reload: translations, then re-wrap chat.
@@ -633,6 +675,9 @@ impl crate::game::ClientGame<'_> {
         self.refresh_remote_language();
         self.client.chat_ui.chat.rescale(&self.client.gui.atlas);
         self.client.creative_screen.0.forget_items();
+        // Text meshes keep the old language's translations and direction: they go stale, as on
+        // the resource reload vanilla's language switch is.
+        self.client.text_meshes.get_mut().clear();
     }
     /// Window.updateFullscreenIfChanged: only a changed option asks the
     /// window to change, so applying settings never undoes a fullscreen
@@ -861,6 +906,13 @@ impl crate::game::ClientGame<'_> {
     }
     /// `FramerateLimitTracker.getFramerateLimit` plus the mod override, where zero skips this render.
     pub(in crate::game) fn framerate_limit(&self) -> i32 {
+        self.framerate_limit_and_cap().0
+    }
+    /// [`Self::framerate_limit`], and the Sunrise setting that lowered it below what vanilla's
+    /// own limiter asks, if one did (#7242): battery mode, or a mod's framerate hook. Vanilla's
+    /// throttles (a menu without a world, an idle player, a minimized window) name nothing, as in
+    /// vanilla's overlay.
+    pub(in crate::game) fn framerate_limit_and_cap(&self) -> (i32, Option<FrameCap>) {
         let context = FrameContext {
             inactivity: if self.client.settings.inactivity_fps_limit == "minimized" {
                 InactivityFpsLimit::Minimized
@@ -892,9 +944,9 @@ impl crate::game::ClientGame<'_> {
                 || self.client.screen != super::Screen::Playing,
             has_overlay: false,
         };
-        let limit = framerate_limit(self.client.settings.max_fps as i32, context);
+        let vanilla = framerate_limit(self.client.settings.max_fps as i32, context);
         let limit = self.client.settings.sunrise.battery_limit(
-            limit,
+            vanilla,
             self.client.title.0.is_none(),
             self.client.focused,
         );
@@ -905,11 +957,12 @@ impl crate::game::ClientGame<'_> {
             self.client.title.0.is_none(),
             &mut hooked,
         );
-        if hooked >= 0 {
+        let hooked = if hooked >= 0 {
             hooked.min(UNLIMITED_FRAMERATE)
         } else {
             limit
-        }
+        };
+        (hooked, frame_cap(vanilla, limit, hooked))
     }
     /// `Minecraft.runTick`'s frame limiter: `FramerateLimiter.limitDisplayFPS`
     /// below 260 frames per second, sleeping then spin-waiting until the
@@ -938,5 +991,26 @@ impl crate::game::ClientGame<'_> {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_cap_tests {
+    use super::{FrameCap, frame_cap};
+
+    /// The overlay names the Sunrise setting that lowered vanilla's limit (#7242): battery mode
+    /// taking an unlimited 260 to 60, a mod lowering it further, and nothing for a limit vanilla's
+    /// own limiter set, a mod that raised it, or battery mode that changed nothing.
+    #[test]
+    fn the_cap_names_the_sunrise_setting_that_lowered_the_limit() {
+        assert_eq!(frame_cap(260, 60, 60), Some(FrameCap::Battery));
+        assert_eq!(frame_cap(260, 60, 30), Some(FrameCap::Mod));
+        assert_eq!(frame_cap(260, 260, 120), Some(FrameCap::Mod));
+        assert_eq!(frame_cap(260, 260, 260), None);
+        // Vanilla's own menu throttle, and battery mode with nothing to lower.
+        assert_eq!(frame_cap(60, 60, 60), None);
+        assert_eq!(frame_cap(30, 30, 30), None);
+        // A mod that raises the limit caps nothing.
+        assert_eq!(frame_cap(30, 30, 120), None);
     }
 }

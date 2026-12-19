@@ -63,6 +63,14 @@ pub trait PlayerSessionBackend {
     /// for a stale or unavailable player.
     fn player_text_filtering(&self, player: PlayerRef) -> Option<bool>;
     /// Side: server.
+    /// `ServerPlayer.clientInformation().language()`: the language the player's client
+    /// announced (`ClientInformation.language`, for example `"en_us"` or `"ja_jp"`).
+    /// Returns `"en_us"` (the `ClientInformation` default) for the player running the
+    /// server and for an acting player with no connection, as for a client that sent none.
+    /// None on a client or for a stale or unavailable player. The text borrows the host;
+    /// copy it only to keep it beyond that borrow.
+    fn player_language(&self, player: PlayerRef) -> Option<&str>;
+    /// Side: server.
     /// Borrows the compound mods keep on a server player (NeoForge's `Entity.getPersistentData`),
     /// saved as `NeoForgeData`. An explicitly empty compound is still present. Returns `None`
     /// if no compound is stored, the player is stale or unavailable, or this is a client.

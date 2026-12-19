@@ -333,7 +333,7 @@ fn a_gliding_mob_posts_elytra_glide_on_every_tenth_glide_tick() {
                 if t % 10 == 0 {
                     assert!(
                         matches!(glides[..], [MobEvent::GameEvent { source: 1, at, .. }]
-                        if *at == [m.position.x, m.position.y, m.position.z])
+                        if *at == [m.core.position.x, m.core.position.y, m.core.position.z])
                     );
                     glided_at.push(t);
                 } else {

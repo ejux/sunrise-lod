@@ -20,13 +20,13 @@ impl ClientGame<'_> {
         }
         for i in 0..self.common.entities.mobs.len() {
             let m = &mut self.common.entities.mobs[i];
-            let id = m.id;
+            let id = m.core.id;
             if !m.random_textures.due_generation(textures.generation(), id) {
                 continue;
             }
             let m = &self.common.entities.mobs[i];
             let seed = seed(m, self.common.persist.uuids.get(&id).copied());
-            let seen = (!m.random_textures.has_seen()).then(|| self.seen_at(m.position));
+            let seen = (!m.random_textures.has_seen()).then(|| self.seen_at(m.core.position));
             let names = sunrise_client::mobs::render::drawn_textures(m, self);
             choose(
                 &mut self.common.entities.mobs[i],

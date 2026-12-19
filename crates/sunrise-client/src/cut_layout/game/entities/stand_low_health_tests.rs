@@ -102,7 +102,7 @@ pub(crate) fn run_a_stand_breaks_on_low_health_only_through_damage_and_a_dead_on
             game.entities.dropped.clear();
             game.summon_with_nbt("minecraft:armor_stand", [0.5, 64.0, 0.5], nbt)
                 .unwrap();
-            let id = game.entities.armor_stands[0].id;
+            let id = game.entities.armor_stands[0].core.id;
             let mut elapsed_ticks = 0u32;
             for row in &rows[i..end] {
                 if let Some(tick) = row.step.strip_prefix("tick:") {
@@ -117,7 +117,7 @@ pub(crate) fn run_a_stand_breaks_on_low_health_only_through_damage_and_a_dead_on
                 } else {
                     panic!("unknown witness step {} in {case}", row.step);
                 }
-                let stand = game.entities.armor_stands.iter().find(|a| a.id == id);
+                let stand = game.entities.armor_stands.iter().find(|a| a.core.id == id);
                 assert_eq!(
                     stand.is_some(),
                     row.alive,

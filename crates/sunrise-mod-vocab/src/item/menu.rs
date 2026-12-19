@@ -1,6 +1,24 @@
 //! Moved here from the game so mods can name it.
 #[allow(unused_imports)]
 use crate::*;
+/// An opaque token for one opening of a menu, even if the window id is reused.
+/// Obtain it from [`crate::MenuRef::opening`] and send it in a typed play payload.
+/// It identifies an opening, not a permission to act. In the server handler, use the
+/// payload context's sending player and server host. Before applying the edit, check in order:
+///
+/// 1. [`player.container_menu(host)`](crate::PlayerRef::container_menu) returns a menu.
+/// 2. [`menu.opening(host)`](crate::MenuRef::opening) equals `Some(opening)`.
+/// 3. [`player.is_spectator(host)`](crate::PlayerRef::is_spectator) equals `Some(false)`.
+/// 4. [`menu.still_valid(host)`](crate::MenuRef::still_valid) equals `Some(true)`.
+///
+/// Discard the edit if any check fails. The validity read does not close the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sunrise_mod_api_macros::Wire)]
+// exhaustive: private fields keep the opening opaque.
+pub struct MenuOpening {
+    pub(crate) window: i32,
+    pub(crate) opening: u64,
+}
+
 /// One click on the local player's open menu, submitted with `MenuRef::click`.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, sunrise_mod_api_macros::Wire)]
@@ -432,36 +450,6 @@ pub struct AnvilUpdateEdits {
     pub material_cost: i32,
 }
 
-/// A mutable host that can run an anvil menu's listeners on its logical side.
-pub trait AnvilUpdateHost {
-    /// Borrows the active hook host for the duration of an anvil update.
-    fn anvil_update_host(&mut self) -> HostSide<'_>;
-}
-
-impl<H: ServerHost> AnvilUpdateHost for H {
-    fn anvil_update_host(&mut self) -> HostSide<'_> {
-        HostSide::Server(self)
-    }
-}
-
-impl AnvilUpdateHost for dyn ServerHost + '_ {
-    fn anvil_update_host(&mut self) -> HostSide<'_> {
-        HostSide::Server(self)
-    }
-}
-
-impl AnvilUpdateHost for dyn ClientHost + '_ {
-    fn anvil_update_host(&mut self) -> HostSide<'_> {
-        HostSide::Client(self)
-    }
-}
-
-impl AnvilUpdateHost for HostSide<'_> {
-    fn anvil_update_host(&mut self) -> HostSide<'_> {
-        self.reborrow()
-    }
-}
-
 impl PlayerRef {
     /// Side: both.
     /// Runs every mod's `anvil_update` listeners for a mod's own anvil menu, as NeoForge's
@@ -479,11 +467,11 @@ impl PlayerRef {
     /// Pass the active server or client hook host, or borrow its `HostSide`.
     pub fn anvil_update(
         self,
-        host: &mut (impl AnvilUpdateHost + ?Sized),
+        host: &mut (impl HostSideMut + ?Sized),
         pos: [i32; 3],
         inputs: &AnvilUpdateInputs<'_>,
     ) -> Option<AnvilUpdateEdits> {
-        match host.anvil_update_host() {
+        match host.host_side_mut() {
             HostSide::Server(host) => backend_mut_of(host)?.player_anvil_update(self, pos, inputs),
             HostSide::Client(host) => {
                 client_backend_mut_of(host)?.player_anvil_update(self, pos, inputs)

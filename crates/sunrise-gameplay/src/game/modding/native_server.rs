@@ -191,7 +191,7 @@ pub mod fake_action_tests {
         game.entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .health
     }

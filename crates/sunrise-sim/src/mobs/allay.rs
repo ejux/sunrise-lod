@@ -102,7 +102,10 @@ const JUKEBOX_LISTENER_RADIUS: i64 = 10;
 /// of the event are at most 10 apart (`BlockPos.distSqr`).
 pub fn hears_jukebox(m: &Mob, pos: [f64; 3]) -> bool {
     let block = |p: [f64; 3]| p.map(|v| i64::from(v.floor() as i32));
-    let (source, listener) = (block(pos), block([m.position.x, m.eye_y(), m.position.z]));
+    let (source, listener) = (
+        block(pos),
+        block([m.core.position.x, m.eye_y(), m.core.position.z]),
+    );
     let d = [0, 1, 2].map(|i| source[i] - listener[i]);
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= JUKEBOX_LISTENER_RADIUS * JUKEBOX_LISTENER_RADIUS
 }
@@ -151,7 +154,7 @@ fn stop_dancing_away(m: &mut Mob, w: &MobWorld) {
     let kept = m.extra.allay.as_ref().and_then(|st| st.jukebox);
     let stays = kept.is_some_and(|[x, y, z]| {
         let centre = Vec3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
-        centre.distance_squared(m.position) < f64::from(JUKEBOX_LISTENER_RADIUS as i32).powi(2)
+        centre.distance_squared(m.core.position) < f64::from(JUKEBOX_LISTENER_RADIUS as i32).powi(2)
             && &*w.facts.get(w.world.block(x, y, z)).name == "minecraft:jukebox"
     });
     if !stays {
@@ -250,9 +253,9 @@ pub fn register(m: &mut Mob) {
 /// `Entity.blockPosition`.
 fn block_pos(m: &Mob) -> [i32; 3] {
     [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ]
 }
 /// `Allay.VibrationUser.canReceiveVibration`: not without AI; with no liked
@@ -331,7 +334,7 @@ fn deposit(m: &mut Mob, cx: &Cx) -> Option<[f64; 3]> {
         return None;
     }
     let p = cx.w.selected_player().filter(|p| p.alive && !p.spectator)?;
-    (p.position.distance_squared(m.position) <= 64.0 * 64.0).then_some([
+    (p.position.distance_squared(m.core.position) <= 64.0 * 64.0).then_some([
         p.position.x,
         p.position.y,
         p.position.z,
@@ -395,9 +398,9 @@ impl Goal for StayClose {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         m.extra.point.is_none()
             && deposit(m, cx).is_some_and(|p| {
-                let d = (p[0] - m.position.x).powi(2)
-                    + (p[1] - m.position.y).powi(2)
-                    + (p[2] - m.position.z).powi(2);
+                let d = (p[0] - m.core.position.x).powi(2)
+                    + (p[1] - m.core.position.y).powi(2)
+                    + (p[2] - m.core.position.z).powi(2);
                 d >= 256.0
             })
     }
@@ -407,7 +410,7 @@ impl Goal for StayClose {
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         m.extra.point.is_none()
             && deposit(m, cx).is_some_and(|p| {
-                let at = [m.position.x, m.position.y, m.position.z];
+                let at = [m.core.position.x, m.core.position.y, m.core.position.z];
                 (0..3)
                     .map(|i| (p[i].floor() as i32 - at[i].floor() as i32).abs())
                     .sum::<i32>()
@@ -437,7 +440,7 @@ pub fn listen(
     dimension: &str,
     occluded: impl Fn([f64; 3], [f64; 3]) -> bool,
 ) {
-    let eye = [m.position.x, m.eye_y(), m.position.z];
+    let eye = [m.core.position.x, m.eye_y(), m.core.position.z];
     let Some(st) = m.extra.allay.as_ref() else {
         return;
     };
@@ -490,13 +493,13 @@ pub fn tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if let Some((info, travel)) = tick.started {
         events.push(MobEvent::Vibration {
             from: info.pos,
-            to: [m.position.x, m.eye_y(), m.position.z],
+            to: [m.core.position.x, m.eye_y(), m.core.position.z],
             ticks: travel,
             // `Allay.VibrationUser`: `new EntityPositionSource(allay,
             // allay.getEyeHeight())`.
             source: PositionSource::Entity {
-                id: m.id as i32,
-                y_offset: (m.eye_y() - m.position.y) as f32,
+                id: m.core.id as i32,
+                y_offset: (m.eye_y() - m.core.position.y) as f32,
             },
         });
     }

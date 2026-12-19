@@ -1209,11 +1209,47 @@ fn player_rules_take_their_hosts(
     let _: Option<bool> = player.can_harm(read, other);
     let _: Option<Option<PlayerRespawnConfig>> = player.respawn_config(read);
     let _: Option<bool> = player.text_filtering(read);
+    let _: Option<&str> = player.language(read);
     let _: Option<bool> = player.sleep_ignored(read);
     let _: Option<bool> = player.counts_for_sleep(read);
     let _: Option<i32> = player.sleep_timer(read);
     let _: bool = player.set_respawn_config(server, Some(config));
     let _: bool = player.set_sleep_timer(server, 0);
+}
+
+#[test]
+fn player_language_borrows_from_player_session_backend_and_defaults_to_none() {
+    struct LanguageHost {
+        player: PlayerRef,
+        language: String,
+    }
+    impl Backend for LanguageHost {}
+    impl Host for LanguageHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(crate::__private::backend_ref(self))
+        }
+    }
+    mod_api::impl_host_areas!(LanguageHost);
+    impl crate::prelude::PlayerSessionBackend for LanguageHost {
+        fn player_language(&self, player: PlayerRef) -> Option<&str> {
+            (player == self.player).then_some(self.language.as_str())
+        }
+    }
+    crate::impl_backend_areas!(LanguageHost, except(player_session));
+
+    struct EmptyHost;
+    impl Host for EmptyHost {}
+    mod_api::impl_host_areas!(EmptyHost);
+
+    let known = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(1), 7), 42);
+    let stale = crate::__private::game::player_ref(EntityRef::new(WorldEpoch::new(2), 7), 42);
+    let host = LanguageHost {
+        player: known,
+        language: "ja_jp".to_owned(),
+    };
+    assert_eq!(known.language(&host), Some("ja_jp"));
+    assert_eq!(stale.language(&host), None);
+    assert_eq!(known.language(&EmptyHost), None);
 }
 
 #[test]

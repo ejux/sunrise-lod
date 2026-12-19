@@ -206,7 +206,7 @@ pub(crate) fn ground(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> 
     game.entities
         .dropped
         .iter()
-        .find(|item| item.id == id)
+        .find(|item| item.core.id == id)
         .map(|item| item.stack.count)
 }
 
@@ -402,7 +402,7 @@ fn ground_state(
     game.entities
         .dropped
         .iter()
-        .find(|item| item.id == id)
+        .find(|item| item.core.id == id)
         .map(|item| {
             (
                 item.stack.item.to_string(),

@@ -217,6 +217,27 @@ impl<W: EntityMovementWorld<Error = io::Error>> EntityMovementWorld for EntityCo
     ) -> io::Result<()> {
         self.blocks.moving_colliders(entity, bounds, out)
     }
+    fn has_entity_collision(&mut self, entity: EntityIdentity, bounds: Aabb) -> io::Result<bool> {
+        if self.blocks.has_entity_collision(entity, bounds)? {
+            return Ok(true);
+        }
+        if self.entities.is_empty() {
+            return Ok(false);
+        }
+        let expanded = bounds.inflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
+        for &aabb in self.entities {
+            if aabb.intersects(expanded) {
+                if !aabb.min_position().is_finite() || !aabb.max_position().is_finite() {
+                    let _ = VoxelShape::from_box(aabb).map_err(io::Error::other)?;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn has_moving_collider(&mut self, entity: EntityIdentity, bounds: Aabb) -> io::Result<bool> {
+        self.blocks.has_moving_collider(entity, bounds)
+    }
 }
 impl<'a, W> EntityCollisions<'a, W>
 where
@@ -635,6 +656,14 @@ impl EntityMovementWorld for SceneCollisions<'_, '_> {
     ) -> io::Result<()> {
         crate::moving_colliders::near(entity, bounds, out);
         Ok(())
+    }
+    fn has_entity_collision(&mut self, _: EntityIdentity, _: Aabb) -> io::Result<bool> {
+        Ok(false)
+    }
+    fn has_moving_collider(&mut self, entity: EntityIdentity, bounds: Aabb) -> io::Result<bool> {
+        Ok(crate::moving_colliders::any_near_intersecting(
+            entity, bounds,
+        ))
     }
 }
 impl DynamicSupportWorld for SceneCollisions<'_, '_> {

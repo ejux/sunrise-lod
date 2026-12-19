@@ -32,8 +32,10 @@ cargo sunrise-mod check my_mod-0.1.0.smod
 Keep `my_mod-0.1.0.smod.sigstore.json` beside the downloaded package, or pass `--attestation <path>`.
 `check` validates the package without running its code. It verifies the signed SHA-256 and requires the
 signing workflow to be `sunrise-org/sunrise-mods/.github/workflows/release.yml` at a
-`refs/tags/release-v*` ref. An unsigned `.smod` fails this check; to check a local project before release,
+`refs/tags/release-v<number>` ref, where `<number>` is one or more digits only (`release-v1` and `release-v17` pass; `release-v1.2`, `release-vnext` and a branch ref such as `refs/heads/release-v1` are refused). An unsigned mod package fails this check; to check a local project before release,
 run `cargo sunrise-mod check` without a file from that project's folder.
+
+`check` decides that a file is a mod package from its contents, not only its name. A `.smod`, a file passed with `--kind mod` or `--kind native-mod`, and any ZIP archive with `sunrise-mod.toml` at its root are all checked as mod packages and need an attestation, whatever the file is called. Passing `--kind modpack` or `--kind resourcepack` for such an archive is an error. `--attestation` and `--repository` apply only to mod packages.
 
 The report shows the GitHub repository name and numeric ID, the signing workflow ref, and the source
 commit. Use `--repository <id>` to require a known numeric repository ID, even if that repository was
@@ -80,7 +82,9 @@ for the default store, `--jars <dir>` and the development home requirements.
 
 ## `release`
 
-Run from a mod's package folder in a registered repository with a clean Git working tree and `origin` pointing at GitHub.
+Run from a mod's package folder in a [registered repository](../../how-to/publish.md#registering-your-repository)
+with a clean Git working tree and `origin` pointing at GitHub. One registration covers the whole repository.
+Each package gets a registry project when its first release is reviewed and merged.
 The default version bump is `patch`. The version must increase and its tag must not already exist, either
 locally or on `origin`. A root package gets `v<version>` and `.github/workflows/sunrise-release.yml`; a
 subfolder package gets `<id>/v<version>` and `.github/workflows/sunrise-release-<id>.yml`. A native release

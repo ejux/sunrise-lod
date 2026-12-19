@@ -17,6 +17,17 @@ pub trait MenusBackend {
     /// Container id (0 for the player's inventory menu).
     fn menu_container_id(&self, menu: MenuRef) -> Option<i32>;
     /// Side: both.
+    /// The opening token for this live menu. Returns `None` for a stale or removed menu,
+    /// the player's inventory menu (window 0), or a peer without menu-extra revision 3.
+    /// Send it with a typed play payload and resolve it against the sending player,
+    /// not a player supplied in the payload.
+    fn menu_opening(&self, menu: MenuRef) -> Option<MenuOpening>;
+    /// Side: server.
+    /// The authoritative `AbstractContainerMenu.stillValid` result for this menu's player.
+    /// Returns `None` for a stale, foreign, removed or unavailable menu. Evaluates the
+    /// same rules as the server's menu input handlers, without closing an invalid menu.
+    fn menu_still_valid(&self, menu: MenuRef) -> Option<bool>;
+    /// Side: both.
     /// Registry menu type (`AbstractContainerMenu.getType`): `Some(Some(id))` for a
     /// supported registry-backed menu (such as `minecraft:furnace`, `minecraft:generic_9x3`, or
     /// a mod's menu type); `Some(None)` for the player's inventory menu and, on a client, a mount's inventory,
@@ -165,6 +176,13 @@ pub trait MenusClientBackend {
         &self,
         menu: MenuRef,
     ) -> Result<Option<Vec<MerchantOffer>>, LevelReadError>;
+    /// Side: client.
+    /// The number of slots currently accepted into the local player's open container or creative
+    /// screen's active quick-craft drag (`AbstractContainerScreen.isQuickCrafting` and
+    /// `quickCraftSlots.size()`). `Some(0)` means a quick-craft drag is active with no accepted
+    /// slots yet; `None` means no quick-craft drag is active on that screen and menu, or the
+    /// menu is stale or unavailable.
+    fn menu_quick_craft_slot_count(&self, menu: MenuRef) -> Option<usize>;
 }
 /// The handles' client writes of the `menus` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -198,6 +216,11 @@ pub trait MenusClientBackendMut {
     /// server is told (`ContainerClose`) and the screen goes. Refuses stale
     /// menus, non-client hosts and a menu whose screen is not open, such as
     /// the inventory menu while playing. A server closes a menu with `close_container`.
+    ///
+    /// Inside a client transaction, `true` accepts a close request for the current menu
+    /// instance. The packet and local close wait for the outermost commit; aborting or
+    /// replacing the menu discards the request. Canceling the packet does not cancel the
+    /// local close.
     fn menu_close(&mut self, menu: MenuRef) -> bool;
     /// Side: client.
     /// Press button `button` of the local player's open menu as a click on
@@ -209,6 +232,14 @@ pub trait MenusClientBackendMut {
     /// stale menus, non-client hosts and the inventory menu, which no server
     /// opened. True means sent, not that the menu took it.
     fn menu_click_button(&mut self, menu: MenuRef, button: i32) -> bool;
+    /// Side: client.
+    /// Abandons the local player's open container or creative screen's active quick-craft drag
+    /// (`AbstractContainerScreen.isQuickCrafting` / `quickCraftSlots`) without moving items or
+    /// sending a click, so the physical release reaches normal cleanup without committing the
+    /// abandoned drag or picking up another slot. Returns `true` when an active drag was
+    /// abandoned, or `false` (changing nothing) when no drag is active or the menu is stale or
+    /// unavailable.
+    fn menu_cancel_quick_craft(&mut self, menu: MenuRef) -> bool;
 }
 /// The handles' server writes of the `menus` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

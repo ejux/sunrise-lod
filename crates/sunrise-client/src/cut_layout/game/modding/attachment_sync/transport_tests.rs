@@ -1,9 +1,9 @@
 //! Attachment sync on the negotiated route (#813 step 4a), over the real integrated memory
 //! connection and LAN TCP: who is sent values, in which order, what a rollback and a stale
 //! epoch send, and what an oversized message does to the connection.
-use mod_api::AttachmentCodec;
 #[cfg(any())]
 use mod_api::{AttachmentAccess, AttachmentHolder, Attachments, Host};
+use mod_api::{AttachmentCodec, AttachmentSyncCodec};
 #[cfg(any())]
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -25,8 +25,16 @@ use sunrise_protocol::{
 const NAME: &str = "cut_layout::game::server_side::attachment_sync::transport_tests::attachment_sync_follows_the_negotiated_route";
 
 pub(super) const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |c| match c.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(mod_api::AttachmentError::Decode),
+    },
+};
+
+pub(super) const VALUE_SYNC_CODEC: AttachmentSyncCodec<i32> = AttachmentSyncCodec {
+    encode: |n, _, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |c, _| match c.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(mod_api::AttachmentError::Decode),
     },
@@ -34,8 +42,17 @@ pub(super) const VALUE_CODEC: AttachmentCodec<i32> = AttachmentCodec {
 
 #[cfg(any())]
 const BLOB_CODEC: AttachmentCodec<Vec<u8>> = AttachmentCodec {
-    encode: |bytes| Ok([("b".into(), Tag::ByteArray(bytes.clone()))].into()),
-    decode: |c| match c.get(&"b".into()) {
+    encode: |bytes, _| Ok(Some([("b".into(), Tag::ByteArray(bytes.clone()))].into())),
+    decode: |c, _| match c.get(&"b".into()) {
+        Some(Tag::ByteArray(bytes)) => Ok(bytes.clone()),
+        _ => Err(mod_api::AttachmentError::Decode),
+    },
+};
+
+#[cfg(any())]
+const BLOB_SYNC_CODEC: AttachmentSyncCodec<Vec<u8>> = AttachmentSyncCodec {
+    encode: |bytes, _, _| Ok(Some([("b".into(), Tag::ByteArray(bytes.clone()))].into())),
+    decode: |c, _| match c.get(&"b".into()) {
         Some(Tag::ByteArray(bytes)) => Ok(bytes.clone()),
         _ => Err(mod_api::AttachmentError::Decode),
     },
@@ -74,28 +91,30 @@ impl mod_api::Hooks for Route {
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:value", || 0i32)
                     .serialize(VALUE_CODEC)
-                    .sync(VALUE_CODEC),
+                    .sync(VALUE_SYNC_CODEC),
             )
             .unwrap();
         registrar
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:blob", Vec::<u8>::new)
                     .serialize(BLOB_CODEC)
-                    .sync(BLOB_CODEC),
+                    .sync(BLOB_SYNC_CODEC),
             )
             .unwrap();
         registrar
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:bad_nbt", || ()).sync(
-                    AttachmentCodec {
-                        encode: |_| {
-                            Ok([(
-                                "too_long".into(),
-                                Tag::String("x".repeat(65_536).as_str().into()),
-                            )]
-                            .into())
+                    AttachmentSyncCodec {
+                        encode: |_, _, _| {
+                            Ok(Some(
+                                [(
+                                    "too_long".into(),
+                                    Tag::String("x".repeat(65_536).as_str().into()),
+                                )]
+                                .into(),
+                            ))
                         },
-                        decode: |_| Ok(()),
+                        decode: |_, _| Ok(()),
                     },
                 ),
             )
@@ -104,12 +123,12 @@ impl mod_api::Hooks for Route {
             .register_attachment_type(
                 mod_api::AttachmentDescriptor::new("sync_route:panic", || PanickingValue(false))
                     .serialize(AttachmentCodec {
-                        encode: |_| Ok(Default::default()),
-                        decode: |_| Ok(PanickingValue(true)),
+                        encode: |_, _| Ok(Some(Default::default())),
+                        decode: |_, _| Ok(PanickingValue(true)),
                     })
-                    .sync(AttachmentCodec {
-                        encode: |_| std::panic::panic_any(PanickingValue(true)),
-                        decode: |_| unreachable!("the panicking encoder produced no payload"),
+                    .sync(AttachmentSyncCodec {
+                        encode: |_, _, _| std::panic::panic_any(PanickingValue(true)),
+                        decode: |_, _| unreachable!("the panicking encoder produced no payload"),
                     }),
             )
             .unwrap();
@@ -451,7 +470,10 @@ fn attachment_sync_follows_the_negotiated_route() {
                     let map = server
                         .attachment_map_quiet(Holder::Level, AttachmentAccess::Existing)
                         .unwrap();
-                    map.replace_contents(Attachments::from_nbt(map.try_to_nbt().unwrap()));
+                    map.replace_contents(Attachments::from_nbt(
+                        map.try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    ));
                 })
                 .unwrap();
 

@@ -73,9 +73,9 @@ impl ItemEntity {
         defer_spill: bool,
     ) -> ItemEnvironmentTick {
         let at = world.block(
-            self.position.x.floor() as i32,
-            (self.position.y + 0.1).floor() as i32,
-            self.position.z.floor() as i32,
+            self.core.position.x.floor() as i32,
+            (self.core.position.y + 0.1).floor() as i32,
+            self.core.position.z.floor() as i32,
         );
         let fluid = facts.get(at).fluid;
         let fire_immune = !can_be_hurt_by(&self.stack, "minecraft:in_fire");

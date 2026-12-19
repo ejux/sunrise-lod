@@ -190,7 +190,7 @@ pub(super) fn travel(
         pause,
         sunrise_world::travel::TravelMode::Water,
         |m, _, _, _| {
-            m.set_velocity(m.velocity.scale(0.9));
+            m.set_velocity(m.core.velocity.scale(0.9));
         },
     )
 }
@@ -224,14 +224,16 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld) {
     }
     f.scan = SCAN_RATE;
     let unreachable: Vec<u32> = f.unreachable.iter().map(|u| u.0).collect();
-    let eye = Vec3::new(m.position.x, m.eye_y(), m.position.z);
+    let eye = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
     let nearest = w
-        .nearby(m.position, DETECTION_DISTANCE, |s| {
+        .nearby(m.core.position, DETECTION_DISTANCE, |s| {
             can_eat(s.species, s.size)
                 && !unreachable.contains(&s.id)
                 && w.line_of_sight(eye, Vec3::new(s.position.x, s.eye_y, s.position.z))
         })
-        .find(|s| s.position.distance_squared(m.position) < DETECTION_DISTANCE * DETECTION_DISTANCE)
+        .find(|s| {
+            s.position.distance_squared(m.core.position) < DETECTION_DISTANCE * DETECTION_DISTANCE
+        })
         .map(|s| s.id);
     m.extra.frog.nearest = nearest;
 }
@@ -380,9 +382,9 @@ impl LaySpawn {
     }
     fn find(&mut self, m: &mut Mob, cx: &mut Cx) {
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         if cx.w.fluid(at[0], at[1], at[2]) == Fluid::Water {
             return;
@@ -414,9 +416,9 @@ impl LaySpawn {
             return;
         }
         let below = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32 - 1,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32 - 1,
+            m.core.position.z.floor() as i32,
         ];
         for d in HORIZONTAL {
             let rel = [below[0] + d[0], below[1], below[2] + d[1]];
@@ -440,7 +442,7 @@ impl LaySpawn {
                             f64::from(spawn[1]) + 0.5,
                             f64::from(spawn[2]) + 0.5,
                         ],
-                        source: m.id,
+                        source: m.core.id,
                         state,
                     });
                 }
@@ -641,7 +643,7 @@ impl Goal for ShootTongue {
         m.extra.frog.time += 1;
         match m.extra.frog.phase {
             Phase::MoveToTarget => {
-                if pos.distance_squared(m.position) < EATING_DISTANCE * EATING_DISTANCE {
+                if pos.distance_squared(m.core.position) < EATING_DISTANCE * EATING_DISTANCE {
                     // level.playSound(null, body, tongueSound, NEUTRAL, 2, 1).
                     cx.events.push(MobEvent::bound_sound(
                         m,
@@ -653,7 +655,7 @@ impl Goal for ShootTongue {
                     set_pose(m, sync::USING_TONGUE);
                     // `target.setDeltaMovement(vectorTo(frog).normalize().scale(0.75))`: the
                     // target's own motion is replaced, and it is drawn in.
-                    let pull = m.position.subtract(pos).normalize().scale(0.75);
+                    let pull = m.core.position.subtract(pos).normalize().scale(0.75);
                     cx.events.push(MobEvent::SetVelocity {
                         target: Who::Mob(id),
                         velocity: [pull.x, pull.y, pull.z],
@@ -860,7 +862,10 @@ impl LongJump {
             let Some((target, _)) = self.candidate(w, lr) else {
                 continue;
             };
-            let here = [m.position.x.floor() as i32, m.position.z.floor() as i32];
+            let here = [
+                m.core.position.x.floor() as i32,
+                m.core.position.z.floor() as i32,
+            ];
             // GoatAi's landing spot is LongJumpToRandomPos's default; the
             // frog's is FrogAi.isAcceptableLandingSpot.
             let acceptable = if m.species() == Species::Goat {
@@ -897,7 +902,7 @@ impl LongJump {
             if m.ground.on_ground {
                 // multiply(0.1F, 1.0, 0.1F): the float widened.
                 let slow = f64::from(0.1_f32);
-                m.velocity = m.velocity.multiply(Vec3::new(slow, 1.0, slow));
+                m.core.velocity = m.core.velocity.multiply(Vec3::new(slow, 1.0, slow));
                 let landing = if m.species() == Species::Goat {
                     "entity.goat.step"
                 } else {
@@ -984,9 +989,9 @@ impl Goal for LongJump {
         // checkExtraStartConditions: on the ground, not in water or lava or
         // on honey.
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         let can = m.ground.on_ground
             && !m.fluids.in_water
@@ -1001,9 +1006,9 @@ impl Goal for LongJump {
     fn start(&mut self, m: &mut Mob, _cx: &mut Cx) {
         // LongJumpToRandomPos.start.
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
         let (width, height) = if m.species() == Species::Goat {
             (GOAT_JUMP_WIDTH, GOAT_JUMP_HEIGHT)
@@ -1013,7 +1018,7 @@ impl Goal for LongJump {
         *self = Self {
             candidates: candidates([x, y, z], width, height),
             tries: FIND_JUMP_TRIES,
-            initial: Some(m.position),
+            initial: Some(m.core.position),
             ..Self::default()
         };
         // LongJumpToPreferredBlock.start: the frog's; a goat's activity is a
@@ -1041,7 +1046,7 @@ impl Goal for LongJump {
                 && (m.species() == Species::Goat || !m.fluids.in_water)
                 && self.in_air.is_some_and(|t| t <= MID_JUMP_DURATION);
         }
-        let valid = self.initial == Some(m.position)
+        let valid = self.initial == Some(m.core.position)
             && self.tries > 0
             && !m.fluids.in_water
             && !(self.chosen.is_none() && self.candidates.is_empty());
@@ -1080,7 +1085,7 @@ impl Goal for LongJump {
             .iter()
             .find(|e| e.id == "minecraft:jump_boost")
             .map_or(0.0, |e| f64::from(0.1_f32 * (e.amplifier + 1) as f32));
-        m.velocity = jump.scale((len + boost) / len);
+        m.core.velocity = jump.scale((len + boost) / len);
         self.mid_jump = true;
         // level.playSound(null, body, getJumpSound(body), NEUTRAL, 1, 1).
         let sound = MobEvent::bound_sound(m, jump_sound(m), SoundSource::Neutral, 1.0, 1.0);
@@ -1251,10 +1256,10 @@ mod tests {
             m.attrs.speed = 1.0;
             m.ai.speed = 0.25;
             m.yaw = 0.0;
-            m.velocity = Vec3::new(1.0, -0.5, 0.125);
+            m.core.velocity = Vec3::new(1.0, -0.5, 0.125);
             let mut test_level = crate::health::TestLevel::new(0);
             m.fluids.in_water = true;
-            m.position = Vec3::new(0.5, 80.0, 0.5);
+            m.core.position = Vec3::new(0.5, 80.0, 0.5);
             m.travel(
                 w,
                 &mut test_level.level(),
@@ -1263,9 +1268,21 @@ mod tests {
             );
             // (1, -0.5, 0.125) + (0, 0, getSpeed 0.25) = (1, -0.5, 0.375),
             // then * 0.9 = (0.9, -0.45, 0.3375).
-            assert!((m.velocity.x - 0.9).abs() < 1.0e-9, "{}", m.velocity.x);
-            assert!((m.velocity.y - -0.45).abs() < 1.0e-9, "{}", m.velocity.y);
-            assert!((m.velocity.z - 0.3375).abs() < 1.0e-9, "{}", m.velocity.z);
+            assert!(
+                (m.core.velocity.x - 0.9).abs() < 1.0e-9,
+                "{}",
+                m.core.velocity.x
+            );
+            assert!(
+                (m.core.velocity.y - -0.45).abs() < 1.0e-9,
+                "{}",
+                m.core.velocity.y
+            );
+            assert!(
+                (m.core.velocity.z - 0.3375).abs() < 1.0e-9,
+                "{}",
+                m.core.velocity.z
+            );
         });
         // Without a test world the closure does not run; there is nothing else to check.
         assert!(ran, "vanilla data is missing");
@@ -1276,22 +1293,22 @@ mod tests {
     #[test]
     fn a_frog_walks_its_legs_at_the_vanilla_rate() {
         let mut m = frog();
-        m.previous = m.position;
-        m.position.x += 0.02;
+        m.previous = m.core.position;
+        m.core.position.x += 0.02;
         m.update_walk_animation();
         assert!((m.limb_speed - 0.5 * 0.4).abs() < 1e-6, "{}", m.limb_speed);
         assert!((m.limb_position - m.limb_speed).abs() < 1e-6);
 
         let mut m = frog();
-        m.previous = m.position;
-        m.position.x += 0.1;
+        m.previous = m.core.position;
+        m.core.position.x += 0.1;
         m.update_walk_animation();
         assert!((m.limb_speed - 0.4).abs() < 1e-6, "{}", m.limb_speed);
 
         let mut m = frog();
         m.anim.states[JUMP].start(0.0);
-        m.previous = m.position;
-        m.position.x += 0.02;
+        m.previous = m.core.position;
+        m.core.position.x += 0.02;
         m.update_walk_animation();
         assert_eq!(m.limb_speed, 0.0);
     }
@@ -1506,7 +1523,7 @@ mod tests {
             },
             |w, _| {
                 let mut m = frog();
-                m.position = Vec3::new(8.5, 64.0, 8.5);
+                m.core.position = Vec3::new(8.5, 64.0, 8.5);
                 m.ground.on_ground = true;
                 set_pregnant(&mut m, true);
                 let mut lr = crate::health::TestLevel::new(3);

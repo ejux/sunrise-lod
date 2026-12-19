@@ -80,7 +80,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .dropped
                 .get(i)
-                .is_some_and(|row| row.join == location.join)
+                .is_some_and(|row| row.core.join == location.join)
         })
         .or_else(|| self.common.entities.dropped.locate(location.join))
     }
@@ -251,7 +251,7 @@ mod tests {
                 10,
             );
             let item = game
-                .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                 .unwrap();
             assert_eq!(guest.touch_item(game, item), Ok(0));
             assert_eq!(game.entities.dropped.len(), 1);
@@ -271,7 +271,7 @@ mod tests {
             let orb = |game: &crate::game::ServerGame<'_>, i: usize| {
                 mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[i].id).unwrap(),
+                    game.entity(game.entities.orbs[i].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap()
@@ -323,7 +323,7 @@ mod tests {
                 10,
             );
             let item = game
-                .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                 .unwrap();
             assert_eq!(player.touch_item(game, item), Ok(0));
             assert_eq!(game.entities.dropped.len(), 1);
@@ -345,7 +345,7 @@ mod tests {
             let orb = |game: &crate::game::ServerGame<'_>, i: usize| {
                 mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[i].id).unwrap(),
+                    game.entity(game.entities.orbs[i].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap()
@@ -413,7 +413,7 @@ mod tests {
                 game.add_orb([8.0, 64.0, 8.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -434,7 +434,7 @@ mod tests {
                 game.add_orb([3.0, 64.0, 5.0], 7);
                 let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                     game,
-                    game.entity(game.entities.orbs[0].id).unwrap(),
+                    game.entity(game.entities.orbs[0].core.id).unwrap(),
                 )
                 .unwrap()
                 .unwrap();
@@ -521,7 +521,7 @@ mod tests {
                     0,
                 );
                 let item = game
-                    .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                    .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                     .unwrap();
                 assert_eq!(player.touch_item(game, item), Ok(5));
                 assert_eq!(
@@ -589,7 +589,7 @@ mod tests {
                     0,
                 );
                 let item = game
-                    .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                    .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                     .unwrap();
                 assert_eq!(guest.touch_item(game, item), Ok(5));
                 assert_eq!(
@@ -666,11 +666,11 @@ mod tests {
             );
             game.add_orb([3.0, 64.0, 5.0], 7);
             let item = game
-                .item_entity(game.entity(game.entities.dropped[0].id).unwrap())
+                .item_entity(game.entity(game.entities.dropped[0].core.id).unwrap())
                 .unwrap();
             let orb = mod_api::prelude::EntitiesServerHost::experience_orb(
                 game,
-                game.entity(game.entities.orbs[0].id).unwrap(),
+                game.entity(game.entities.orbs[0].core.id).unwrap(),
             )
             .unwrap()
             .unwrap();

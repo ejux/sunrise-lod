@@ -34,6 +34,7 @@ impl crate::game::ClientGame<'_> {
             let mut access = ClientBlockEntityAccess {
                 game: self,
                 subject,
+                kind: Some(id),
             };
             sunrise_gameplay_common::game::native_hooks::native_block_entity_on_load(
                 mod_api::__private::BlockEntityOnLoadCall {

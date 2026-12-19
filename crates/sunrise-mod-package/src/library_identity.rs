@@ -1,6 +1,12 @@
 //! Native library build identity, shared by the game's library loader and the SDK/registry tools.
 use sha2::{Digest, Sha256};
 
+/// Canonical build identity for a built-in library mod (`library = true`), shared by the native
+/// builder when seeding dependency hashes and by `sunrise-mod-host` when verifying them at load.
+pub fn builtin_identity(build_id: &str, id: &str, version: &str) -> String {
+    format!("{build_id}:{id}:{version}")
+}
+
 /// A native library's build identity, which the builder stamps on the library, the build record
 /// keeps and the loader compares, fields separated by spaces:
 /// `<build> <mod id> <version> <rustc> <source> <dependencies> <panic strategy>`.

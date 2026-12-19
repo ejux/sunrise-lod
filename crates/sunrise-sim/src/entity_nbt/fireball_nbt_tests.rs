@@ -42,7 +42,7 @@ fn a_fireball_round_trips_its_flight() {
     ]);
     let p = fireball_from_nbt(&raw, None).unwrap();
     assert_eq!(p.kind, ProjectileKind::LargeFireball { power: 4 });
-    assert_eq!((p.velocity.z, p.acceleration), (1.0, 0.0));
+    assert_eq!((p.core.velocity.z, p.acceleration), (1.0, 0.0));
     let back = fireball_to_nbt(&p, [1, 2, 3, 4], None, None, &Default::default()).unwrap();
     assert_eq!(number(back.get("ExplosionPower")), Some(4));
     assert_eq!(float(back.get("acceleration_power")), Some(0.0));
@@ -290,7 +290,7 @@ fn a_painting_keeps_its_saved_pitch_and_takes_its_yaw_from_the_facing() {
             id: 1,
             pos,
             facing,
-            variant: variant.unwrap().into(),
+            variant: variant.map(Into::into),
             asset: None,
             width: 1,
             height: 1,
@@ -522,7 +522,7 @@ fn thrown_item_projectiles_round_trip_their_flight_item_and_owner() {
         (ProjectileKind::EnderPearl, "minecraft:ender_pearl"),
     ] {
         let mut p = Projectile::new(kind.clone(), Vec3::new(1.5, 70.0, -2.5), Some(Who::Player));
-        (p.velocity, p.left_owner, p.age) = (Vec3::new(0.3, -0.1, 1.2), true, 4);
+        (p.core.velocity, p.left_owner, p.age) = (Vec3::new(0.3, -0.1, 1.2), true, 4);
         p.has_been_shot = true;
         [p.yaw, p.pitch] = [30.0, -10.0];
         let tag = throwable_to_nbt(&p, [1, 2, 3, 4], player, None, &Default::default()).unwrap();
@@ -534,7 +534,10 @@ fn thrown_item_projectiles_round_trip_their_flight_item_and_owner() {
         assert_eq!(uuid_from_tag(tag.get("Owner")), player);
         let back = throwable_from_nbt(&tag, player).unwrap();
         assert_eq!((back.kind, back.owner), (kind, Some(Who::Player)));
-        assert_eq!((back.position, back.velocity), (p.position, p.velocity));
+        assert_eq!(
+            (back.core.position, back.core.velocity),
+            (p.core.position, p.core.velocity)
+        );
         assert_eq!(
             ([back.yaw, back.pitch], back.left_owner),
             ([30.0, -10.0], true)
@@ -542,7 +545,7 @@ fn thrown_item_projectiles_round_trip_their_flight_item_and_owner() {
         // an owner who is not here keeps their UUID through a moved resave.
         let mut away = throwable_from_nbt(&tag, Some([9; 4])).unwrap();
         assert_eq!((away.owner, away.owner_uuid), (None, player));
-        away.position.y += 3.0;
+        away.core.position.y += 3.0;
         let resaved =
             throwable_to_nbt(&away, [1; 4], away.owner_uuid, None, &Default::default()).unwrap();
         assert_eq!(uuid_from_tag(resaved.get("Owner")), player);

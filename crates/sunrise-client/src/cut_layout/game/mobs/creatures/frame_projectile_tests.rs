@@ -125,7 +125,10 @@ fn a_fixed_frame_refuses_the_arrow() {
     // The frame took the arrow's hit and refused it, so the arrow turned back
     // (`AbstractArrow.onHitEntity`'s deflection) instead of reaching the wall.
     assert!(
-        game.entities.projectiles.iter().all(|p| p.position.x < 3.9),
+        game.entities
+            .projectiles
+            .iter()
+            .all(|p| p.core.position.x < 3.9),
         "the arrow went through the frame"
     );
 }

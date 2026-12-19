@@ -19,7 +19,7 @@ impl ItemCells {
             list.clear();
         }
         for (i, item) in items.iter().enumerate() {
-            self.add(i, item.position);
+            self.add(i, item.core.position);
         }
         self.cells.retain(|_, list| !list.is_empty());
     }
@@ -30,7 +30,7 @@ impl ItemCells {
         }
         for (i, item) in items.iter().enumerate() {
             if !removed[i] {
-                self.add(i, item.position);
+                self.add(i, item.core.position);
             }
         }
         self.cells.retain(|_, list| !list.is_empty());
@@ -176,8 +176,8 @@ where
             .wrapping_add(i32::from(age_is_ticked && to == i));
         if items[from].stack.count == 0 {
             removed[from] = true;
-            cells.remove(from, items[from].position);
-            on_removed(items[from].id);
+            cells.remove(from, items[from].core.position);
+            on_removed(items[from].core.id);
         }
         if removed[i] {
             break;

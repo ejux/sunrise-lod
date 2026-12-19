@@ -185,7 +185,7 @@ impl crate::game::ClientGame<'_> {
             }
             Target::Mob(id) => sunrise_gameplay_common::game::native_living_body::body_kind_name(
                 sunrise_sim::health::LivingBody::Mob(
-                    self.common.entities.mobs.iter().find(|m| m.id == id)?,
+                    self.common.entities.mobs.iter().find(|m| m.core.id == id)?,
                 ),
             ),
             Target::Item(_) => "minecraft:item",
@@ -195,7 +195,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)?
+                .find(|p| p.core.id == id)?
                 .entity_type(),
             Target::Stand(_) => sunrise_gameplay_common::game::native_living_body::ARMOR_STAND,
             Target::General(id) => self
@@ -225,14 +225,14 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)?
+                .find(|b| b.core.id == id)?
                 .entity_type_name(),
             Target::Cart(id) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)?
+                .find(|c| c.core.id == id)?
                 .kind
                 .id(),
             Target::Other(id) => {
@@ -269,7 +269,7 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .kind
                     .type_key
             }
@@ -294,36 +294,36 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
-                .map(|m| [m.position.x, m.position.y, m.position.z]),
+                .find(|m| m.core.id == id)
+                .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z]),
             Target::Item(id) => self
                 .common
                 .entities
                 .dropped
                 .iter()
-                .find(|i| i.id == id)
-                .map(|i| [i.position.x, i.position.y, i.position.z]),
+                .find(|i| i.core.id == id)
+                .map(|i| [i.core.position.x, i.core.position.y, i.core.position.z]),
             Target::Orb(id) => self
                 .common
                 .entities
                 .orbs
                 .iter()
-                .find(|o| o.id == id)
-                .map(|o| [o.position.x, o.position.y, o.position.z]),
+                .find(|o| o.core.id == id)
+                .map(|o| [o.core.position.x, o.core.position.y, o.core.position.z]),
             Target::Projectile(id) => self
                 .common
                 .entities
                 .projectiles
                 .iter()
-                .find(|a| a.id == id)
-                .map(|a| [a.position.x, a.position.y, a.position.z]),
+                .find(|a| a.core.id == id)
+                .map(|a| [a.core.position.x, a.core.position.y, a.core.position.z]),
             Target::Stand(id) => self
                 .common
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
-                .map(|a| [a.position.x, a.position.y, a.position.z]),
+                .find(|a| a.core.id == id)
+                .map(|a| [a.core.position.x, a.core.position.y, a.core.position.z]),
             Target::Frame(id) => self
                 .common
                 .entities
@@ -357,15 +357,15 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
-                .map(|b| [b.position.x, b.position.y, b.position.z]),
+                .find(|b| b.core.id == id)
+                .map(|b| [b.core.position.x, b.core.position.y, b.core.position.z]),
             Target::Cart(id) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
-                .map(|c| [c.position.x, c.position.y, c.position.z]),
+                .find(|c| c.core.id == id)
+                .map(|c| [c.core.position.x, c.core.position.y, c.core.position.z]),
             Target::Other(id) => self
                 .client
                 .interactions
@@ -409,22 +409,22 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tnts
                 .iter()
-                .find(|t| t.id == id)
-                .map(|t| [t.position.x, t.position.y, t.position.z]),
+                .find(|t| t.core.id == id)
+                .map(|t| [t.core.position.x, t.core.position.y, t.core.position.z]),
             Target::Falling(id) => self
                 .common
                 .entities
                 .falling
                 .iter()
-                .find(|f| f.id == id)
-                .map(|f| [f.position.x, f.position.y, f.position.z]),
+                .find(|f| f.core.id == id)
+                .map(|f| [f.core.position.x, f.core.position.y, f.core.position.z]),
             Target::Rocket(id) => self
                 .common
                 .entities
                 .rockets
                 .iter()
-                .find(|r| r.id == id)
-                .map(|r| [r.position.x, r.position.y, r.position.z]),
+                .find(|r| r.core.id == id)
+                .map(|r| [r.core.position.x, r.core.position.y, r.core.position.z]),
             Target::Cloud(id) => self
                 .common
                 .entities
@@ -457,8 +457,8 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == id)
-                .map(|t| [t.position.x, t.position.y, t.position.z]),
+                .find(|t| t.core.id == id)
+                .map(|t| [t.core.position.x, t.core.position.y, t.core.position.z]),
             Target::Fangs(id) => self
                 .common
                 .entities
@@ -515,35 +515,35 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.head_pitch]),
             Target::Item(id) => self
                 .common
                 .entities
                 .dropped
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| a.rotation),
             Target::Orb(id) => self
                 .common
                 .entities
                 .orbs
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| a.rotation),
             Target::Projectile(id) => self
                 .common
                 .entities
                 .projectiles
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Stand(id) => self
                 .common
                 .entities
                 .armor_stands
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Frame(id) => self
                 .common
@@ -566,14 +566,14 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .boats
                 .iter()
-                .find(|b| b.id == id)
+                .find(|b| b.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Cart(id) => self
                 .common
                 .entities
                 .carts
                 .iter()
-                .find(|c| c.id == id)
+                .find(|c| c.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Fangs(id) => self
                 .common
@@ -610,7 +610,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .tnts
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| a.rotation),
             Target::Cushion(id) => self
                 .common
@@ -624,21 +624,21 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .falling
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| a.rotation),
             Target::Rocket(id) => self
                 .common
                 .entities
                 .rockets
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| a.rotation),
             Target::Trident(id) => self
                 .common
                 .entities
                 .tridents
                 .iter()
-                .find(|a| a.id == id)
+                .find(|a| a.core.id == id)
                 .map_or([0.0; 2], |a| [a.yaw, a.pitch]),
             Target::Spawner(id) => self
                 .common
@@ -755,14 +755,14 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == uid)
+                    .find(|m| m.core.id == uid)
                     .map(|m| sunrise_command::args::normalize(&m.kind.id)),
                 Target::Boat(uid) => self
                     .common
                     .entities
                     .boats
                     .iter()
-                    .find(|b| b.id == uid)
+                    .find(|b| b.core.id == uid)
                     .map(|b| b.entity_type()),
                 other => self.client_target_kind_name(other).map(str::to_owned),
             };

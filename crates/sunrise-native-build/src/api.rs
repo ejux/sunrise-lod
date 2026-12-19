@@ -37,7 +37,7 @@ pub fn main_rs(template: &str, mods: &[&sunrise_mod_package::Manifest]) -> Strin
         .map(|(i, m)| format!("        {:?} => mod_{i}::hooks,\n", m.id))
         .collect::<String>();
     let inventory = mods.iter().map(|m| format!(
-        "    mod_api::__private::native::BuiltMod {{ id: {:?}, version: {:?}, side: mod_api::Side::{:?}, builtin: false }},\n",
+        "    mod_api::__private::native::BuiltMod {{ id: {:?}, version: {:?}, side: mod_api::Side::{:?} }},\n",
         m.id, m.version.to_string(), m.side,
     )).collect::<String>();
     let markers = [
@@ -114,6 +114,10 @@ pub(crate) enum CargoSource {
     Sdk {
         package: &'static str,
         library: &'static str,
+    },
+    BuiltinLibrary {
+        package: String,
+        library: String,
     },
     Local {
         package: String,
@@ -246,6 +250,31 @@ impl<'a> Project<'a> {
         })
     }
 
+    fn builtin_library_entries(&self) -> impl Iterator<Item = (&CargoDependency, &str, &str)> {
+        self.dependencies
+            .iter()
+            .filter_map(|dep| match &dep.source {
+                CargoSource::BuiltinLibrary { package, library } if dep.kind == "dependencies" => {
+                    Some((dep, package.as_str(), library.as_str()))
+                }
+                _ => None,
+            })
+    }
+
+    /// The built-in library crates this mod links from the SDK: `(alias_crate_name, library_crate_name)`.
+    pub fn builtin_library_dependencies(&self) -> std::collections::BTreeSet<(String, String)> {
+        self.builtin_library_entries()
+            .map(|(dep, package, library)| {
+                let name = if dep.key == package {
+                    library.to_owned()
+                } else {
+                    dep.key.replace('-', "_")
+                };
+                (name, library.to_owned())
+            })
+            .collect()
+    }
+
     /// Whether the mod links its game internals facade, under any dependency alias.
     pub fn uses_internals(&self) -> bool {
         self.sdk_dependencies()
@@ -361,9 +390,18 @@ pub(crate) fn parse_dependencies(
                         let path = path.as_str().ok_or_else(|| {
                             cargo_error(format!("{key}: dependency path must be a string"))
                         })?;
-                        CargoSource::Local {
-                            package: package.into(),
-                            path: path.into(),
+                        if let Some(builtin_dir) =
+                            sunrise_mod_package::native_route::builtin_sdk_package(path)
+                        {
+                            CargoSource::BuiltinLibrary {
+                                package: package.into(),
+                                library: builtin_dir.replace('-', "_"),
+                            }
+                        } else {
+                            CargoSource::Local {
+                                package: package.into(),
+                                path: path.into(),
+                            }
                         }
                     } else {
                         let version = value
@@ -450,6 +488,19 @@ pub fn stage(
                 table.insert("internals".into(), value);
             }
         }
+        for (builtin, package, _) in project.builtin_library_entries() {
+            let table = builtin.table_mut(&mut manifest);
+            let dependency = table.get_mut(&builtin.key).expect("parsed dependency");
+            let mut rewritten = path_dep(&format!("../../builtin/{package}"));
+            if let Some(old) = dependency.as_table() {
+                for key in ["package", "features", "default-features"] {
+                    if let Some(value) = old.get(key) {
+                        rewritten.insert(key.into(), value.clone());
+                    }
+                }
+            }
+            *dependency = toml::Value::Table(rewritten);
+        }
         let targets: Vec<_> = declared[index]
             .iter()
             .map(|dependency| super::dependencies::Package {
@@ -488,6 +539,166 @@ mod tests {
         super::super::tests::write_bundle(&dir, "example", "");
         fs::write(dir.join("Cargo.toml"), "[package]\nname='example-mod'\nversion='9.0.0'\nedition='2024'\n[dependencies]\nsunrise-mod-api={path='.sunrise/sdk/api/crates/sunrise-mod-api'}\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn builtin_library_cargo_dep_requires_matching_manifest_dependency_by_mod_id() {
+        let dir = super::super::tests::dir("builtin-lib-dep-check");
+        // Built-in library whose mod id differs from its crate name (`gecko_id` vs `geckolib`).
+        let mut sdk: super::super::prebuilt::Identity = serde_json::from_str(
+            r#"{
+              "commit": "deadbeef",
+              "rustc": "rustc 1.90.0",
+              "target": "x86_64-unknown-linux-gnu",
+              "side": "client",
+              "registry_lock": "",
+              "registry_patches": {},
+              "native_links": [],
+              "builtin_libraries": [{
+                "id": "gecko_id",
+                "package": "geckolib",
+                "crate": "geckolib",
+                "version": "5.0.0",
+                "side": "both",
+                "dir": "extras/libraries/geckolib"
+              }],
+              "facade_crates": [],
+              "game_features": [],
+              "slices": { "runtime": [], "api": [], "engine": [] }
+            }"#,
+        )
+        .unwrap();
+        let mut libs = std::collections::HashMap::new();
+        libs.insert("geckolib".into(), dir.join("libgeckolib.rlib"));
+
+        // 1. Declaring the crate name (`geckolib`) instead of the mod id (`gecko_id`) is refused.
+        super::super::tests::write_bundle(&dir, "addon_wrong_key", "");
+        let base_toml = fs::read_to_string(dir.join("sunrise-mod.toml")).unwrap();
+        fs::write(
+            dir.join("sunrise-mod.toml"),
+            format!("{base_toml}\n[dependencies]\ngeckolib = \"^5\"\n"),
+        )
+        .unwrap();
+        let cargo_toml = "[package]\nname='addon-missing'\nversion='1.0.0'\nedition='2024'\n[dependencies]\nsunrise-mod-api={path='.sunrise/sdk/api/crates/sunrise-mod-api'}\ngeckolib={path='.sunrise/sdk/api/builtin/geckolib'}\n";
+        fs::write(dir.join("Cargo.toml"), cargo_toml).unwrap();
+        let bundle = Bundle {
+            dir: dir.clone(),
+            manifest: sunrise_mod_package::Manifest::parse(
+                &fs::read_to_string(dir.join("sunrise-mod.toml")).unwrap(),
+            )
+            .unwrap(),
+        };
+        let project = Project::read(&bundle).unwrap();
+        let mut identities = super::super::library_record::Identities::default();
+        let err = super::super::prebuilt::validate_and_seed_builtins(
+            &sdk,
+            &[project],
+            &[0],
+            &libs,
+            &mut identities,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("E_BUILTIN_DEP_UNDECLARED"),
+            "expected E_BUILTIN_DEP_UNDECLARED, got: {err}"
+        );
+
+        // 2. Both required and optional built-in deps go through `build_dependencies` ->
+        //    `validate_and_seed_builtins` -> `linked_dependency_ids` -> stamped identity, and
+        //    produce the exact `builtin_identity` hash checked by `native_libraries::verify_dependencies`.
+        sdk.builtin_libraries[0].id = "geckolib".into();
+        for (label, dep_line, expect_in_build_deps) in [
+            ("required", r#"geckolib = "^5""#, false),
+            (
+                "optional",
+                r#"geckolib = { version = "^5", optional = true }"#,
+                true,
+            ),
+        ] {
+            let dir2 = super::super::tests::dir(&format!("builtin-lib-dep-ok-{label}"));
+            super::super::tests::write_bundle(&dir2, "addon_ok", "");
+            let base_toml2 = fs::read_to_string(dir2.join("sunrise-mod.toml")).unwrap();
+            fs::write(
+                dir2.join("sunrise-mod.toml"),
+                format!("{base_toml2}\n[dependencies]\n{dep_line}\n"),
+            )
+            .unwrap();
+            fs::write(dir2.join("Cargo.toml"), cargo_toml).unwrap();
+            let bundle2 = Bundle {
+                dir: dir2.clone(),
+                manifest: sunrise_mod_package::Manifest::parse(
+                    &fs::read_to_string(dir2.join("sunrise-mod.toml")).unwrap(),
+                )
+                .unwrap(),
+            };
+            let project2 = Project::read(&bundle2).unwrap();
+            let declared = sunrise_mod_package::dependencies::build_dependencies(
+                &bundle2.manifest,
+                sunrise_mod_package::manifest::Side::Client,
+                |id| id == bundle2.manifest.id,
+            );
+            assert_eq!(
+                declared.iter().any(|d| d.id == "geckolib"),
+                expect_in_build_deps
+            );
+
+            sdk.builtin_libraries[0].version = "5.0.0".into();
+            let mut id_a = super::super::library_record::Identities::default();
+            super::super::prebuilt::validate_and_seed_builtins(
+                &sdk,
+                std::slice::from_ref(&project2),
+                &[0],
+                &libs,
+                &mut id_a,
+            )
+            .unwrap();
+            let linked = super::super::prebuilt::linked_dependency_ids(&declared, &project2, &sdk);
+            assert_eq!(linked, vec!["geckolib"], "case {label}");
+            let stamped_a = id_a.next(
+                sdk.commit(),
+                "addon_ok",
+                "1.0.0",
+                "src",
+                linked.iter().copied(),
+            );
+            let parsed = sunrise_mod_package::library_identity::LibraryIdentity::parse(
+                id_a.recorded("addon_ok"),
+            )
+            .expect("valid stamped identity");
+            let deps = parsed.dependencies().expect("valid dependencies field");
+            let expected_builtin = sunrise_mod_package::library_identity::builtin_identity(
+                sdk.commit(),
+                "geckolib",
+                "5.0.0",
+            );
+            let expected_hash = format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(expected_builtin.as_bytes())
+            );
+            assert_eq!(deps, vec![("geckolib", expected_hash.as_str())]);
+
+            // Changing the built-in version changes the stamped dependent identity.
+            sdk.builtin_libraries[0].version = "5.0.1".into();
+            let mut id_b = super::super::library_record::Identities::default();
+            super::super::prebuilt::validate_and_seed_builtins(
+                &sdk,
+                std::slice::from_ref(&project2),
+                &[0],
+                &libs,
+                &mut id_b,
+            )
+            .unwrap();
+            let linked_b =
+                super::super::prebuilt::linked_dependency_ids(&declared, &project2, &sdk);
+            let stamped_b = id_b.next(
+                sdk.commit(),
+                "addon_ok",
+                "1.0.0",
+                "src",
+                linked_b.iter().copied(),
+            );
+            assert_ne!(stamped_a, stamped_b);
+        }
     }
 
     #[test]
@@ -690,8 +901,8 @@ mod tests {
             assert_eq!(
                 inventory,
                 &[
-                    "    mod_api::__private::native::BuiltMod { id: \"base\", version: \"1.2.3\", side: mod_api::Side::Both, builtin: false },",
-                    "    mod_api::__private::native::BuiltMod { id: \"extra\", version: \"2.0.0\", side: mod_api::Side::Client, builtin: false },",
+                    "    mod_api::__private::native::BuiltMod { id: \"base\", version: \"1.2.3\", side: mod_api::Side::Both },",
+                    "    mod_api::__private::native::BuiltMod { id: \"extra\", version: \"2.0.0\", side: mod_api::Side::Client },",
                 ][..count]
             );
         }

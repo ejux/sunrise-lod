@@ -274,8 +274,8 @@ pub fn held_count(m: &Mob) -> u32 {
 /// done (`afterSneeze`'s particle).
 pub fn set_flags(m: &mut Mob, flags: u8) {
     if flag(m, FLAG_SNEEZE) && flags & FLAG_SNEEZE == 0 {
-        let at = [m.position.x, m.position.y, m.position.z];
-        let particle = sneeze_particle(at, m.width(), m.body_yaw, m.eye_y(), m.velocity);
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+        let particle = sneeze_particle(at, m.width(), m.body_yaw, m.eye_y(), m.core.velocity);
         st(m).sneezed = Some(particle);
     }
     st(m).flags = flags;
@@ -310,7 +310,7 @@ pub fn effects(m: &mut Mob) -> (Option<Crumbs>, Option<([f64; 3], [f64; 3])>) {
 /// `Entity.playSound`: at the feet, never from a silent mob.
 fn play(m: &Mob, sound: &'static str, volume: f32, pitch: f32, events: &mut Vec<MobEvent>) {
     if !m.silent {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::Sound(sound, at, volume, pitch));
     }
 }
@@ -344,7 +344,7 @@ fn handle_roll(m: &mut Mob, server: bool) {
     if counter > 32 {
         set_flag(m, FLAG_ROLL, false);
     } else if server {
-        let movement = m.velocity;
+        let movement = m.core.velocity;
         if counter == 1 {
             let angle = m.yaw * DEG_TO_RAD;
             let multiplier = if m.is_baby() { 0.1_f32 } else { 0.2_f32 };
@@ -353,13 +353,13 @@ fn handle_roll(m: &mut Mob, server: bool) {
                 movement.z + f64::from(angle.mcos() * multiplier),
             ];
             st(m).roll_delta = delta;
-            m.velocity = Vec3::new(delta[0], 0.27, delta[1]);
+            m.core.velocity = Vec3::new(delta[0], 0.27, delta[1]);
         } else if counter != 7 && counter != 15 && counter != 23 {
             let [x, z] = st(m).roll_delta;
-            m.velocity = Vec3::new(x, movement.y, z);
+            m.core.velocity = Vec3::new(x, movement.y, z);
         } else {
             let y = if m.ground.on_ground { 0.27 } else { movement.y };
-            m.velocity = Vec3::new(0.0, y, 0.0);
+            m.core.velocity = Vec3::new(0.0, y, 0.0);
         }
     }
 }
@@ -407,7 +407,7 @@ fn handle_eating(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
 fn crumbs(m: &mut Mob) -> Crumbs {
     let (x_rot, y_rot) = (-m.head_pitch * DEG_TO_RAD, -m.yaw * DEG_TO_RAD);
     let body = -m.body_yaw * DEG_TO_RAD;
-    let (x, y, z) = (m.position.x, m.eye_y() + 1.0, m.position.z);
+    let (x, y, z) = (m.core.position.x, m.eye_y() + 1.0, m.core.position.z);
     (0..6)
         .map(|_| {
             let r = &mut m.random;
@@ -443,13 +443,13 @@ fn sneeze_particle(
 /// `Panda.afterSneeze`: the particle, the sound, a start for the grown pandas
 /// about, and a slime ball one sneeze in 700.
 fn after_sneeze(m: &mut Mob, events: &mut Vec<MobEvent>) {
-    let at = [m.position.x, m.position.y, m.position.z];
-    let particle = sneeze_particle(at, m.width(), m.body_yaw, m.eye_y(), m.velocity);
+    let at = [m.core.position.x, m.core.position.y, m.core.position.z];
+    let particle = sneeze_particle(at, m.width(), m.body_yaw, m.eye_y(), m.core.velocity);
     st(m).sneezed = Some(particle);
     play(m, "entity.panda.sneeze", 1.0, 1.0, events);
-    events.push(MobEvent::PandaSneezed { mob: m.id });
+    events.push(MobEvent::PandaSneezed { mob: m.core.id });
     events.push(MobEvent::GiftLoot {
-        mob: m.id,
+        mob: m.core.id,
         table: "minecraft:gameplay/panda_sneeze",
         at,
     });
@@ -742,9 +742,9 @@ impl PandaBreed {
     /// `canFindBamboo`: any bamboo within 7 blocks and 2 up.
     fn can_find_bamboo(m: &Mob, w: &MobWorld) -> bool {
         let at = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         (0..3).any(|y| {
             (-7..=7).any(|x| {
@@ -891,10 +891,10 @@ impl Goal for PandaSit {
         if let Some(item) = super::finalize::item(m, super::finalize::MAINHAND) {
             let count = held_count(m);
             cx.events.push(MobEvent::DropItem {
-                mob: m.id,
+                mob: m.core.id,
                 item,
                 count,
-                at: [m.position.x, m.position.y, m.position.z],
+                at: [m.core.position.x, m.core.position.y, m.core.position.z],
             });
             super::drops::clear_slot(m, "mainhand");
             let wait = if is_lazy(m) {
@@ -1055,10 +1055,10 @@ impl Goal for PandaRoll {
         let (x_dir, z_dir) = (-angle.msin(), angle.mcos());
         let step = |d: f32| if d.abs() > 0.5 { d.signum() as i32 } else { 0 };
         let (x, z) = (
-            m.position.x.floor() as i32 + step(x_dir),
-            m.position.z.floor() as i32 + step(z_dir),
+            m.core.position.x.floor() as i32 + step(x_dir),
+            m.core.position.z.floor() as i32 + step(z_dir),
         );
-        let below = m.position.y.floor() as i32 - 1;
+        let below = m.core.position.y.floor() as i32 - 1;
         if cx.w.facts.is_air(cx.w.world.block(x, below, z)) {
             return true;
         }

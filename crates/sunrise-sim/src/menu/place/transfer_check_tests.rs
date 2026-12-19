@@ -92,6 +92,7 @@ fn a_renamed_plank_fills_one_stick_cell() {
                     extra: None,
                     components: None,
                 },
+                mirrored: true,
             },
         ));
         let env = Env {

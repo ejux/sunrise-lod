@@ -38,7 +38,7 @@ fn piglin_admire_preserves_components_on_death_and_finish() {
                 g.entities.mobs[0].extra.age = 0;
                 let expected = stack(sword);
                 if sword {
-                    let id = g.entities.mobs[0].id;
+                    let id = g.entities.mobs[0].core.id;
                     g.creatures.ticked.insert(id);
                     g.spawn_item(expected.clone(), [0.0, 100.0, 0.0], [0.0; 3], 0);
                     g.piglin_pickups();
@@ -52,7 +52,7 @@ fn piglin_admire_preserves_components_on_death_and_finish() {
                 g.mob_die(&corpse);
                 assert!(g.entities.dropped.iter().any(|d| d.stack.count == 1 && d.stack.same_item_same_components(&expected)));
                 if sword {
-                    let id = g.entities.mobs[0].id;
+                    let id = g.entities.mobs[0].core.id;
                     g.finish_admiring(id);
                     let kept = item_stack(&g.entities.mobs[0], 0).unwrap();
                     assert!(kept.same_item_same_components(&expected));
@@ -89,7 +89,7 @@ fn piglin_admire_hit_keeps_baby_gold_and_cancels_adult_barter() {
                 );
                 g.entities.mobs[0].extra.age = if baby { -24000 } else { 0 };
                 g.entities.mobs[0].extra.set_main_hand(None);
-                let id = g.entities.mobs[0].id;
+                let id = g.entities.mobs[0].core.id;
                 g.creatures.ticked.insert(id);
                 g.spawn_item(
                     ItemStack::new("minecraft:gold_ingot", 1),

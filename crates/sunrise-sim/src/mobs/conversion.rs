@@ -75,12 +75,12 @@ pub fn pig_thunder_hit(from: &mut Mob, to: &mut Mob) {
 /// inside its AI step (`Mob.convertTo` runs then, before `travel`): `source` takes its
 /// position, rotation and motion from `at`, the mob as it was when it converted.
 pub fn motion_at(source: &mut Mob, at: &Mob) {
-    source.position = at.position;
+    source.core.position = at.core.position;
     source.yaw = at.yaw;
     source.head_yaw = at.head_yaw;
     source.head_pitch = at.head_pitch;
     source.body_yaw = at.body_yaw;
-    source.velocity = at.velocity;
+    source.core.velocity = at.core.velocity;
     source.fall_distance = at.fall_distance;
     source.extra.fall_flying = at.extra.fall_flying;
     source.ground.on_ground = at.ground.on_ground;
@@ -92,15 +92,15 @@ pub fn motion_at(source: &mut Mob, at: &Mob) {
 /// effects, age, name and flags. Its health stays its own type's.
 pub fn single(from: &Mob, to: &mut Mob, params: Params) {
     // copyPosition, setDeltaMovement and the old mob's vehicle.
-    to.position = from.position;
-    to.previous = from.position;
+    to.core.position = from.core.position;
+    to.previous = from.core.position;
     to.yaw = from.yaw;
     to.previous_yaw = from.yaw;
     to.head_yaw = from.head_yaw;
     to.previous_head_yaw = from.head_yaw;
     to.head_pitch = from.head_pitch;
     to.previous_head_pitch = from.head_pitch;
-    to.velocity = from.velocity;
+    to.core.velocity = from.core.velocity;
     to.extra.mount = from.extra.mount;
     to.extra.passenger = from.extra.passenger;
     if params.keep_equipment {

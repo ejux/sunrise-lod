@@ -46,7 +46,7 @@ fn a_discarded_trident_does_not_apply_its_captured_impact() {
             .unwrap();
         game.world.set(1, 64, 0, water).unwrap();
         let mut t = ThrownTrident::remote(71, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
-        t.velocity = Vec3::new(4.0, 0.0, 0.0);
+        t.core.velocity = Vec3::new(4.0, 0.0, 0.0);
         t.fire_ticks = 100;
         t.owner = 7;
         t.left_owner = true;
@@ -123,7 +123,7 @@ fn a_refused_trident_contact_keeps_the_contact_and_finishes_the_tick() {
         assert_eq!(game.entity_position(handle), Some([2.0, 64.5, 0.5]));
         let live = &game.entities.tridents[0];
         assert_eq!(
-            live.velocity,
+            live.core.velocity,
             Vec3::new(4.0 * f64::from(0.99_f32), -0.05, 0.0)
         );
         assert_eq!(live.shake, 0);

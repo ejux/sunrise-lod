@@ -1,4 +1,4 @@
-use super::{damage_post, damage_pre, incoming_damage};
+use super::{damage_post, damage_pre, incoming_damage, knockback};
 use mod_api::{
     DamageContainerView, Flow, HitHost, Hooks, LivingDamagePostEvent, LivingDamagePreEvent,
     LivingIncomingDamageEvent, ModEntry, Mods, Reduction,
@@ -632,4 +632,81 @@ fn production_crash_hook_contains_reduction_panics_on_server_thread() {
     handle.join().expect("server thread must not panic");
     assert_eq!(payload_drops.load(Ordering::Relaxed), 1);
     assert_eq!(panic_runs.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn knockback_reads_a_held_override_past_a_malformed_component() {
+    use mod_api::{Component, LevelRandomHost, LivingKnockbackEvent, Tag};
+    use sunrise_sim::health::{Attack, Knock};
+
+    struct Note;
+    impl Component for Note {
+        type Value = i32;
+        fn id(&self) -> &str {
+            "test:note"
+        }
+        fn decode(&self, value: &Tag) -> Option<i32> {
+            match value {
+                Tag::Int(value) => Some(*value),
+                _ => None,
+            }
+        }
+        fn encode(&self, value: i32) -> Tag {
+            Tag::Int(value)
+        }
+    }
+
+    struct ReadsMain(Arc<Mutex<Vec<(Option<i32>, Option<i32>, usize)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for ReadsMain {
+        fn living_knockback(
+            &self,
+            _: &mut dyn LevelRandomHost,
+            event: &mut LivingKnockbackEvent<'_>,
+        ) -> Flow {
+            let main = event.attacker_main.as_ref().expect("sword lent");
+            let before = crate::game::api_values::STACK_PROJECTIONS.get();
+            let a = main.get(&Note);
+            let b = main.get(&Note);
+            self.0.lock().unwrap().push((
+                a,
+                b,
+                crate::game::api_values::STACK_PROJECTIONS.get() - before,
+            ));
+            Flow::Continue
+        }
+    }
+
+    crate::game::api_values::prepare_stack_boundary_tests();
+    let mut sword = sunrise_items::items::ItemStack::new("minecraft:iron_sword", 1);
+    sword
+        .data_mut()
+        .set_other("minecraft:damage", Some(Tag::Int(-1)));
+    sword.data_mut().set_other("test:note", Some(Tag::Int(17)));
+    assert!(crate::game::api_values::TryIntoApi::try_into_api(&sword).is_err());
+
+    let attack = Attack {
+        attacker: 7,
+        held: [Some(sword), None],
+        ..Default::default()
+    };
+    let log = Arc::new(Mutex::new(Vec::new()));
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new("reads", Box::new(ReadsMain(log.clone())))].into(),
+        || {
+            let mut level = TestLevel::new(0);
+            let mut knock = Knock {
+                strength: 0.4,
+                x: 1.0,
+                z: 0.0,
+            };
+            let canceled = knockback(
+                level.level().attacked_by(&attack),
+                Target::hurting(4301),
+                &mut knock,
+            );
+            assert!(!canceled);
+        },
+    );
+    assert_eq!(&*log.lock().unwrap(), &[(Some(17), Some(17), 0)]);
 }

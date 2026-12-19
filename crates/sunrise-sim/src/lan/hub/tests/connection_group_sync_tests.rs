@@ -56,6 +56,7 @@ fn section(at: [i32; 3], group: Option<u64>) -> Section {
         entries: vec![Entry {
             cell: Cell::of(at),
             group,
+            appearance: None,
         }],
     }
 }

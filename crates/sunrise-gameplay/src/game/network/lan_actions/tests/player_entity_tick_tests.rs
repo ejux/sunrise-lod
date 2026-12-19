@@ -76,6 +76,7 @@ fn far_chests(game: &mut crate::game::ServerGame<'_>, cancel: &Mutex<Option<u32>
             .insert(far, BlockEntity::Chest(vec![None; 27]));
         let host = game.server.lan.as_mut().unwrap();
         host.hub.open_container(
+            &game.common.world,
             conn,
             "minecraft:generic_9x3",
             sunrise_core::nbt::Tag::String("test".into()),
@@ -212,7 +213,7 @@ fn a_player_riding_a_pig_is_told_its_own_tick_as_the_pig_is() {
 
             *cancel.lock().unwrap() = None;
             heard.lock().unwrap().clear();
-            game.entities.mobs[0].position.x += 1.0;
+            game.entities.mobs[0].core.position.x += 1.0;
             game.tick_guests();
             assert_eq!(
                 *heard.lock().unwrap(),

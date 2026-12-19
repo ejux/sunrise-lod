@@ -18,7 +18,7 @@ impl ClientGame<'_> {
             && mount.extra.saddled()
             && !(matches!(mount.species(), Species::Camel | Species::CamelHusk)
                 && sunrise_sim::mobs::camel::refuse_to_move(mount));
-        can_jump.then_some(mount.id)
+        can_jump.then_some(mount.core.id)
     }
 
     /// The jump bar when it is the contextual bar.

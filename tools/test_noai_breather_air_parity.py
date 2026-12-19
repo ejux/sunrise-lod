@@ -6,7 +6,7 @@ effect queries, places water, bubble columns (at the eye, at the feet, or both) 
 block at the eye and feet, forces a lethal in-wall hurt where the case asks for it, then runs the
 real `LivingEntity.baseTick` until `tickEffects`, saves, reloads that save and ticks again.
 Records the vanilla witness and `meta.json` under `.local/witness/<version>/noai_breather_air/`
-(gitignored), then runs the `sunrise-client-lib` Rust witness tests against it through
+(gitignored), then runs the `sunrise-sim` Rust witness tests against it through
 `SUNRISE_NOAI_BREATHER_AIR_WITNESS` and compares every output row byte-for-byte.
 """
 import argparse
@@ -127,12 +127,9 @@ def main():
                    SUNRISE_NOAI_BREATHER_AIR_OUTPUT=str(build / 'rust.txt'))
         env.setdefault('CARGO_BUILD_JOBS', '1')
         env.setdefault('RUST_TEST_THREADS', '2')
-        harness.run_logged(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
-                            '--', '--ignored', '--exact', *TESTS], build, 'rust', env=env)
-    rust_log = (build / 'rust.log').read_text(encoding='utf-8')
-    expected_summary = f'{len(TESTS)} passed; 0 failed'
-    if expected_summary not in rust_log:
-        raise AssertionError(f'expected "{expected_summary}" in {build / "rust.log"}')
+        harness.run_tests(['cargo', 'test', '--locked', '-p', 'sunrise-sim', '--lib',
+                            '--', '--ignored', '--exact', *TESTS], build, 'rust', env=env,
+                           outputs=[build / 'rust.txt'])
     matched = harness.compare(build / 'server.txt', build / 'rust.txt', CASES)
     base.ensure_sources_unchanged(sources, hashes)
     lab.write_json(report, dict(schema=1, minecraft=version,

@@ -484,11 +484,12 @@ impl<'a> Evaluation<'a> {
 }
 
 fn safe_float(value: ResultValue) -> f32 {
-    value
-        .ok()
-        .map(Scalar::float)
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
+    finite_or_zero(value.map(Scalar::float))
+}
+
+/// A float result as the furnace and the mod read take it: a non-finite or failed one is 0.
+pub(super) fn finite_or_zero(value: Result<f32, Arith>) -> f32 {
+    value.ok().filter(|v| v.is_finite()).unwrap_or(0.0)
 }
 
 #[derive(Clone, Copy)]

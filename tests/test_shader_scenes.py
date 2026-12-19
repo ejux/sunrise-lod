@@ -1345,15 +1345,15 @@ class CliTests(unittest.TestCase):
 
     def test_run_folders_are_only_replaced_when_this_tool_made_them(self):
         with tempfile.TemporaryDirectory() as out:
-            folder = ss.fresh_folder(Path(out) / "base" / "none", False)
+            folder = ss.fresh_folder(out, Path(out) / "base" / "none", False)
             (folder / "a.png").write_bytes(b"x")
             with self.assertRaises(SystemExit):
-                ss.fresh_folder(folder, False)
-            again = ss.fresh_folder(folder, True)
+                ss.fresh_folder(out, folder, False)
+            again = ss.fresh_folder(out, folder, True)
             self.assertFalse((again / "a.png").exists())
             (again / rp.RUN_MARK).unlink()
             with self.assertRaises(SystemExit):
-                ss.fresh_folder(folder, True)
+                ss.fresh_folder(out, folder, True)
 
     @staticmethod
     def build(tmp):
@@ -1431,6 +1431,9 @@ class CliTests(unittest.TestCase):
                 """A game that saves the world and quits with status 0 at the first view."""
                 def __init__(self, args_, scenes_, folder, *rest):
                     self.folder, self.proc = Path(folder), mock.Mock(returncode=0)
+
+                def exit_status(self):
+                    return 0
 
                 def __enter__(self):
                     CliTests.save(self.folder / "game" / "saves" / ss.WORLD)
@@ -1578,12 +1581,12 @@ class GameCleanupTests(unittest.TestCase):
             self.assertFalse(game.sock_dir.exists())
 
     def test_a_reply_that_is_not_json_is_an_error_reply(self):
-        done = subprocess.CompletedProcess([], 0, stdout='{"ok": tru\n', stderr="")
-        with mock.patch.object(ss.subprocess, "run", return_value=done):
+        def ctl(stdout):
+            return mock.Mock(return_value=mock.Mock(communicate=mock.Mock(return_value=(stdout, ""))))
+        with mock.patch.object(ss.subprocess, "Popen", ctl('{"ok": tru\n')):
             reply = ss.Sunrise("ctl", "sock", {})("quit", check=False)
         self.assertTrue(reply["error"].startswith("a reply that is not JSON"))
-        done = subprocess.CompletedProcess([], 0, stdout='{"a": 1}\n[1]\n', stderr="")
-        with mock.patch.object(ss.subprocess, "run", return_value=done):
+        with mock.patch.object(ss.subprocess, "Popen", ctl('{"a": 1}\n[1]\n')):
             self.assertEqual(ss.Sunrise("ctl", "sock", {})("quit", check=False), {"a": 1})
 
     def test_the_game_is_stopped_whatever_its_quit_does(self):
@@ -1592,7 +1595,8 @@ class GameCleanupTests(unittest.TestCase):
             game.proc = mock.Mock(pid=1, poll=mock.Mock(return_value=None))
             stopped = []
             game.ctl = mock.Mock(side_effect=ValueError("a quit that broke"))
-            with mock.patch.object(ss, "stop_game", side_effect=stopped.append), self.assertRaises(ValueError):
+            with mock.patch.object(ss, "stop_game", side_effect=lambda proc, *_: stopped.append(proc)), \
+                    self.assertRaises(ValueError):
                 game.__exit__(None, None, None)
             self.assertEqual(stopped, [game.proc])
             self.assertFalse(game.sock_dir.exists())
@@ -1617,12 +1621,13 @@ class ProcessTests(unittest.TestCase):
             client.write_bytes(b"")
             other = Path(tmp) / "bin" / "gamescope"
             other.write_bytes(b"")
-            for pid, exe, children, state in ((10, other, "11 12", "S"), (11, other, "", "S"),
-                                              (12, client, "", "S"), (13, client, "", "Z")):
-                (proc / str(pid) / "task" / str(pid)).mkdir(parents=True)
-                (proc / str(pid) / "task" / str(pid) / "children").write_text(children)
+            for pid, exe, parent, state in ((10, other, 1, "S"), (11, other, 10, "S"), (12, client, 10, "S"),
+                                            (13, client, 10, "Z")):
+                (proc / str(pid)).mkdir(parents=True)
                 (proc / str(pid) / "exe").symlink_to(exe)
-                (proc / str(pid) / "stat").write_text(f"{pid} (name with ) in it) {state} 1 2 3")
+                # proc(5)'s stat line: pid, (name), state, ppid, pgrp, then 16 more fields to starttime.
+                (proc / str(pid) / "stat").write_text(
+                    f"{pid} (name with ) in it) {state} {parent} 10 " + " ".join(["0"] * 16) + " 500")
             self.assertEqual(ss.find_descendant(10, client, proc), 12)
             self.assertIsNone(ss.find_descendant(11, client, proc))
             self.assertEqual([ss.pid_state(pid, proc) for pid in (12, 13, 99)], ["running", "gone", "gone"])

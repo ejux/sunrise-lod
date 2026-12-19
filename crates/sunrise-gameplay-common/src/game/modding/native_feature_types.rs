@@ -80,6 +80,12 @@ impl FeatureContext for Placing<'_> {
     fn max_y(&mut self) -> Option<i32> {
         CallbackOwner::call_engine(|| self.target.max_y())
     }
+    fn seed(&mut self) -> Option<i64> {
+        CallbackOwner::call_engine(|| self.target.seed())
+    }
+    fn dimension(&mut self) -> Option<&str> {
+        CallbackOwner::call_engine(|| self.target.dimension())
+    }
     fn state(&self, block: BlockKey) -> BlockState {
         CallbackOwner::call_engine(|| self.worker.state(block))
     }

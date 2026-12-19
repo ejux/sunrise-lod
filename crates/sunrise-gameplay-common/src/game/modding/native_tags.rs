@@ -61,16 +61,10 @@ pub fn snapshot_members<K, T>(
     members(tag, |name| items.tag_members(registry, name), key)
 }
 
-/// Read a tag's member identifiers from the loaded `Items` tag tables for a known built-in
-/// registry (`minecraft:item`, `minecraft:block`, `minecraft:fluid`, `minecraft:entity_type`,
-/// `minecraft:worldgen/biome`, `minecraft:enchantment`, `minecraft:worldgen/structure`,
-/// `minecraft:potion`, `minecraft:damage_type`, `minecraft:world_clock`).
-pub fn registry_tag_from_items(
-    items: Option<&Items>,
-    registry: &Identifier,
-    tag: &Identifier,
-) -> TagMembers<Identifier> {
-    let tag_registry = match registry.as_str() {
+/// The engine's tag table for a vanilla registry identifier, where Sunrise keeps its tags in
+/// [`Items`].
+fn items_tag_registry(registry: &Identifier) -> Option<TagRegistry> {
+    Some(match registry.as_str() {
         "minecraft:block" => TagRegistry::Block,
         "minecraft:item" => TagRegistry::Item,
         "minecraft:fluid" => TagRegistry::Fluid,
@@ -81,7 +75,21 @@ pub fn registry_tag_from_items(
         "minecraft:potion" => TagRegistry::Potion,
         "minecraft:damage_type" => TagRegistry::DamageType,
         "minecraft:world_clock" => TagRegistry::WorldClock,
-        _ => return TagMembers::Unavailable,
+        _ => return None,
+    })
+}
+
+/// Read a tag's member identifiers from the loaded `Items` tag tables for a known built-in
+/// registry (`minecraft:item`, `minecraft:block`, `minecraft:fluid`, `minecraft:entity_type`,
+/// `minecraft:worldgen/biome`, `minecraft:enchantment`, `minecraft:worldgen/structure`,
+/// `minecraft:potion`, `minecraft:damage_type`, `minecraft:world_clock`).
+pub fn registry_tag_from_items(
+    items: Option<&Items>,
+    registry: &Identifier,
+    tag: &Identifier,
+) -> TagMembers<Identifier> {
+    let Some(tag_registry) = items_tag_registry(registry) else {
+        return TagMembers::Unavailable;
     };
     let Some(items) = items.filter(|items| items.tags_loaded(tag_registry)) else {
         return TagMembers::Unavailable;
@@ -94,6 +102,47 @@ pub fn registry_tag_from_items(
         .map(|id| Identifier::parse(id).ok())
         .collect::<Option<Vec<_>>>()
         .map_or(TagMembers::Unavailable, TagMembers::Members)
+}
+
+/// `Tags::registry_tag_names` from the engine's tag tables: `None` for a registry they do not
+/// keep or whose tags are not loaded, and never a partial list.
+pub fn registry_tag_names_from_items(
+    items: Option<&Items>,
+    registry: &Identifier,
+) -> Option<Vec<Identifier>> {
+    let tag_registry = items_tag_registry(registry)?;
+    let items = items.filter(|items| items.tags_loaded(tag_registry))?;
+    items
+        .tag_names(tag_registry)
+        .map(|name| Identifier::parse(name).ok())
+        .collect()
+}
+
+/// `Tags::registry_tag_names` of a custom registry: every tag the authoritative source binds for
+/// it, under the same rules as [`custom_tag_by_name`]. `None` where that read is unavailable.
+pub fn custom_tag_names(source: CustomTagSource<'_>, registry: &str) -> Option<Vec<Identifier>> {
+    let names: Vec<&String> = match source {
+        CustomTagSource::None => return None,
+        CustomTagSource::Client {
+            tags_loaded,
+            dynamic,
+            custom_registries,
+        } => {
+            if !tags_loaded {
+                return None;
+            }
+            custom_registries.entries(registry)?;
+            dynamic
+                .tags
+                .get(registry)
+                .map_or_else(Vec::new, |tags| tags.keys().collect())
+        }
+        CustomTagSource::Server(pack_tags) => pack_tags.get(registry)?.keys().collect(),
+    };
+    names
+        .into_iter()
+        .map(|name| Identifier::parse(name).ok())
+        .collect()
 }
 
 /// Map complete ordered membership from either a host snapshot or a loot table.
@@ -279,7 +328,20 @@ macro_rules! impl_tags {
             $items,
             $biome_keys,
             $custom_tags,
-            $extra_registry_tag;
+            $extra_registry_tag,
+            |_registry: &mod_api::Identifier| None::<Vec<mod_api::Identifier>>;
+            generics()
+        );
+    };
+    ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr, $extra_registry_tag:expr, $extra_registry_tag_names:expr) => {
+        $crate::game::native_tags::impl_tags!(
+            $ty,
+            $this,
+            $items,
+            $biome_keys,
+            $custom_tags,
+            $extra_registry_tag,
+            $extra_registry_tag_names;
             generics()
         );
     };
@@ -317,6 +379,18 @@ macro_rules! impl_tags {
         );
     };
     ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr, $extra_registry_tag:expr; generics($($g:tt)*)) => {
+        $crate::game::native_tags::impl_tags!(
+            $ty,
+            $this,
+            $items,
+            $biome_keys,
+            $custom_tags,
+            $extra_registry_tag,
+            |_registry: &mod_api::Identifier| None::<Vec<mod_api::Identifier>>;
+            generics($($g)*)
+        );
+    };
+    ($ty:ty, $this:ident, $items:expr, $biome_keys:expr, $custom_tags:expr, $extra_registry_tag:expr, $extra_registry_tag_names:expr; generics($($g:tt)*)) => {
         impl<$($g)*> mod_api::Tags for $ty {
             fn key(&self, id: &mod_api::Identifier) -> Option<mod_api::TagKey> {
                 mod_api::__private::tag_key(id)
@@ -506,6 +580,23 @@ macro_rules! impl_tags {
                 }
                 $crate::game::native_tags::registry_tag_from_items($items, registry, tag)
             }
+            fn registry_tag_names(
+                &self,
+                registry: &mod_api::Identifier,
+            ) -> Option<Vec<mod_api::Identifier>> {
+                let $this = self;
+                // The same order as `registry_tag`: the side's own synced registries, then the
+                // engine's tag tables, then the custom registries.
+                if let Some(names) = ($extra_registry_tag_names)(registry) {
+                    return Some(names);
+                }
+                if let Some(names) =
+                    $crate::game::native_tags::registry_tag_names_from_items($items, registry)
+                {
+                    return Some(names);
+                }
+                $crate::game::native_tags::custom_tag_names($custom_tags, registry.as_str())
+            }
             fn custom_tag_entries(
                 &self,
                 registry: &str,
@@ -556,6 +647,19 @@ mod tests {
 
     struct TagView<'a>(Option<&'a Items>);
     impl_tags!(TagView<'_>, view, view.0);
+
+    /// A view whose side-synced registries answer `minecraft:dialog`, as a client's do.
+    struct SyncedView<'a>(&'a Items);
+    impl_tags!(
+        SyncedView<'_>,
+        view,
+        Some(view.0),
+        None::<&mod_api::__private::BiomeKeys>,
+        CustomTagSource::None,
+        |_registry: &mod_api::Identifier, _tag: &mod_api::Identifier| TagMembers::Unavailable,
+        |registry: &mod_api::Identifier| (registry.as_str() == "minecraft:dialog")
+            .then(|| vec![Identifier::parse("minecraft:pause_screen_additions").unwrap()])
+    );
 
     #[test]
     fn client_custom_tag_membership_refuses_invalid_slots_even_after_a_match() {
@@ -819,6 +923,100 @@ mod tests {
             TagMembers::Unavailable,
             "no partial member list on unresolved block mapping"
         );
+    }
+
+    /// #7327: every bound tag name of a registry, empty tags included, once each; an empty list
+    /// for a loaded registry with no tags; `None` for unloaded tags or a registry with none here.
+    #[test]
+    fn registry_tag_names_list_every_bound_tag_or_none() {
+        let id = |name| Identifier::parse(name).unwrap();
+        let sorted = |names: Option<Vec<Identifier>>| {
+            names.map(|mut names| {
+                names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                names
+                    .into_iter()
+                    .map(|n| n.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let block = id("minecraft:block");
+        let mut table = Items::empty();
+        assert_eq!(
+            TagView(Some(&table)).registry_tag_names(&block),
+            None,
+            "not loaded"
+        );
+        assert_eq!(TagView(None).registry_tag_names(&block), None, "no tables");
+        table.set_tags(TagRegistry::Block, Default::default());
+        assert_eq!(
+            TagView(Some(&table)).registry_tag_names(&block),
+            Some(vec![]),
+            "loaded, no tags"
+        );
+        table.set_tags(
+            TagRegistry::Block,
+            [
+                ("minecraft:logs".into(), vec!["minecraft:oak_log".into()]),
+                ("test:empty".into(), vec![]),
+            ]
+            .into(),
+        );
+        let view = TagView(Some(&table));
+        assert_eq!(
+            sorted(view.registry_tag_names(&block)),
+            Some(vec!["minecraft:logs".to_owned(), "test:empty".to_owned()])
+        );
+        // Another registry's tags are its own, and one the tables don't keep has none here.
+        assert_eq!(view.registry_tag_names(&id("minecraft:fluid")), None);
+        assert_eq!(view.registry_tag_names(&id("minecraft:dialog")), None);
+
+        // A custom registry lists what its authoritative source binds.
+        let pack: sunrise_sim::lan::data::PackTags = [(
+            "boiler:fuel".to_owned(),
+            [
+                (
+                    "boiler:hot".to_owned(),
+                    ["boiler:coal".to_owned()].into_iter().collect(),
+                ),
+                ("boiler:none".to_owned(), Default::default()),
+            ]
+            .into(),
+        )]
+        .into();
+        assert_eq!(
+            sorted(custom_tag_names(
+                CustomTagSource::Server(&pack),
+                "boiler:fuel"
+            )),
+            Some(vec!["boiler:hot".to_owned(), "boiler:none".to_owned()])
+        );
+        assert_eq!(
+            custom_tag_names(CustomTagSource::Server(&pack), "boiler:other"),
+            None
+        );
+        assert_eq!(custom_tag_names(CustomTagSource::None, "boiler:fuel"), None);
+    }
+
+    /// #7327: the side's synced registries are read first, as `registry_tag` reads them, then the
+    /// engine's tables.
+    #[test]
+    fn registry_tag_names_read_the_synced_registries_before_the_engine_tables() {
+        let id = |name| Identifier::parse(name).unwrap();
+        let mut table = Items::empty();
+        table.set_tags(
+            TagRegistry::Block,
+            [("minecraft:logs".into(), vec!["minecraft:oak_log".into()])].into(),
+        );
+        let view = SyncedView(&table);
+        assert_eq!(
+            view.registry_tag_names(&id("minecraft:dialog")),
+            Some(vec![id("minecraft:pause_screen_additions")])
+        );
+        assert_eq!(
+            view.registry_tag_names(&id("minecraft:block")),
+            Some(vec![id("minecraft:logs")])
+        );
+        assert_eq!(view.registry_tag_names(&id("minecraft:fluid")), None);
     }
 
     #[test]

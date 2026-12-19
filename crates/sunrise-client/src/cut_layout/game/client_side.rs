@@ -77,6 +77,10 @@ pub(crate) mod native_key_mappings_tests;
 pub(crate) mod native_level_sound_except_tests_client;
 #[cfg(feature = "client")]
 #[cfg(test)]
+#[path = "modding/native_movement_writes_client_tests.rs"]
+pub(crate) mod native_movement_writes_client_tests;
+#[cfg(feature = "client")]
+#[cfg(test)]
 #[path = "modding/native_scene_live_tests.rs"]
 pub(crate) mod native_scene_live_tests;
 #[cfg(feature = "client")]
@@ -408,10 +412,6 @@ pub(crate) mod item_draw;
 #[cfg(feature = "client")]
 #[path = "interface/gui_entity.rs"]
 pub(crate) mod gui_entity;
-
-#[cfg(feature = "client")]
-#[path = "interface/extras.rs"]
-pub(crate) mod extras;
 
 #[path = "interface/dialogs.rs"]
 pub(crate) mod dialogs;

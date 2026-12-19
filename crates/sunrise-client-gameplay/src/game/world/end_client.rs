@@ -170,6 +170,19 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         let age = crystal.time as f32 + frame.partial;
+        self.run_stock_render_state_modifiers("minecraft:end_crystal", crystal.id, || {
+            super::native_render_state_modifiers::basic_entity_render_state(
+                crystal.id,
+                frame.partial,
+                age,
+                0.0,
+                0.0,
+                feet.to_array(),
+                [2.0, 2.0],
+                2.0 * 0.85,
+                camera,
+            )
+        });
         let light = self.common.world.light(
             feet.x.floor() as i32,
             feet.y.floor() as i32,

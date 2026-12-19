@@ -165,7 +165,7 @@ pub(in crate::game) fn scale_tint_alpha<'f>(
 /// `Minecart.tick`: stationary rotation does not turn the passenger.
 pub(in crate::game) fn accumulate_rotation(c: &mut Minecart) {
     c.passenger_yaw_delta = 0.0;
-    if c.kind == CartKind::Rideable && c.position.subtract(c.previous).length() > 0.01 {
+    if c.kind == CartKind::Rideable && c.core.position.subtract(c.previous).length() > 0.01 {
         c.rotation_offset += ((f64::from(c.yaw) - f64::from(c.previous_yaw)) % 360.0) as f32;
         c.rotation_offset %= 360.0;
     }
@@ -402,27 +402,28 @@ impl ClientGame<'_> {
         // edge, scaled by the view scale.
         let range = (WIDTH + HEIGHT + WIDTH) / 3.0 * 64.0 * self.view_scale();
         for c in &self.common.entities.carts[run] {
-            if self.hides_as_camera(c.id) {
+            if self.hides_as_camera(c.core.id) {
                 continue;
             }
             let Some(model) = self.client.cart_models.models.get(&c.kind) else {
                 continue;
             };
-            let lerp = self.remote_minecart_lerp(c.id, a);
+            let lerp = self.remote_minecart_lerp(c.core.id, a);
             let new_render = self.minecart_improvements() || lerp.is_some();
             let (x, y, z) = if let Some((p, _, _)) = lerp {
                 (p[0], p[1], p[2])
             } else {
                 (
-                    c.previous.x + (c.position.x - c.previous.x) * alpha,
-                    c.previous.y + (c.position.y - c.previous.y) * alpha,
-                    c.previous.z + (c.position.z - c.previous.z) * alpha,
+                    c.previous.x + (c.core.position.x - c.previous.x) * alpha,
+                    c.previous.y + (c.core.position.y - c.previous.y) * alpha,
+                    c.previous.z + (c.core.position.z - c.previous.z) * alpha,
                 )
             };
             // LevelExtractor.isEntityVisible: the cart the player rides always draws.
             let mut shown = None;
-            if self.common.riding != Some(c.id) {
-                let d = glam::DVec3::new(c.position.x, c.position.y, c.position.z) - camera;
+            if self.common.riding != Some(c.core.id) {
+                let d = glam::DVec3::new(c.core.position.x, c.core.position.y, c.core.position.z)
+                    - camera;
                 if d.length_squared() >= range * range {
                     continue;
                 }
@@ -452,11 +453,15 @@ impl ClientGame<'_> {
             let mut offset = glam::DVec3::ZERO;
             if new_render {
                 (yaw, pitch) = lerp.map_or((c.yaw, c.pitch), |(_, yaw, pitch)| (yaw, pitch));
-            } else if let Some(on) = self.rail_pos(Some(c.id), x, y, z) {
+            } else if let Some(on) = self.rail_pos(Some(c.core.id), x, y, z) {
                 // getPosOffs(..., 0.3F): the float widened.
                 let half = f64::from(0.3_f32);
-                let front = self.rail_pos_offs(Some(c.id), x, y, z, half).unwrap_or(on);
-                let back = self.rail_pos_offs(Some(c.id), x, y, z, -half).unwrap_or(on);
+                let front = self
+                    .rail_pos_offs(Some(c.core.id), x, y, z, half)
+                    .unwrap_or(on);
+                let back = self
+                    .rail_pos_offs(Some(c.core.id), x, y, z, -half)
+                    .unwrap_or(on);
                 offset = glam::DVec3::new(on[0] - x, (front[1] + back[1]) / 2.0 - y, on[2] - z);
                 let d =
                     glam::DVec3::new(back[0] - front[0], back[1] - front[1], back[2] - front[2]);
@@ -467,6 +472,19 @@ impl ClientGame<'_> {
                 }
             }
             let render_position = Vec3::new(x + offset.x, y + offset.y, z + offset.z);
+            self.run_stock_render_state_modifiers(c.kind.id(), c.core.id, || {
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    c.core.id,
+                    a,
+                    a,
+                    yaw,
+                    pitch,
+                    [render_position.x, render_position.y, render_position.z],
+                    [WIDTH as f32, HEIGHT as f32],
+                    (HEIGHT as f32) * 0.85,
+                    camera,
+                )
+            });
             let has_display = shown.as_ref().is_some_and(Option::is_some)
                 || (shown.is_none() && self.display_state(c).is_some());
             let culling = self.entity_cull_decision_in_bounds(
@@ -479,10 +497,10 @@ impl ClientGame<'_> {
             let entity_start = out.len();
             self.mark_motion(
                 entity_start,
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(c.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(c.core.id),
             );
             // The per-entity jitter (offsetSeed) that keeps stacked carts from z-fighting.
-            let seed = i64::from(c.id).wrapping_mul(493_286_711);
+            let seed = i64::from(c.core.id).wrapping_mul(493_286_711);
             let seed = seed
                 .wrapping_mul(seed)
                 .wrapping_mul(4_392_167_121)
@@ -510,9 +528,9 @@ impl ClientGame<'_> {
                 );
             }
             let l = self.common.world.light(
-                c.position.x.floor() as i32,
-                (c.position.y + 0.35).floor() as i32,
-                c.position.z.floor() as i32,
+                c.core.position.x.floor() as i32,
+                (c.core.position.y + 0.35).floor() as i32,
+                c.core.position.z.floor() as i32,
             );
             let packed = (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8);
             if let Some(state) = shown.unwrap_or_else(|| self.display_state(c)) {
@@ -652,7 +670,7 @@ impl ClientGame<'_> {
             .entities
             .carts
             .iter()
-            .position(|c| c.id == id as u32 && c.kind == CartKind::Tnt)
+            .position(|c| c.core.id == id as u32 && c.kind == CartKind::Tnt)
         {
             self.common.entities.carts.update(i, |c| c.fuse = 80);
         }
@@ -689,10 +707,12 @@ impl ClientGame<'_> {
             .carts
             .iter()
             .map(|c| CartSound {
-                id: c.id,
-                position: [c.position.x, c.position.y, c.position.z],
+                id: c.core.id,
+                position: [c.core.position.x, c.core.position.y, c.core.position.z],
                 // Vec3.horizontalDistance.
-                speed: (c.velocity.x * c.velocity.x + c.velocity.z * c.velocity.z).sqrt(),
+                speed: (c.core.velocity.x * c.core.velocity.x
+                    + c.core.velocity.z * c.core.velocity.z)
+                    .sqrt(),
                 new_behavior: improved,
                 on_rails: c.on_rails,
             })

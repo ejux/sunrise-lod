@@ -39,10 +39,10 @@ fn a_furnace_cart_is_capped_at_half_the_rule_speed_under_the_new_physics() {
                     Vec3::new(8.5, 80.0, 8.5)
                 };
                 let mut cart = Minecart::new(1, kind, at);
-                cart.velocity = Vec3::new(0.0, 0.0, 1.0);
+                cart.core.velocity = Vec3::new(0.0, 0.0, 1.0);
                 cart.first_tick = false;
                 game.tick_cart(&mut cart, [0.0; 2], 0, &mut CartIndex::default());
-                cart.velocity.horizontal_distance()
+                cart.core.velocity.horizontal_distance()
             };
         // On a rail, the first iteration's cap.
         let furnace = speed_after(game, CartKind::Furnace, true);
@@ -92,15 +92,15 @@ fn cart_index_finds_what_a_scan_finds() {
     for round in 0..3 {
         for i in 0..carts.len() {
             // Each cart moves up to two blocks before its push.
-            carts[i].position.x += next(4.0) - 2.0;
-            carts[i].position.z += next(4.0) - 2.0;
+            carts[i].core.position.x += next(4.0) - 2.0;
+            carts[i].core.position.z += next(4.0) - 2.0;
             check(&mut index, &carts, i, &mut near);
             index.moved(i, carts[i].bounds());
             if i == 100 && round == 1 {
                 carts.remove(50);
             }
             if i == 200 && round == 2 {
-                let at = carts[0].position;
+                let at = carts[0].core.position;
                 carts[150] = Minecart::new(999, CartKind::Rideable, at);
                 index.forget_carts();
             }
@@ -155,28 +155,28 @@ fn cart_index_finds_the_mobs_a_scan_finds() {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.extra.mount == Some(c.id));
+                    .any(|m| m.extra.mount == Some(c.core.id));
                 assert_eq!(
-                    game.has_seated_passengers(c.id),
+                    game.has_seated_passengers(c.core.id),
                     ridden,
                     "{what}: cart {}",
-                    c.id
+                    c.core.id
                 );
                 assert!(index.mobs_near(&game.entities.mobs, area, &mut near));
                 near.retain(|&j| area.intersects(game.entities.mobs[j as usize].bounds()));
-                assert_eq!(near, scan, "{what}: cart {}", c.id);
+                assert_eq!(near, scan, "{what}: cart {}", c.core.id);
             }
         };
         game.vehicles_ticking(true);
         check(game, "as placed");
-        game.entities.mobs[10].position = carts[3].position;
-        game.entities.mobs[11].extra.mount = Some(carts[4].id);
+        game.entities.mobs[10].core.position = carts[3].core.position;
+        game.entities.mobs[11].extra.mount = Some(carts[4].core.id);
         check(game, "one moved, one boarded");
         let kind = kinds[0].clone();
         game.entities
             .mobs
-            .insert(0, Mob::new(500, kind, carts[5].position, 0.0));
-        game.entities.mobs.retain(|m| m.id % 7 != 0);
+            .insert(0, Mob::new(500, kind, carts[5].core.position, 0.0));
+        game.entities.mobs.retain(|m| m.core.id % 7 != 0);
         check(game, "added and removed");
     });
 }
@@ -309,10 +309,10 @@ fn data_merge_loads_into_a_live_cart() {
     let merged = sunrise_sim::data_cmd::merged(&old, &patch);
     cart.load(&merged).unwrap();
     assert_eq!(
-        (cart.id, cart.kind, cart.hurt_time),
+        (cart.core.id, cart.kind, cart.hurt_time),
         (7, CartKind::Chest, 5)
     );
-    assert_eq!(cart.position, Vec3::new(1.5, 70.0, 2.5));
+    assert_eq!(cart.core.position, Vec3::new(1.5, 70.0, 2.5));
     assert_eq!(display_offset(&cart), 3.0);
     let out = cart.to_nbt([0; 4], Some(&merged), &Default::default());
     assert_eq!(out.get("DisplayState"), patch.get("DisplayState"));

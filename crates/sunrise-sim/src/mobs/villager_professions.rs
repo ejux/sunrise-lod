@@ -27,6 +27,7 @@ pub struct Profession {
 pub struct ResolvedProfessions {
     entries: Vec<Profession>,
     by_name: std::collections::BTreeMap<String, usize>,
+    by_parts: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     custom_poi: std::collections::HashMap<String, usize>,
     by_poi: [Option<u8>; 13],
     pub pois: sunrise_world::poi::PoiSnapshot,
@@ -87,15 +88,26 @@ impl ResolvedProfessions {
                 );
             }
         }
-        let by_name = entries
+        let by_name: std::collections::BTreeMap<String, usize> = entries
             .iter()
             .enumerate()
             .map(|(i, p)| (format!("minecraft:{}", p.id), i))
             .collect();
+        let mut by_parts: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, String>,
+        > = std::collections::HashMap::new();
+        for p in &entries {
+            by_parts
+                .entry("minecraft".to_owned())
+                .or_default()
+                .insert(p.id.clone(), format!("minecraft:{}", p.id));
+        }
         Self {
             entries,
             by_poi,
             by_name,
+            by_parts,
             custom_poi: Default::default(),
             pois: Default::default(),
             poi_tags: Self::vanilla_poi_tags(),
@@ -282,9 +294,13 @@ impl ResolvedProfessions {
         let mut candidate = seed;
         for (_, definition) in declarations {
             let index = candidate.entries.len();
+            let full_id = definition.key.0.to_string();
+            candidate.by_name.insert(full_id.clone(), index);
             candidate
-                .by_name
-                .insert(definition.key.0.to_string(), index);
+                .by_parts
+                .entry(definition.key.0.namespace().to_owned())
+                .or_default()
+                .insert(definition.key.0.path().to_owned(), full_id);
             for poi in &definition.acquirable_poi {
                 candidate.custom_poi.insert(poi.0.to_string(), index);
             }
@@ -312,6 +328,19 @@ impl ResolvedProfessions {
     /// Resolve a qualified saved identity in this load, without numeric truncation.
     pub fn resolve(&self, id: &str) -> Option<usize> {
         self.by_name.get(id).copied()
+    }
+
+    /// Canonical qualified id of a resolved profession, borrowing from this table.
+    pub fn canonical_id(&self, id: &str) -> Option<&str> {
+        self.by_name
+            .get_key_value(id)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Canonical qualified id of a resolved profession from its `(namespace, path)` parts,
+    /// borrowing from this table with zero heap allocation for any identifier length.
+    pub fn canonical_id_parts(&self, namespace: &str, path: &str) -> Option<&str> {
+        self.by_parts.get(namespace)?.get(path).map(String::as_str)
     }
 
     /// Metadata by an index scoped to this table.

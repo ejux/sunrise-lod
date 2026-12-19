@@ -417,7 +417,8 @@ def harness_commands(lock, jars, libraries, build, sunrise_binary=None):
     if sunrise_binary:
         binary = sunrise_binary.resolve(strict=True)
     else:
-        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client'],
+        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client',
+                        *lab.VANILLA_GAME],
                        cwd=lab.ROOT, check=True, capture_output=True)
         metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                        cwd=lab.ROOT, text=True))

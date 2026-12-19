@@ -38,7 +38,7 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     conn,
                 )?,
             ),
-            Target::Mob(id) => Body::Mob(self.entities.mobs.iter().find(|m| m.id == id)?),
+            Target::Mob(id) => Body::Mob(self.entities.mobs.iter().find(|m| m.core.id == id)?),
             t => Body::Other(t),
         })
     }
@@ -54,7 +54,7 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let Target::Stand(id) = self.native_entity_read_target(entity)? else {
             return None;
         };
-        self.entities.armor_stands.iter().find(|s| s.id == id)
+        self.entities.armor_stands.iter().find(|s| s.core.id == id)
     }
 
     /// `ArmorStand.getHeadPose` ... `getRightLegPose`, in `POSE_KEYS` order.
@@ -180,7 +180,8 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         if kind.is_some_and(BuiltinKind::is_on_fire_overridden_false) {
             return Some(false);
         }
-        let synced = !self.is_logical_server() && self.side_client_entity_on_fire(entity)?;
+        let synced =
+            !self.is_logical_server() && self.side_client_entity_on_fire(entity).unwrap_or(false);
         Some(!immune && (ticks > 0 || synced))
     }
 
@@ -255,18 +256,30 @@ pub trait NativeEntityStateCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     conn,
                 )?
             }
-            Target::Mob(id) => self.entities.mobs.iter().find(|m| m.id == id)?.age as i32,
+            Target::Mob(id) => self.entities.mobs.iter().find(|m| m.core.id == id)?.age as i32,
             Target::Stand(id) => {
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?
+                    .find(|s| s.core.id == id)?
                     .tick_count
             }
             Target::Dragon(id) => self.entities.dragon.as_ref().filter(|d| d.id == id)?.ticks,
-            Target::Item(id) => self.entities.dropped.iter().find(|i| i.id == id)?.ticks as i32,
-            Target::Orb(id) => self.entities.orbs.iter().find(|o| o.id == id)?.ticks as i32,
-            Target::Cart(id) => self.entities.carts.iter().find(|c| c.id == id)?.tick_count,
+            Target::Item(id) => {
+                self.entities
+                    .dropped
+                    .iter()
+                    .find(|i| i.core.id == id)?
+                    .ticks as i32
+            }
+            Target::Orb(id) => self.entities.orbs.iter().find(|o| o.core.id == id)?.ticks as i32,
+            Target::Cart(id) => {
+                self.entities
+                    .carts
+                    .iter()
+                    .find(|c| c.core.id == id)?
+                    .tick_count
+            }
             Target::General(id) => self.entities.general.row(id)?.tick_count,
             _ => return None,
         })

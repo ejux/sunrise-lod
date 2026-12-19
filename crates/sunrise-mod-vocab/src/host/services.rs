@@ -457,7 +457,9 @@ pub trait RenderAssets {
     /// [`ComputePipelineError::Unknown`] for an unregistered ID,
     /// [`ComputePipelineError::Invalid`] when the shader did not build in the current resource
     /// load or the device refuses it, and [`ComputePipelineError::UnsupportedFeature`] when it
-    /// needs subgroup operations the adapter lacks.
+    /// needs subgroup operations or `subgroupBarrier()` support the adapter lacks (DirectX 12
+    /// adapters lack subgroup barriers even when
+    /// [`RenderCapabilities::subgroup`](crate::RenderCapabilities::subgroup) is `true`).
     fn compute_pipeline(
         &self,
         id: &Identifier,

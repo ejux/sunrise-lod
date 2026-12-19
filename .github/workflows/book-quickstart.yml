@@ -226,6 +226,11 @@ jobs:
         run: >-
           cargo test --locked -p cargo-sunrise-mod --test m2m_data_maps --
           --ignored --exact two_separately_built_mods_share_data_maps_mergers_and_load_conditions
+      - name: Two separately built mods share mod-registered holder set kinds and reload
+        if: inputs.own_sdk
+        run: >-
+          cargo test --locked -p cargo-sunrise-mod --test m2m_holder_sets --
+          --ignored --exact two_separately_built_mods_share_holder_set_kinds_and_reload
       - name: A library built against another build of its dependency is refused
         if: inputs.own_sdk
         run: >-

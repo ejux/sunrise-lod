@@ -80,10 +80,12 @@ mod tests {
             let at = Vec3::new(4.5, 70.0, 0.5);
             let second = FallingBlock {
                 attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: 72,
+                core: sunrise_sim::entity_core::EntityCore::new(
+                    72,
+                    at,
+                    game.entities.falling[0].core.velocity,
+                ),
                 start_pos: BlockPos::new(4, 70, 0),
-                position: at,
                 previous: at,
                 ..game.entities.falling[0].clone()
             };
@@ -92,25 +94,25 @@ mod tests {
                 .entities
                 .falling
                 .iter()
-                .map(|f| (f.id, f.join))
+                .map(|f| (f.core.id, f.core.join))
                 .collect();
             game.tick_one_falling(0, &[]).unwrap();
             assert_eq!(
                 game.entities
                     .falling
                     .iter()
-                    .map(|f| (f.id, f.join))
+                    .map(|f| (f.core.id, f.core.join))
                     .collect::<Vec<_>>(),
                 expected
             );
             assert_eq!(game.entities.falling[0].age, 1);
-            assert!(game.entities.falling[0].position.y < 70.0);
+            assert!(game.entities.falling[0].core.position.y < 70.0);
             game.tick_one_falling(1, &[]).unwrap();
             assert_eq!(
                 game.entities
                     .falling
                     .iter()
-                    .map(|f| (f.id, f.join))
+                    .map(|f| (f.core.id, f.core.join))
                     .collect::<Vec<_>>(),
                 expected
             );
@@ -120,17 +122,17 @@ mod tests {
             );
             // A corrupt resident palette makes the real collision lookup fail.
             Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap()).set(0, 69, 0, 65_535);
-            let position = game.entities.falling[0].position;
+            let position = game.entities.falling[0].core.position;
             assert!(game.tick_one_falling(0, &[]).is_err());
             assert_eq!(
                 game.entities
                     .falling
                     .iter()
-                    .map(|f| (f.id, f.join))
+                    .map(|f| (f.core.id, f.core.join))
                     .collect::<Vec<_>>(),
                 expected
             );
-            assert_eq!(game.entities.falling[0].position, position);
+            assert_eq!(game.entities.falling[0].core.position, position);
             assert_eq!(game.entities.falling[0].age, 1);
         });
     }
@@ -166,7 +168,7 @@ mod tests {
         bound_falling_server(|game, index| {
             let home = game.dim;
             game.tick_one_falling(0, &[]).unwrap();
-            let position = game.entities.falling[0].position;
+            let position = game.entities.falling[0].core.position;
             game.enter_level(super::super::Dim::Nether).unwrap();
             assert!(game.entities.falling.is_empty());
             assert_eq!(
@@ -179,9 +181,9 @@ mod tests {
             );
             game.enter_level(home).unwrap();
             assert_eq!(game.entities.falling.len(), 1);
-            assert_eq!(game.entities.falling[0].id, 71);
+            assert_eq!(game.entities.falling[0].core.id, 71);
             assert_eq!(game.entities.falling[0].age, 1);
-            assert_eq!(game.entities.falling[0].position, position);
+            assert_eq!(game.entities.falling[0].core.position, position);
         });
     }
 
@@ -214,8 +216,7 @@ mod tests {
                         sync_velocity: false,
                         attachment_lifetime: Default::default(),
                         rotation: [0.0; 2],
-                        join: Default::default(),
-                        id,
+                        core: sunrise_sim::entity_core::EntityCore::new(id, pos, Vec3::ZERO),
                         state,
                         blocks_building: true,
                         start_pos: BlockPos::new(
@@ -223,9 +224,7 @@ mod tests {
                             at[1].floor() as i32,
                             at[2].floor() as i32,
                         ),
-                        position: pos,
                         previous: pos,
-                        velocity: Vec3::ZERO,
                         age: 0,
                         no_gravity: false,
                         portal: Default::default(),
@@ -279,14 +278,11 @@ mod tests {
             sync_velocity: false,
             attachment_lifetime: Default::default(),
             rotation: [0.0; 2],
-            join: Default::default(),
-            id: 71,
+            core: sunrise_sim::entity_core::EntityCore::new(71, at, Vec3::ZERO),
             state,
             blocks_building: true,
             start_pos: BlockPos::new(0, 70, 0),
-            position: at,
             previous: at,
-            velocity: Vec3::ZERO,
             age: 0,
             no_gravity: false,
             portal: Default::default(),
@@ -296,7 +292,7 @@ mod tests {
             damage: Default::default(),
             saved: None,
         });
-        let id = game.entities.falling[0].id;
+        let id = game.entities.falling[0].core.id;
         let holder = mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), id);
         let index = Arc::new(Mutex::new(AttachmentIndex::default()));
         let mut values = Attachments::default();
@@ -424,16 +420,16 @@ mod tests {
                         Some("minecraft:falling_block")
                     );
                     assert_eq!(game.entity_position(thrown), Some([1.5, 70.0, 2.5]));
-                    assert_eq!(game.entity_velocity(thrown), Some([0.5, 9.0, -9.0]));
+                    assert_eq!(game.entity_delta_movement(thrown), Some([0.5, 9.0, -9.0]));
                     let block = game
                         .entities
                         .falling
                         .iter()
-                        .find(|f| f.id == thrown.id())
+                        .find(|f| f.core.id == thrown.id())
                         .unwrap();
                     assert_eq!(block.state, sand);
                     assert_eq!(block.start_pos, BlockPos::new(1, 70, 2));
-                    assert_eq!(block.velocity, Vec3::new(0.5, 9.0, -9.0));
+                    assert_eq!(block.core.velocity, Vec3::new(0.5, 9.0, -9.0));
                     assert!(!block.drop_item);
                     assert!(block.damage.hurt_entities);
                     assert_eq!(block.damage.per_distance, 2.0);
@@ -454,7 +450,7 @@ mod tests {
                         .entities
                         .falling
                         .iter()
-                        .find(|f| f.id == anvil_ref.id())
+                        .find(|f| f.core.id == anvil_ref.id())
                         .unwrap();
                     assert!(anvil_row.drop_item);
                     assert!(anvil_row.damage.hurt_entities);
@@ -476,11 +472,17 @@ mod tests {
                         .entities
                         .falling
                         .iter()
-                        .position(|f| f.id == air_ref.id())
+                        .position(|f| f.core.id == air_ref.id())
                         .unwrap();
                     assert_eq!(game.entities.falling[air_index].state, air);
                     game.tick_one_falling(air_index, &[]).unwrap();
-                    assert!(!game.entities.falling.iter().any(|f| f.id == air_ref.id()));
+                    assert!(
+                        !game
+                            .entities
+                            .falling
+                            .iter()
+                            .any(|f| f.core.id == air_ref.id())
+                    );
 
                     // No 1,024 per-level quota.
                     for i in 0..1030 {
@@ -612,7 +614,7 @@ mod tests {
                         .entities
                         .falling
                         .iter()
-                        .find(|f| f.id == hidden.id())
+                        .find(|f| f.core.id == hidden.id())
                         .unwrap();
                     assert_eq!(
                         row.age, 0,
@@ -789,7 +791,7 @@ mod tests {
                     assert!(game.entity_teleport_to(hidden, moved_pos, None));
                     // Teleport follows /tp and can replace velocity; set the expected live
                     // motion through the same handle before saving the moved entity.
-                    assert!(hidden.set_velocity(game, velocity));
+                    assert!(hidden.set_delta_movement(game, velocity).is_ok());
                     assert!(discarded.discard(game));
                     game.save_entities(false).unwrap();
                     game.server.save.0.flush().unwrap();
@@ -831,7 +833,7 @@ mod tests {
                     }
                     game.spawn_loaded_entities();
                     assert_eq!(game.entities.mobs.len(), 1);
-                    let mob_id = game.entities.mobs[0].id;
+                    let mob_id = game.entities.mobs[0].core.id;
                     assert_eq!(game.uuid_for(mob_id), existing_uuid);
                     assert_eq!(game.entities.falling.len(), 1);
                     let sand = game
@@ -845,23 +847,23 @@ mod tests {
                         assert_eq!(restored.state, sand);
                         assert_eq!(
                             [
-                                restored.position.x,
-                                restored.position.y,
-                                restored.position.z
+                                restored.core.position.x,
+                                restored.core.position.y,
+                                restored.core.position.z
                             ],
                             moved_pos
                         );
                         assert_eq!(
                             [
-                                restored.velocity.x,
-                                restored.velocity.y,
-                                restored.velocity.z
+                                restored.core.velocity.x,
+                                restored.core.velocity.y,
+                                restored.core.velocity.z
                             ],
                             velocity
                         );
                         assert!(!restored.drop_item);
                         assert!(restored.damage.hurt_entities);
-                        restored.id
+                        restored.core.id
                     };
                     assert_eq!(game.uuid_for(restored_id), saved_fall_uuid.unwrap());
                 });
@@ -897,7 +899,7 @@ mod tests {
                     }
                     fn entity_leave_level(
                         &self,
-                        _: &mut dyn ServerHost,
+                        _: mod_api::HostSide<'_>,
                         event: &mut EntityLeaveLevelEvent<'_>,
                     ) {
                         if event.kind == "minecraft:falling_block" {
@@ -940,7 +942,12 @@ mod tests {
                         // Deferred removal keeps the row in `self.entities.falling` until the
                         // sweep; a join flush or another spawn before that sweep must
                         // never re-announce the discarded entity.
-                        assert!(game.entities.falling.iter().any(|f| f.id == first.id()));
+                        assert!(
+                            game.entities
+                                .falling
+                                .iter()
+                                .any(|f| f.core.id == first.id())
+                        );
                         game.native_joins_flush(false, 0);
                         let second = level
                             .spawn_falling_block(
@@ -959,7 +966,7 @@ mod tests {
                         assert_eq!(*joins.lock().unwrap(), vec![first.id(), second.id()]);
                         assert_eq!(*leaves.lock().unwrap(), vec![first.id()]);
                         assert_eq!(game.entities.falling.len(), 1);
-                        assert_eq!(game.entities.falling[0].id, second.id());
+                        assert_eq!(game.entities.falling[0].core.id, second.id());
                     });
                 });
             },
@@ -1384,7 +1391,7 @@ mod tests {
                             )
                             .unwrap()
                             .unwrap();
-                        assert!(game.entities.falling.iter().any(|f| f.id == kept.id()));
+                        assert!(game.entities.falling.iter().any(|f| f.core.id == kept.id()));
                         game.native_joins_flush(false, 0);
                         assert_eq!(
                             *heard.lock().unwrap(),
@@ -1431,14 +1438,25 @@ mod tests {
                                 )
                                 .unwrap()
                                 .unwrap();
-                            assert!(game.entities.falling.iter().any(|f| f.id == aborted.id()));
+                            assert!(
+                                game.entities
+                                    .falling
+                                    .iter()
+                                    .any(|f| f.core.id == aborted.id())
+                            );
                             assert_eq!(
                                 *heard.lock().unwrap(),
                                 ["construct minecraft:falling_block"]
                             );
                             (aborted, false)
                         });
-                        assert!(!game.entities.falling.iter().any(|f| f.id == aborted.id()));
+                        assert!(
+                            !game
+                                .entities
+                                .falling
+                                .iter()
+                                .any(|f| f.core.id == aborted.id())
+                        );
                         assert_eq!(
                             *heard.lock().unwrap(),
                             ["construct minecraft:falling_block"]
@@ -1463,7 +1481,12 @@ mod tests {
                             );
                             (committed, true)
                         });
-                        assert!(game.entities.falling.iter().any(|f| f.id == committed.id()));
+                        assert!(
+                            game.entities
+                                .falling
+                                .iter()
+                                .any(|f| f.core.id == committed.id())
+                        );
                         assert_eq!(
                             *heard.lock().unwrap(),
                             [

@@ -1,13 +1,9 @@
-//! Sunrise Settings: one screen on the settings shell (`settings_shell`) for everything Sunrise
-//! adds to the options. Its pages are the graphics screen's (`graphics_ui`), with the shader packs
-//! listed on Shaders (`shader_ui`), then the selected resource packs' options, then Gameplay (the
-//! extras, `extras_ui`), Tools and Extras. Each page's rows, values and what pressing them does
-//! stay in the screen they come from: this one hosts them, adds the rows that open other pages,
-//! and keeps Undo to what the graphics screen and the pack list put back.
+//! Sunrise Settings: one screen on the settings shell (`settings_shell`) for Sunrise's remaining
+//! settings pages (`Shaders`, `PackOptions`, `Gameplay`, `Tools`, `Extras`). Extended graphics
+//! settings and presets live in the built-in Video+ mod (`extras/mods/video-plus/`).
 use crate::{
     extras::Item as ExtraItem,
     extras_ui::{self, ExtraRow, ExtrasScreen},
-    graphics_ui::{self, GraphicsScreen},
     lang,
     options_ui::Page,
     settings::Settings,
@@ -18,6 +14,10 @@ use sunrise_hooks::pages as added;
 
 /// The language key of the screen's name.
 const TITLE: &str = "sunrise.pages.settings";
+const SHADERS: &str = "Shaders";
+const SHADOW_CACHE: &str = "Shadow Cache";
+const SHADOW_CACHE_ABOUT: &str =
+    "Reuses the pack shadow map when sun, view and world match. Off by default.";
 const PACK_OPTIONS: &str = "sunrise.settings.tab.resource_pack_options";
 const PACK_OPTIONS_ABOUT: &str = "sunrise.settings.tab.resource_pack_options.about";
 /// The Resource Pack Options page while no selected pack has options.
@@ -34,7 +34,8 @@ const SHADER_OPTIONS: &str = "sunrise.pages.shader_options";
 /// A page of the screen, in [`TABS`]' order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
-    Graphics(graphics_ui::Page),
+    /// Shader packs (`shader_ui`) and staying shader-pack settings (`shadow_cache`).
+    Shaders,
     /// The selected resource packs' Polytone options (`pack_options_ui`), a pack a row.
     PackOptions,
     /// The extras (`extras_ui`): what changes how the game plays, all off by default.
@@ -46,30 +47,23 @@ pub enum Tab {
 }
 
 /// The pages, in order.
-pub const TABS: [Tab; 10] = {
-    use graphics_ui::Page as G;
-    [
-        Tab::Graphics(G::General),
-        Tab::Graphics(G::Quality),
-        Tab::Graphics(G::Performance),
-        Tab::Graphics(G::Shaders),
-        Tab::PackOptions,
-        Tab::Graphics(G::Advanced),
-        Tab::Graphics(G::Hdr),
-        Tab::Gameplay,
-        Tab::Tools,
-        Tab::Extras,
-    ]
-};
+pub const TABS: [Tab; 5] = [
+    Tab::Shaders,
+    Tab::PackOptions,
+    Tab::Gameplay,
+    Tab::Tools,
+    Tab::Extras,
+];
 
 /// A row, by the screen it comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SunriseRow {
-    Graphics(graphics_ui::Item),
     /// A shader pack, or the folder's row (`shader_ui`'s pack list).
     Pack(shader_ui::Item),
     /// Opens the picked shader pack's own settings (`Page::ShaderOptions`).
     ShaderOptions,
+    /// Staying shadow-map cache switch (`Graphics.shadow_cache`).
+    ShadowCache,
     /// An extra: Gameplay's rows, and the shader pack key on Shaders.
     Extra(ExtraRow),
     /// Opens the options of the `.0`th selected pack that has some.
@@ -83,7 +77,6 @@ pub(crate) enum SunriseRow {
 /// The screen: the screens whose rows it hosts, and what it needs from the options screen.
 #[derive(Default)]
 pub struct SunriseScreen {
-    pub(crate) graphics: GraphicsScreen,
     shader: ShaderScreen,
     extras: ExtrasScreen,
     /// The resource packs with options, by id with their title, as the options screen knows them
@@ -91,13 +84,6 @@ pub struct SunriseScreen {
     pub(crate) packs_with_options: Vec<(String, String)>,
     /// The pack whose options a row asked to open: the options screen opens them.
     opening: Option<String>,
-    /// The last row acted on was the graphics screen's (`Screen::changes`): an extra's change is
-    /// none Undo puts back, as on the extras' own page, which had no Undo.
-    last_graphics: bool,
-    /// A row changed a graphics setting since the screen opened, or since Undo: Undo shows
-    /// for it, as on the graphics screen, though the value may have been stepped back. A `Cell`:
-    /// `Screen::changes`, which sees the change, reads the screen without changing it.
-    graphics_changed: std::cell::Cell<bool>,
 }
 
 impl SunriseScreen {
@@ -131,14 +117,12 @@ impl SunriseScreen {
         })
         .collect()
     }
-    /// Shaders: the packs, the way to the picked one's settings, then Sunrise's own settings
-    /// for every pack and the key that turns the pick off and on.
-    fn shaders(&self, s: &Settings, groups: Vec<Group<SunriseRow>>) -> Vec<Group<SunriseRow>> {
+    /// Shaders: the packs, the way to the picked one's settings, shadow cache, and the toggle key.
+    fn shaders(&self, s: &Settings) -> Vec<Group<SunriseRow>> {
         let mut packs: Vec<_> = (shader_ui::pack_rows(s).into_iter())
             .map(|row| row.map_id(SunriseRow::Pack))
             .collect();
         let why = shader_ui::settings_blocked(s).map(lang::get);
-        // A row that opens a page ends in "...", as Tools' rows do.
         let name = format!("{}...", lang::get(SHADER_OPTIONS));
         let options = Row::new(SunriseRow::ShaderOptions, name, Value::Press);
         packs.push(
@@ -146,20 +130,23 @@ impl SunriseScreen {
                 .about(lang::get(shader_ui::PACK_SETTINGS))
                 .blocked(why),
         );
-        let mut all = vec![Group {
-            name: shader_ui::INSTALLED,
-            rows: packs,
-        }];
-        all.extend(groups);
+        let shadow_cache = Row::new(
+            SunriseRow::ShadowCache,
+            lang::get(SHADOW_CACHE),
+            Value::Switch(s.sunrise.shadow_cache),
+        )
+        .about(lang::get(SHADOW_CACHE_ABOUT));
         let key = extras_ui::item_row(ExtraItem::ShaderPackKey, s).map_id(SunriseRow::Extra);
-        match all.iter_mut().find(|g| g.name == shader_ui::BUILT_IN) {
-            Some(group) => group.rows.push(key),
-            None => all.push(Group {
+        vec![
+            Group {
+                name: shader_ui::INSTALLED,
+                rows: packs,
+            },
+            Group {
                 name: shader_ui::BUILT_IN,
-                rows: vec![key],
-            }),
-        }
-        all
+                rows: vec![shadow_cache, key],
+            },
+        ]
     }
     /// Tools: a row for each of its pages.
     fn tools() -> Vec<Row<SunriseRow>> {
@@ -200,21 +187,17 @@ impl Screen for SunriseScreen {
     fn title(&self) -> &'static str {
         TITLE
     }
-    /// Gameplay's descriptions run long, as the Extras page's did, and the packs' on Shaders as
-    /// the pack list's did.
     fn note_lines_on(&self, tab: Tab) -> usize {
         match tab {
             Tab::Gameplay => extras_ui::NOTE_LINES,
-            Tab::Graphics(graphics_ui::Page::Shaders) => shader_ui::NOTE_LINES,
+            Tab::Shaders => shader_ui::NOTE_LINES,
             _ => self.note_lines(),
         }
     }
-    /// The rows read what the graphics screen's, the pack list's and the extras' read, and the
-    /// selected packs with options.
     fn stamp(&self, s: &Settings) -> u64 {
         let packs = self.selected_with_options(s);
         let parts = (
-            self.graphics.stamp(s),
+            s.sunrise.shadow_cache,
             self.shader.stamp(s),
             self.extras.stamp(s),
             packs,
@@ -222,31 +205,20 @@ impl Screen for SunriseScreen {
         shell::stamp_of(&parts)
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<Tab, SunriseRow>> {
-        let mut graphics = self.graphics.sheets(s).into_iter();
         let mut sheets = Vec::new();
         for tab in TABS {
             let made = match tab {
-                Tab::Graphics(page) => {
-                    let Some(g) = graphics.find(|g| g.id == page) else {
-                        continue;
-                    };
-                    let groups = g.groups.into_iter();
-                    let groups: Vec<_> = groups.map(|g| g.map_id(SunriseRow::Graphics)).collect();
-                    // Shaders says what the pack list said: how to get packs, or how to pick.
-                    let (groups, about) = match page {
-                        graphics_ui::Page::Shaders => {
-                            (self.shaders(s, groups), shader_ui::packs_about(s))
-                        }
-                        _ => (groups, g.about),
-                    };
-                    sheet(tab, g.name, about, groups)
-                }
+                Tab::Shaders => sheet(
+                    tab,
+                    lang::get(SHADERS),
+                    shader_ui::packs_about(s),
+                    self.shaders(s),
+                ),
                 Tab::PackOptions => {
                     let rows = self.pack_options_rows(s);
                     let about = lang::get(PACK_OPTIONS_ABOUT);
                     sheet(tab, lang::get(PACK_OPTIONS), about, vec![group(rows)])
                 }
-                // The extras' page, under its own description.
                 Tab::Gameplay => {
                     let Some(extras) = self.extras.sheets(s).into_iter().next() else {
                         continue;
@@ -272,18 +244,14 @@ impl Screen for SunriseScreen {
         sheets
     }
     fn press(&mut self, s: &mut Settings, row: SunriseRow, back: bool) -> Vec<Output> {
-        self.last_graphics = false;
         match row {
-            SunriseRow::Graphics(item) => {
-                self.last_graphics = true;
-                self.graphics.press(s, item, back)
-            }
-            // A pick shows Undo by `differs`.
             SunriseRow::Pack(item) => self.shader.press(s, item, back),
-            // The pick's options, read as the screen opened, as a pick read them, or as coming
-            // back from them read them again.
             SunriseRow::ShaderOptions if shader_ui::settings_blocked(s).is_none() => {
                 vec![Output::Push(Page::ShaderOptions)]
+            }
+            SunriseRow::ShadowCache => {
+                s.sunrise.shadow_cache = !s.sunrise.shadow_cache;
+                vec![Output::Event(crate::options_ui::Event::Changed)]
             }
             SunriseRow::ShaderOptions | SunriseRow::NoPackOptions => Vec::new(),
             SunriseRow::Extra(row) => self.extras.press(s, row, back),
@@ -301,24 +269,17 @@ impl Screen for SunriseScreen {
         }
     }
     fn slide(&mut self, s: &mut Settings, row: SunriseRow, position: f64) {
-        self.last_graphics = false;
-        match row {
-            SunriseRow::Graphics(item) => {
-                self.last_graphics = true;
-                self.graphics.slide(s, item, position);
-            }
-            SunriseRow::Extra(row) => self.extras.slide(s, row, position),
-            _ => {}
+        if let SunriseRow::Extra(row) = row {
+            self.extras.slide(s, row, position);
         }
     }
     fn wheel_step(&mut self, s: &mut Settings, row: SunriseRow, back: bool) -> Option<Vec<Output>> {
-        self.last_graphics = false;
         match row {
-            SunriseRow::Graphics(item) => {
-                self.last_graphics = true;
-                self.graphics.wheel_step(s, item, back)
-            }
             SunriseRow::Pack(item) => self.shader.wheel_step(s, item, back),
+            SunriseRow::ShadowCache => {
+                s.sunrise.shadow_cache = !s.sunrise.shadow_cache;
+                Some(vec![Output::Event(crate::options_ui::Event::Changed)])
+            }
             SunriseRow::Extra(row) => self.extras.wheel_step(s, row, back),
             _ => None,
         }
@@ -326,30 +287,26 @@ impl Screen for SunriseScreen {
     fn undoes(&self) -> bool {
         true
     }
-    /// The graphics screen's settings and the shader pick, as the screen opened with them: not
-    /// a pack's own options, which its settings page keeps.
     fn undo(&mut self, s: &mut Settings, before: &Settings) -> Vec<Output> {
-        self.graphics_changed.set(false);
         let mut outputs = self.shader.undo_pick(s, before);
-        outputs.extend(self.graphics.undo(s, before));
+        if s.sunrise.shadow_cache != before.sunrise.shadow_cache {
+            s.sunrise.shadow_cache = before.sunrise.shadow_cache;
+            outputs.push(Output::Event(crate::options_ui::Event::Changed));
+        }
         outputs
     }
-    /// Undo shows while a graphics setting was changed (as on the graphics screen) or the pick
-    /// differs (as on the pack list: a pack picked and unpicked again isn't a change).
     fn differs(&self, s: &Settings, before: &Settings) -> Option<bool> {
-        let pick = ShaderScreen::pick_differs(s, before);
-        Some(self.graphics_changed.get() || pick)
+        Some(
+            ShaderScreen::pick_differs(s, before)
+                || s.sunrise.shadow_cache != before.sunrise.shadow_cache,
+        )
     }
-    /// A change of the graphics screen's, as it counts them: an extra changed here leaves no
-    /// Undo, as on the extras' own page, nor does a key being bound (the shell starts the wait
-    /// without a press). A pick shows Undo by `differs`.
     fn changes(&self, outputs: &[Output]) -> bool {
         let bound = outputs.iter().any(|o| matches!(o, Output::Bind(_)));
-        let changed = self.last_graphics && !bound && self.graphics.changes(outputs);
-        if changed {
-            self.graphics_changed.set(true);
-        }
-        changed
+        !bound
+            && outputs
+                .iter()
+                .any(|o| matches!(o, Output::Event(crate::options_ui::Event::Changed)))
     }
 }
 

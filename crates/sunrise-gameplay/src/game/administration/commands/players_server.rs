@@ -154,7 +154,7 @@ impl crate::game::ServerGame<'_> {
                                 .entities
                                 .carts
                                 .iter()
-                                .find(|cart| cart.id == id)
+                                .find(|cart| cart.core.id == id)
                                 .map(|cart| cart.command.name())
                         })
                     })

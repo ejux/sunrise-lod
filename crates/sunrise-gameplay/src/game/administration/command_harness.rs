@@ -416,7 +416,7 @@ impl ServerGame<'_> {
                         "hurt_time": mob.hurt_time,
                         "health": format!("{:08x}", mob.health.to_bits()),
                         "sleeping": mob.pose() == mod_api::Pose::Sleeping,
-                        "position": mob.position.components().map(|v| format!("{:016x}", v.to_bits())),
+                        "position": mob.core.position.components().map(|v| format!("{:016x}", v.to_bits())),
                         "rotation": ([mob.yaw, mob.head_pitch].map(|v| format!("{:08x}", v.to_bits()))),
                     });
                     out.push_str(&json!({"cmd": op["label"], "state": state}).to_string());
@@ -438,7 +438,7 @@ impl ServerGame<'_> {
                         if sunrise_sim::lan::playerdata::ints_uuid(actual) != uuid {
                             return Err("projectile type: UUID mismatch".into());
                         }
-                        let p = g.entities.projectiles.iter().find(|p| p.id == id)
+                        let p = g.entities.projectiles.iter().find(|p| p.core.id == id)
                             .ok_or("projectile type: missing model")?;
                         // Read the live save adapter's type, not the generic selector alias.
                         // No Duration value is supplied by this admission observation.
@@ -446,7 +446,7 @@ impl ServerGame<'_> {
                             .ok_or("projectile type: not an actual arrow")?;
                         Ok(json!({"uuid":actual,"kind":sunrise_sim::entity_nbt::kind(&saved)
                             .ok_or("projectile type: missing saved type")?,
-                            "pos":[p.position.x,p.position.y,p.position.z],"no_gravity":p.no_gravity}))
+                            "pos":[p.core.position.x,p.core.position.y,p.core.position.z],"no_gravity":p.no_gravity}))
                     })?;
                     out.push_str(&json!({"cmd":format!("#projectile_saved_type {}",op["label"].as_str().unwrap_or("")),
                         "messages":[],"results":[],"state":state}).to_string());
@@ -486,7 +486,7 @@ impl ServerGame<'_> {
                             .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == id && m.alive() && !m.removed)
+                            .find(|m| m.core.id == id && m.alive() && !m.removed)
                             .ok_or("anger state: missing live actor")?;
                         if Some(m.kind.id.as_str()) != op["kind"].as_str() {
                             return Err("anger state: wrong actor type".into());
@@ -897,7 +897,12 @@ impl ServerGame<'_> {
                     self.in_owner_level(|g| -> Result<()> {
                         let id = g
                             .mob_by_uuid(sunrise_sim::lan::playerdata::uuid_ints(uuid))
-                            .filter(|id| g.entities.mobs.iter().any(|m| m.id == *id && !m.removed))
+                            .filter(|id| {
+                                g.entities
+                                    .mobs
+                                    .iter()
+                                    .any(|m| m.core.id == *id && !m.removed)
+                            })
                             .ok_or("mob click: missing live mob")?;
                         let owner = g
                             .server

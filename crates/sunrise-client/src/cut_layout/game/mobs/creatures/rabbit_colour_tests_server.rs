@@ -11,7 +11,8 @@ use sunrise_sim::mobs::Mob;
 fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
     use sunrise_core::random::{LegacyRandom, LevelRandom, RandomSource};
     let mut resources = None;
-    let mut game = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+    let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
     let kind = game
         .res
         .mob_types()
@@ -67,7 +68,7 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id != part && m.id != mate_id)
+            .find(|m| m.core.id != part && m.core.id != mate_id)
             .expect("a baby rabbit");
         assert_eq!(child.extra.age, -24000, "{i}: a baby");
         // What vanilla's draws answer, in vanilla's order: the level's roll,
@@ -100,7 +101,7 @@ fn a_baby_rabbit_takes_a_parents_colour_or_a_fresh_biome_variant() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == part)
+            .find(|m| m.core.id == part)
             .expect("the parent")
             .random
             .clone();

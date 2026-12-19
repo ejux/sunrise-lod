@@ -615,6 +615,7 @@ mod tests {
                 painting: None,
                 item_frame: None,
                 attachments: None,
+                equipment: None,
             }
             .into();
             for (world_origin, expected) in [(Some(at), 0x7030), (None, 0x50A0)] {

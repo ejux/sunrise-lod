@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::agg::{MAX_KEYS, MAX_NODES};
 use super::*;
-use crate::sampler::test_support::{cpu_count, cpu_hz, ensure, first_passing_run};
+use crate::sampler::test_support::{cpu_count, ensure, first_passing_run};
 use crate::sampler::{self, Context, Kind, Record};
 use crate::unwind::MAX_FRAMES;
 
@@ -64,7 +64,6 @@ fn config(wall: bool) -> Config {
 
 /// Runs `body` on a thread opted in as `name`, profiled for exactly its duration.
 fn profiled(name: &'static str, config: Config, body: fn()) -> (Profile, Status) {
-    cpu_hz();
     let (ready, wait) = mpsc::channel();
     let (go, start) = mpsc::channel::<()>();
     let (done_tx, done) = mpsc::channel();

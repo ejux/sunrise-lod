@@ -214,7 +214,7 @@ pub(crate) fn run_a_named_mob_the_server_camera_is_attached_to_shows_no_name_tag
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == id as u32)
+                .position(|m| m.core.id == id as u32)
                 .unwrap();
             game.entities.mobs[at].custom_name = Some(name.into());
             game.entities.mobs[at].name_visible = true;

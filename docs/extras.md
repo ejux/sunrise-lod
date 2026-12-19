@@ -15,10 +15,9 @@ again restores vanilla's behaviour completely.
 | HUD drawing (mods' panels, corner stacking) | `crates/sunrise-client/src/extras_hud.rs` |
 | Auto-reconnect: its setting, its row, the policy and the backoff | crate `sunrise-reconnect`, which the official executable registers ([forking.md](forking.md#modding-and-rendering)); the engine shows its countdown and connects again when it asks (`Hooks::retry`, `game/network/remote/connection.rs`) |
 | Game glue (input hooks, per-frame update) | `crates/sunrise-client-gameplay/src/game/interface/extras.rs`; each extra's own glue in a child module, `crates/sunrise-client-gameplay/src/game/interface/extras/` |
-| Mouse Tweaks-style controls, sort buttons | `crates/sunrise-client-gameplay/src/game/interface/extras/mouse_tweaks.rs`, `crates/sunrise-client-gameplay/src/game/interface/extras/sorting.rs` |
-| Sort order and its clicks | `crates/sunrise-client/src/inv_sort.rs` (pure, unit tested) |
+| Mouse Tweaks-style controls, sorting | built-in mod `extras/mods/inventory/` (`sunrise_inventory`, off by default, toggled from the launcher's Sunrise Extras menu) |
 | The music page's rows, and the pools it filters | `options_ui.rs` (`Page::Music`), `crates/sunrise-client/src/music.rs` (`track_groups`, `MusicManager::set_off`), `sound_events.rs` (`sound_except`) |
-| The settings page | `extras_ui.rs`, shown as **Options → Sunrise Settings... → Gameplay** (`sunrise_ui.rs`); dynamic lights and hiding block-break particles are on its Quality page instead (`graphics_ui.rs`), the shader pack key on its Shaders page, No AI on its AI Agent page (Tools) |
+| The settings page | `extras_ui.rs`, shown as **Options → Sunrise Settings... → Gameplay** (`sunrise_ui.rs`); dynamic lights and hiding block-break particles are on Video+'s Quality tab (`extras/mods/video-plus/`), the shader pack key on Shaders, No AI on AI Agent (Tools) |
 
 The settings are grouped by extra, under a header each, one to a row, and the strip
 under the list says what the row in focus or under the pointer does. An
@@ -126,50 +125,43 @@ in-game Mods screen.
   changes either way. Streaming sounds (music, records) are untouched
   (`sound_engine.rs`, `listener_reserve`). Client-only.
 
-### Mouse Tweaks controls (`mouseTweaks`, default off; `mouseTweaksWheel`, default on)
-In the player inventory, chest-like containers (chests, barrels, ender chests,
-shulker boxes, hoppers, dispensers and droppers), furnaces (also blast furnaces
-and smokers) and crafting tables, in singleplayer and on servers. Anvils,
-enchanting tables, merchants, beacons, brewing stands, crafters and the other
-workstations keep vanilla's controls:
-- Right-drag holding a stack: one item goes into each slot entered, at once
-  (slots holding another item, or full, are skipped).
-- Left-drag holding a stack: each slot entered that holds the same item is
-  gathered into the hand, when it all fits. This takes over only while
-  vanilla's drag covers one slot, so a left-drag across empty slots still
-  splits the stack as vanilla does.
-- Shift + left-drag: every slot entered is quick-moved (with a stack in hand,
-  only the slots of its item).
-- The wheel over a slot, with an empty hand (`mouseTweaksWheel`): down moves
-  one item where a Shift click would send it (vanilla's `quickMoveStack`: fuel
-  to the fuel slot, a smeltable to the input, into the crafting grid, across a
-  container, between hotbar and main inventory, an armour piece onto the
-  player), up brings one of the same item from the other side.
-- Nothing goes into a result slot. The wheel down over one takes one craft, or a
-  furnace's whole output, to the inventory when it all fits (a result can't be
-  split or put back); the wheel up over one does nothing, and it isn't a source
-  for the wheel up elsewhere. A right-drag skips it, and a right press on it is
-  vanilla's.
+### Mouse Tweaks and Sorting (`sunrise_inventory` built-in mod, default off)
+Moved out of the engine into the built-in client mod [`extras/mods/inventory/`](../extras/mods/inventory/)
+(`id = "sunrise_inventory"`, `default_enabled = false`), toggled from the launcher
+or the Mods screen. Existing players who previously opted into `mouseTweaks` or
+`sort` in `sunrise-extras.txt` have the mod enabled automatically on first boot
+with only the feature(s) they had enabled turned on; fresh installs start off.
 
-Every action is ordinary slot clicks (`ContainerClick` on a server), so a
-vanilla server sees nothing unusual. With the extra off, the hooks return at
-once and the screens click exactly as vanilla's (`tools/test_menu_click_parity.py`
-and the container screen tests are unchanged).
+Inside the mod's own settings (`mouse_tweaks`, `mouse_tweaks_wheel`, `sort`, and
+the `sunrise_inventory.key.sort` keybind):
+- **Mouse Tweaks** (player inventory, chest-like containers, furnaces/blast
+  furnaces/smokers, and crafting tables):
+  - Right-drag holding a stack: one item goes into each slot entered, at once
+    (slots holding another item, or full, are skipped).
+  - Left-drag holding a stack: each slot entered that holds the same item is
+    gathered into the hand, when it all fits. This takes over only while
+    vanilla's drag covers one slot, so a left-drag across empty slots still
+    splits the stack as vanilla does.
+  - Shift + left-drag: every slot entered is quick-moved (with a stack in hand,
+    only the slots of its item).
+  - Wheel over a slot with an empty hand (`mouse_tweaks_wheel`): down sends one
+    item to the other side (following Mouse Tweaks' destination search: furnace
+    fuel/input, crafting grid, armour slot, container ↔ inventory, hotbar ↔
+    main inventory), up pulls one matching item back.
+  - Result slots are never destinations; wheel down over a result slot takes one
+    craft or furnace output to the inventory when it fits.
+- **Sorting** (`sort` + `sunrise_inventory.key.sort`):
+  - Adds small sort buttons over storage slots and beside the "Inventory" label,
+    using the typed `MenuRef` slot-kind API (`SlotKind`), on the player inventory
+    and the `generic_9x*` and shulker box menus only; hoppers, dispensers, mount
+    chests and other mods' menus are not covered.
+  - Merges partial stacks and orders by creative tab order then item name, full
+    stacks before partials, empty slots last, using ordinary left clicks planned
+    in `extras/mods/inventory/src/plan.rs` so vanilla servers accept every click.
 
-### Sorting (`sort`, default off; `sortKey`, unbound)
-- On every menu screen, by its slots' roles (`native_slot_roles`): a small
-  button over the top right of its storage slots (chests, barrels, ender
-  chests, shulker boxes, hoppers, dispensers, a mount's chest, a mod menu
-  type's linked slots) and one right of the "Inventory" line (the main
-  inventory; the hotbar is left alone), crafting tables and workstations
-  included. The key, when bound on the Gameplay page, sorts the part under the
-  cursor (the storage when over no slot).
-- Partial stacks of one item merge, then the stacks go in creative tab order
-  (the search tab's), then by name; full stacks before the partial one,
-  empty slots last. It needs an empty hand.
-- Done with ordinary left clicks planned by `inv_sort::plan`, so a vanilla
-  server accepts it; a unit test replays the planned clicks through the menu
-  engine on random chests.
+Every action uses ordinary `ContainerClick` packets via the typed mod API. With
+the built-in mod disabled (the default), no container input or screen hooks run
+and screens behave identically to vanilla 26.3.
 
 ### Shader pack key (`shaderPackKey`, `K` by default; `lastShaderPack`, none picked)
 

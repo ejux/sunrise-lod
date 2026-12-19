@@ -75,6 +75,78 @@ pub trait DryLevelGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         })
     }
 
+    /// The `PlaceContext` of a player's click with `item`: what vanilla's
+    /// `new BlockPlaceContext(player, hand, stack, hit)` reads from the player
+    /// and the hit. `sneaking` is the side's own `isSecondaryUseActive`.
+    fn block_place_context(
+        &self,
+        hit: &crate::game::Hit,
+        item: &str,
+        sneaking: bool,
+    ) -> sunrise_world::level::PlaceContext {
+        let face = match hit.face {
+            [0, 1, 0] => Direction::Up,
+            [0, -1, 0] => Direction::Down,
+            [0, 0, -1] => Direction::North,
+            [0, 0, 1] => Direction::South,
+            [-1, 0, 0] => Direction::West,
+            _ => Direction::East,
+        };
+        sunrise_world::level::PlaceContext {
+            clicked_pos: BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]),
+            face,
+            hit: sunrise_core::geometry::Vec3::new(hit.point[0], hit.point[1], hit.point[2]),
+            inside: hit.inside,
+            source: sunrise_world::level::PlacementSource::Player {
+                yaw: self.yaw,
+                pitch: self.pitch,
+                sneaking,
+            },
+            item: item.to_owned(),
+            can_use_game_master_blocks: self.can_use_game_master_blocks(),
+        }
+    }
+
+    /// `new BlockPlaceContext(...).canPlace()` (`Behaviours::can_place`) against the live
+    /// level. It reads block states only, so it takes the placement preview level (no trigger
+    /// snapshots, entity or container state, or effect drains) behind a scratch level whose
+    /// writes, of which it makes none, would be dropped.
+    fn preview_can_place(
+        &mut self,
+        context: &sunrise_world::level::PlaceContext,
+    ) -> std::result::Result<bool, sunrise_world::level::DirectionalRefusal> {
+        self.with_placement_preview_level(|behaviours, level, ticks| {
+            let mut dry = DryLevel::new(level);
+            dry.reads = Some(ticks);
+            behaviours.can_place(&mut dry, ticks, context)
+        })
+    }
+
+    /// `RedStoneOreBlock.useItemOn`'s placement gate, on the server and in
+    /// client prediction: `stack.getItem() instanceof BlockItem &&
+    /// new BlockPlaceContext(player, hand, stack, hit).canPlace()`. The item's
+    /// `BlockItem` binding is `ItemInfo.block`; the item's own
+    /// `updatePlacementContext` (the `placement_context` hook) is not asked,
+    /// as vanilla builds a plain context here.
+    fn redstone_ore_passes_to_placement(
+        &mut self,
+        hit: &crate::game::Hit,
+        held: Option<&sunrise_items::items::ItemStack>,
+        sneaking: bool,
+    ) -> bool {
+        let Some(stack) = held.filter(|s| {
+            self.res
+                .items()
+                .get(&s.item)
+                .is_some_and(|i| i.block.is_some())
+        }) else {
+            return false;
+        };
+        let ctx = self.block_place_context(hit, &stack.item, sneaking);
+        // A player's context always resolves (only a directional one can be refused).
+        self.preview_can_place(&ctx) == Ok(true)
+    }
+
     /// Trace the optional initial write and state-level callback off the live world.
     /// Both steps use the same scratch level so the callback sees the write's shape updates.
     fn preview_set_placed_by(
@@ -169,7 +241,13 @@ impl sunrise_world::level::LevelAccess for DryLevel<'_> {
         odds: &mut Option<(i32, i32)>,
     ) {
         if let Some(level) = self.base.fire_odds_level(self) {
-            level.native_fire_odds(level.base.dimension(), state, pos, face, odds);
+            level.native_fire_odds(
+                sunrise_world::level::LevelAccess::dimension(level.base),
+                state,
+                pos,
+                face,
+                odds,
+            );
         }
     }
     #[inline]

@@ -32,6 +32,33 @@ pub(crate) fn animation_upload_region(
     }
 }
 
+/// Resolves the upload pixels for one animated frame at `(w, h)`, borrowing the
+/// native square frame directly when unblended and dimensions match `side == w == h`.
+pub(crate) fn animation_frame_pixels(
+    animation: &crate::sprites::SpriteAnimation,
+    frame: usize,
+    next_frame: usize,
+    millis: u32,
+    w: u32,
+    h: u32,
+) -> Option<Cow<'_, [u8]>> {
+    let native = animation.pixels(frame);
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4));
+    if millis == 0 && w == h && expected == Some(native.len()) {
+        return Some(Cow::Borrowed(native));
+    }
+    let mut buf = animation.resized_pixels(frame, w, h).ok()?;
+    if millis != 0 {
+        let next = animation.resized_pixels(next_frame, w, h).ok()?;
+        for (a, b) in buf.iter_mut().zip(next) {
+            *a = ((u32::from(*a) * (1000 - millis) + u32::from(b) * millis + 500) / 1000) as u8;
+        }
+    }
+    Some(Cow::Owned(buf))
+}
+
 impl super::HudRenderer {
     /// Shows each animated sprite's frame: its mcmeta's, or what its Polytone `mode` picks.
     pub(crate) fn animate(
@@ -64,20 +91,16 @@ impl super::HudRenderer {
                 if state == *previous {
                     continue;
                 }
-                let (w, h) = (placement.w, placement.h);
-                let Ok(mut pixels) = animation.resized_pixels(blend.frame, w, h) else {
+                let Some(pixels) = animation_frame_pixels(
+                    animation,
+                    blend.frame,
+                    blend.next,
+                    blend.millis,
+                    placement.w,
+                    placement.h,
+                ) else {
                     continue;
                 };
-                if blend.millis != 0 {
-                    let Ok(next) = animation.resized_pixels(blend.next, w, h) else {
-                        continue;
-                    };
-                    let millis = blend.millis;
-                    for (a, b) in pixels.iter_mut().zip(next) {
-                        *a = ((u32::from(*a) * (1000 - millis) + u32::from(b) * millis + 500)
-                            / 1000) as u8;
-                    }
-                }
                 let (origin_x, origin_y, up_w, up_h, upload_bytes) =
                     animation_upload_region(*placement, &pixels);
                 uploads.texture(
@@ -99,5 +122,24 @@ impl super::HudRenderer {
                 *previous = state;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_square_same_area_placement_resizes_instead_of_borrowing() {
+        let animation = crate::sprites::test_animation(8, 0);
+
+        let square = animation_frame_pixels(&animation, 0, 0, 0, 8, 8).unwrap();
+        assert!(matches!(square, Cow::Borrowed(_)));
+        assert_eq!(&*square, animation.pixels(0));
+
+        let stretched = animation_frame_pixels(&animation, 0, 0, 0, 4, 16).unwrap();
+        assert!(matches!(stretched, Cow::Owned(_)));
+        assert_eq!(&*stretched, &animation.resized_pixels(0, 4, 16).unwrap());
+        assert_ne!(&*stretched, animation.pixels(0));
     }
 }

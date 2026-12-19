@@ -263,7 +263,7 @@ fn a_mob_armour_wear_names_the_mob() {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == zombie)
+            .find(|m| m.core.id == zombie)
             .unwrap();
         mob.set_equipment_stack(EquipmentSlot::Head as usize, helmet);
         let epoch = game.native_lifecycle.epoch().unwrap();
@@ -290,13 +290,18 @@ fn a_part_breaks_a_mobs_glider_now() {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == zombie)
+            .find(|m| m.core.id == zombie)
             .unwrap();
         mob.set_equipment_stack(EquipmentSlot::Chest as usize, elytra);
         game.wear_mob_glider(zombie, EquipmentSlot::Chest);
         assert_eq!(wear.take_asked(), [1]);
         assert_eq!(wear.take_worn_by(), [Some(zombie)]);
-        let mob = game.entities.mobs.iter().find(|m| m.id == zombie).unwrap();
+        let mob = game
+            .entities
+            .mobs
+            .iter()
+            .find(|m| m.core.id == zombie)
+            .unwrap();
         assert_eq!(
             mob.item_by_slot(EquipmentSlot::Chest),
             None,

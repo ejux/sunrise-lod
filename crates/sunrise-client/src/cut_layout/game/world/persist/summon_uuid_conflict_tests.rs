@@ -46,7 +46,7 @@ fn constructed_and_saved_mob_uuids_survive_repeated_reconstruction() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                     .unwrap()
                     .random
                     .clone()
@@ -57,7 +57,7 @@ fn constructed_and_saved_mob_uuids_survive_repeated_reconstruction() {
                 let tag = game.command_target_nbt(Target::Mob(id)).unwrap();
                 assert_eq!(sunrise_sim::entity_nbt::uuid(&tag), Some(uuid));
                 game.forget_entity(id);
-                game.entities.mobs.retain(|mob| mob.id != id);
+                game.entities.mobs.retain(|mob| mob.core.id != id);
                 sunrise_level::random_source::set_thread_uniquifier(12345).unwrap();
                 id = game.load_mob(tag, None).unwrap();
                 assert_eq!(game.persist.uuid_of(id), Some(uuid));
@@ -65,7 +65,7 @@ fn constructed_and_saved_mob_uuids_survive_repeated_reconstruction() {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|mob| mob.id == id)
+                        .find(|mob| mob.core.id == id)
                         .unwrap()
                         .random
                         .clone()
@@ -181,15 +181,19 @@ fn mob_tagged(game: &sunrise_gameplay::game::ServerGame<'_>, tag: &str) -> Vec<u
     game.entities
         .mobs
         .iter()
-        .filter(|m| game.tags_of(Target::Mob(m.id)).iter().any(|t| t == tag))
-        .map(|m| m.id)
+        .filter(|m| {
+            game.tags_of(Target::Mob(m.core.id))
+                .iter()
+                .any(|t| t == tag)
+        })
+        .map(|m| m.core.id)
         .collect()
 }
 fn mount(game: &sunrise_gameplay::game::ServerGame<'_>, id: u32) -> Option<u32> {
     game.entities
         .mobs
         .iter()
-        .find(|m| m.id == id)
+        .find(|m| m.core.id == id)
         .unwrap()
         .extra
         .mount
@@ -260,7 +264,7 @@ fn pruning_keeps_graph_owned_objects_without_aliasing_duplicate_owners() {
         assert_eq!(game.vehicle_by_uuid([160, 0, 0, 177]), Some(root));
 
         game.dismount_mob(parent);
-        game.entities.mobs.retain(|mob| mob.id != root);
+        game.entities.mobs.retain(|mob| mob.core.id != root);
         game.prune_entity_memory();
         assert!(game.persist.off_level.contains_key(&parent));
         assert_eq!(game.persist.uuids.get(&parent), Some(&[160, 0, 0, 177]));
@@ -315,7 +319,7 @@ fn rejected_passenger_does_not_destroy_its_resident_duplicates_scores() {
                 root,
                 sunrise_gameplay_common::game::entity_memory::OffLevel::Mob(removed),
             );
-            game.entities.mobs.retain(|mob| mob.id != root);
+            game.entities.mobs.retain(|mob| mob.core.id != root);
             game.prune_entity_memory();
             assert!(game.score.board.score(&holder, "retained_uuid").is_none());
             assert!(game.score.board.players_team(&holder).is_none());
@@ -388,7 +392,7 @@ fn dismount_uses_the_retained_vehicle_and_repairs_both_object_lists() {
         let leaf = game.mob_object(leaf).unwrap();
         assert_eq!(leaf.extra.mount, None);
         // Entity.getDismountLocationForPassenger: adult pig height is 0.9f.
-        assert_eq!(leaf.position, Vec3::new(4.5, 200.89999997615814, 4.5));
+        assert_eq!(leaf.core.position, Vec3::new(4.5, 200.89999997615814, 4.5));
         assert_eq!(game.mob_object(rejected).unwrap().extra.rider, None);
         assert_eq!(game.mob_object(root).unwrap().extra.rider, Some(rejected));
 
@@ -443,8 +447,9 @@ fn summon_refuses_a_tree_holding_a_live_uuid() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == existing)
+            .find(|m| m.core.id == existing)
             .unwrap()
+            .core
             .position;
         let time = game.world.game_time;
 
@@ -546,8 +551,9 @@ fn summon_refuses_a_tree_holding_a_live_uuid() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == existing)
+            .find(|m| m.core.id == existing)
             .unwrap()
+            .core
             .position;
         assert_eq!(after, existing_at);
         assert_eq!(game.world.game_time, time);
@@ -683,13 +689,13 @@ fn removed_root_retains_its_geometry_until_offlevel_passengers_dismount() {
             )
         );
         let leaf = mob_tagged(game, "raised_grandchild")[0];
-        assert_eq!(game.mob_object(leaf).unwrap().position.y, 200.0);
+        assert_eq!(game.mob_object(leaf).unwrap().core.position.y, 200.0);
         assert!(game.run_command("kill @e[tag=raised_root]"));
         for _ in 0..25 {
             game.tick_world(true).unwrap();
         }
         assert!(mob_tagged(game, "raised_root").is_empty());
-        assert_eq!(game.mob_object(leaf).unwrap().position.y, 210.5);
+        assert_eq!(game.mob_object(leaf).unwrap().core.position.y, 210.5);
         assert_eq!(
             game.command_target_nbt(Target::Mob(leaf))
                 .unwrap()
@@ -956,8 +962,8 @@ fn vehicle_root_travel(expected: &RootTravel, dismount: Option<&str>) {
         assert_eq!(mob_tagged(game, "root_travel_grandchild").len(), 1);
 
         let source_root = match (game.entities.boats.first(), game.entities.carts.first()) {
-            (Some(boat), _) => Target::Boat(boat.id),
-            (_, Some(cart)) => Target::Cart(cart.id),
+            (Some(boat), _) => Target::Boat(boat.core.id),
+            (_, Some(cart)) => Target::Cart(cart.core.id),
             _ => panic!("the summoned root is resident in the source"),
         };
         // `TeleportCommand` into another level: `Entity.teleportCrossDimension`.
@@ -988,11 +994,11 @@ fn vehicle_root_travel(expected: &RootTravel, dismount: Option<&str>) {
         assert_eq!(mount(game, grandchild), Some(rejected));
         let root = mount(game, rejected).expect("the copied root stays the pig's vehicle");
         assert!(game.level_entity(root as i32).is_none());
-        assert!(game.entities.boats.iter().all(|b| b.id != root));
-        assert!(game.entities.carts.iter().all(|c| c.id != root));
+        assert!(game.entities.boats.iter().all(|b| b.core.id != root));
+        assert!(game.entities.carts.iter().all(|c| c.core.id != root));
         assert!(game.boat_object(root).is_some() || game.cart_object(root).is_some());
         let y = |game: &sunrise_gameplay::game::ServerGame<'_>, id: u32| {
-            game.mob_object(id).unwrap().position.y
+            game.mob_object(id).unwrap().core.position.y
         };
         assert_eq!([y(game, rejected), y(game, grandchild)], expected.seated);
         for _ in 0..5 {

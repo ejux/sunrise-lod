@@ -10,6 +10,15 @@ pub(crate) mod tests {
         }};
     }
 
+    macro_rules! pending_core {
+        ($list:expr) => {{
+            let list = &mut $list;
+            let mut owner = list.remove(list.len() - 1);
+            owner.core.id = 0;
+            list.push(owner);
+        }};
+    }
+
     #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
@@ -33,11 +42,11 @@ pub(crate) mod tests {
             ] {
                 game.summon_with_nbt(kind, [1.0, 70.0, 1.0], nbt).unwrap();
             }
-            pending!(game.entities.tnts);
-            pending!(game.entities.falling);
-            pending!(game.entities.projectiles);
-            pending!(game.entities.tridents);
-            pending!(game.entities.rockets);
+            pending_core!(game.entities.tnts);
+            pending_core!(game.entities.falling);
+            pending_core!(game.entities.projectiles);
+            pending_core!(game.entities.tridents);
+            pending_core!(game.entities.rockets);
             pending!(game.entities.crystals);
             pending!(game.entities.ominous_spawners);
             pending!(game.entities.breath_clouds);
@@ -64,11 +73,11 @@ pub(crate) mod tests {
             for _ in 0..2 {
                 game.lan_assign_ids();
                 let ids = [
-                    game.entities.tnts[0].id,
-                    game.entities.falling[0].id,
-                    game.entities.projectiles[0].id,
-                    game.entities.tridents[0].id,
-                    game.entities.rockets[0].id,
+                    game.entities.tnts[0].core.id,
+                    game.entities.falling[0].core.id,
+                    game.entities.projectiles[0].core.id,
+                    game.entities.tridents[0].core.id,
+                    game.entities.rockets[0].core.id,
                     game.entities.crystals[0].id,
                     game.entities.bolts[0].id,
                     game.entities.ominous_spawners[0].id,
@@ -88,9 +97,9 @@ pub(crate) mod tests {
                 assert_eq!(game.persist.joined_seq, joined);
                 assert_eq!(game.persist.live, announced);
                 let epoch = game.native_lifecycle.epoch().unwrap();
-                slots.observe(&mut game.entities.falling, epoch, |f| f.id);
+                slots.observe(&mut game.entities.falling, epoch, |f| f.core.id);
                 game.entities.projectiles.for_each_mut(|p| {
-                    let id = p.id;
+                    let id = p.core.id;
                     slots.observe_one(p, epoch, id);
                 });
             }
@@ -111,13 +120,13 @@ pub(crate) mod tests {
                 let mut slots =
                     crate::game::entity_server::taken_pass_tests::SlotIdentities::default();
                 if kind == "minecraft:arrow" {
-                    pending!(game.entities.projectiles);
+                    pending_core!(game.entities.projectiles);
                     game.entities
                         .projectiles
                         .for_each_mut(|p| slots.observe_one(p, epoch, 0));
                 } else {
-                    pending!(game.entities.falling);
-                    slots.observe(&mut game.entities.falling, epoch, |f| f.id);
+                    pending_core!(game.entities.falling);
+                    slots.observe(&mut game.entities.falling, epoch, |f| f.core.id);
                 }
                 let before = game.server.next_entity;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -160,22 +169,22 @@ pub(crate) mod tests {
         sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
             game.summon_with_nbt("minecraft:arrow", [1.0, 70.0, 1.0], "{}")
                 .unwrap();
-            pending!(game.entities.projectiles);
+            pending_core!(game.entities.projectiles);
             let taken = game.take_entities();
             game.summon_with_nbt("minecraft:arrow", [2.0, 70.0, 1.0], "{}")
                 .unwrap();
-            pending!(game.entities.projectiles);
+            pending_core!(game.entities.projectiles);
             let base = game.server.next_entity;
             game.lan_assign_ids();
-            assert_eq!(game.entities.projectiles[0].id, base + 1);
+            assert_eq!(game.entities.projectiles[0].core.id, base + 1);
             game.restore_entities(taken);
-            assert_eq!(game.entities.projectiles[0].id, 0);
+            assert_eq!(game.entities.projectiles[0].core.id, 0);
             game.lan_assign_ids();
             assert_eq!(
                 game.entities
                     .projectiles
                     .iter()
-                    .map(|p| p.id)
+                    .map(|p| p.core.id)
                     .collect::<Vec<_>>(),
                 [base + 2, base + 1]
             );

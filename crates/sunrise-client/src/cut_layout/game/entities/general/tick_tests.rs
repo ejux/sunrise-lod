@@ -21,8 +21,8 @@ use sunrise_gameplay_common::game::general::{
 /// The fixture counter: an attachment with a codec, so a saved row resumes
 /// its count and a quarantined record keeps it in its bytes.
 const COUNTER_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-    decode: |tag: &Compound| match tag.get(&"n".into()) {
+    encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+    decode: |tag: &Compound, _| match tag.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -84,7 +84,7 @@ impl EntityPart for Counter {
             assert_eq!(
                 event
                     .subject
-                    .with_view(|mut view| view.set_velocity([7.0, 8.0, 9.0])),
+                    .with_view(|mut view| view.set_delta_movement([7.0, 8.0, 9.0])),
                 Some(true)
             );
             panic!("general entity tick boom");
@@ -329,6 +329,7 @@ fn spawn_tree(
         .iter()
         .find(|row| row.uuid == root)
         .unwrap()
+        .core
         .id
 }
 
@@ -338,7 +339,7 @@ fn row_ids(game: &sunrise_gameplay::game::ServerGame<'_>) -> Vec<u32> {
         .general
         .rows
         .iter()
-        .map(|row| row.id)
+        .map(|row| row.core.id)
         .collect()
 }
 
@@ -470,7 +471,7 @@ fn a_removed_last_rider_leaves_no_stale_index_link() {
             .general
             .rows
             .iter()
-            .position(|row| row.id == ids[2])
+            .position(|row| row.core.id == ids[2])
             .unwrap();
         game.entities.general.rows.remove(gone);
         tick(game);
@@ -495,7 +496,7 @@ fn a_removed_only_rider_leaves_no_stale_index_link() {
             .general
             .rows
             .iter()
-            .position(|row| row.id == ids[1])
+            .position(|row| row.core.id == ids[1])
             .unwrap();
         game.entities.general.rows.remove(gone);
         tick(game);
@@ -638,11 +639,12 @@ fn a_reloaded_row_reenters_ticking_behind_later_joins() {
             .unwrap();
         let rows = &game.entities.general.rows;
         let reloaded = rows.iter().find(|row| row.uuid == [1, 2, 3, 4]).unwrap();
-        let (early_id, early_join) = (reloaded.id, reloaded.join);
+        let (early_id, early_join) = (reloaded.core.id, reloaded.core.join);
         let late_join = rows
             .iter()
             .find(|row| row.uuid == [5, 6, 7, 8])
             .unwrap()
+            .core
             .join;
         assert!(
             late_join < early_join,
@@ -666,7 +668,7 @@ fn a_reloaded_row_resumes_the_counter_and_refuses_its_old_handle() {
         game.load_listed("mymod:robot", None, None, records.remove(0))
             .unwrap();
         let rows = &game.entities.general.rows;
-        let fresh = rows[0].id;
+        let fresh = rows[0].core.id;
         assert_ne!(fresh, old);
         assert_eq!(counter(game, fresh), 41);
         assert!(
@@ -737,7 +739,7 @@ fn a_panicking_row_rolls_back_and_the_next_tick_proceeds() {
                     "the panic rolled the Host write back"
                 );
                 assert_eq!(
-                    game.entities.general.row(first).unwrap().velocity,
+                    game.entities.general.row(first).unwrap().core.velocity,
                     sunrise_core::geometry::Vec3::ZERO,
                     "the panic rolled the scoped subject write back"
                 );
@@ -1015,7 +1017,7 @@ fn quarantine_then_reinstall_restores_the_counter() {
     with_counter(|game, l| {
         game.load_listed("mymod:robot", None, None, saved).unwrap();
         let rows = &game.entities.general.rows;
-        let id = rows[0].id;
+        let id = rows[0].core.id;
         assert_eq!(rows[0].uuid, [1, 2, 3, 4]);
         assert_eq!(counter(game, id), 42);
         tick(game);
@@ -1041,7 +1043,7 @@ fn summon_answers_a_target_with_a_network_id() {
         let target = game.spawn_entity_from_nbt(tag).unwrap();
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 1);
-        let id = rows[0].id;
+        let id = rows[0].core.id;
         assert_eq!(
             target,
             sunrise_gameplay_common::game::commands_common::Target::General(id)
@@ -1098,8 +1100,8 @@ fn spawn_entity_returns_its_own_row_when_a_join_spawns_another() {
                 .general
                 .rows
                 .iter()
-                .find(|row| row.id == id)
-                .map(|row| row.position)
+                .find(|row| row.core.id == id)
+                .map(|row| row.core.position)
         };
         assert_eq!(row(missile.id()), Some(Vec3::new(2.5, 65.5, 2.5)));
         assert_eq!(row(other), Some(Vec3::new(6.5, 65.5, 2.5)));
@@ -1139,9 +1141,9 @@ fn spawn_entity_inserts_a_general_row_with_its_owner() {
         let rows = &game.entities.general.rows;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
-        assert_eq!(row.id, missile.id());
-        assert_eq!(row.position, Vec3::new(2.5, 65.5, 2.5));
-        assert_eq!(row.velocity, Vec3::new(0.5, 0.125, -0.25));
+        assert_eq!(row.core.id, missile.id());
+        assert_eq!(row.core.position, Vec3::new(2.5, 65.5, 2.5));
+        assert_eq!(row.core.velocity, Vec3::new(0.5, 0.125, -0.25));
         assert_eq!(row.rotation, [90.0, -15.0]);
         assert_eq!(row.payload_version, 1);
         assert!(row.payload_bytes.is_empty());

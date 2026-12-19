@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check that the Linux audio-only vanilla (Extras-off) builds of sunrise-game and sunrise-mod-host can reuse
-every third-party dependency unit they need from their corresponding default builds. EXTRAS_OFF_FEATURES defines
-that profile; the Nightly and release workflows will use the same constant when they build the vanilla variant.
+every third-party dependency unit they need from their corresponding default builds. tools/lab.py's VANILLA_GAME, the
+parity harnesses' vanilla build, defines that profile; the Nightly and release workflows will use the same constant
+when they build the vanilla variant.
 The check does not cover other profiles or platforms.
 
 Compare Cargo's locked, offline plans (`--unit-graph`, which compiles nothing) after fetching dependencies.
@@ -17,8 +18,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
+
 BUILD_ROOTS = ("sunrise-game", "sunrise-mod-host")
-EXTRAS_OFF_FEATURES = "audio"
 
 
 def in_workspace(pkg_id):
@@ -33,7 +36,7 @@ def plan(root, *, extras_off):
     command = ["cargo", "build", "--locked", "--offline", "--release", "-p", root, "--unit-graph", "-Z",
                "unstable-options"]
     if extras_off:
-        command += ["--no-default-features", "--features", EXTRAS_OFF_FEATURES]
+        command += lab.VANILLA_GAME
     units = json.loads(subprocess.check_output(command, cwd=ROOT, text=True,
                                                env={**os.environ, "RUSTC_BOOTSTRAP": "1"}))["units"]
     keys = {}

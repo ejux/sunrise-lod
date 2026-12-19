@@ -15,7 +15,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import integration_env, lab, test_rust_parity as base
+from tools import integration_env, lab, oracle_harness as harness, test_rust_parity as base
 
 
 CASES = (
@@ -37,7 +37,7 @@ def main():
                lab.ROOT / 'tools/oracle_harness.py', lab.ROOT / 'tools/test_rust_parity.py']
     sources += sorted((lab.ROOT / 'crates').rglob('*.rs'))
     hashes = base.source_hashes(sources)
-    executable = lab.parity_fixtures(default_features=False)
+    executable = lab.parity_fixtures()
     listed = subprocess.check_output([executable, '--list', '--ignored'], text=True)
     passed = []
     for case in CASES:
@@ -47,11 +47,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix='sunrise-mob-item-teleports-') as scratch:
             env = integration_env.game_environment(os.environ, scratch)
             env['SUNRISE_TEST_RESOURCES'] = str(lab.RESOURCES)
-            with (build / (case + '.log')).open('w') as output:
-                subprocess.run([executable, matches[0], '--exact', '--ignored',
-                                '--test-threads=1', '--nocapture'], cwd=scratch, env=env,
-                               stdout=output, stderr=subprocess.STDOUT, check=True, timeout=900)
-        result = (build / (case + '.log')).read_text()
+            result = harness.run_tests([executable, matches[0], '--exact', '--ignored', '--test-threads=1',
+                                        '--nocapture'], build, case, cwd=scratch, env=env)
         assert re.search(r'^test result: ok\. 1 passed;', result, re.MULTILINE), result
         passed.append(matches[0])
     base.ensure_sources_unchanged(sources, hashes)

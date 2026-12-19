@@ -349,21 +349,38 @@ def source_key(read: PurePath, workspace_root: PurePath, crate: Crate, out_dir: 
     return path.relative_to(plain_path(workspace_root)).as_posix()
 
 
-def check_files(files: dict[str, bytes], crates: list[Crate], tracked: set[str], forbidden: list[str]) -> list[str]:
+def check_files(
+    files: dict[str, bytes],
+    crates: list[Crate],
+    tracked: set[str],
+    forbidden: list[str],
+    builtin_dirs: dict[str, str] | None = None,
+) -> list[str]:
     """The packing list: every path relative and in its place, every source file tracked by git, no file naming
     a local folder. Sorted, so the same files always give the same list."""
     directories = {crate.directory: crate for crate in crates}
+    builtins = builtin_dirs or {}
     for path, data in files.items():
         if path.startswith("/") or "\\" in path or ".." in path.split("/"):
             raise Refusal("E_PATH", f"{path} is not a plain relative path")
         if path not in ("Cargo.toml", "Cargo.lock"):
             crate = next((crate for directory, crate in directories.items()
                           if path.startswith(directory + "/")), None)
-            rest = path[len(crate.directory) + 1:] if crate else ""
-            allowed = crate is not None and (
-                rest == "Cargo.toml"
-                or (crate.generated and (rest == "build.rs" or re.fullmatch(rf"{GENERATED}/[\w.-]+\.rs", rest)))
-                or (not rest.startswith(GENERATED + "/") and path in tracked))
+            if crate is not None:
+                rest = path[len(crate.directory) + 1:]
+                allowed = (
+                    rest == "Cargo.toml"
+                    or (crate.generated and (rest == "build.rs" or re.fullmatch(rf"{GENERATED}/[\w.-]+\.rs", rest)))
+                    or (not rest.startswith(GENERATED + "/") and path in tracked))
+            else:
+                builtin = next(((dst, src) for dst, src in builtins.items()
+                                if path.startswith(dst + "/")), None)
+                if builtin is not None:
+                    dst, src = builtin
+                    rest = path[len(dst) + 1:]
+                    allowed = rest == "Cargo.toml" or f"{src}/{rest}" in tracked
+                else:
+                    allowed = False
             if not allowed:
                 raise Refusal("E_STRAY_FILE", f"{path} is no part of the API source")
         for folder in forbidden:
@@ -465,6 +482,42 @@ def collect_build(messages: list[dict], label: str, by_directory: dict[Path, Cra
     print(f"{label}: {len(files)} files so far", flush=True)
 
 
+def stage_builtin_libraries(
+    metadata: dict,
+    workspace: dict,
+    by_name: dict[str, Crate],
+    game: dict[str, set[str]],
+    workspace_root: Path,
+    commit: str,
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    """Stage every built-in library (`library = true`) under `builtin/<package>/` in the SDK API
+    source so `discover_sdk_builtins` and native mods' `.sunrise/sdk/api/builtin/<package>` path
+    dependencies resolve in a real SDK."""
+    staged_files: dict[str, bytes] = {}
+    builtin_dirs: dict[str, str] = {}
+    for lib in prebuilt_game.discover_builtin_libraries(metadata):
+        src_dir = lib["dir"]
+        dst_dir = f"builtin/{lib['package']}"
+        builtin_dirs[dst_dir] = src_dir
+        manifest = tomllib.loads((workspace_root / src_dir / "Cargo.toml").read_text())
+        crate = Crate(lib["package"], dst_dir, False)
+        staged_files[f"{dst_dir}/Cargo.toml"] = normalise_manifest(
+            manifest,
+            workspace,
+            crate,
+            by_name,
+            [],
+            requested_features(metadata, crate, manifest, game),
+        ).encode()
+        wanted = [f"{src_dir}/src", f"{src_dir}/sunrise-mod.toml"]
+        if (workspace_root / src_dir / "LICENSE").is_file():
+            wanted.append(f"{src_dir}/LICENSE")
+        for rel_path, blob in prebuilt_game.tracked_blobs(workspace_root, commit, tuple(wanted)):
+            suffix = rel_path[len(src_dir) + 1:]
+            staged_files[f"{dst_dir}/{suffix}"] = blob
+    return staged_files, builtin_dirs
+
+
 def build(out: Path) -> dict[str, bytes]:
     """Write the API source into OUT, which must be missing or empty. Everything is checked in a folder beside
     it first: a refused build leaves OUT as it was."""
@@ -492,12 +545,17 @@ def build(out: Path) -> dict[str, bytes]:
             requested_features(metadata, crate, manifests[crate.name], game)).encode()
         if crate.generated:
             files[f"{crate.directory}/build.rs"] = BUILD_SCRIPT.encode()
+    builtin_files, builtin_dirs = stage_builtin_libraries(
+        metadata, workspace, by_name, game, workspace_root, commit,
+    )
+    files.update(builtin_files)
     resolver = workspace.get("workspace", {}).get("resolver", "2")
+    members = [crate.directory for crate in crates] + sorted(builtin_dirs)
     files["Cargo.toml"] = ("# The mod API's source with its generated code, for one game build.\n"
                            + table("workspace", {"resolver": resolver,
-                                                 "members": [crate.directory for crate in crates]})).encode()
+                                                 "members": members})).encode()
     forbidden = forbidden_folders(workspace_root)
-    check_files(files, crates, tracked, forbidden)
+    check_files(files, crates, tracked, forbidden, builtin_dirs=builtin_dirs)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as staging:
         staged = Path(staging) / "api"
@@ -512,7 +570,7 @@ def build(out: Path) -> dict[str, bytes]:
                                          tomllib.loads((workspace_root / "Cargo.lock").read_text()))
         if disagreeing:
             raise Refusal("E_LOCK", "pinned differently from the game: " + ", ".join(disagreeing))
-        check_files(files, crates, tracked, forbidden)
+        check_files(files, crates, tracked, forbidden, builtin_dirs=builtin_dirs)
         if out.exists():
             out.rmdir()
         staged.rename(out)

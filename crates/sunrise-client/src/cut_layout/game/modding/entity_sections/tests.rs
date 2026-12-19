@@ -495,7 +495,12 @@ fn floating_cow(game: &mut sunrise_gameplay::game::ServerGame<'_>, at: [f64; 3])
         )
         .unwrap();
     assert!(game.native_joins_flush(false, 0));
-    let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+    let i = game
+        .entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap();
     game.entities.mobs.update(i, |m| m.no_gravity = true);
     id
 }
@@ -509,10 +514,15 @@ fn rising_cow(
     let id = floating_cow(game, at);
     let entity = game.entity(id).unwrap();
     assert!(entity.set_no_physics(game, no_physics));
-    let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+    let i = game
+        .entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap();
     game.entities.mobs.update(i, |m| {
         m.ai.goals.clear();
-        m.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.5, 0.0);
+        m.core.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.5, 0.0);
     });
     id
 }
@@ -539,7 +549,7 @@ fn borrowed_no_physics_moves_with_a_passive_listener_keep_their_order() {
                 (same_section, [8.5, 100.5, 8.5]),
                 (last, [12.5, 128.25, 8.5]),
             ] {
-                assert_eq!(game.mob_object(id).unwrap().position.components(), at);
+                assert_eq!(game.mob_object(id).unwrap().core.position.components(), at);
             }
         })
     });
@@ -588,11 +598,16 @@ fn teleport_then_walk(
     velocity: [f64; 3],
 ) {
     use sunrise_core::geometry::Vec3;
-    let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
-    let start = game.entities.mobs[i].position.y;
+    let i = game
+        .entities
+        .mobs
+        .iter()
+        .position(|m| m.core.id == id)
+        .unwrap();
+    let start = game.entities.mobs[i].core.position.y;
     game.entities.mobs.update(i, |m| {
         m.ai.goals.add(0, Teleports(targets.to_vec()));
-        m.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        m.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
     });
     for _ in 0..4 {
         game.tick_creature_entities().unwrap();
@@ -600,8 +615,9 @@ fn teleport_then_walk(
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
+            .core
             .position;
         if (at.y - start).abs() > 5.0 {
             return;
@@ -623,8 +639,9 @@ fn a_mobs_teleport_and_its_walk_in_one_tick_are_two_crossings() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
+                .core
                 .position;
             assert!(at.y >= 128.0, "the walk took it into y 8: {at:?}");
             assert_eq!(
@@ -713,7 +730,12 @@ fn a_real_mob_tick_tells_inside_each_position_write() {
             game.tick_creature_entities().unwrap();
             callbacks.store(0, Ordering::SeqCst);
             let failed = Arc::new(AtomicBool::new(false));
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             game.entities.mobs.update(i, |m| {
                 m.ai.goals.add(
                     0,
@@ -751,8 +773,9 @@ fn a_mobs_teleport_out_and_its_walk_back_in_one_tick_are_two_crossings() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
+                .core
                 .position;
             assert!(at.y < 112.0, "the walk took it back into y 6: {at:?}");
             assert_eq!(
@@ -781,8 +804,9 @@ fn a_mob_that_teleports_twice_in_its_tick_then_walks_is_three_crossings() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
+                .core
                 .position;
             assert!(at.y >= 144.0, "the walk took it into y 9: {at:?}");
             assert_eq!(
@@ -823,7 +847,7 @@ impl sunrise_sim::mobs::goals::Goal for Grows {
     ) {
         self.0 = true;
         m.fudge_position_after_size_change(cx.w, 0.1, 0.1);
-        m.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.6, 0.0);
+        m.core.velocity = sunrise_core::geometry::Vec3::new(0.0, 0.6, 0.0);
     }
     fn box_clone(&self) -> Box<dyn sunrise_sim::mobs::goals::Goal> {
         Box::new(self.clone())
@@ -841,7 +865,12 @@ fn a_size_change_nudge_in_a_mobs_tick_then_its_walk_are_two_crossings() {
             // Told only where the tick ended, it would be no crossing at all.
             let id = floating_cow(game, [8.5, 112.3, 8.5]);
             game.tick_creature_entities().unwrap();
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             game.entities
                 .mobs
                 .update(i, |m| m.ai.goals.add(0, Grows(false)));
@@ -855,8 +884,9 @@ fn a_size_change_nudge_in_a_mobs_tick_then_its_walk_are_two_crossings() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
+                .core
                 .position;
             assert!(
                 (at.y - 112.25).abs() < 1e-3,
@@ -939,17 +969,22 @@ fn a_server_mobs_own_move_is_not_reconstructed_after_its_post() {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .kind
                 .clone();
             // The mob's round: Pre, the tick (its own move over z = 16), then the Post.
             let mut round = game.native_tick_round();
             assert!(game.native_tick_pre_one(&mut round, id, &kind.id));
-            let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+                .unwrap();
             game.entities
                 .mobs
-                .update(i, |m| m.position = Vec3::new(1.0, 70.0, 17.0));
+                .update(i, |m| m.core.position = Vec3::new(1.0, 70.0, 17.0));
             assert!(calls.lock().unwrap().is_empty());
             game.native_tick_post_one(&round, id, &kind.id);
             // A raw field edit is not a position-write boundary. The Post hook must not
@@ -1040,10 +1075,15 @@ fn a_client_is_told_each_teleport_and_where_its_entities_really_are() {
             }))
             .unwrap();
             // Its own move (the interpolation the client steps), not the packet's position.
-            let i = game.entities.mobs.iter().position(|m| m.id == 20).unwrap();
+            let i = game
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == 20)
+                .unwrap();
             game.entities
                 .mobs
-                .update(i, |m| m.position = Vec3::new(1.0, 70.0, -2.0));
+                .update(i, |m| m.core.position = Vec3::new(1.0, 70.0, -2.0));
             assert!(calls.lock().unwrap().is_empty());
             game.client_entity_sections_stepped();
             assert_eq!(
@@ -1095,11 +1135,11 @@ fn a_refused_player_add_does_not_hide_the_resident_entities_crossing() {
                         .entities
                         .mobs
                         .iter()
-                        .position(|mob| mob.id == 20)
+                        .position(|mob| mob.core.id == 20)
                         .unwrap();
                     game.entities
                         .mobs
-                        .update(i, |mob| mob.position = Vec3::new(17.0, 70.0, 3.0));
+                        .update(i, |mob| mob.core.position = Vec3::new(17.0, 70.0, 3.0));
                     // The unfiled move is still pending when an unknown player tries the same id.
                     calls.lock().unwrap().clear();
                     game.handle_packet(add(game, 21, "minecraft:player"))
@@ -1134,7 +1174,7 @@ fn an_entity_moved_into_another_level_is_told_once_at_its_next_crossing() {
             )
             .unwrap();
             game.lan_assign_ids();
-            let item = game.entity(game.entities.dropped[0].id).unwrap();
+            let item = game.entity(game.entities.dropped[0].core.id).unwrap();
             assert!(game.entity_teleport_to_level(
                 item,
                 "minecraft:the_nether",
@@ -1146,7 +1186,7 @@ fn an_entity_moved_into_another_level_is_told_once_at_its_next_crossing() {
                 "the change of level is not told"
             );
             game.enter_level(Nether).unwrap();
-            let moved = game.entities.dropped[0].id;
+            let moved = game.entities.dropped[0].core.id;
             game.teleport_to(Target::Item(moved), [24.5, 80.0, 8.5], None, true);
             assert_eq!(
                 calls.lock().unwrap().as_slice(),
@@ -1355,7 +1395,13 @@ fn ticked_live_preserves_order_removals_and_reindexed_rows() {
             mob_b_id.store(mob_b, Ordering::Relaxed);
 
             let join_of = |game: &sunrise_gameplay::game::ServerGame<'_>, id: u32| {
-                game.entities.mobs.iter().find(|m| m.id == id).unwrap().join
+                game.entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == id)
+                    .unwrap()
+                    .core
+                    .join
             };
             let join_a = join_of(game, mob_a);
             let join_b = join_of(game, mob_b);
@@ -1363,8 +1409,15 @@ fn ticked_live_preserves_order_removals_and_reindexed_rows() {
             let join_d = join_of(game, mob_d);
 
             for (id, final_pos) in [(mob_a, end), (mob_b, mid), (mob_c, mid), (mob_d, mid)] {
-                let i = game.entities.mobs.iter().position(|m| m.id == id).unwrap();
-                game.entities.mobs.update(i, |m| m.position = final_pos);
+                let i = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == id)
+                    .unwrap();
+                game.entities
+                    .mobs
+                    .update(i, |m| m.core.position = final_pos);
             }
             // Reorder the list out of join-seq order and pass a stale hint so resolution must
             // recover without rebuilding a map.
@@ -1387,7 +1440,7 @@ fn ticked_live_preserves_order_removals_and_reindexed_rows() {
                 game.entities
                     .mobs
                     .iter()
-                    .any(|m| ![mob_a, mob_b, mob_c, mob_d].contains(&m.id)),
+                    .any(|m| ![mob_a, mob_b, mob_c, mob_d].contains(&m.core.id)),
                 "the listener must add a row during dispatch"
             );
             assert_eq!(
@@ -1402,8 +1455,9 @@ fn ticked_live_preserves_order_removals_and_reindexed_rows() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == mob_a)
+                    .find(|m| m.core.id == mob_a)
                     .unwrap()
+                    .core
                     .position,
                 end
             );
@@ -1483,8 +1537,12 @@ fn borrowed_tick_tells_nested_passenger_and_vehicle_writes_before_resuming() {
             first_id.store(first, Ordering::Relaxed);
             vehicle_id.store(vehicle, Ordering::Relaxed);
             assert!(game.try_mount_mob(passenger, vehicle));
-            let [passenger_x, passenger_y, passenger_z] =
-                game.mob_object(passenger).unwrap().position.components();
+            let [passenger_x, passenger_y, passenger_z] = game
+                .mob_object(passenger)
+                .unwrap()
+                .core
+                .position
+                .components();
 
             game.tick_creature_entities().unwrap();
             assert!(teleported.load(Ordering::Relaxed));

@@ -34,6 +34,9 @@ pub struct FunctionIndex {
     /// Per-slot owner, trait, and installer evidence for every staged trait-method slot.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trait_slots: BTreeMap<String, crate::replace::TraitSlotEvidence>,
+    /// Lower-crate declarations staged for marked trait method copies.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub staged_declarations: BTreeSet<String>,
 }
 
 /// One crate's modules, as a copy's mirror reads them. Every crate of the source is listed, so a
@@ -285,6 +288,21 @@ impl FunctionIndex {
                 function.module
             ));
         }
+        for declaration in &self.staged_declarations {
+            let module = declaration.rsplit_once("::").map(|(module, _)| module);
+            if !path(declaration)
+                || !module.is_some_and(|module| {
+                    let krate = module.split("::").next().unwrap_or_default();
+                    self.crates
+                        .get(krate)
+                        .is_some_and(|facts| facts.modules.contains_key(module))
+                })
+            {
+                return Err(format!(
+                    "{FILE}: invalid staged declaration `{declaration}`"
+                ));
+            }
+        }
         for (alias, target) in &self.aliases {
             if self.functions.contains_key(alias)
                 || self.refused.contains_key(alias)
@@ -450,7 +468,7 @@ fn index_of_with_context(
     // Below the game crate, only the functions marked `#[replaceable]` take a replacement.
     let marked: BTreeSet<String> = crate::replace::marked(root, layout)?
         .into_iter()
-        .map(|(_, path)| key(&path))
+        .map(|item| item.target)
         .collect();
     let lower: BTreeSet<&str> = marked
         .iter()
@@ -576,6 +594,11 @@ fn index_of_with_context(
             continue;
         }
         if found.len() > 1 {
+            if marked.contains(&key)
+                && target_path(&key).is_some_and(|target| target.qualified.is_some())
+            {
+                return Err(format!("ambiguous marked replacement target `{key}`"));
+            }
             index.refused.insert(
                 key,
                 Refused {
@@ -587,7 +610,12 @@ fn index_of_with_context(
         }
         let mut candidate = found.pop().expect("one");
         match replaceable_with_binding(&candidate.found, &mut source, generic.contains(&key)) {
-            Ok(trait_binding) => {
+            Ok(mut trait_binding) => {
+                if layout.domain(krate).is_none()
+                    && let Some(binding) = &mut trait_binding
+                {
+                    binding.installer = crate::replace::lower_trait_installer(&key).to_string();
+                }
                 if layout.is_split()
                     && let Some(owner) = candidate.found.owner.as_ref()
                     && let Some((alias, name)) = nominal_alias(&key, &candidate.found.module, owner)
@@ -700,7 +728,7 @@ impl File<'_> {
 
 /// The functions of `items`, module `module`, by the key a target naming each has: free
 /// functions and methods of every `impl`, inline modules included (test modules left out). Below
-/// the game crate (`types`, its crate's), a method is keyed by its type's module.
+/// the game crate (`types`, its crate's), an inherent method is keyed by its type's module.
 fn collect(
     module: &str,
     items: &[Item],
@@ -760,7 +788,7 @@ fn collect(
                             .last()
                             .map(|s| s.ident.to_string())
                             .unwrap_or_default();
-                        format!("{named_in}::<{owner} as {last}>")
+                        format!("{module}::<{owner} as {last}>")
                     }
                     None => format!("{named_in}::{owner}"),
                 };

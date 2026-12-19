@@ -103,7 +103,7 @@ impl Hooks for Watch {
             }
             let mob = host.entity(heard.mob).unwrap();
             let peer = heard.peer.and_then(|id| host.entity(id));
-            let peer_velocity = peer.and_then(|peer| peer.velocity(host));
+            let peer_velocity = peer.and_then(|peer| peer.delta_movement(host));
             heard.reactions.push(Reaction {
                 position: mob.position(host).unwrap(),
                 peer_velocity,
@@ -234,7 +234,7 @@ pub(crate) fn run_borrowed_creaking_hurt_finishes_before_the_tick_continues() {
                     .iter()
                     .find(|m| m.kind.id == "minecraft:pufferfish")
                     .unwrap();
-                heard.lock().unwrap().sting_fish = Some(fish.id);
+                heard.lock().unwrap().sting_fish = Some(fish.core.id);
             }
             for command in [
                 "forceload add 0 0",
@@ -255,7 +255,7 @@ pub(crate) fn run_borrowed_creaking_hurt_finishes_before_the_tick_continues() {
                 .iter_mut()
                 .find(|m| creaking::is_creaking(m))
                 .unwrap();
-            let mob = creaking.id;
+            let mob = creaking.core.id;
             creaking::set_transient(creaking, HOME);
             creaking.ai.last_hurt_by_player = 1;
             heard.lock().unwrap().mob = mob;
@@ -314,7 +314,7 @@ pub(crate) fn run_borrowed_creaking_hurt_finishes_before_the_tick_continues() {
                 // the ambient and cramming rolls are the only mob RNG work.
                 creaking.no_ai = false;
                 creaking.ai.ai_paused = true;
-                creaking.velocity = Vec3::new(0.8, 0.0, 0.0);
+                creaking.core.velocity = Vec3::new(0.8, 0.0, 0.0);
                 Some(peer)
             } else if let Some(edit) = effect_edit {
                 let creaking = game.mob_object_mut(mob).unwrap();
@@ -407,15 +407,15 @@ pub(crate) fn run_borrowed_creaking_hurt_finishes_before_the_tick_continues() {
             let swayed = if case == "protector" { 0 } else { reacted };
             let reaction = live_reaction(game);
             let creaking = game.mob_object(mob).unwrap_or_else(|| {
-                let residents: Vec<_> = game.entities.mobs.iter().map(|m| (m.id, &m.kind.id, m.position)).collect();
+                let residents: Vec<_> = game.entities.mobs.iter().map(|m| (m.core.id, &m.kind.id, m.core.position)).collect();
                 panic!("{case}: Creaking {mob} left the level, reaction {reaction:?}, resident mobs {residents:?}");
             });
             assert_eq!(
                 reaction,
                 (reacted, swayed),
                 "{case}: at {:?}, velocity {:?}",
-                creaking.position,
-                creaking.velocity
+                creaking.core.position,
+                creaking.core.velocity
             );
             assert_eq!(creaking.alive(), case != "mismatched_protector");
             if let Some(edit) = effect_edit {
@@ -502,7 +502,7 @@ pub(crate) fn run_borrowed_creaking_hurt_finishes_before_the_tick_continues() {
                     "pushes happen after the hurt"
                 );
                 assert!(
-                    game.mob_object(peer).unwrap().velocity.x < 0.0,
+                    game.mob_object(peer).unwrap().core.velocity.x < 0.0,
                     "resume pushes the selected peer using its new position"
                 );
             }

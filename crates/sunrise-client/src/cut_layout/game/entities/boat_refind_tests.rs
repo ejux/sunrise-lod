@@ -10,6 +10,7 @@ fn mob_id(game: &sunrise_gameplay::game::ServerGame<'_>, kind: &str) -> u32 {
         .iter()
         .find(|m| &*m.kind.id == kind)
         .unwrap()
+        .core
         .id
 }
 
@@ -17,7 +18,7 @@ fn mob_id(game: &sunrise_gameplay::game::ServerGame<'_>, kind: &str) -> u32 {
 fn set_up(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> u32 {
     assert!(game.run_command("summon oak_boat 8.5 100 8.5"));
     assert!(game.run_command("summon pig 8.5 100 8.5 {NoAI:1b,Silent:1b}"));
-    game.entities.boats[0].id
+    game.entities.boats[0].core.id
 }
 
 #[test]

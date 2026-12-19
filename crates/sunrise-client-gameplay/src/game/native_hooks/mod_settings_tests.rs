@@ -467,11 +467,14 @@ fn start_mods_lists_builtin_mod_row_with_settings_and_config_screen() {
             id: "sunrise_probe",
             version: "0.1.0",
             side: mod_api::Side::Client,
-            builtin: true,
         }];
     let runtime = Arc::new(
-        sunrise_mod_package::runtime::Runtime::load(&dir.path().join("sunrise-client"), BUILTIN)
-            .unwrap(),
+        sunrise_mod_package::runtime::Runtime::load_with_builtins(
+            &dir.path().join("sunrise-client"),
+            &[],
+            BUILTIN,
+        )
+        .unwrap(),
     );
     let mods: mod_api::Mods =
         vec![ModEntry::new("sunrise_probe", Box::new(BuiltinWithConfig))].into();

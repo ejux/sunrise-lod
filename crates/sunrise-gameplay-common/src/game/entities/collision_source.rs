@@ -23,14 +23,14 @@ pub enum Mover<'a> {
 
 /// A boat as a solid, in the box a client's copy takes from its `entity_size` answer.
 pub fn boat(copy_box: impl FnOnce(u32, Vec3, Aabb) -> Aabb, b: &Boat) -> Candidate {
-    let bounds = copy_box(b.id, b.position, b.bounds());
-    Candidate::fixed(SolidKind::Boat, b.id, bounds)
+    let bounds = copy_box(b.core.id, b.core.position, b.bounds());
+    Candidate::fixed(SolidKind::Boat, b.core.id, bounds)
 }
 
 /// [`boat`] for a minecart.
 pub fn cart(copy_box: impl FnOnce(u32, Vec3, Aabb) -> Aabb, c: &Minecart) -> Candidate {
-    let bounds = copy_box(c.id, c.position, c.bounds());
-    Candidate::fixed(SolidKind::Cart, c.id, bounds)
+    let bounds = copy_box(c.core.id, c.core.position, c.bounds());
+    Candidate::fixed(SolidKind::Cart, c.core.id, bounds)
 }
 
 /// A player the rule may offer; the rule never reads its id.
@@ -81,7 +81,7 @@ pub trait CollisionSourceGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 None,
             ),
             Mover::Passive => (Rule::Passive, None),
-            Mover::Cart(c) => (Rule::Cart { id: c.id }, Some(cart_reach(c))),
+            Mover::Cart(c) => (Rule::Cart { id: c.core.id }, Some(cart_reach(c))),
             Mover::Boat { id, area } => (
                 Rule::Boat {
                     id,

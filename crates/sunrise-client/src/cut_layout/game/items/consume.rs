@@ -327,25 +327,25 @@ pub(crate) mod fox_consumption_hook_tests {
                         .entities
                         .mobs
                         .iter_mut()
-                        .find(|m| m.id == id && !m.removed);
+                        .find(|m| m.core.id == id && !m.removed);
                     match action {
                         0 => {
                             let m = actor.unwrap();
-                            assert_eq!(m.position, from);
+                            assert_eq!(m.core.position, from);
                             assert_eq!(m.extra.main_hand_stack().unwrap().count, 6);
                             assert_eq!(m.extra.ints[1], 0);
                             assert_eq!(m.random.next_long(), expected_random.next_long());
                         }
                         1 => {
                             let m = actor.unwrap();
-                            assert_eq!(m.position, Vec3::new(4.5, 64.0, 4.5));
+                            assert_eq!(m.core.position, Vec3::new(4.5, 64.0, 4.5));
                             assert_eq!(m.extra.main_hand_stack().unwrap().count, 6);
                             assert_eq!(m.fall_distance, 0.0);
                             assert_eq!(m.random.next_long(), expected_random.next_long());
                         }
                         2 => {
                             let m = actor.unwrap();
-                            assert_eq!(m.position, from);
+                            assert_eq!(m.core.position, from);
                             assert_eq!(
                                 &*m.extra.main_hand_stack().unwrap().item,
                                 "minecraft:stone"
@@ -354,7 +354,7 @@ pub(crate) mod fox_consumption_hook_tests {
                         }
                         3 => {
                             let m = actor.unwrap();
-                            assert_eq!(m.position, Vec3::new(3.5, 64.0, 3.5));
+                            assert_eq!(m.core.position, Vec3::new(3.5, 64.0, 3.5));
                             assert_eq!(m.extra.main_hand_stack(), Some(&stack));
                             assert_eq!(m.random.next_long(), expected_random.next_long());
                         }
@@ -420,7 +420,7 @@ pub(crate) mod fox_consumption_hook_tests {
                         .extra
                         .set_main_hand_stack(Some(ItemStack::new("minecraft:chorus_fruit", 7)));
                     if id == 200 {
-                        actor.velocity = Vec3::new(0.2, 0.0, 0.0);
+                        actor.core.velocity = Vec3::new(0.2, 0.0, 0.0);
                     }
                     game.entities.mobs.push(actor);
                 }
@@ -431,7 +431,12 @@ pub(crate) mod fox_consumption_hook_tests {
                     [200, 204]
                 );
                 assert!(heard.iter().all(|(_, stack)| stack.count() == 7));
-                let first = game.entities.mobs.iter().find(|m| m.id == 200).unwrap();
+                let first = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 200)
+                    .unwrap();
                 assert_eq!(first.age, 1, "base tick must not repeat after the callback");
                 assert_eq!(
                     first.previous,
@@ -440,18 +445,28 @@ pub(crate) mod fox_consumption_hook_tests {
                 );
                 assert_eq!(first.extra.main_hand_stack().unwrap().count, 6);
                 assert!(
-                    first.position.x < 6.0,
+                    first.core.position.x < 6.0,
                     "movement resumes at the redirected landing"
                 );
-                let next = game.entities.mobs.iter().find(|m| m.id == 201).unwrap();
+                let next = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 201)
+                    .unwrap();
                 assert_eq!(next.age, 1);
                 assert_eq!(
                     &*next.extra.main_hand_stack().unwrap().item,
                     "minecraft:stone"
                 );
                 assert_eq!(next.previous, Vec3::new(12.5, 64.0, 8.5));
-                assert!(!game.entities.mobs.iter().any(|m| m.id == 202));
-                let last = game.entities.mobs.iter().find(|m| m.id == 204).unwrap();
+                assert!(!game.entities.mobs.iter().any(|m| m.core.id == 202));
+                let last = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .find(|m| m.core.id == 204)
+                    .unwrap();
                 assert_eq!(last.age, 1);
                 assert_eq!(last.extra.main_hand_stack().unwrap().count, 6);
                 let spawned = spawned.lock().unwrap();
@@ -460,7 +475,7 @@ pub(crate) mod fox_consumption_hook_tests {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == spawned[0])
+                    .find(|m| m.core.id == spawned[0])
                     .unwrap();
                 assert_eq!(
                     cow.age, 0,

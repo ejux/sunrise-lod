@@ -170,23 +170,23 @@ fn spit(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let body = m.body_yaw.to_radians();
     let reach = (f64::from(m.width()) + 1.0) * 0.5;
     let start = Vec3::new(
-        m.position.x - reach * f64::from(body.sin()),
+        m.core.position.x - reach * f64::from(body.sin()),
         m.eye_y() - f64::from(0.1_f32),
-        m.position.z + reach * f64::from(body.cos()),
+        m.core.position.z + reach * f64::from(body.cos()),
     );
     let top = t.bounds.max_position();
     let low = t.bounds.min_position();
-    let xd = t.position.x - m.position.x;
+    let xd = t.position.x - m.core.position.x;
     let yd = low.y + (top.y - low.y) * 0.333_333_333_333_333_3 - start.y;
-    let zd = t.position.z - m.position.z;
+    let zd = t.position.z - m.core.position.z;
     let yo = (xd * xd + zd * zd).sqrt() * f64::from(0.2_f32);
-    let mut p = Projectile::new(ProjectileKind::LlamaSpit, start, Some(Who::Mob(m.id)));
+    let mut p = Projectile::new(ProjectileKind::LlamaSpit, start, Some(Who::Mob(m.core.id)));
     p.shoot_own([xd, yd + yo, zd], 1.5, 10.0);
     cx.events.push(MobEvent::Projectile(p));
     let pitch = 1.0 + (m.random.next_float() - m.random.next_float()) * 0.2;
     cx.events.push(MobEvent::Sound(
         "entity.llama.spit",
-        [m.position.x, m.position.y, m.position.z],
+        [m.core.position.x, m.core.position.y, m.core.position.z],
         1.0,
         pitch,
     ));

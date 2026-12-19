@@ -44,7 +44,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == killer)
+            .position(|m| m.core.id == killer)
         else {
             return;
         };
@@ -53,7 +53,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == victim)
+            .position(|m| m.core.id == victim)
         else {
             return;
         };
@@ -73,7 +73,11 @@ impl crate::game::ServerGame<'_> {
         let old = self.common.entities.mobs[v].clone();
         self.common.entities.mobs[v].removed = true;
         self.common.entities.mobs[v].health = 0.0;
-        let at = [old.position.x, old.position.y, old.position.z];
+        let at = [
+            old.core.position.x,
+            old.core.position.y,
+            old.core.position.z,
+        ];
         let Some(id) = self.spawn_mob(
             "minecraft:zombie_villager",
             at,
@@ -89,17 +93,23 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == victim);
+            .position(|m| m.core.id == victim);
         if let Some(i) = ensure {
             self.ensure_offers(i);
         }
         let old = ensure.map_or(old, |i| self.common.entities.mobs[i].clone());
-        let Some(z) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(z) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         convert_to_zombie_villager(&old, z);
         for rider in self.common.entities.mobs.iter_mut() {
-            if rider.extra.mount == Some(old.id) {
+            if rider.extra.mount == Some(old.core.id) {
                 rider.extra.mount = Some(id);
             }
         }
@@ -107,7 +117,7 @@ impl crate::game::ServerGame<'_> {
             self.position_riders();
         }
         if !self.common.entities.mobs[k].silent {
-            let at = self.common.entities.mobs[k].position;
+            let at = self.common.entities.mobs[k].core.position;
             self.server_level_event_at(
                 1026,
                 [
@@ -139,11 +149,11 @@ impl crate::game::ServerGame<'_> {
                 .random
                 .next_int_bound(zombie_villager::WAIT_SPREAD)
                 .unwrap_or(0);
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         let at = [
-            self.common.entities.mobs[index].position.x,
-            self.common.entities.mobs[index].position.y,
-            self.common.entities.mobs[index].position.z,
+            self.common.entities.mobs[index].core.position.x,
+            self.common.entities.mobs[index].core.position.y,
+            self.common.entities.mobs[index].core.position.z,
         ];
         villager::ext_mut(&mut self.common.entities.mobs[index]).cure =
             Some(zombie_villager::Cure { time, starter });
@@ -164,7 +174,13 @@ impl crate::game::ServerGame<'_> {
     /// data, trades, experience and gossip, and the curing player earns the
     /// village's trust.
     pub(in crate::game) fn cure_zombie_villager(&mut self, id: u32) {
-        let Some(i) = self.common.entities.mobs.iter().position(|m| m.id == id) else {
+        let Some(i) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+        else {
             return;
         };
         if self.common.entities.mobs[i].removed
@@ -174,7 +190,11 @@ impl crate::game::ServerGame<'_> {
         }
         let old = self.common.entities.mobs[i].clone();
         self.common.entities.mobs[i].removed = true;
-        let at = [old.position.x, old.position.y, old.position.z];
+        let at = [
+            old.core.position.x,
+            old.core.position.y,
+            old.core.position.z,
+        ];
         let Some(vid) = self.spawn_mob(
             "minecraft:villager",
             at,
@@ -189,12 +209,18 @@ impl crate::game::ServerGame<'_> {
         // first, as in vanilla, on the fresh villager.
         let nausea =
             self.can_be_affected(Some(vid as i32), "minecraft:villager", "minecraft:nausea");
-        let Some(v) = self.common.entities.mobs.iter_mut().find(|m| m.id == vid) else {
+        let Some(v) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == vid)
+        else {
             return;
         };
         let drops = convert_to_villager(&old, v, nausea);
         for rider in self.common.entities.mobs.iter_mut() {
-            if rider.extra.mount == Some(old.id) {
+            if rider.extra.mount == Some(old.core.id) {
                 rider.extra.mount = Some(vid);
             }
         }
@@ -204,7 +230,11 @@ impl crate::game::ServerGame<'_> {
         for stack in drops {
             self.spawn_item(
                 stack,
-                [old.position.x, old.position.y, old.position.z],
+                [
+                    old.core.position.x,
+                    old.core.position.y,
+                    old.core.position.z,
+                ],
                 [0.0; 3],
                 10,
             );
@@ -214,7 +244,13 @@ impl crate::game::ServerGame<'_> {
         let starter = zombie_villager::cure(&old).and_then(|c| c.starter);
         let curer = starter.and_then(|uuid| Some((uuid, self.player_here(uuid)?)));
         // `Villager.onReputationEventFrom(ZOMBIE_VILLAGER_CURED)`.
-        let Some(v) = self.common.entities.mobs.iter_mut().find(|m| m.id == vid) else {
+        let Some(v) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == vid)
+        else {
             return;
         };
         if let Some((uuid, _)) = curer {
@@ -236,9 +272,9 @@ impl crate::game::ServerGame<'_> {
             self.server_level_event_at(
                 1027,
                 [
-                    old.position.x.floor() as i32,
-                    old.position.y.floor() as i32,
-                    old.position.z.floor() as i32,
+                    old.core.position.x.floor() as i32,
+                    old.core.position.y.floor() as i32,
+                    old.core.position.z.floor() as i32,
                 ],
                 0,
             );
@@ -285,9 +321,9 @@ impl crate::game::ServerGame<'_> {
 /// `Mob.convertTo` (`ConversionType.SINGLE`, keeping equipment and the
 /// pick-up-loot flag): what any converted mob carries over.
 fn carry_over(from: &Mob, to: &mut Mob) {
-    to.position = from.position;
-    to.previous = from.position;
-    to.velocity = from.velocity;
+    to.core.position = from.core.position;
+    to.previous = from.core.position;
+    to.core.velocity = from.core.velocity;
     to.yaw = from.yaw;
     to.previous_yaw = from.yaw;
     to.body_yaw = from.body_yaw;

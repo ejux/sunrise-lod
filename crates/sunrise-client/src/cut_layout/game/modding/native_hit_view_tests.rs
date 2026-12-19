@@ -389,6 +389,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 attacker: Some(Who::Mob(zombie)),
                 from: Some([0.5, 70.0, 0.5]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(game.mob_hits_mob(cow, 2.0, source));
@@ -408,7 +409,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == zombie)
+                    .find(|m| m.core.id == zombie)
                     .unwrap()
                     .removed = removed;
             };
@@ -418,6 +419,7 @@ fn a_hit_listener_reads_its_victim_and_causer_live_and_their_attachments_read_on
                 attacker: Some(Who::Mob(zombie)),
                 from: Some([0.5, 70.0, 0.5]),
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(game.mob_hits_mob(cow, 1.0, source));

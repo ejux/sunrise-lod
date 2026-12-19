@@ -67,7 +67,7 @@ headless host) the read is `None` and the write is `false`. Both take `&self`, s
 
 ## Camera snapshots and perspective
 
-The `ClientHost::camera()` helper returns the most recently extracted world frame's camera, or none before one exists. Its position, interpolated eye height, partial tick, angles (`yaw`, `pitch`, and `roll`), final FOV, near/far planes and dimension accompany column-major view and projection matrices. The view is camera-relative and includes roll, bob and spin; projection uses reversed Z. Earlier callbacks in a frame can see the previous frame.
+The `ClientHost::camera()` helper returns the most recently extracted world frame's camera. It is `None` outside a loaded level (the title screen, before login, while reconfiguring) and before that level's first camera extraction, and leaving a world clears the last one. Its position, interpolated eye height, partial tick, angles (`yaw`, `pitch`, and `roll`), final FOV, near/far planes and dimension accompany column-major view and projection matrices. The view is camera-relative and includes roll, bob and spin; projection uses reversed Z. Earlier callbacks in a frame can see the previous frame.
 
 Resolve a level with `host.level(dimension)` and use
 `level.visit_block_collision(host, pos, &mut visit)`. The visitor receives block-local

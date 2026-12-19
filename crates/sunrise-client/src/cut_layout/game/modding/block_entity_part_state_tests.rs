@@ -23,14 +23,27 @@ use sunrise_mod_runtime::attachments::{
 use sunrise_gameplay_common::game::Dim;
 use sunrise_gameplay_common::world_biomes;
 
-const PROGRESS_CODEC: AttachmentCodec<i32> = AttachmentCodec {
-    encode: |n| {
+const PROGRESS_API_CODEC: mod_api::AttachmentCodec<i32> = mod_api::AttachmentCodec {
+    encode: |n, _| {
         if *n == i32::MIN {
             return Err(AttachmentError::Encode);
         }
-        Ok([("n".into(), Tag::Int(*n))].into())
+        Ok(Some([("n".into(), Tag::Int(*n))].into()))
     },
-    decode: |saved: &Compound| match saved.get(&"n".into()) {
+    decode: |saved: &Compound, _| match saved.get(&"n".into()) {
+        Some(Tag::Int(n)) => Ok(*n),
+        _ => Err(AttachmentError::Decode),
+    },
+};
+
+const PROGRESS_CODEC: AttachmentCodec<i32> = AttachmentCodec {
+    encode: |n, _| {
+        if *n == i32::MIN {
+            return Err(AttachmentError::Encode);
+        }
+        Ok(Some([("n".into(), Tag::Int(*n))].into()))
+    },
+    decode: |saved: &Compound, _| match saved.get(&"n".into()) {
         Some(Tag::Int(n)) => Ok(*n),
         _ => Err(AttachmentError::Decode),
     },
@@ -92,7 +105,7 @@ impl Hooks for StateMod {
         let progress = r
             .register_attachment_type(
                 AttachmentDescriptor::new("part_state:progress", || 0_i32)
-                    .serialize(PROGRESS_CODEC),
+                    .serialize(PROGRESS_API_CODEC),
             )
             .unwrap();
         let scratch = r
@@ -376,40 +389,58 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
         assert_eq!(changed, Err(PartStateError::Changed));
         assert_eq!(stored(press_part, game, a), Some(10));
 
-        // Refusing the draft's encoding keeps its prior bytes and undoes nested writes.
-        let saved = game
-            .world
-            .block_entities
-            .attachments((1, 64, 1))
-            .unwrap()
-            .try_to_nbt()
-            .unwrap();
-        let refused = press_part.edit_state(game, a, |host, _tx, n| {
+        // Live edits do not invoke the persistence codec; an unencodable value is accepted
+        // in memory, refused by `try_to_nbt`, and skipped without a last-good fallback at save.
+        let edited = press_part.edit_state(game, a, |host, _tx, n| {
             keys.scratch
                 .set(host, Holder::BlockEntity([1, 64, 1]), 8)
                 .unwrap();
             *n = i32::MIN;
         });
-        assert_eq!(
-            refused,
-            Err(PartStateError::Attachment {
-                namespace: "part_state",
-                name: "progress",
-                error: AttachmentError::Encode,
-            })
-        );
+        assert_eq!(edited, Ok(()));
         assert_eq!(
             read_state(game, a, &keys.scratch, |value| value.copied()),
-            Ok(Some(1))
+            Ok(Some(8))
         );
+        assert_eq!(stored(press_part, game, a), Some(i32::MIN));
+        let failed = game
+            .world
+            .block_entities
+            .attachments((1, 64, 1))
+            .unwrap()
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap_err();
+        assert_eq!(failed.namespace, "part_state");
+        assert_eq!(failed.name, "progress");
+        assert_eq!(failed.error, AttachmentError::Encode);
+        let mut reported = Vec::new();
+        let skipped = game
+            .world
+            .block_entities
+            .attachments((1, 64, 1))
+            .unwrap()
+            .to_nbt_for_save(
+                sunrise_mod_runtime::attachments::CodecContext::empty(),
+                |_, ns, name, error| reported.push((ns.to_owned(), name.to_owned(), error)),
+            );
+        assert!(skipped.is_empty());
         assert_eq!(
-            game.world
-                .block_entities
-                .attachments((1, 64, 1))
-                .unwrap()
-                .try_to_nbt()
-                .unwrap(),
-            saved
+            reported,
+            vec![(
+                "part_state".to_owned(),
+                "progress".to_owned(),
+                AttachmentError::Encode
+            )]
+        );
+        // Restore `a` and `scratch` to their prior values for the rest of the scenario.
+        assert_eq!(
+            press_part.edit_state(game, a, |host, _tx, n| {
+                keys.scratch
+                    .set(host, Holder::BlockEntity([1, 64, 1]), 1)
+                    .unwrap();
+                *n = 10;
+            }),
+            Ok(())
         );
 
         // An undecodable saved value refuses before the closure runs and keeps its bytes.
@@ -417,7 +448,9 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
         bad.insert("n".into(), Tag::String("ten".into()));
         let mut saved = Attachments::default();
         PROGRESS.set(&mut saved, Holder::Level, 0).unwrap();
-        let mut raw = saved.try_to_nbt().unwrap();
+        let mut raw = saved
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap();
         let Some(Tag::Compound(names)) = raw.get_mut(&"part_state".into()) else {
             unreachable!()
         };
@@ -450,7 +483,7 @@ fn part_state_is_per_block_entity_through_ticks_transactions_and_replacement() {
                 .block_entities
                 .attachments((2, 64, 1))
                 .unwrap()
-                .try_to_nbt()
+                .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
                 .unwrap(),
             raw
         );
@@ -904,7 +937,7 @@ fn saved_value(
         .world
         .block_entities
         .attachments(pos)?
-        .try_to_nbt()
+        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
         .unwrap();
     let Some(Tag::Compound(names)) = saved.get(&"part_state_fixture".into()) else {
         return None;
@@ -1019,7 +1052,7 @@ fn part_state_counts_ticks_across_chunk_reload() {
                     .block_entities
                     .attachments(pos)
                     .unwrap()
-                    .try_to_nbt()
+                    .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
                     .unwrap();
                 let Some(Tag::Compound(names)) = raw.get_mut(&"part_state_fixture".into()) else {
                     unreachable!()
@@ -1040,7 +1073,7 @@ fn part_state_counts_ticks_across_chunk_reload() {
                     .block_entities
                     .attachments(pos)
                     .unwrap()
-                    .try_to_nbt()
+                    .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
                     .unwrap();
                 let Some(Tag::Compound(names)) = after.get(&"part_state_fixture".into()) else {
                     unreachable!()

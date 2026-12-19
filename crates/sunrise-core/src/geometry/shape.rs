@@ -506,13 +506,69 @@ impl VoxelShape {
         axis: Axis,
         aabb: Aabb,
         shapes: impl IntoIterator<Item = &'a Self>,
-        mut amount: f64,
+        amount: f64,
     ) -> f64 {
-        for shape in shapes {
+        Self::collide_each(shapes, amount, |shape, amount| {
+            shape.collide(axis, aabb, amount)
+        })
+    }
+    /// `collide_all`'s loop for any collider: `collide` narrows the amount shape by shape, and
+    /// an amount under the collision epsilon is zero before the next one is asked.
+    #[inline]
+    pub fn collide_each<T>(
+        colliders: impl IntoIterator<Item = T>,
+        mut amount: f64,
+        mut collide: impl FnMut(T, f64) -> f64,
+    ) -> f64 {
+        for collider in colliders {
             if amount.abs() < COLLISION_EPSILON {
                 return 0.0;
             }
-            amount = shape.collide(axis, aabb, amount);
+            amount = collide(collider, amount);
+        }
+        amount
+    }
+    /// Bit-exact equivalent of
+    /// `VoxelShape::block().moved(Vec3::from_block(block)).collide(axis, aabb, amount)`
+    /// without allocating or cloning a translated [`VoxelShape`].
+    #[inline]
+    pub fn collide_unit_cube(axis: Axis, aabb: Aabb, block: BlockPos, amount: f64) -> f64 {
+        if amount.abs() < COLLISION_EPSILON {
+            return 0.0;
+        }
+        let i = axis as usize;
+        let coords = [f64::from(block.x), f64::from(block.y), f64::from(block.z)];
+        let p = Axis::ALL[(i + 1) % 3];
+        let q = Axis::ALL[(i + 2) % 3];
+        let p0 = coords[p as usize];
+        let p1 = p0 + 1.0;
+        // The `<` results are negated as booleans so a NaN follows `find_index`'s
+        // `value < coords[middle]` ordering.
+        let below_p1 = aabb.min(p) + COLLISION_EPSILON < p1;
+        if !below_p1 || aabb.max(p) - COLLISION_EPSILON < p0 {
+            return amount;
+        }
+        let q0 = coords[q as usize];
+        let q1 = q0 + 1.0;
+        let below_q1 = aabb.min(q) + COLLISION_EPSILON < q1;
+        if !below_q1 || aabb.max(q) - COLLISION_EPSILON < q0 {
+            return amount;
+        }
+        let c0 = coords[i];
+        let c1 = c0 + 1.0;
+        let below_c1 = aabb.min(axis) + COLLISION_EPSILON < c1;
+        if amount > 0.0 {
+            if aabb.max(axis) - COLLISION_EPSILON < c0 {
+                let distance = c0 - aabb.max(axis);
+                if distance >= -COLLISION_EPSILON {
+                    return java_min(amount, distance);
+                }
+            }
+        } else if amount < 0.0 && !below_c1 {
+            let distance = c1 - aabb.min(axis);
+            if distance <= COLLISION_EPSILON {
+                return java_max(amount, distance);
+            }
         }
         amount
     }
@@ -763,6 +819,65 @@ mod tests {
                 &values[..],
                 "{axis:?} of the original"
             );
+        }
+    }
+    #[test]
+    fn collide_unit_cube_matches_moved_block_bit_for_bit() {
+        let blocks = [
+            BlockPos::new(0, 0, 0),
+            BlockPos::new(-17, 63, 42),
+            BlockPos::new(i32::MAX, i32::MIN, 0),
+        ];
+        let amounts = [
+            -2.0,
+            -0.5,
+            -COLLISION_EPSILON,
+            -COLLISION_EPSILON * 0.5,
+            -0.0,
+            0.0,
+            COLLISION_EPSILON * 0.5,
+            COLLISION_EPSILON,
+            0.5,
+            2.0,
+            f64::NAN,
+        ];
+        for block in blocks {
+            let moved = VoxelShape::block().moved(Vec3::from_block(block));
+            let base = Vec3::from_block(block);
+            let offsets = [
+                (-1.0, -0.2),
+                (-0.5, 0.0),
+                (-0.5, COLLISION_EPSILON * 0.5),
+                (-0.5, COLLISION_EPSILON * 2.0),
+                (0.2, 0.8),
+                (1.0 - COLLISION_EPSILON * 2.0, 1.5),
+                (1.0 - COLLISION_EPSILON * 0.5, 1.5),
+                (1.0, 1.5),
+                (1.2, 2.0),
+            ];
+            for &(ox0, ox1) in &offsets {
+                for &(oy0, oy1) in &offsets[..5] {
+                    let aabb = Aabb::new(
+                        Vec3::new(base.x + ox0, base.y + oy0, base.z + 0.1),
+                        Vec3::new(base.x + ox1, base.y + oy1, base.z + 0.9),
+                    );
+                    for axis in Axis::ALL {
+                        for &amount in &amounts {
+                            let expected = moved.collide(axis, aabb, amount);
+                            let got = VoxelShape::collide_unit_cube(axis, aabb, block, amount);
+                            if expected.is_nan() {
+                                assert!(got.is_nan());
+                            } else {
+                                assert_eq!(
+                                    got.to_bits(),
+                                    expected.to_bits(),
+                                    "block={block:?} axis={axis:?} aabb={aabb:?} amount={amount}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

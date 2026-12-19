@@ -3,7 +3,7 @@
 //! it (`viewed_levels`).
 use super::Hub;
 use crate::{
-    chunk::Chunk,
+    chunk::{Chunk, ConnectionCell},
     fast_hash::FxHashSet,
     lan::viewed_levels::send::Runs,
     world::{ChunkResend, World},
@@ -44,14 +44,28 @@ pub(in crate::lan) fn group_bundle(
         .chain(delimiter)
 }
 
+/// The wire entry of one cell; the empty cell is the clear.
+fn entry(at: [i32; 3], value: ConnectionCell) -> Entry {
+    Entry {
+        cell: Cell::of(at),
+        group: value.group,
+        appearance: value
+            .appearance
+            .map(|appearance| connection_groups::Appearance {
+                state: appearance.state,
+                faces: appearance.faces,
+            }),
+    }
+}
+
 pub(in crate::lan) fn encode_chunk_connection_groups(chunk: &Chunk) -> Vec<Vec<u8>> {
     let mut sections: BTreeMap<i32, Vec<Entry>> = BTreeMap::new();
-    for (&cell, &group) in &chunk.connection_groups {
+    for (&cell, &value) in &chunk.connection_groups {
         let (x, y, z) = chunk.dynamic_cell_coords(cell);
-        sections.entry(y >> 4).or_default().push(Entry {
-            cell: Cell::of([x.into(), y, z.into()]),
-            group: Some(group),
-        });
+        sections
+            .entry(y >> 4)
+            .or_default()
+            .push(entry([x.into(), y, z.into()], value));
     }
     sections
         .into_iter()
@@ -155,8 +169,8 @@ impl Hub {
         let [x, y, z] = pos;
         let block = block_packet(world, (x >> 4, y >> 4, z >> 4), &[(x, y, z)]);
         if guest.negotiated_connection_groups() && guest.sent_chunks.contains(&(x >> 4, z >> 4)) {
-            let group = world.connection_group(x, y, z);
-            if group.is_some()
+            let cell = world.connection_cell(x, y, z);
+            if !cell.is_empty()
                 || world
                     .connection_group_log
                     .as_ref()
@@ -164,10 +178,7 @@ impl Hub {
             {
                 let payload = encode_groups(Section {
                     pos: [x >> 4, y >> 4, z >> 4],
-                    entries: vec![Entry {
-                        cell: Cell::of(pos),
-                        group,
-                    }],
+                    entries: vec![entry(pos, cell)],
                 });
                 guest
                     .sender
@@ -414,12 +425,9 @@ impl Hub {
                     for &(x, y, z) in &positions {
                         let changed = group_changes.remove(&(x, y, z));
                         if negotiated {
-                            let group = world.connection_group(x, y, z);
-                            if changed || group.is_some() {
-                                entries.push(Entry {
-                                    cell: Cell::of([x, y, z]),
-                                    group,
-                                });
+                            let cell = world.connection_cell(x, y, z);
+                            if changed || !cell.is_empty() {
+                                entries.push(entry([x, y, z], cell));
                             }
                         }
                     }
@@ -508,10 +516,7 @@ impl Hub {
                     pos: [x, y, z],
                     entries: positions
                         .into_iter()
-                        .map(|(x, y, z)| Entry {
-                            cell: Cell::of([x, y, z]),
-                            group: world.connection_group(x, y, z),
-                        })
+                        .map(|(x, y, z)| entry([x, y, z], world.connection_cell(x, y, z)))
                         .collect(),
                 });
                 self.send_to_holders_grouped(&holders, &body, &[groups], None);

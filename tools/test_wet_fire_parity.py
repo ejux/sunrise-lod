@@ -64,8 +64,9 @@ def main():
         "-proc:none", "-sourcepath", lab.ROOT / "mods/sunrise/src/test/java", "-cp",
         dependencies, "-d", classes, source], build, "compile-java")
     oracle_harness.java_run(build, classes, dependencies, "VanillaWetFireOracle", [], "vanilla")
-    oracle_harness.run_logged(["cargo", "test", "--locked", "-p", "sunrise-client-lib", "--lib",
-        "wet_fire_damage_and_extinguishing_follow_the_full_mob_tick", "--", "--ignored", "--nocapture"],
+    oracle_harness.run_tests(["cargo", "test", "--locked", "-p", "sunrise-sim", "--lib",
+        "mobs::ai::wet_fire_tests::wet_fire_damage_and_extinguishing_follow_the_full_mob_tick", "--", "--exact", "--ignored",
+        "--nocapture"],
         build, "rust", env=dict(lab.game_env(), SUNRISE_TEST_RESOURCES=str(resources)))
     expected = vanilla_rows((build / "vanilla.log").read_text())
     actual = native_rows((build / "rust.log").read_text())

@@ -26,9 +26,17 @@ pub(crate) mod tests {
             b.go_on_easing(Vec3::new(0.5, 64.0, 3.5), (0.0, 0.0), 2);
             assert_eq!(b.client_position().0, Vec3::new(0.5, 64.0, 3.5));
             game.interpolate_driven_boat(&mut b);
-            assert!((b.position.z - 3.0).abs() < 1e-9, "{}", b.position.z);
+            assert!(
+                (b.core.position.z - 3.0).abs() < 1e-9,
+                "{}",
+                b.core.position.z
+            );
             game.interpolate_driven_boat(&mut b);
-            assert!((b.position.z - 3.5).abs() < 1e-9, "{}", b.position.z);
+            assert!(
+                (b.core.position.z - 3.5).abs() < 1e-9,
+                "{}",
+                b.core.position.z
+            );
             assert!(b.lerp.is_none());
         });
     }
@@ -44,7 +52,7 @@ pub(crate) mod tests {
             let mut steps = Vec::new();
             for _ in 0..3 {
                 game.interpolate_driven_boat(&mut b);
-                steps.push((b.position.z, b.yaw, b.client_position()));
+                steps.push((b.core.position.z, b.yaw, b.client_position()));
             }
             let expected = [
                 (2.5 + 4.0 / 3.0, 30.0),
@@ -57,7 +65,7 @@ pub(crate) mod tests {
             }
             assert_eq!(steps[0].2, (Vec3::new(0.5, 64.0, 6.5), 90.0, 0.0));
             assert_eq!(steps[1].2, (Vec3::new(0.5, 64.0, 6.5), 90.0, 0.0));
-            assert_eq!(steps[2].2, (b.position, b.yaw, b.pitch));
+            assert_eq!(steps[2].2, (b.core.position, b.yaw, b.pitch));
             assert!(b.lerp.is_none());
         });
     }
@@ -102,12 +110,12 @@ pub(crate) mod tests {
                 } else {
                     Vec3::new(10.0, 200.5625, 20.0)
                 };
-                assert_eq!(rider.position, expected);
+                assert_eq!(rider.core.position, expected);
                 let child = game.mob_object(73).unwrap();
-                assert_eq!(child.position.x, expected.x);
-                assert_eq!(child.position.z, expected.z);
-                assert!((child.position.y - expected.y - 0.86875).abs() < 1e-6);
-                assert_eq!(child.previous, child.position);
+                assert_eq!(child.core.position.x, expected.x);
+                assert_eq!(child.core.position.z, expected.z);
+                assert!((child.core.position.y - expected.y - 0.86875).abs() < 1e-6);
+                assert_eq!(child.previous, child.core.position);
                 assert_eq!(child.age, 19);
                 assert_eq!(child.extra.mount, Some(72));
             });
@@ -131,7 +139,8 @@ pub(crate) mod cobweb_tests {
     #[ignore = "daily"]
     fn a_cobweb_slows_a_boat_and_resets_its_fall() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let web = game
             .pack
             .assets
@@ -144,7 +153,7 @@ pub(crate) mod cobweb_tests {
         game.world.set(8, 64, 8, web).unwrap();
         let boat = |x: f64| {
             let mut b = Boat::new(1, Arc::from("oak"), Vec3::new(x, 64.0, 8.5), 0.0);
-            b.velocity = Vec3::new(1.0, 0.0, 0.0);
+            b.core.velocity = Vec3::new(1.0, 0.0, 0.0);
             b.fall_distance = 5.0;
             b
         };
@@ -154,12 +163,12 @@ pub(crate) mod cobweb_tests {
         outside = game.tick_boat(outside, false);
         let (web_fall, free_fall) = (in_web.fall_distance, outside.fall_distance);
         // The next move spends the multiplier.
-        let (web_from, free_from) = (in_web.position, outside.position);
+        let (web_from, free_from) = (in_web.core.position, outside.core.position);
         in_web = game.tick_boat(in_web, false);
         outside = game.tick_boat(outside, false);
         let (web_moved, free_moved) = (
-            in_web.position.subtract(web_from),
-            outside.position.subtract(free_from),
+            in_web.core.position.subtract(web_from),
+            outside.core.position.subtract(free_from),
         );
         assert!(
             free_moved.x > 0.5,
@@ -178,7 +187,7 @@ pub(crate) mod cobweb_tests {
             free_moved.y
         );
         assert_eq!(
-            in_web.velocity,
+            in_web.core.velocity,
             Vec3::ZERO,
             "the multiplier and velocity are spent"
         );
@@ -196,7 +205,8 @@ pub(crate) mod cobweb_tests {
     #[ignore = "daily"]
     fn a_boat_leaving_a_cobweb_for_powder_snow_takes_the_powder_snow() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         let (web, snow) = {
             let registry = &game.pack.assets.registry;
             (
@@ -211,17 +221,17 @@ pub(crate) mod cobweb_tests {
         game.world.set(10, 64, 8, snow).unwrap();
         let mut boat = Boat::new(1, Arc::from("oak"), Vec3::new(8.5, 64.0, 8.5), 0.0);
         // Far enough in one move to leave the cobweb's cell and reach the snow's.
-        boat.velocity = Vec3::new(2.0, 0.0, 0.0);
+        boat.core.velocity = Vec3::new(2.0, 0.0, 0.0);
         boat = game.tick_boat(boat, false);
         // The same boat without the stored multiplier: the next move is the full one.
         let mut free = boat.clone();
         free.stuck = Vec3::ZERO;
-        let (from, free_from) = (boat.position, free.position);
+        let (from, free_from) = (boat.core.position, free.core.position);
         boat = game.tick_boat(boat, false);
         free = game.tick_boat(free, false);
         let (moved, free_moved) = (
-            boat.position.subtract(from),
-            free.position.subtract(free_from),
+            boat.core.position.subtract(from),
+            free.core.position.subtract(free_from),
         );
         assert!(
             free_moved.x > 1.0,

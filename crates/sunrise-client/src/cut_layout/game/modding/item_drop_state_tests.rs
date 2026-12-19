@@ -163,14 +163,14 @@ fn golem_dies(game: &mut sunrise_gameplay::game::ServerGame<'_>, at: [f64; 3]) -
 }
 
 fn ids(items: &[ItemEntity]) -> Vec<u32> {
-    items.iter().map(|d| d.id).collect()
+    items.iter().map(|d| d.core.id).collect()
 }
 
 fn on_ground(game: &sunrise_gameplay::game::ServerGame<'_>, ids: &[u32]) -> usize {
     game.entities
         .dropped
         .iter()
-        .filter(|d| ids.contains(&d.id))
+        .filter(|d| ids.contains(&d.core.id))
         .count()
 }
 
@@ -269,7 +269,7 @@ fn an_unlimited_lifetime_drop_outlives_an_ordinary_one() {
                 .entities
                 .dropped
                 .iter()
-                .filter(|d| forever.contains(&d.id))
+                .filter(|d| forever.contains(&d.core.id))
             {
                 assert_eq!(item.age, -32768);
             }
@@ -294,7 +294,7 @@ fn the_largest_age_wraps_on_its_first_tick() {
                 .entities
                 .dropped
                 .iter()
-                .filter(|d| oldest.contains(&d.id))
+                .filter(|d| oldest.contains(&d.core.id))
                 .map(|d| d.age)
                 .collect();
             assert!(!ages.is_empty());

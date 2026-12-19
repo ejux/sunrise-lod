@@ -272,7 +272,11 @@ fn a_give_to_a_player_in_another_level_drops_overflow_there() {
             {
                 assert_eq!(&*item.stack.item, "minecraft:diamond", "{case}");
                 assert_eq!(item.stack.count, count, "{case}");
-                assert_eq!([item.position.x, item.position.z], [3.0, 5.0], "{case}");
+                assert_eq!(
+                    [item.core.position.x, item.core.position.z],
+                    [3.0, 5.0],
+                    "{case}"
+                );
                 assert_eq!(item.pickup_delay, 0, "{case}");
                 assert_eq!(
                     item.target,
@@ -367,7 +371,7 @@ fn a_give_to_a_borrowed_player_drops_in_their_level() {
             (&*item.stack.item, item.stack.count),
             ("minecraft:diamond", 1)
         );
-        assert_eq!(*joined.0.lock().unwrap(), [item.id]);
+        assert_eq!(*joined.0.lock().unwrap(), [item.core.id]);
     });
 }
 
@@ -431,7 +435,11 @@ fn a_give_command_in_a_transaction_for_a_borrowed_player_lands_in_their_level() 
                 game.enter_level(Dim::Nether).unwrap();
                 let lying = game.entities.dropped.iter().next().unwrap();
                 assert_eq!(&*lying.stack.item, "minecraft:diamond", "{case}");
-                assert_eq!([lying.position.x, lying.position.z], [3.0, 5.0], "{case}");
+                assert_eq!(
+                    [lying.core.position.x, lying.core.position.z],
+                    [3.0, 5.0],
+                    "{case}"
+                );
                 game.entities.dropped.clear();
                 game.enter_level(Dim::Overworld).unwrap();
             } else {
@@ -649,7 +657,9 @@ fn give_to_oneself_under_execute_in_another_level_drops_in_the_players_level() {
         assert_eq!(dropped(game), [before[0] + 1, before[1]]);
         let lying = game.entities.dropped.iter().next().unwrap();
         assert_eq!(&*lying.stack.item, "minecraft:diamond");
-        assert!((lying.position.x - 3.0).abs() < 3.0 && (lying.position.z - 5.0).abs() < 3.0);
+        assert!(
+            (lying.core.position.x - 3.0).abs() < 3.0 && (lying.core.position.z - 5.0).abs() < 3.0
+        );
     });
 }
 

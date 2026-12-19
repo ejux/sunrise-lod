@@ -20,6 +20,8 @@ serde_json = { version = "1.0.151", features = ["raw_value"] }
 test-language-publication = []
 # Thread-local content mod effect registries for test fixtures only.
 test-effect-registry = []
+# A thread-local block entity type table for test fixtures only.
+test-block-entity-types = []
 
 [lints]
 workspace = true

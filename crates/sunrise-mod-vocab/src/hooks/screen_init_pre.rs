@@ -6,11 +6,13 @@ pub trait Hooks {
     /// screen's own controls or remove widgets added by earlier `screen_init_pre` listeners.
     /// Cancelling suppresses the screen's own widgets only; the background, slots and pages still
     /// draw. `screen_init_post` still fires afterward with any widgets added here. A panicking
-    /// listener publishes no edits and leaves cancellation unchanged.
+    /// listener publishes no edits and leaves cancellation unchanged. Vanilla Options subscreens
+    /// report their own `ScreenView.id` (`video_settings`, `sound_options`, `controls`, etc.).
     #[hook(
         receiver = "read",
         dispatch = "flat",
         side = "client",
+        version = 2,
         contract = "cancel",
         out = "canceled",
         staged_surface = "widgets",

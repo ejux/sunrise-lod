@@ -241,7 +241,39 @@ pub fn factory_block(block: &str) -> &str {
 }
 
 pub fn current() -> Option<&'static BlockEntityTypes> {
+    #[cfg(any(test, feature = "test-block-entity-types"))]
+    if let Some(scoped) = SCOPED.with(std::cell::Cell::get) {
+        return Some(scoped);
+    }
     TYPES.get()
+}
+
+#[cfg(any(test, feature = "test-block-entity-types"))]
+thread_local! {
+    /// This thread's own table while a fixture's [`scope`] lasts: the process table is neither
+    /// read nor written, so tests on other threads never see it.
+    static SCOPED: std::cell::Cell<Option<&'static BlockEntityTypes>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test fixtures: until the guard drops, this thread's readers answer from `types`, and
+/// [`install`] still targets the process table. Only the calling thread sees the table.
+#[cfg(any(test, feature = "test-block-entity-types"))]
+pub fn scope(types: BlockEntityTypes) -> impl Drop {
+    struct Restore(
+        Option<&'static BlockEntityTypes>,
+        std::marker::PhantomData<std::rc::Rc<()>>,
+    );
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|scoped| scoped.set(self.0));
+        }
+    }
+    let types: &'static BlockEntityTypes = Box::leak(Box::new(types));
+    Restore(
+        SCOPED.with(|scoped| scoped.replace(Some(types))),
+        std::marker::PhantomData,
+    )
 }
 
 /// The frozen metadata for a type, or `None` for an unknown type or before installation.
@@ -389,5 +421,36 @@ mod tests {
         changed.wire.swap(0, 1);
         assert!(freeze(&slot, changed).is_err());
         assert_eq!(slot.get(), Some(&types()));
+    }
+
+    #[test]
+    fn a_scoped_table_answers_only_its_thread_and_leaves_the_process_table_alone() {
+        let mut types = BlockEntityTypes::new(BTreeMap::new(), vec!["minecraft:chest".into()], []);
+        types.template(
+            "test:crate".into(),
+            "minecraft:chest".into(),
+            "minecraft:chest".into(),
+        );
+        types.add_valid("test:crate", "minecraft:chest").unwrap();
+        {
+            let _scoped = scope(types);
+            let table = current().expect("the scoped table");
+            assert_eq!(table.type_for("test:crate"), None);
+            assert_eq!(table.factory_valid("test:crate"), Some(true));
+            assert_eq!(table.template_for("test:crate"), Some("minecraft:chest"));
+            assert_eq!(factory_block("test:crate"), "minecraft:chest");
+            assert_eq!(factory_valid("test:crate"), Some(true));
+            // Another thread answers from the process table, which holds no table here.
+            std::thread::spawn(|| {
+                assert!(current().is_none());
+                assert_eq!(factory_valid("test:crate"), None);
+                assert_eq!(factory_block("test:crate"), "test:crate");
+            })
+            .join()
+            .unwrap();
+        }
+        assert!(current().is_none());
+        assert_eq!(factory_block("test:crate"), "test:crate");
+        assert_eq!(factory_valid("test:crate"), None);
     }
 }

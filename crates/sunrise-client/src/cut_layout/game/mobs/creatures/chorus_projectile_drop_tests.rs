@@ -85,17 +85,20 @@ pub(crate) fn launch(
         .entities
         .projectiles
         .iter()
-        .find(|p| game.persist.uuid_of(p.id) == Some([116, 0, 0, n]))
+        .find(|p| game.persist.uuid_of(p.core.id) == Some([116, 0, 0, n]))
         .unwrap();
     assert_eq!(p.kind.id(), format!("minecraft:{kind}"));
-    assert_eq!(p.position, Vec3::new(x as f64 + 0.5, 202.5, z as f64 + 0.5));
-    assert_eq!(p.velocity, Vec3::new(0.0, -2.0, 0.0));
+    assert_eq!(
+        p.core.position,
+        Vec3::new(x as f64 + 0.5, 202.5, z as f64 + 0.5)
+    );
+    assert_eq!(p.core.velocity, Vec3::new(0.0, -2.0, 0.0));
     assert!(p.no_gravity);
     assert_eq!(p.owner_uuid, owner.then_some([116, 0, 0, 99]));
     if owner {
         assert!(matches!(p.owner, Some(Who::Mob(_))));
     }
-    p.id
+    p.core.id
 }
 pub(crate) fn dropped(game: &sunrise_gameplay::game::ServerGame<'_>, item: &str) {
     assert_eq!(
@@ -122,7 +125,7 @@ fn a_registered_arrow_collision_keeps_the_actual_projectile_for_chorus_loot() {
             game.entities
                 .projectiles
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.core.id == id)
                 .unwrap()
                 .arrow
                 .as_ref()
@@ -140,7 +143,7 @@ fn a_registered_snowball_collision_keeps_the_actual_projectile_for_chorus_loot()
         let id = launch(game, "snowball", 2, 4, 4, false);
         game.tick_projectiles().unwrap();
         assert!(game.run_command("execute if block 4 200 4 air"));
-        assert!(!game.entities.projectiles.iter().any(|p| p.id == id));
+        assert!(!game.entities.projectiles.iter().any(|p| p.core.id == id));
         dropped(game, "minecraft:chorus_flower");
     });
 }

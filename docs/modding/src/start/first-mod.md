@@ -24,6 +24,10 @@ cargo sunrise-mod new greeter --template native
 cd greeter
 ```
 
+You can also fill in the [mod generator](https://playsunrise.net/mods/generator) on the website: it makes the
+same project as a `.zip` in your browser, with your mod's name, ID, description, authors, licence and SDK build.
+Unzip it and `cd` into the folder.
+
 The tool records the current Nightly's exact Sunrise build in `sunrise-mod.toml` and fetches that build's
 signed [SDK](../reference/sdk.md), which gives your code the API it can call. To start from a different build,
 pass [`--sunrise <build>`](../reference/sdk/03-in-a-project.md#build-names) when you make the project. Open

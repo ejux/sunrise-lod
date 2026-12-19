@@ -1499,6 +1499,12 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
             self, holder, access,
         )
     }
+
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(
+            self,
+        )
+    }
 }
 
 #[cfg(all(feature = "client", any(test, feature = "test-support")))]

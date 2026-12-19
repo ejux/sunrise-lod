@@ -1335,7 +1335,7 @@ pub fn setup(
             h.charge = (m.extra.ints[5] as f32, m.extra.using_item as f32);
             h.fall_flying = m.extra.fall_flying;
             if h.fall_flying {
-                let v = m.velocity;
+                let v = m.core.velocity;
                 h.fly_speed_scale =
                     (((v.x * v.x + v.y * v.y + v.z * v.z) as f32 / 0.2).powi(3)).max(1.0);
             }

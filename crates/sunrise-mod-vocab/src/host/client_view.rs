@@ -84,6 +84,8 @@ pub trait ClientViewClientHost {
     fn view_hit(&self) -> Option<(f32, Hit)>;
     /// Side: client.
     /// The most recently extracted world frame's camera, if one exists.
+    /// `None` outside a loaded level (the title screen, before login, while reconfiguring) and
+    /// before that level's first camera extraction; leaving a world clears the last one.
     /// During GUI rendering this is the current frame, including bob/spin and FOV.
     fn camera(&self) -> Option<Camera>;
     /// Side: client.

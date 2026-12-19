@@ -64,7 +64,7 @@ pub(crate) mod tests {
             assert_eq!(game.living_stinger_count(zombie), Some(2));
             assert_eq!(game.living_item_use_remaining(zombie), Some(0));
             assert!(!game.living_set_item_use_remaining(zombie, 3));
-            assert!(!game.living_set_riptiding(zombie, 20, 8.0));
+            assert!(!game.living_set_riptiding(zombie, 20, 8.0, None));
 
             let stale = EntityRef::new(WorldEpoch::new(zombie.entity().epoch().get() + 1), 12);
             let stale = mod_api::LivingRef::new(stale);
@@ -73,7 +73,7 @@ pub(crate) mod tests {
             assert!(!game.living_set_stinger_count(stale, 1));
             assert_eq!(game.living_item_use_remaining(stale), None);
             assert!(!game.living_set_item_use_remaining(stale, 1));
-            assert!(!game.living_set_riptiding(stale, 20, 8.0));
+            assert!(!game.living_set_riptiding(stale, 20, 8.0, None));
             let style = Identifier::parse("example:flag").unwrap();
             assert!(!game.living_set_waypoint_style(stale, &style));
             assert!(!game.living_set_waypoint_color(stale, Some(0xFF)));
@@ -223,8 +223,11 @@ pub(crate) mod tests {
                     _ => None,
                 })
             };
-            assert!(!game.living_set_riptiding(spinner, 20, f32::INFINITY));
-            assert!(game.living_set_riptiding(spinner, 20, 8.0));
+            assert!(!game.living_set_riptiding(spinner, 20, f32::INFINITY, None));
+            // The stack that started the spin is recorded, as a trident's release records its own
+            // (#7325).
+            let rod = sunrise_items::items::ItemStack::new("minecraft:fishing_rod", 1);
+            assert!(game.living_set_riptiding(spinner, 20, 8.0, Some(&rod)));
             game.lan_living_flags();
             sync_guests(game);
             assert_eq!(spin_flag(&packets(&observer)), Some(true));
@@ -233,10 +236,14 @@ pub(crate) mod tests {
                 let player = game.player.as_ref().unwrap();
                 assert_eq!(player.auto_spin_attack_ticks, 19);
                 assert_eq!(player.auto_spin_attack_dmg, 8.0);
+                assert_eq!(
+                    player.auto_spin_attack_item.as_ref().map(|s| &*s.item),
+                    Some("minecraft:fishing_rod")
+                );
             })
             .unwrap();
-            // Ended by a write: the damage goes with it, and the flag.
-            assert!(game.living_set_riptiding(spinner, 0, 8.0));
+            // Ended by a write: the damage and the stack go with it, and the flag.
+            assert!(game.living_set_riptiding(spinner, 0, 8.0, Some(&rod)));
             game.lan_living_flags();
             sync_guests(game);
             assert_eq!(spin_flag(&packets(&observer)), Some(false));
@@ -244,6 +251,19 @@ pub(crate) mod tests {
                 let player = game.player.as_ref().unwrap();
                 assert_eq!(player.auto_spin_attack_ticks, 0);
                 assert_eq!(player.auto_spin_attack_dmg, 0.0);
+                assert!(player.auto_spin_attack_item.is_none());
+            })
+            .unwrap();
+            // A spin started without a stack records none.
+            assert!(game.living_set_riptiding(spinner, 20, 8.0, None));
+            game.as_guest(12, |game| {
+                assert!(
+                    game.player
+                        .as_ref()
+                        .unwrap()
+                        .auto_spin_attack_item
+                        .is_none()
+                );
             })
             .unwrap();
         });

@@ -132,17 +132,17 @@ fn a_pearl_feels_the_water_its_box_touches() {
     };
     let pearl = |x: f64, y: f64, velocity: Vec3| {
         let mut p = Projectile::new(ProjectileKind::EnderPearl, Vec3::new(x, y, 1.5), None);
-        p.velocity = velocity;
+        p.core.velocity = velocity;
         p
     };
     // Skimming the pool: its feet are in the water block, its box above
     // the surface. ThrowableProjectile.applyInertia keeps the air drag.
     let mut p = pearl(25.5, 4.95, Vec3::new(0.3, 0.0, 0.0));
     p.tick(&pw);
-    assert!(p.position.y > 4.9, "the pearl dipped: {p:?}");
+    assert!(p.core.position.y > 4.9, "the pearl dipped: {p:?}");
     p.tick(&pw);
     assert!(
-        (p.velocity.x - 0.3 * air * air).abs() < 1e-9,
+        (p.core.velocity.x - 0.3 * air * air).abs() < 1e-9,
         "a pearl above the surface slowed as in water: {p:?}"
     );
     // At the pool's edge: its feet over the dry block at x = 19, a side
@@ -151,12 +151,12 @@ fn a_pearl_feels_the_water_its_box_touches() {
     let mut p = pearl(19.95, 4.3, Vec3::ZERO);
     p.tick(&pw);
     assert!(
-        (p.velocity.y - (-0.03 * air)).abs() < 1e-9,
+        (p.core.velocity.y - (-0.03 * air)).abs() < 1e-9,
         "the first tick has the air drag: {p:?}"
     );
     p.tick(&pw);
     assert!(
-        (p.velocity.y - (-0.03 * air - 0.03) * 0.8).abs() < 1e-9,
+        (p.core.velocity.y - (-0.03 * air - 0.03) * 0.8).abs() < 1e-9,
         "a pearl whose box is in the water kept the air drag: {p:?}"
     );
     // Thrown under water, a pearl moves with the air drag on its first
@@ -164,12 +164,12 @@ fn a_pearl_feels_the_water_its_box_touches() {
     let mut p = pearl(30.5, 4.2, Vec3::ZERO);
     p.tick(&pw);
     assert!(
-        (p.velocity.y - (-0.03 * air)).abs() < 1e-9,
+        (p.core.velocity.y - (-0.03 * air)).abs() < 1e-9,
         "the first tick under water has the air drag: {p:?}"
     );
     p.tick(&pw);
     assert!(
-        (p.velocity.y - (-0.03 * air - 0.03) * 0.8).abs() < 1e-9,
+        (p.core.velocity.y - (-0.03 * air - 0.03) * 0.8).abs() < 1e-9,
         "the second tick under water has the water drag: {p:?}"
     );
 }

@@ -42,9 +42,9 @@ mod tests {
         namespace: "clone",
         name: "retained",
         default: || 0,
-        codec: Some(mod_api::AttachmentCodec {
-            encode: |value| Ok([("value".into(), Tag::Int(*value))].into()),
-            decode: |value| match value.get(&JavaString::from("value")) {
+        codec: Some(sunrise_mod_runtime::attachments::AttachmentCodec {
+            encode: |value, _| Ok(Some([("value".into(), Tag::Int(*value))].into())),
+            decode: |value, _| match value.get(&JavaString::from("value")) {
                 Some(Tag::Int(value)) => Ok(*value),
                 _ => Err(mod_api::AttachmentError::Decode),
             },
@@ -63,14 +63,22 @@ mod tests {
         ..VALUE
     };
 
+    const VALUE_CODEC: mod_api::AttachmentCodec<i32> = mod_api::AttachmentCodec {
+        encode: |value, _| Ok(Some([("value".into(), Tag::Int(*value))].into())),
+        decode: |value, _| match value.get(&JavaString::from("value")) {
+            Some(Tag::Int(value)) => Ok(*value),
+            _ => Err(mod_api::AttachmentError::Decode),
+        },
+    };
+
     fn issued(raw: &AttachmentType<i32>) -> AttachmentKey<i32> {
         mod_api::testing::attachment_key("clone", raw.name)
     }
 
     fn describe(id: &'static str, raw: &AttachmentType<i32>) -> AttachmentDescriptor<i32> {
         let mut descriptor = AttachmentDescriptor::new(id, raw.default);
-        if let Some(codec) = raw.codec {
-            descriptor = descriptor.serialize(codec);
+        if raw.codec.is_some() {
+            descriptor = descriptor.serialize(VALUE_CODEC);
         }
         if raw.copy_on_death {
             descriptor = descriptor.copy_on_death();
@@ -468,7 +476,7 @@ mod tests {
                         .guests
                         .attachments_mut(12)
                         .unwrap()
-                        .try_to_nbt()
+                        .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
                         .unwrap(),
                 );
                 assert_eq!(
@@ -1166,7 +1174,11 @@ mod tests {
                     let attachments = host.hub.guests.attachments_mut(12).unwrap();
                     RETAINED.set(attachments, Holder::Level, 17).unwrap();
                     SAVED.set(attachments, Holder::Level, 31).unwrap();
-                    let saved = Attachments::from_nbt(attachments.try_to_nbt().unwrap());
+                    let saved = Attachments::from_nbt(
+                        attachments
+                            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                            .unwrap(),
+                    );
                     attachments.replace_contents(saved);
                     VALUE.set(attachments, Holder::Level, 73).unwrap();
                     game.guest_respawn(12);

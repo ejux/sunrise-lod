@@ -56,7 +56,7 @@ ChunkGeneratorStructureState.createForFlat	inline	crates/sunrise-world/src/world
 ChunkGeneratorStructureState.createForNormal	port	crates/sunrise-world/src/worldgen/generator_structures.rs::StructureState::new	-
 ChunkGeneratorStructureState.hasBiomesForStructureSet	port	crates/sunrise-world/src/worldgen/generator_structures.rs::StructureState::new	keeps the sets with a structure in a possible biome
 ChunkGeneratorStructureState.getRingPositionsFor	port	crates/sunrise-world/src/worldgen/generator_structures.rs::StructureState::ring_positions	-
-DataLayer.set	port	crates/sunrise-level/src/light.rs::set_level	writes one nibble of the packed light byte
+DataLayer.set	port	crates/sunrise-level/src/light.rs::Slot::set_level_at	writes one nibble of the packed light byte
 DataLayer.packFilled	inline	crates/sunrise-level/src/light.rs::pack_lighting	uniform layers are stored as one packed byte (0xF0 or 0)
 DataLayer.getData	port	crates/sunrise-protocol/src/chunk.rs::LightData::layers	-
 DataLayer.copy	skip:java	-	clone of the layer data

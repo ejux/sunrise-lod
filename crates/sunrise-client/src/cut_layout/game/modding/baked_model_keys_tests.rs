@@ -112,7 +112,7 @@ fn a_client_mod_reads_a_block_states_baked_models_once_per_load() {
                 assert_eq!(*model, game.native_block_state_model(stone).unwrap());
                 let slot = mod_api::__private::game::Fields::fields(model).slot;
                 let faces = game.model_faces(slot).expect("drawable faces");
-                assert_eq!(faces.len(), 6);
+                assert_eq!(faces.iter().count(), 6);
                 assert!(
                     faces
                         .iter()

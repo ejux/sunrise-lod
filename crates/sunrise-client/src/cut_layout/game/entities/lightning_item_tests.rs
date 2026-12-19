@@ -17,7 +17,7 @@ fn lightning_items_take_five_damage_per_strike() {
             ] {
                 game.spawn_item_own(ItemStack::new(item, 1), [0.0, 64.0, 0.0], 10);
             }
-            let survivor = game.entities.dropped[2].id;
+            let survivor = game.entities.dropped[2].core.id;
             game.entities.dropped[2].health = 10;
             let mut bolt = Bolt::struck_at(77, [0.5, 64.0, 0.5]);
             let mut resistant = ItemStack::new("minecraft:stone", 1);
@@ -30,7 +30,7 @@ fn lightning_items_take_five_damage_per_strike() {
                 ),
             );
             game.spawn_item_own(resistant, [0.0, 64.0, 0.0], 10);
-            let resistant_id = game.entities.dropped.last().unwrap().id;
+            let resistant_id = game.entities.dropped.last().unwrap().core.id;
             let mut box_stack = ItemStack::new("minecraft:shulker_box", 1);
             box_stack.data_mut().container = vec![
                 (0, ItemStack::new("minecraft:stone", 2)),
@@ -39,7 +39,7 @@ fn lightning_items_take_five_damage_per_strike() {
             ];
             game.spawn_item_own(box_stack, [0.0, 64.0, 0.0], 10);
             game.spawn_item_own(ItemStack::new("minecraft:stone", 1), [0.0, 64.0, 0.0], 10);
-            let invulnerable_id = game.entities.dropped.last().unwrap().id;
+            let invulnerable_id = game.entities.dropped.last().unwrap().core.id;
             game.persist.raw.insert(
                 invulnerable_id,
                 sunrise_core::nbt::parse_snbt("{Invulnerable:1b}")
@@ -53,7 +53,7 @@ fn lightning_items_take_five_damage_per_strike() {
                     game.entities
                         .dropped
                         .iter()
-                        .find(|e| e.id == id)
+                        .find(|e| e.core.id == id)
                         .unwrap()
                         .health,
                     5
@@ -70,7 +70,7 @@ fn lightning_items_take_five_damage_per_strike() {
                     .iter()
                     .find(|e| e.stack.item.as_ref() == item && e.stack.count == count)
                     .unwrap();
-                assert_eq!(e.position, Vec3::new(0.0, 64.0, 0.0));
+                assert_eq!(e.core.position, Vec3::new(0.0, 64.0, 0.0));
             }
         })
     });

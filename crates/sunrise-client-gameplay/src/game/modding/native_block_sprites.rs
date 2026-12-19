@@ -220,13 +220,17 @@ mod texture_atlas_stitched_tests {
 
     /// A mod's sprite source: a 2x2 block sprite no model names, and a GUI sprite one pixel
     /// wider each time the GUI atlas is asked, so a reload's answer differs from the first load's.
+    // Only the unix-gated sprite-source test below builds these.
+    #[cfg(unix)]
     #[derive(Default)]
     struct Marker {
         gui_asks: u32,
         block: Option<SpriteRef>,
         gui: Option<AtlasRegion>,
     }
+    #[cfg(unix)]
     struct Source(Arc<Mutex<Marker>>);
+    #[cfg(unix)]
     #[mod_api::__subscriptions]
     impl Hooks for Source {
         fn register_sprite_sources(

@@ -112,7 +112,7 @@ pub trait EntityLayers {
     /// instance starts enabled. A target that can't take layers is refused: not an entity type, a
     /// type whose renderer isn't a living one, `minecraft:player` (whose layers go to a player
     /// model), and a living type that draws through a route of its own that doesn't run layers yet
-    /// (the armour stand, the ender dragon). The `Err` names it, and the game logs it too.
+    /// (the ender dragon). The `Err` names it, and the game logs it too.
     fn add(&mut self, target: LayerTarget, layer: Arc<dyn EntityRenderLayer>)
     -> Result<(), String>;
 }

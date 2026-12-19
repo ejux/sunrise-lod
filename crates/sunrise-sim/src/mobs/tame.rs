@@ -114,7 +114,7 @@ impl Goal for LandOnOwnersShoulder {
                 .is_some_and(|p| m.bounds().intersects(p.bounds))
         {
             cx.events
-                .push(cx.w.route_player_event(MobEvent::ParrotToShoulder { mob: m.id }));
+                .push(cx.w.route_player_event(MobEvent::ParrotToShoulder { mob: m.core.id }));
         }
     }
 }
@@ -662,7 +662,7 @@ fn wants_to_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
     let Who::Mob(id) = who else {
         return false;
     };
-    if id == m.id {
+    if id == m.core.id {
         return false;
     }
     let Some(s) = w.seen(id) else {
@@ -734,7 +734,7 @@ fn wants_to_attack_player(
     let owner_team = owner.and_then(|id| teams.of_player(id));
     if Some(victim) == owner
         || crate::scoreboard::teams_allied(owner_team, victim_team)
-        || crate::scoreboard::teams_allied(teams.of(Who::Mob(m.id)), victim_team)
+        || crate::scoreboard::teams_allied(teams.of(Who::Mob(m.core.id)), victim_team)
         || !w.pvp
         || !crate::scoreboard::teams_allow_damage(owner_team, victim_team)
     {
@@ -954,9 +954,9 @@ fn cancel_shake(m: &mut Mob) {
 }
 fn broadcast(m: &Mob, events: &mut Vec<MobEvent>, event: i8) {
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
 }
 /// The wet and shaking part of `Wolf.tick`. In water or rain the wolf is
@@ -982,8 +982,8 @@ fn shake_tick(m: &mut Mob, wet: bool, server: bool, events: &mut Vec<MobEvent>) 
                 // level hears no game events).
                 events.push(MobEvent::GameEvent {
                     event: "minecraft:entity_action",
-                    at: [m.position.x, m.position.y, m.position.z],
-                    source: m.id,
+                    at: [m.core.position.x, m.core.position.y, m.core.position.z],
+                    source: m.core.id,
                     state: sunrise_world::registry::BlockStateId(0),
                 });
             }
@@ -996,19 +996,19 @@ fn shake_tick(m: &mut Mob, wet: bool, server: bool, events: &mut Vec<MobEvent>) 
         }
         if m.anim.v[SHAKE] > 0.4 {
             // The server draws the offsets too (its addParticle draws nothing).
-            let y = m.position.y as f32 + 0.8;
+            let y = m.core.position.y as f32 + 0.8;
             let count = (((m.anim.v[SHAKE] - 0.4) * PI).msin() * 7.0) as i32;
             let half = m.width() * 0.5;
-            let v = m.velocity;
+            let v = m.core.velocity;
             for _ in 0..count {
                 let dx = (m.random.next_float() * 2.0 - 1.0) * half;
                 let dz = (m.random.next_float() * 2.0 - 1.0) * half;
                 events.push(MobEvent::ParticleAt {
                     kind: "splash",
                     at: [
-                        m.position.x + f64::from(dx),
+                        m.core.position.x + f64::from(dx),
                         f64::from(y),
-                        m.position.z + f64::from(dz),
+                        m.core.position.z + f64::from(dz),
                     ],
                     velocity: [v.x, v.y, v.z],
                 });
@@ -1446,7 +1446,7 @@ impl CatRelaxOnOwner {
             ),
         );
         w.others_near(area).any(|o| {
-            o.species == Species::Cat && o.id != m.id && o.lying && o.bounds.intersects(area)
+            o.species == Species::Cat && o.id != m.core.id && o.lying && o.bounds.intersects(area)
         })
     }
     /// The owner's sleeping state, when this cat may relax on them: the
@@ -1562,9 +1562,9 @@ impl Goal for CatRelaxOnOwner {
 fn give_morning_gift(m: &mut Mob, cx: &mut Cx) {
     let w = cx.w;
     let at = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     let x = at[0] + m.random.next_int_bound(11).unwrap_or(5) - 5;
     let y = at[1] + m.random.next_int_bound(5).unwrap_or(2) - 2;
@@ -1605,14 +1605,14 @@ fn give_morning_gift(m: &mut Mob, cx: &mut Cx) {
                 Vec3::new(f64::from(x), feet, f64::from(z)),
                 w.section_writer.clone(),
             );
-            m.velocity = Vec3::ZERO;
+            m.core.velocity = Vec3::ZERO;
         }
     }
     let yaw = m.body_yaw * (PI / 180.0);
     let here = [
-        m.position.x.floor() - f64::from(yaw.msin()),
-        m.position.y.floor(),
-        m.position.z.floor() + f64::from(yaw.mcos()),
+        m.core.position.x.floor() - f64::from(yaw.msin()),
+        m.core.position.y.floor(),
+        m.core.position.z.floor() + f64::from(yaw.mcos()),
     ];
     cx.events.push(MobEvent::DropGift {
         table: "minecraft:gameplay/cat_morning_gift",
@@ -1851,9 +1851,9 @@ pub fn cat_lying_on_sleeper(m: &mut Mob, sleepers: &[sunrise_core::geometry::Aab
         return;
     }
     let (x, y, z) = (
-        m.position.x.floor(),
-        m.position.y.floor(),
-        m.position.z.floor(),
+        m.core.position.x.floor(),
+        m.core.position.y.floor(),
+        m.core.position.z.floor(),
     );
     let area = sunrise_core::geometry::Aabb::new(
         Vec3::new(x - 2.0, y - 2.0, z - 2.0),
@@ -2425,7 +2425,7 @@ mod tests {
         use crate::mobs::world::with_test_world;
         let named = |species, name: &str, id: u32, sat: bool| {
             let mut m = sitting(species, name);
-            m.id = id;
+            m.core.id = id;
             m.extra.in_love = 600;
             // Ordered to sit on the ground, so also in the pose the partner
             // check reads.

@@ -146,7 +146,7 @@ fn spawn(l: &mut dyn TraderLevel) -> bool {
     for _ in 0..2 {
         spawn_llama(l, id, 4);
     }
-    if let Some(m) = l.parts().mobs.iter_mut().find(|m| m.id == id) {
+    if let Some(m) = l.parts().mobs.iter_mut().find(|m| m.core.id == id) {
         trader::start_visit(m, reference);
     }
     true
@@ -154,13 +154,19 @@ fn spawn(l: &mut dyn TraderLevel) -> bool {
 
 /// `tryToSpawnLlamaFor`: a trader llama near the trader, on its lead.
 fn spawn_llama(l: &mut dyn TraderLevel, trader: u32, radius: i32) {
-    let Some(at) = l.parts().mobs.iter().find(|m| m.id == trader).map(|m| {
-        [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
-        ]
-    }) else {
+    let Some(at) = l
+        .parts()
+        .mobs
+        .iter()
+        .find(|m| m.core.id == trader)
+        .map(|m| {
+            [
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
+            ]
+        })
+    else {
         return;
     };
     let Some(pos) = find_spawn_near(l, at, radius) else {
@@ -172,7 +178,7 @@ fn spawn_llama(l: &mut dyn TraderLevel, trader: u32, radius: i32) {
         f64::from(pos[2]) + 0.5,
     ];
     if let Some(id) = l.spawn_mob("minecraft:trader_llama", spot, false, Reason::Event, None)
-        && let Some(m) = l.parts().mobs.iter_mut().find(|m| m.id == id)
+        && let Some(m) = l.parts().mobs.iter_mut().find(|m| m.core.id == id)
     {
         // EntitySpawnReason.EVENT: grown up.
         m.extra.age = 0;

@@ -181,33 +181,44 @@ jobs:
             scripts=(tools/test_*_parity.py)
           fi
           [ ${#scripts[@]} -gt 0 ] || exit 0
+          # The harnesses build the vanilla game (lab.VANILLA_GAME): sunrise-game and sunrise-client, whose default
+          # features carry Sunrise's extras. The same flags here, or each harness builds them again over the ones built
+          # here. The harnesses that test an Extra are named_only and build into their own target folder (lab.extras_target).
+          # An assignment, so a failed lookup fails the step instead of building the default features.
+          flags=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import lab; print(*lab.VANILLA_GAME)')
+          read -ra vanilla <<<"$flags"
           if grep -q "'--example', 'client_probe'" "${scripts[@]}"; then
             cargo build --profile fast -p sunrise-client-lib --example client_probe
           fi
-          if grep -q "'sunrise-game', '-p', 'sunrise-client-lib', '--bins'" "${scripts[@]}"; then
-            cargo build --locked --profile fast -p sunrise-game -p sunrise-client-lib --bins
+          if grep -q "'sunrise-game', '-p', 'sunrise-client-lib', '--bins', \*lab.VANILLA_GAME" "${scripts[@]}"; then
+            cargo build --locked --profile fast -p sunrise-game -p sunrise-client-lib --bins "${vanilla[@]}"
           fi
-          if grep -Eq "[\"']sunrise-game[\"'], [\"']--bin[\"'], [\"']sunrise-client[\"']" "${scripts[@]}"; then
-            cargo build --profile fast -p sunrise-game --bin sunrise-client
+          if grep -Eq "[\"']sunrise-game[\"'], [\"']--bin[\"'], [\"']sunrise-client[\"'], \*lab.VANILLA_GAME" "${scripts[@]}"; then
+            cargo build --profile fast -p sunrise-game --bin sunrise-client "${vanilla[@]}"
           fi
           # Warm the lib-test variants the harnesses request one at a time before any oracle starts.
           # One rustc of up to 12 GiB each, which a 16 GiB runner killed
           # beside the harnesses (signal 9: mount_control and damage_catalog on main, 2026-11-16). A package left
           # to the harness compiles inside the harness's own time limit (dragon_contacts gives cargo 240 s, and
           # its tests moved to sunrise-gameplay in 7127d19eae).
+          # And the packages a harness gives oracle_harness.lib_test_binary by name.
           packages=$({ grep -ohE "[\"']test[\"'], ([\"']--locked[\"'], )?[\"']-p[\"'], [\"'][a-z0-9_-]+[\"'], [\"']--lib[\"']" "${scripts[@]}" || true; } |
-            sed -E "s/.*[\"']-p[\"'], [\"']([a-z0-9_-]+)[\"'].*/\1/" | sort -u)
+            sed -E "s/.*[\"']-p[\"'], [\"']([a-z0-9_-]+)[\"'].*/\1/"
+            { grep -ohE "lib_test_binary\([a-z_]+, [\"'][a-z0-9_-]+[\"']" "${scripts[@]}" || true; } |
+            sed -E "s/.*, [\"']([a-z0-9_-]+)[\"']/\1/")
+          packages=$(printf '%s\n' $packages | sort -u)
           for package in $packages; do
-            cargo test --locked --no-run -p "$package" --lib
+            case $package in
+              # Its default features carry the extras: the harnesses test it as vanilla.
+              sunrise-client) cargo test --locked --no-run -p "$package" --lib "${vanilla[@]}" ;;
+              *) cargo test --locked --no-run -p "$package" --lib ;;
+            esac
           done
           # sunrise-client's fixtures run from their own binary, built without the lib's other tests, whose one
           # rustc a 16 GiB runner cannot hold (#4896): lab.parity_fixtures() builds the same commands.
           if grep -q "lab.parity_fixtures()" "${scripts[@]}"; then
-            cargo build --locked --profile test -p sunrise-parity-fixtures --features fixtures,client-defaults \
+            cargo build --locked --profile test -p sunrise-parity-fixtures --features fixtures,client \
               --bin sunrise-parity-fixtures
-          fi
-          if grep -q "lab.parity_fixtures(default_features=False)" "${scripts[@]}"; then
-            cargo build --locked --profile test -p sunrise-parity-fixtures --features fixtures --bin sunrise-parity-fixtures
           fi
       # The build logs stay private, beside the prepared vanilla data. A failed build shows only what a daily test
       # build shows (tools/ci/ignored_tests.py compile_diagnostics): fixed error headings and tracked locations.

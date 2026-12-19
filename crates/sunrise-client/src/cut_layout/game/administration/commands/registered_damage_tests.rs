@@ -159,7 +159,7 @@ fn damage_command_keeps_explicit_explosion_with_an_attacker() {
                 "damage 00000053-0000-0000-0000-000000000001 1 minecraft:explosion by 00000053-0000-0000-0000-000000000002"
             ));
             let hit = game.entities.mobs[0].last_damage.unwrap().0;
-            assert_eq!(hit.attacker, Some(Who::Mob(game.entities.mobs[1].id)));
+            assert_eq!(hit.attacker, Some(Who::Mob(game.entities.mobs[1].core.id)));
             assert_eq!(source_damage_type(hit), "minecraft:explosion");
         });
     });
@@ -180,9 +180,9 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         Vec3::ZERO,
         Some(Who::Player),
     );
-    large.id = 10;
+    large.core.id = 10;
     let mut small = Projectile::new(ProjectileKind::SmallFireball, Vec3::ZERO, Some(Who::Player));
-    small.id = 11;
+    small.core.id = 11;
     let mut arrow = Projectile::new(
         ProjectileKind::Arrow {
             base_damage: 2.0,
@@ -192,11 +192,11 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         Vec3::ZERO,
         Some(Who::Player),
     );
-    arrow.id = 12;
+    arrow.core.id = 12;
     let mut trident = Projectile::new(ProjectileKind::Trident, Vec3::ZERO, Some(Who::Player));
-    trident.id = 13;
+    trident.core.id = 13;
     let mut snowball = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, Some(Who::Mob(5)));
-    snowball.id = 14;
+    snowball.core.id = 14;
 
     // Fireball caller wiring: only LargeFireball is DirectEntity::LargeFireball;
     // SmallFireball stays a plain Projectile even though both use DamageKind::Fireball.
@@ -215,6 +215,7 @@ fn projectile_and_command_targets_classify_actual_direct_entity_families() {
         attacker: Some(Who::Player),
         from: None,
         direct: None,
+        direct_on_fire: false,
         attacker_species: None,
     };
     assert_eq!(large_attack.projectile_kind, DirectEntity::LargeFireball);
@@ -364,7 +365,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         assert!(
             game.run_command("summon creaking 4.5 64 4.5 {UUID:[I;85,0,0,1],NoAI:1b,NoGravity:1b}")
         );
-        let creaking_id = game.entities.mobs.last().unwrap().id;
+        let creaking_id = game.entities.mobs.last().unwrap().core.id;
         let start_health = game.entities.mobs.last().unwrap().health;
         // Its protecting heart: awake between pale oak logs, naming this creaking.
         for command in [
@@ -378,7 +379,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == creaking_id)
+                .find(|m| m.core.id == creaking_id)
                 .unwrap(),
             [8, 64, 8],
         );
@@ -414,7 +415,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
             [85, 0, 0, 3],
         );
         game.add_primed_tnt(BlockPos::new(4, 64, 4), 0.0, 80, None, None);
-        let unowned_tnt_id = game.entities.tnts.last().unwrap().id;
+        let unowned_tnt_id = game.entities.tnts.last().unwrap().core.id;
         game.persist.uuids.insert(unowned_tnt_id, [85, 0, 0, 4]);
 
         assert!(
@@ -439,7 +440,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == creaking_id)
+                .find(|m| m.core.id == creaking_id)
                 .unwrap();
             c.extra.ints[0] = 0;
         };
@@ -448,7 +449,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == creaking_id)
+                .find(|m| m.core.id == creaking_id)
                 .unwrap();
             (c.health, c.extra.ints[0], c.ai.last_hurt_by_player)
         };
@@ -554,7 +555,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == creaking_id)
+            .find(|m| m.core.id == creaking_id)
             .unwrap()
             .ai
             .last_hurt_by_player = 0;
@@ -618,7 +619,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == creaking_id)
+            .find(|m| m.core.id == creaking_id)
             .unwrap()
             .ai
             .last_hurt_by_player = 50;
@@ -626,7 +627,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
             .last_hurt_by_player
             .insert(creaking_id, PlayerCredit(777));
         game.add_primed_tnt(BlockPos::new(4, 64, 4), 0.0, 80, Some(Who::Player), None);
-        let player_tnt_id = game.entities.tnts.last().unwrap().id;
+        let player_tnt_id = game.entities.tnts.last().unwrap().core.id;
         game.native_explode(
             Some((player_tnt_id, Target::Tnt(player_tnt_id))),
             [4.5, 64.0, 4.5],
@@ -645,10 +646,15 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         game.load_ticking_neighbourhood(0, 0);
         game.update_chunk_tickets();
         assert!(game.entity_ticking_area()(4, 4));
-        assert!(game.entities.projectiles.iter().any(|p| p.id == arrow_id));
+        assert!(
+            game.entities
+                .projectiles
+                .iter()
+                .any(|p| p.core.id == arrow_id)
+        );
         game.entities.projectiles.for_each_mut(|p| {
-            if p.id == arrow_id {
-                p.velocity = Vec3::new(-1.0, 0.0, 0.0);
+            if p.core.id == arrow_id {
+                p.core.velocity = Vec3::new(-1.0, 0.0, 0.0);
             }
         });
         game.server.pending_sounds.clear();
@@ -709,7 +715,7 @@ pub(crate) fn run_live_damage_and_blast_creaking_reactions_and_timed_player_cred
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == creaking_id)
+            .find(|m| m.core.id == creaking_id)
             .unwrap()
             .no_ai = false;
         game.tick_creature_entities().unwrap();
@@ -740,7 +746,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
         assert!(
             game.run_command("summon pig 10.5 64 4.5 {UUID:[I;86,0,0,1],NoAI:1b,NoGravity:1b}")
         );
-        let pig_id = game.entities.mobs.last().unwrap().id;
+        let pig_id = game.entities.mobs.last().unwrap().core.id;
         let player_large_id = spawn_test_projectile(
             game,
             ProjectileKind::LargeFireball { power: 1 },
@@ -772,7 +778,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             )));
             let g = game.entities.mobs.last_mut().unwrap();
             g.health = health;
-            (g.id, format!("00000056-0000-0000-0000-{n:012x}"))
+            (g.core.id, format!("00000056-0000-0000-0000-{n:012x}"))
         };
 
         // Vary damage type with fixed reflected LargeFireball from @p: every type deals 1000.
@@ -796,7 +802,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
                     .health,
                 0.0,
@@ -809,7 +815,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == resist_id)
+            .find(|m| m.core.id == resist_id)
             .unwrap()
             .add_effect("minecraft:fire_resistance", -1, 0);
         assert!(game.run_command(&format!(
@@ -819,7 +825,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == resist_id)
+                .find(|m| m.core.id == resist_id)
                 .unwrap()
                 .health,
             10.0
@@ -833,7 +839,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == cool_id)
+                .find(|m| m.core.id == cool_id)
                 .unwrap()
                 .health,
             1000.0
@@ -845,7 +851,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == cool_id)
+                .find(|m| m.core.id == cool_id)
                 .unwrap()
                 .health,
             1000.0
@@ -867,7 +873,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == immune_id)
+                    .find(|m| m.core.id == immune_id)
                     .unwrap()
                     .health,
                 10.0,
@@ -891,7 +897,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == blast_player_id)
+                .find(|m| m.core.id == blast_player_id)
                 .unwrap()
                 .health,
             0.0
@@ -912,7 +918,7 @@ fn live_damage_and_blast_ghast_reflected_fireball() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == blast_mob_id)
+                .find(|m| m.core.id == blast_mob_id)
                 .unwrap()
                 .health,
             457.0

@@ -19,9 +19,10 @@ impl crate::game::CommonGame<'_> {
         )
     }
 
-    pub fn attachment_query(
+    pub fn attachment_query_with_context(
         &self,
         key: &mod_api::AttachmentCaptureKey<'_>,
+        decode_context: sunrise_mod_runtime::attachments::SharedCodecContext,
     ) -> Result<mod_api::AttachmentBatch, mod_api::AttachmentError> {
         let (namespace, name) = key.id();
         let batch = self
@@ -32,6 +33,7 @@ impl crate::game::CommonGame<'_> {
             });
         Ok(batch
             .in_scope(&self.transactions.attachment_query_scopes)
+            .with_decode_context(decode_context)
             .into())
     }
 
@@ -45,3 +47,16 @@ impl crate::game::CommonGame<'_> {
         mod_api::__private::game::attachment_read_scope(&self.transactions.attachment_query_scopes)
     }
 }
+
+pub trait AttachmentIndexesGameExt<'__sg>: crate::game::SideGame<'__sg> {
+    fn attachment_query(
+        &self,
+        key: &mod_api::AttachmentCaptureKey<'_>,
+    ) -> Result<mod_api::AttachmentBatch, mod_api::AttachmentError> {
+        self.common().attachment_query_with_context(
+            key,
+            crate::game::side_ops::modapi::ModapiSideGameExt::side_attachment_codec_context(self),
+        )
+    }
+}
+impl<'__sg, G: crate::game::SideGame<'__sg>> AttachmentIndexesGameExt<'__sg> for G {}

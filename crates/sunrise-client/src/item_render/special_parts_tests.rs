@@ -66,6 +66,7 @@ impl SpecialModelRenderer for Pan {
         &self,
         _: &dyn ClientHost,
         stack: &SpecialModelStack<'_>,
+        _: &SpecialModelContext,
     ) -> Self::Argument {
         // Only the pan's component tints its geometry, not an unrelated stack's.
         let tint = if stack.item() == item_key(0) {
@@ -238,7 +239,7 @@ impl ItemDrawEnv for PanEnv {
         context: &Context<'_>,
     ) -> Option<SpecialModelInput<'_>> {
         let item = match stack.item.as_str() {
-            "spt:pan" | "spt:lit" | "spt:sheets" => 0,
+            "spt:pan" | "spt:lit" | "spt:sheets" | "spt:holder" => 0,
             "spt:composite" => 3,
             "spt:fault" | "spt:alias" | "spt:bare" | "spt:empty_path" => 4,
             "spt:bundle" => 5,
@@ -255,6 +256,10 @@ impl ItemDrawEnv for PanEnv {
                 display,
                 context.level.map(|level| level.game_time),
                 0.25,
+                context
+                    .owner
+                    .and_then(|owner| owner.entity_id)
+                    .map(|id| mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), id)),
             ),
         })
     }
@@ -1286,7 +1291,13 @@ fn special_model_per_submission_packed_light_and_lightmap_only_reach_world_sink_
     impl SpecialModelRenderer for LitParts {
         type Argument = ();
 
-        fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+        fn extract_argument(
+            &self,
+            _: &dyn ClientHost,
+            _: &SpecialModelStack<'_>,
+            _: &SpecialModelContext,
+        ) {
+        }
 
         fn submit(
             &self,
@@ -1410,7 +1421,13 @@ fn special_model_explicit_render_type_overrides_sprite_translucency() {
     impl SpecialModelRenderer for TwoSheets {
         type Argument = ();
 
-        fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+        fn extract_argument(
+            &self,
+            _: &dyn ClientHost,
+            _: &SpecialModelStack<'_>,
+            _: &SpecialModelContext,
+        ) {
+        }
 
         fn submit(
             &self,
@@ -1498,4 +1515,135 @@ fn special_model_explicit_render_type_overrides_sprite_translucency() {
         0,
         "explicit ItemCutout must route to solid/cutout item batch even on a translucent sprite"
     );
+}
+
+#[test]
+fn special_model_extract_argument_receives_context_and_optional_holder() {
+    use mod_api::{EntityRef, ItemDisplayContext, SpecialModelQuad, SpecialModelSubmitOptions};
+    use std::sync::{Arc, Mutex};
+    use sunrise_assets::item_model::OwnerState;
+
+    let seen: Arc<Mutex<Vec<(ItemDisplayContext, Option<EntityRef>)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let seen_cb = Arc::clone(&seen);
+
+    struct HolderObserver {
+        geom: SpecialModelGeometry,
+        seen: Arc<Mutex<Vec<(ItemDisplayContext, Option<EntityRef>)>>>,
+    }
+    impl SpecialModelRenderer for HolderObserver {
+        type Argument = Option<EntityRef>;
+
+        fn extract_argument(
+            &self,
+            _: &dyn ClientHost,
+            _: &SpecialModelStack<'_>,
+            context: &SpecialModelContext,
+        ) -> Option<EntityRef> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((context.display, context.holder));
+            context.holder
+        }
+
+        fn submit(
+            &self,
+            _: &Option<EntityRef>,
+            _: &SpecialModelContext,
+            collector: &mut SpecialModelCollector<'_>,
+        ) -> Result<(), String> {
+            collector.submit_model(
+                &self.geom,
+                SpecialModelTints::Untinted,
+                SpecialModelSubmitOptions::default(),
+            )
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "assets/spt/items/holder.json",
+        r#"{"model":{"type":"minecraft:special","base":"spt:item/base","model":{"type":"spt:holder"}}}"#,
+    );
+    write(
+        root.path(),
+        "assets/spt/models/item/base.json",
+        r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"north":{"texture":"#t"}}}],"textures":{"t":"spt:item/glass"}}"##,
+    );
+    let factory = SpecialModelFactory::new(
+        |_| Ok(()),
+        move |(), bake| {
+            let quad = SpecialModelQuad::new(
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                ],
+                [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+                "spt:item/glass",
+            );
+            Ok(HolderObserver {
+                geom: bake.bake_geometry(&[quad])?,
+                seen: Arc::clone(&seen_cb),
+            })
+        },
+    );
+    let factories = BTreeMap::from([(
+        mod_api::Identifier::parse("spt:holder").unwrap(),
+        OwnedSpecialModelFactory::new("spt", factory),
+    )]);
+    let renderer = renderer(root.path(), 2, 2, &factories);
+    let env = PanEnv(FakeHost::new());
+
+    // 1. Living entity holder (e.g. third-person hand): holder is Some(EntityRef).
+    let living = OwnerState {
+        entity_id: Some(77),
+        entity_type: "minecraft:zombie".into(),
+        ..OwnerState::default()
+    };
+    let _ = renderer.resolve(
+        &stack("spt:holder", 1),
+        DisplayContext::ThirdPersonRightHand,
+        Some(&living),
+        None,
+        0,
+        &env,
+    );
+
+    // 2. Non-living entity holder (item frame): holder is Some(EntityRef).
+    let frame = OwnerState {
+        entity_id: Some(88),
+        entity_type: "minecraft:item_frame".into(),
+        ..OwnerState::default()
+    };
+    let _ = renderer.resolve(
+        &stack("spt:holder", 1),
+        DisplayContext::Fixed,
+        Some(&frame),
+        None,
+        0,
+        &env,
+    );
+
+    // 3. Ownerless preview (GUI / block entity): holder is None (never local player).
+    let _ = renderer.resolve(
+        &stack("spt:holder", 1),
+        DisplayContext::Gui,
+        None,
+        None,
+        0,
+        &env,
+    );
+
+    let recorded = seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].0, ItemDisplayContext::ThirdPersonRightHand);
+    assert_eq!(recorded[0].1.map(EntityRef::id), Some(77));
+    assert_eq!(recorded[1].0, ItemDisplayContext::Fixed);
+    assert_eq!(recorded[1].1.map(EntityRef::id), Some(88));
+    assert_eq!(recorded[2].0, ItemDisplayContext::Gui);
+    assert_eq!(recorded[2].1, None);
 }

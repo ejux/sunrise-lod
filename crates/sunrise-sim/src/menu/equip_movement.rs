@@ -152,7 +152,7 @@ impl Menu {
             can_equip => scan(can_equip),
         }
         if let Some((dest, max)) = chosen {
-            let part = split(stack, stack.count.min(max));
+            let part = stack.split_off(stack.count.min(max));
             self.store_transfer_remainder(origin, stack);
             self.set_by_player(env, dest, Some(part));
             if matches!(self.kind, Kind::Anvil | Kind::Grindstone) {
@@ -249,6 +249,35 @@ mod tests {
     fn occupied_equipment_cursor_and_hotbar_swaps_ask_once_per_click() {
         for input in [Input::Pickup, Input::Swap] {
             super::super::tests::with_menu(Kind::Inventory, |env, menu| {
+                let parts = FeetOnly::default();
+                let env = Env {
+                    can_equip: Some(&parts),
+                    player_entity_id: Some(7),
+                    ..*env
+                };
+                menu.set_slot(&env, 8, Some(ItemStack::new("minecraft:diamond_boots", 1)));
+                if input == Input::Pickup {
+                    menu.carried = Some(ItemStack::new("minecraft:iron_helmet", 1));
+                } else {
+                    menu.set_slot(&env, 36, Some(ItemStack::new("minecraft:iron_helmet", 1)));
+                }
+                menu.click(&env, 8, 0, input).unwrap();
+                assert_eq!(menu.slot(8).unwrap().item.as_ref(), "minecraft:iron_helmet");
+                let returned = if input == Input::Pickup {
+                    menu.carried.as_ref()
+                } else {
+                    menu.slot(36)
+                };
+                assert_eq!(returned.unwrap().item.as_ref(), "minecraft:diamond_boots");
+                assert_eq!(parts.asks.get(), 1);
+            });
+        }
+    }
+
+    #[test]
+    fn bare_occupied_equipment_cursor_and_hotbar_swaps_ask_once_per_click() {
+        for input in [Input::Pickup, Input::Swap] {
+            super::super::tests::with_bare_menu(Kind::Inventory, |env, menu| {
                 let parts = FeetOnly::default();
                 let env = Env {
                     can_equip: Some(&parts),

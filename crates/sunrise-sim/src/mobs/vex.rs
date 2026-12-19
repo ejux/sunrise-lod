@@ -88,7 +88,7 @@ impl Goal for Charge {
         m.extra.flag = true;
         cx.events.push(MobEvent::Sound(
             "entity.vex.charge",
-            [m.position.x, m.position.y, m.position.z],
+            [m.core.position.x, m.core.position.y, m.core.position.z],
             1.0,
             1.0,
         ));
@@ -131,9 +131,9 @@ impl Goal for RandomMove {
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         // Ticked once: the goal never continues.
         let origin = m.extra.home.unwrap_or([
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ]);
         for _ in 0..3 {
             let r = &mut m.random;
@@ -189,7 +189,7 @@ impl Goal for CopyOwnerTarget {
                 .find(|s| s.id == owner)
                 .and_then(|s| s.target)
         });
-        seen.is_some_and(|t| t != Who::Mob(m.id) && copyable(cx.w, t))
+        seen.is_some_and(|t| t != Who::Mob(m.core.id) && copyable(cx.w, t))
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
@@ -220,22 +220,29 @@ pub fn move_control(m: &mut Mob) {
         return;
     }
     let [wx, wy, wz] = m.ai.mov.wanted;
-    let d = Vec3::new(wx - m.position.x, wy - m.position.y, wz - m.position.z);
+    let d = Vec3::new(
+        wx - m.core.position.x,
+        wy - m.core.position.y,
+        wz - m.core.position.z,
+    );
     let len = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
     let b = m.bounds();
     let (lo, hi) = (b.min_position(), b.max_position());
     let size = ((hi.x - lo.x) + (hi.y - lo.y) + (hi.z - lo.z)) / 3.0;
     if len < size {
         m.ai.mov.operation = Operation::Wait;
-        m.velocity = m.velocity.scale(0.5);
+        m.core.velocity = m.core.velocity.scale(0.5);
         return;
     }
-    m.velocity = m
+    m.core.velocity = m
+        .core
         .velocity
         .add_vector(d.scale(m.ai.mov.speed_modifier * 0.05 / len));
     let yaw = match m.extra.point.filter(|_| m.ai.target.is_some()) {
-        Some(t) => -((t[0] - m.position.x).atan2(t[2] - m.position.z) as f32).to_degrees(),
-        None => -(m.velocity.x.atan2(m.velocity.z) as f32).to_degrees(),
+        Some(t) => {
+            -((t[0] - m.core.position.x).atan2(t[2] - m.core.position.z) as f32).to_degrees()
+        }
+        None => -(m.core.velocity.x.atan2(m.core.velocity.z) as f32).to_degrees(),
     };
     m.yaw = yaw;
     m.body_yaw = yaw;
@@ -246,20 +253,20 @@ pub fn move_control(m: &mut Mob) {
 /// the `NoGravity` of the tick's end stands, `effective_gravity` is 0 and the
 /// vex keeps gliding (`Vex.tick` sets the flag only after `super.tick()`).
 pub fn travel(m: &mut Mob, w: &super::MobWorld) {
-    let from = m.position;
-    m.position = m.position.add_vector(m.velocity);
+    let from = m.core.position;
+    m.core.position = m.core.position.add_vector(m.core.velocity);
     super::living::section_writes::record_with(
-        m.id,
-        m.join,
+        m.core.id,
+        m.core.join,
         from,
-        m.position,
+        m.core.position,
         w.section_writer.clone(),
     );
-    let y = m.velocity.y - m.effective_gravity();
+    let y = m.core.velocity.y - m.effective_gravity();
     m.set_velocity(Vec3::new(
-        m.velocity.x * f64::from(0.91_f32),
+        m.core.velocity.x * f64::from(0.91_f32),
         y * f64::from(0.98_f32),
-        m.velocity.z * f64::from(0.91_f32),
+        m.core.velocity.z * f64::from(0.91_f32),
     ));
     m.ground.on_ground = false;
 }
@@ -429,14 +436,14 @@ mod owner_save_tests {
                     // The moved velocity was 0, so the first tick has not
                     // moved it yet, and `travelInAir` leaves the gravity
                     // step in the float-widened drag.
-                    assert_eq!(vex.position, Vec3::ZERO, "no motion yet");
+                    assert_eq!(vex.core.position, Vec3::ZERO, "no motion yet");
                     assert_eq!(
-                        vex.velocity.y.to_bits(),
+                        vex.core.velocity.y.to_bits(),
                         (-0.08_f64 * f64::from(0.98_f32)).to_bits(),
                         "the first tick's Motion[1]"
                     );
                 } else {
-                    assert_eq!(vex.velocity.y, 0.0, "NoGravity vex never falls");
+                    assert_eq!(vex.core.velocity.y, 0.0, "NoGravity vex never falls");
                 }
             }
             // One whole tick saves the flag: the vex's own ai tick, whose
@@ -572,7 +579,7 @@ mod owner_save_tests {
                     ..w.clone()
                 };
                 let mut vex = vex();
-                vex.position = Vec3::new(0.5, 64.0, 0.5);
+                vex.core.position = Vec3::new(0.5, 64.0, 0.5);
                 vex.extra.counter2 = 2;
                 vex.ai.targets.add(2, CopyOwnerTarget);
                 let mut lr = crate::health::TestLevel::new(0);

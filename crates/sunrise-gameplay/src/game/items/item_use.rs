@@ -128,7 +128,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<ItemStack> {
         use sunrise_items::equipment::{MAINHAND, OFFHAND};
         let slot = if off_hand { OFFHAND } else { MAINHAND };
-        let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         mob.extra.slot_stack(slot).cloned()
     }
     /// `ItemStack.causeUseVibration` for `stack` used by mob `id`.
@@ -146,8 +146,8 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
-            .map(|m| m.position)
+            .find(|m| m.core.id == id)
+            .map(|m| m.core.position)
         else {
             return;
         };
@@ -172,7 +172,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == id && free(m))
+            .any(|m| m.core.id == id && free(m))
         {
             return false;
         }
@@ -198,7 +198,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .is_some_and(|m| free(m) && spear_use::start_using_item(m, off_hand));
         if started {
             self.mob_use_vibration(id, &stack, "minecraft:item_interact_start");
@@ -209,7 +209,7 @@ impl crate::game::ServerGame<'_> {
     /// less the ticks its counter has run, 0 when it uses nothing (an admiring
     /// piglin and a drinking witch use none). None for a mob that is gone.
     pub(in crate::game::server_side) fn mob_item_use_remaining(&self, id: u32) -> Option<i32> {
-        let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         if !spear_use::is_using_item(mob) {
             return Some(0);
         }
@@ -229,7 +229,7 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         remaining: i32,
     ) -> bool {
-        let Some(mob) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(mob) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return false;
         };
         if !spear_use::is_using_item(mob) {
@@ -239,7 +239,13 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         let counter = use_counter_leaving(self.use_duration(&stack), remaining);
-        if let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             mob.extra.using_item = counter;
         }
         true
@@ -249,7 +255,13 @@ impl crate::game::ServerGame<'_> {
     /// and a trident's own release ask for a player, and a use cooldown too
     /// (`UseCooldown.apply`). False when no use runs.
     pub(in crate::game::server_side) fn release_mob_using_item(&mut self, id: u32) -> bool {
-        let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         if !spear_use::is_using_item(mob) {

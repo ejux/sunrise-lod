@@ -70,6 +70,16 @@ impl Snapshot {
                     entries: dir.entry_ids().iter().map(ToString::to_string).collect(),
                 })
                 .collect();
+        // NeoForgeRegistries.HOLDER_SET_TYPES (`neoforge:holder_set_type`, sync(true)):
+        // sync when any mod registered a custom holder-set kind so a Sunrise peer missing
+        // a required kind gets the standard registry mismatch diagnostic (no second handshake).
+        if !mod_api::__private::installed_holder_set_types().is_empty() {
+            let dir = mod_api::__private::holder_set_type_directory();
+            registries.push(SnapshotRegistry {
+                registry_id: dir.id().to_owned(),
+                entries: dir.entry_ids().iter().map(ToString::to_string).collect(),
+            });
+        }
         registries.sort_by(|a, b| a.registry_id.cmp(&b.registry_id));
         Self { registries }
     }
@@ -174,14 +184,12 @@ static SERVED: Held = Mutex::new(None);
 pub struct LocalRegistries(Arc<[Arc<dyn mod_api::__private::RegistryDirectory>]>);
 
 impl LocalRegistries {
-    /// This process's installed mod registries.
+    /// This process's installed mod registries (including built-in synced `neoforge:holder_set_type`).
     pub fn installed() -> Self {
-        Self(
-            mod_api::__private::custom_registry_directories()
-                .iter()
-                .cloned()
-                .collect(),
-        )
+        let mut dirs: Vec<Arc<dyn mod_api::__private::RegistryDirectory>> =
+            mod_api::__private::custom_registry_directories().to_vec();
+        dirs.push(mod_api::__private::holder_set_type_directory());
+        Self(dirs.into())
     }
 
     pub fn new(registries: Vec<Arc<dyn mod_api::__private::RegistryDirectory>>) -> Self {

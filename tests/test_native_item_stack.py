@@ -11,21 +11,16 @@ from tests.rust_items import rust_fn
 class NativeItemStackTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
     def test_stack_and_decorations_are_forwarded_and_scaled(self):
-        actual = rust_fn("native_item_stack", owner="sunrise-client-gameplay")
+        actual = rust_fn("native_item_stack_registered", owner="sunrise-client-gameplay")
         fixture = r"""
 struct ItemStack { item: String, count: u32, damage: u32 }
-struct Items;
-impl Items { fn get(&self, id: &str) -> Option<()> { (id == "known").then_some(()) } }
-struct Resources;
-impl Resources { fn items(&self) -> Items { Items } }
 struct HudBatch { vertices: Vec<u32>, scaled: Option<(usize, f32, f32, f32, f32)> }
 impl HudBatch {
     fn scale_since(&mut self, start: usize, x: f32, y: f32, sx: f32, sy: f32) {
         self.scaled = Some((start, x, y, sx, sy));
     }
 }
-struct CommonGame { res: Resources }
-struct ClientGame { common: CommonGame }
+struct ClientGame;
 impl ClientGame {
     fn draw_item_model(&self, batch: &mut HudBatch, stack: &ItemStack, x: f32, y: f32, _seed: i32) {
         assert_eq!((stack.count, stack.damage, x, y), (42, 13, 2.0, 3.0));
@@ -39,17 +34,24 @@ impl ClientGame {
     METHOD
 }
 #[test]
-fn stack_and_unknown_item() {
-    let game = ClientGame { common: CommonGame { res: Resources } };
+fn stack_and_empty_item() {
+    let game = ClientGame;
     let mut batch = HudBatch { vertices: vec![0], scaled: None };
-    let mut stack = ItemStack { item: "unknown".into(), count: 42, damage: 13 };
-    assert!(!game.native_item_stack(&mut batch, &stack, [2.0, 3.0], 32.0));
+    let mut stack = ItemStack { item: "minecraft:air".into(), count: 42, damage: 13 };
+    assert!(!game.native_item_stack_registered(&mut batch, &stack, [2.0, 3.0], 32.0));
     assert_eq!(batch.vertices, vec![0]);
     assert_eq!(batch.scaled, None);
     stack.item = "known".into();
-    assert!(game.native_item_stack(&mut batch, &stack, [2.0, 3.0], 32.0));
+    stack.count = 0;
+    assert!(!game.native_item_stack_registered(&mut batch, &stack, [2.0, 3.0], 32.0));
+    assert_eq!(batch.vertices, vec![0]);
+    stack.count = 42;
+    assert!(game.native_item_stack_registered(&mut batch, &stack, [2.0, 3.0], 16.0));
     assert_eq!(batch.vertices, vec![0, 1, 2]);
-    assert_eq!(batch.scaled, Some((1, 2.0, 3.0, 2.0, 2.0)));
+    assert_eq!(batch.scaled, None);
+    assert!(game.native_item_stack_registered(&mut batch, &stack, [2.0, 3.0], 32.0));
+    assert_eq!(batch.vertices, vec![0, 1, 2, 1, 2]);
+    assert_eq!(batch.scaled, Some((3, 2.0, 3.0, 2.0, 2.0)));
 }
 """.replace("METHOD", actual)
         with tempfile.TemporaryDirectory() as folder:

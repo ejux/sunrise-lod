@@ -148,10 +148,10 @@ impl crate::game::ServerGame<'_> {
         let read = new.arrow.take()?;
         self.common.entities.projectiles.update(index, |p| {
             p.kind = new.kind;
-            p.position = new.position;
+            p.core.position = new.core.position;
             // Entity.load: setOldPosAndRot.
-            p.previous = new.position;
-            p.velocity = new.velocity;
+            p.previous = new.core.position;
+            p.core.velocity = new.core.velocity;
             (p.yaw, p.pitch) = (new.yaw, new.pitch);
             (p.previous_yaw, p.previous_pitch) = (new.yaw, new.pitch);
             p.left_owner = new.left_owner;
@@ -224,7 +224,13 @@ impl crate::game::ServerGame<'_> {
     pub fn set_entity_tags(&mut self, t: Target, tags: &[String]) -> bool {
         if let Target::Falling(id) = t {
             let uuid = self.uuid_for(id);
-            let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) else {
+            let Some(i) = self
+                .common
+                .entities
+                .falling
+                .iter()
+                .position(|f| f.core.id == id)
+            else {
                 return false;
             };
             self.common.entities.falling.update(i, |f| {

@@ -49,7 +49,7 @@ pub(crate) mod tests {
             ([8, 64, 8], stone)
         );
         // The same breeze on the full block's top reads that block.
-        common.entities.mobs[0].position = Vec3::new(8.5, 65.0, 8.5);
+        common.entities.mobs[0].core.position = Vec3::new(8.5, 65.0, 8.5);
         let _ = common.entities.mobs[0].update_retained_ground(
             &common.world,
             common.collision,

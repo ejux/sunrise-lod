@@ -32,6 +32,7 @@ pub struct Slider {
     focused: bool,
     can_change_value: bool,
     on_change: Option<Box<dyn FnMut(f64, &mut dyn ClientHost) + Send>>,
+    on_release: Option<Box<dyn FnMut(f64, &mut dyn ClientHost) + Send>>,
     tooltip: Option<WidgetTooltip>,
 }
 
@@ -67,6 +68,7 @@ impl Slider {
             focused: false,
             can_change_value: false,
             on_change: None,
+            on_release: None,
             tooltip: None,
         };
         slider.value = slider.snap(value);
@@ -135,6 +137,19 @@ impl Slider {
         callback: impl FnMut(f64, &mut dyn ClientHost) + Send + 'static,
     ) -> Self {
         self.on_change = Some(Box::new(callback));
+        self
+    }
+
+    /// Run `callback` once with the final value when the player lets go of a mouse drag,
+    /// at the moment vanilla's `AbstractSliderButton.onRelease` runs (it ends the drag and plays
+    /// the click sound; vanilla's `OptionInstance` slider commits there), the moment to commit a setting that is costly to
+    /// apply. It runs whether or not the drag changed the value; a keyboard edit commits through
+    /// [`on_change`](Self::on_change) on each step, as in vanilla, and never calls it.
+    pub fn on_release(
+        mut self,
+        callback: impl FnMut(f64, &mut dyn ClientHost) + Send + 'static,
+    ) -> Self {
+        self.on_release = Some(Box::new(callback));
         self
     }
 
@@ -281,6 +296,7 @@ impl std::fmt::Debug for Slider {
             .field("active", &self.active)
             .field("visible", &self.visible)
             .field("has_on_change", &self.on_change.is_some())
+            .field("has_on_release", &self.on_release.is_some())
             .finish()
     }
 }
@@ -358,7 +374,7 @@ impl ScreenWidget for Slider {
 
     fn mouse_released(
         &mut self,
-        _host: &mut dyn ClientHost,
+        host: &mut dyn ClientHost,
         _mouse: [f32; 2],
         button: i32,
         _modifiers: u32,
@@ -367,6 +383,10 @@ impl ScreenWidget for Slider {
             return false;
         }
         self.dragging = false;
+        // AbstractSliderButton.onRelease: the drag is over, with the value it left.
+        if let Some(callback) = &mut self.on_release {
+            callback(self.value, host);
+        }
         true
     }
 

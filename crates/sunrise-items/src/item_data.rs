@@ -165,12 +165,15 @@ pub struct StackData {
 impl StackData {
     /// `PartialEq` with `overlay_enchantments` (when non-empty) and
     /// `overlay_trim` (when `Some`) substituted for `self`'s fields without
-    /// cloning. Exhaustive: adding a component must also choose its equality here.
+    /// cloning. When `skip_instance_identity` is true, components registered with
+    /// `per_stack_instance_identity` are ignored (used for stack merging).
+    /// Exhaustive: adding a component must also choose its equality here.
     fn eq_with_overlay(
         &self,
         other: &Self,
         overlay_enchantments: &[(Arc<str>, u32)],
         overlay_trim: Option<&Trim>,
+        skip_instance_identity: bool,
     ) -> bool {
         // The two ItemEnchantments fields use map equality; all other fields
         // retain their existing equality, including ordered list components.
@@ -221,6 +224,11 @@ impl StackData {
             overlay_enchantments
         };
         let effective_trim = overlay_trim.or(trim.as_ref());
+        let preserved_eq = if skip_instance_identity {
+            preserved_eq_ignoring_instance_identity(preserved, &other.other)
+        } else {
+            preserved == &other.other && wire == &other.wire
+        };
         damage_set == &other.damage_set
             && banner_patterns_set == &other.banner_patterns_set
             && enchantments_equal(effective_enchantments, &other.enchantments)
@@ -253,17 +261,11 @@ impl StackData {
             && bundle_selected == &other.bundle_selected
             && stew_effects == &other.stew_effects
             && map_post_processing == &other.map_post_processing
-            && preserved == &other.other
-            && wire == &other.wire
+            && preserved_eq
     }
-}
-impl PartialEq for StackData {
-    fn eq(&self, other: &Self) -> bool {
-        self.eq_with_overlay(other, &[], None)
-    }
-}
-impl std::hash::Hash for StackData {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+
+    fn hash_with_options<H: std::hash::Hasher>(&self, state: &mut H, skip_instance_identity: bool) {
+        use std::hash::Hash;
         // Exhaustive like `eq`: whatever `eq` ignores or compares loosely is hashed to match.
         let Self {
             damage_set,
@@ -344,7 +346,99 @@ impl std::hash::Hash for StackData {
         bundle_contents.hash(state);
         stew_effects.hash(state);
         map_post_processing.hash(state);
-        preserved.hash(state);
+        if skip_instance_identity {
+            let count = preserved
+                .iter()
+                .filter(|(k, _)| !is_instance_identity_component(k))
+                .count();
+            count.hash(state);
+            for entry in preserved
+                .iter()
+                .filter(|(k, _)| !is_instance_identity_component(k))
+            {
+                entry.hash(state);
+            }
+        } else {
+            preserved.hash(state);
+        }
+    }
+}
+impl PartialEq for StackData {
+    fn eq(&self, other: &Self) -> bool {
+        self.eq_with_overlay(other, &[], None, false)
+    }
+}
+impl std::hash::Hash for StackData {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hash_with_options(state, false);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    static TEST_INSTANCE_IDENTITY: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Freeze the sorted list of custom component IDs carrying per-stack instance identity semantics.
+///
+/// Installed once at startup by `register_components` into `mod_vocab`'s single
+/// process-wide set; unit tests use [`with_instance_identity_components_for_tests`] instead of
+/// mutating process-global state.
+pub fn install_instance_identity_components(ids: Vec<String>) {
+    mod_vocab::__private::install_instance_identity_components(ids);
+}
+
+/// Scope a temporary set of per-stack instance identity component IDs to the current test thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_instance_identity_components_for_tests<R>(ids: &[&str], f: impl FnOnce() -> R) -> R {
+    let mut sorted: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
+    sorted.sort();
+    sorted.dedup();
+    let previous = TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow_mut().replace(sorted));
+    struct Restore(Option<Vec<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_INSTANCE_IDENTITY.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(previous);
+    f()
+}
+
+fn has_instance_identity_components() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow().as_ref().is_some_and(|v| !v.is_empty())) {
+        return true;
+    }
+    mod_vocab::__private::has_instance_identity_components()
+}
+
+/// Whether `id` (or a `!id` removal entry) is registered with per-stack instance identity.
+pub fn is_instance_identity_component(id: &str) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let key = id.strip_prefix('!').unwrap_or(id);
+        if let Some(found) = TEST_INSTANCE_IDENTITY.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
+        }) {
+            return found;
+        }
+    }
+    mod_vocab::__private::is_instance_identity_component(id)
+}
+
+fn preserved_eq_ignoring_instance_identity(a: &[(String, Tag)], b: &[(String, Tag)]) -> bool {
+    let mut ai = a.iter().filter(|(k, _)| !is_instance_identity_component(k));
+    let mut bi = b.iter().filter(|(k, _)| !is_instance_identity_component(k));
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) if x == y => continue,
+            (None, None) => return true,
+            _ => return false,
+        }
     }
 }
 
@@ -1577,16 +1671,81 @@ impl ItemStack {
         self.data_mut().potion = Some(Arc::from(potion));
         self
     }
-    /// `ItemStack.isSameItemSameComponents`.
+    /// `ItemStack.isSameItemSameComponents`. Ignores components registered with
+    /// `ComponentType::per_stack_instance_identity`.
     pub fn same_item_same_components(&self, other: &Self) -> bool {
-        self.item == other.item && self.damage == other.damage && self.data() == other.data()
+        if self.item != other.item || self.damage != other.damage {
+            return false;
+        }
+        if !has_instance_identity_components() {
+            return self.data() == other.data();
+        }
+        match (self.data(), other.data()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_with_overlay(b, &[], None, true),
+            (Some(d), None) | (None, Some(d)) => {
+                d.eq_with_overlay(&StackData::default(), &[], None, true)
+            }
+        }
     }
     /// A hash equal for stacks that are [`Self::same_item_same_components`], whatever their counts.
     pub fn merge_kind(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (&*self.item, self.damage, self.data()).hash(&mut hasher);
+        (&*self.item, self.damage).hash(&mut hasher);
+        if !has_instance_identity_components() {
+            self.data().hash(&mut hasher);
+        } else {
+            let default = StackData::default();
+            let effective = self
+                .data()
+                .filter(|d| !d.eq_with_overlay(&default, &[], None, true));
+            effective.is_some().hash(&mut hasher);
+            if let Some(d) = effective {
+                d.hash_with_options(&mut hasher, true);
+            }
+        }
         hasher.finish()
+    }
+    /// Vanilla `ItemStack.split`: take up to `amount` items from `self`, stripping any
+    /// `per_stack_instance_identity` components from the newly created stack on a partial split.
+    pub fn split_off(&mut self, amount: u32) -> Self {
+        let real = amount.min(self.count);
+        let partial = real < self.count;
+        let mut out = self.clone();
+        out.count = real;
+        self.count -= real;
+        if partial {
+            out.strip_instance_identity();
+        }
+        out
+    }
+    /// Vanilla `Slot.safeClone` / creative pick: clone this stack with `count`, stripping any
+    /// `per_stack_instance_identity` components so the duplicate gets its own identity.
+    pub fn clone_with_count(&self, count: u32) -> Self {
+        let mut out = self.clone();
+        out.count = count;
+        out.strip_instance_identity();
+        out
+    }
+    /// Strip any `per_stack_instance_identity` components from this stack (used on the newly
+    /// created stack during partial `ItemStack.split` and `Slot.safeClone`).
+    pub fn strip_instance_identity(&mut self) {
+        if !has_instance_identity_components() {
+            return;
+        }
+        let Some(data) = self.extra.as_deref_mut() else {
+            return;
+        };
+        let before = data.other.len();
+        data.other
+            .retain(|(k, _)| !is_instance_identity_component(k));
+        if data.other.len() != before {
+            data.wire = Wire::default();
+            if *data == StackData::default() {
+                self.extra = None;
+            }
+        }
     }
     /// Compare live component identity as `PatchedDataComponentMap.fromPatch` does:
     /// ignore sets equal to the prototype and removals of absent defaults. This
@@ -1660,8 +1819,8 @@ impl ItemStack {
             return false;
         };
         match self.data() {
-            Some(self_data) => self_data.eq_with_overlay(other_data, enchantments, trim),
-            None => StackData::default().eq_with_overlay(other_data, enchantments, trim),
+            Some(self_data) => self_data.eq_with_overlay(other_data, enchantments, trim, false),
+            None => StackData::default().eq_with_overlay(other_data, enchantments, trim, false),
         }
     }
     /// `getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS)`: the stack's own
@@ -2597,6 +2756,11 @@ pub fn decode_components(components: Option<&Tag>) -> (u32, Option<Box<StackData
     decode_components_inner(components, true, None)
 }
 
+/// [`decode_components`] directly from a borrowed [`Compound`], avoiding a clone into `Tag::Compound`.
+pub fn decode_components_compound(map: &Compound) -> (u32, Option<Box<StackData>>) {
+    decode_components_map(map, true, None)
+}
+
 /// Install the typed effects already projected from this packet's stack and its templates.
 pub fn decode_network_components(
     components: Option<&Tag>,
@@ -2613,6 +2777,14 @@ fn decode_components_inner(
     let Some(Tag::Compound(map)) = components else {
         return (0, None);
     };
+    decode_components_map(map, compact_banner, received_effects)
+}
+
+fn decode_components_map(
+    map: &Compound,
+    compact_banner: bool,
+    received_effects: Option<&Arc<[Admitted]>>,
+) -> (u32, Option<Box<StackData>>) {
     let seen = Seen::read(map);
     // NbtOps.getNumberValue supplies a boxed number; Codec.INT truncates its value.
     let damage = sunrise_world::datafix::dynamic::as_int(seen.damage, 0).max(0) as u32;
@@ -5149,5 +5321,62 @@ mod custom_data_boundary_tests {
         let mut different_damage = projected.clone();
         different_damage.damage = 5;
         assert!(!base.matches_with_overlay(&different_damage, &enchants, Some(&trim)));
+    }
+
+    #[test]
+    fn per_stack_instance_identity_stacking_stripping_and_sync_rules() {
+        const ID: &str = "example:instance_id";
+        const OTHER: &str = "example:charge";
+        with_instance_identity_components_for_tests(&[ID], || {
+            let bare = ItemStack::new("minecraft:stick", 1);
+            let mut with_id_1 = bare.clone();
+            with_id_1.data_mut().set_other(ID, Some(Tag::Long(101)));
+            let mut with_id_2 = bare.clone();
+            with_id_2.data_mut().set_other(ID, Some(Tag::Long(202)));
+
+            // Rule 1: stack with an ID merges with an otherwise identical stack with or without one.
+            assert!(with_id_1.same_item_same_components(&bare));
+            assert!(bare.same_item_same_components(&with_id_1));
+            assert!(with_id_1.same_item_same_components(&with_id_2));
+            assert_eq!(with_id_1.merge_kind(), bare.merge_kind());
+            assert_eq!(with_id_1.merge_kind(), with_id_2.merge_kind());
+            // `matches` stays count + same_item_same_components.
+            assert!(with_id_1.matches(&bare));
+            assert!(with_id_1.matches(&with_id_2));
+
+            // Damage or an ordinary component difference still prevents merging.
+            let mut damaged = with_id_1.clone();
+            damaged.damage = 3;
+            assert!(!with_id_1.same_item_same_components(&damaged));
+
+            let mut charged = with_id_1.clone();
+            charged.data_mut().set_other(OTHER, Some(Tag::Int(5)));
+            assert!(!with_id_1.same_item_same_components(&charged));
+            assert!(!bare.same_item_same_components(&charged));
+
+            // Rule 2: ordinary copy keeps the ID; strip_instance_identity strips only the marked one.
+            let whole_copy = charged.clone();
+            assert_eq!(
+                whole_copy.data().and_then(|d| d.other(ID)),
+                Some(&Tag::Long(101))
+            );
+            let mut stripped = charged.clone();
+            stripped.strip_instance_identity();
+            assert_eq!(stripped.data().and_then(|d| d.other(ID)), None);
+            assert_eq!(
+                stripped.data().and_then(|d| d.other(OTHER)),
+                Some(&Tag::Int(5))
+            );
+            // Original still keeps its ID.
+            assert_eq!(
+                charged.data().and_then(|d| d.other(ID)),
+                Some(&Tag::Long(101))
+            );
+
+            // Rule 3: PartialEq detects an ID assigned or changed without a count change.
+            assert_ne!(with_id_1, bare);
+            assert_ne!(with_id_1, with_id_2);
+            assert_eq!(with_id_1, with_id_1.clone());
+        });
     }
 }

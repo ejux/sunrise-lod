@@ -26,7 +26,7 @@ fn place(game: &mut sunrise_gameplay::game::ServerGame<'_>, block: &str) {
 }
 fn projectile(kind: ProjectileKind, id: u32) -> Projectile {
     let mut projectile = Projectile::new(kind, Vec3::ZERO, None);
-    projectile.id = id;
+    projectile.core.id = id;
     projectile
 }
 

@@ -478,7 +478,7 @@ pub fn finalize(m: &mut Mob, triggered: bool, events: &mut Vec<MobEvent>) {
     }
 }
 fn at(m: &Mob) -> [f64; 3] {
-    [m.position.x, m.position.y, m.position.z]
+    [m.core.position.x, m.core.position.y, m.core.position.z]
 }
 /// `Entity.playSound`: nothing from a silent warden.
 fn sound(m: &Mob, name: &'static str, volume: f32, pitch: f32, events: &mut Vec<MobEvent>) {
@@ -487,7 +487,11 @@ fn sound(m: &Mob, name: &'static str, volume: f32, pitch: f32, events: &mut Vec<
     }
 }
 fn closer_than(m: &Mob, p: Vec3, horizontal: f64, vertical: f64) -> bool {
-    let (dx, dy, dz) = (p.x - m.position.x, p.y - m.position.y, p.z - m.position.z);
+    let (dx, dy, dz) = (
+        p.x - m.core.position.x,
+        p.y - m.core.position.y,
+        p.z - m.core.position.z,
+    );
     dx * dx + dz * dz < horizontal * horizontal && dy * dy < vertical * vertical
 }
 
@@ -548,7 +552,7 @@ pub(super) fn increase_anger(
     events: &mut Vec<MobEvent>,
 ) {
     let Some(who) = who else { return };
-    if m.no_ai || !can_target(w, m.id, who) {
+    if m.no_ai || !can_target(w, m.core.id, who) {
         return;
     }
     warden_brain::set_dig_cooldown(m);
@@ -582,7 +586,7 @@ pub(super) fn increase_anger(
 pub(super) fn entity_angry_at(m: &Mob, w: &MobWorld) -> Option<Who> {
     let st = m.extra.warden.as_ref()?;
     if anger_level(m).is_angry() {
-        st.anger.active_entity(|e| can_target(w, m.id, e))
+        st.anger.active_entity(|e| can_target(w, m.core.id, e))
     } else {
         None
     }
@@ -670,7 +674,7 @@ pub(super) fn do_hurt_target(
     m.anim.states[ROAR].stop();
     m.anim.states[ATTACK].start(m.age as f32);
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 4,
         at: at(m),
     });
@@ -718,7 +722,11 @@ pub fn listen(
     tags: &sculk::EventTags,
     occluded: impl Fn([f64; 3], [f64; 3]) -> bool,
 ) -> bool {
-    let eye = [m.position.x, m.position.y + m.kind.eye_height, m.position.z];
+    let eye = [
+        m.core.position.x,
+        m.core.position.y + m.kind.eye_height,
+        m.core.position.z,
+    ];
     let Some(st) = m.extra.warden.as_ref() else {
         return false;
     };
@@ -784,7 +792,7 @@ pub fn hear_mob_events(
         else {
             continue;
         };
-        let who = mobs.iter().find(|m| m.id == source);
+        let who = mobs.iter().find(|m| m.core.id == source);
         let name = &w.facts.get(state).name;
         let ctx = Context {
             source: Some(Who::Mob(source).into()),
@@ -796,7 +804,7 @@ pub fn hear_mob_events(
             ..Context::default()
         };
         for m in mobs.iter_mut().filter(|m| m.extra.warden.is_some()) {
-            let ctx = heard_by(ctx, &w.teams, m.id);
+            let ctx = heard_by(ctx, &w.teams, m.core.id);
             listen(m, w.game_time, event, at, &ctx, tags, |a, b| {
                 sculk::is_occluded(a, b, |p| {
                     let block = w.world.block(p.x, p.y, p.z);
@@ -818,7 +826,7 @@ fn receive_vibration(m: &mut Mob, w: &MobWorld, info: Info, events: &mut Vec<Mob
     // Entity event 61: the tendrils twitch.
     m.anim.v[TENDRIL] = 10.0;
     events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event: 61,
         at: at(m),
     });
@@ -835,7 +843,7 @@ fn receive_vibration(m: &mut Mob, w: &MobWorld, info: Info, events: &mut Vec<Mob
             && m.distance_sqr(p) < 900.0
         {
             if warden_brain::mem(m).recent_projectile.present() {
-                if can_target(w, m.id, owner)
+                if can_target(w, m.core.id, owner)
                     && let Some(t) = w.target_info(owner)
                 {
                     suspicious = [
@@ -865,7 +873,7 @@ fn receive_vibration(m: &mut Mob, w: &MobWorld, info: Info, events: &mut Vec<Mob
             .extra
             .warden
             .as_ref()
-            .and_then(|st| st.anger.active_entity(|e| can_target(w, m.id, e)));
+            .and_then(|st| st.anger.active_entity(|e| can_target(w, m.core.id, e)));
         if info.owner.is_some() || active.is_none() || active == info.source.and_then(|s| s.actor())
         {
             warden_brain::set_disturbance(m, w, suspicious);
@@ -891,7 +899,11 @@ pub fn pre_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         })
         .unwrap_or_default();
     if let Some((info, travel)) = tick.started {
-        let eye = [m.position.x, m.position.y + m.kind.eye_height, m.position.z];
+        let eye = [
+            m.core.position.x,
+            m.core.position.y + m.kind.eye_height,
+            m.core.position.z,
+        ];
         events.push(MobEvent::Vibration {
             from: info.pos,
             to: eye,
@@ -899,7 +911,7 @@ pub fn pre_tick(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             // `Warden.VibrationUser`: `new EntityPositionSource(warden,
             // warden.getEyeHeight())`.
             source: PositionSource::Entity {
-                id: m.id as i32,
+                id: m.core.id as i32,
                 y_offset: m.kind.eye_height as f32,
             },
         });
@@ -924,7 +936,7 @@ pub fn server_ai_step(
     }
     handle_hurt(m, w, events);
     warden_brain::tick(m, w, level, events);
-    if (i64::from(m.age) + i64::from(m.id)) % 120 == 0 {
+    if (i64::from(m.age) + i64::from(m.core.id)) % 120 == 0 {
         events.push(MobEvent::Darkness {
             at: at(m),
             radius: DARKNESS_RADIUS,
@@ -933,8 +945,10 @@ pub fn server_ai_step(
     if m.age.is_multiple_of(20)
         && let Some(st) = m.extra.warden.as_mut()
     {
-        st.anger
-            .tick(|who| can_target(w, m.id, who), |uuid| w.who_by_uuid(uuid));
+        st.anger.tick(
+            |who| can_target(w, m.core.id, who),
+            |uuid| w.who_by_uuid(uuid),
+        );
         st.client_anger = st.anger.active_anger(st.target());
     }
     let target_change = m.extra.warden.as_ref().and_then(|st| {
@@ -969,7 +983,7 @@ pub(super) fn tick_sonic_boom(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEve
         return;
     }
     mm.sonic_boom_sound_cooldown.set_ttl((), 60 - 34);
-    if !can_target(w, m.id, target) {
+    if !can_target(w, m.core.id, target) {
         return;
     }
     let Some(t) = w.target_info(target) else {
@@ -979,7 +993,11 @@ pub(super) fn tick_sonic_boom(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEve
         return;
     }
     // The chest attachment: 1.6 up and 0.0 forward.
-    let source = [m.position.x, m.position.y + 1.6, m.position.z];
+    let source = [
+        m.core.position.x,
+        m.core.position.y + 1.6,
+        m.core.position.z,
+    ];
     let eye = [t.position.x, t.eye_y, t.position.z];
     let delta = [eye[0] - source[0], eye[1] - source[1], eye[2] - source[2]];
     let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
@@ -1004,7 +1022,7 @@ pub(super) fn tick_sonic_boom(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEve
     sound(m, "entity.warden.sonic_boom", 3.0, 1.0, events);
     let event = MobEvent::SonicBoom {
         target,
-        attacker: m.id,
+        attacker: m.core.id,
         from: at(m),
         direction: normal,
     };
@@ -1487,6 +1505,7 @@ mod tests {
                 attacker: Some(Who::Mob(5)),
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(m.damage(&mut test_level.level().attacked_by(&same_mob), 1.0, source));
@@ -1525,6 +1544,7 @@ mod tests {
                 attacker: Some(target.who),
                 from: None,
                 direct: None,
+                direct_on_fire: false,
                 attacker_species: None,
             };
             assert!(m.damage(&mut test_level.level().attacked_by(attack), 1.0, source));
@@ -1545,6 +1565,7 @@ mod tests {
             attacker: Some(Who::Mob(5)),
             from: None,
             direct: None,
+            direct_on_fire: false,
             attacker_species: None,
         };
         assert!(

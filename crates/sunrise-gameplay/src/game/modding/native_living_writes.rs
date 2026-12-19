@@ -52,7 +52,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| &mut m.extra.stuck),
             _ => None,
         }
@@ -72,7 +72,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .is_some_and(|m| m.swing_hand_modified(hand == Hand::Off, SwingAnimation::DEFAULT)),
             Some(Target::Player | Target::Guest(_)) => {
                 let Some(uuid) = self.native_living_player(living) else {
@@ -234,13 +234,21 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// `LivingEntity.startAutoSpinAttack(ticks, damage)` of a player: the
+    /// `Player.startAutoSpinAttack(ticks, damage, stack)` of a player: the
     /// spin of a Riptide launch for `ticks` ticks, ended by the first mob its
     /// box touches, which takes `damage`. Its motion counts it down and the
-    /// players around see the spin (living flag 4). A `ticks` of 0 or less ends
-    /// the spin and clears its damage. False for the other kinds, a dead
-    /// player and a non-finite `damage`.
-    pub fn living_set_riptiding(&mut self, living: LivingRef, ticks: i32, damage: f32) -> bool {
+    /// players around see the spin (living flag 4). A copy of `stack` is the
+    /// spin's recorded item, which death loot reads as a trident's (#7325). A
+    /// `ticks` of 0 or less ends the spin and clears its damage and stack.
+    /// False for the other kinds, a dead player and a non-finite `damage`;
+    /// the host wrapper refuses a stack the game cannot hold before this.
+    pub fn living_set_riptiding(
+        &mut self,
+        living: LivingRef,
+        ticks: i32,
+        damage: f32,
+        stack: Option<&sunrise_items::items::ItemStack>,
+    ) -> bool {
         if !damage.is_finite() {
             return false;
         }
@@ -248,8 +256,10 @@ impl crate::game::ServerGame<'_> {
             let Some(p) = game.player.as_mut() else {
                 return false;
             };
+            let spinning = ticks > 0;
             p.auto_spin_attack_ticks = ticks.max(0);
-            p.auto_spin_attack_dmg = if ticks > 0 { damage } else { 0.0 };
+            p.auto_spin_attack_dmg = if spinning { damage } else { 0.0 };
+            p.auto_spin_attack_item = stack.filter(|_| spinning).cloned();
             true
         })
         .unwrap_or(false)

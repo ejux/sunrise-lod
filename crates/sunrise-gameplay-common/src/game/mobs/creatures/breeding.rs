@@ -16,14 +16,15 @@ impl crate::game::CommonGame<'_> {
         let mate = q
             .filter(|q| q.species() == Species::Rabbit)
             .map(|q| q.extra.variant);
-        let at = [p.position.x, p.position.y, p.position.z].map(|c| c.floor() as i32);
+        let at =
+            [p.core.position.x, p.core.position.y, p.core.position.z].map(|c| c.floor() as i32);
         let facts = self.biome_facts(at[0], at[1], at[2]);
         let fresh = sunrise_sim::mobs::rabbit::random_variant(
             facts.white_rabbit,
             facts.gold_rabbit,
             &mut self.world.random,
         );
-        let Some(m) = self.entities.mobs.iter_mut().find(|m| m.id == parent) else {
+        let Some(m) = self.entities.mobs.iter_mut().find(|m| m.core.id == parent) else {
             return Some(own);
         };
         if m.random.next_int_bound(20).unwrap_or(1) == 0 {

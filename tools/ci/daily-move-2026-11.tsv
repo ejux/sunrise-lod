@@ -60,7 +60,6 @@ sunrise-client-render	lib	gfx::screenshot_readback::tests::a_background_save_wri
 sunrise-client-render	lib	gfx::sunrise_fan::tests::angular_sector_matches_all_triangle_search	crates/sunrise-client-render/src/gfx/sunrise_fan.rs:186	slow
 sunrise-client-render	lib	gfx::tests::fading_sections_go_to_the_cpu_and_come_back	crates/sunrise-client-render/src/gfx/tests.rs:1284	slow
 sunrise-client-render	lib	gfx::tests::shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl	crates/sunrise-client-render/src/gfx/tests.rs:784	slow
-sunrise-client-render	lib	graphics_ui::tests::hdr_sliders_step_through_every_value_they_can_be_set_to	crates/sunrise-client-render/src/graphics_ui.rs:2768	slow
 sunrise-client-render	lib	hud::pictures::tests::realms_pictures_do_not_enlarge_the_startup_atlas	crates/sunrise-client-render/src/hud/pictures/tests.rs:62	slow
 sunrise-level	lib	light::tests::a_tall_column_relights_as_its_full_light_and_keys_its_sections	crates/sunrise-level/src/light.rs:2439	slow
 sunrise-client-render	lib	packs::tests::a_pack_that_unpacks_past_its_budget_fails_and_leaves_nothing	crates/sunrise-client-render/src/packs.rs:1670	slow

@@ -44,7 +44,7 @@ components, including custom names, enchantments and durability.
 | Bow arrow | The bow recorded when the arrow was fired |
 | Crossbow arrow | The crossbow recorded when the arrow was fired |
 | Thrown trident | The projectile's own original trident stack |
-| Player in a Riptide spin | The stack recorded when the spin started |
+| Player in a Riptide spin | The stack recorded when the spin started: a trident's, or the one a mod passed to `living.set_riptiding` (with `None` there, the main hand) |
 | Other living direct entity | Its live main hand when the listener asks |
 | Absent or unavailable weapon, or non-death drops | `None` |
 

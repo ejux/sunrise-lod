@@ -8,7 +8,7 @@ use crate::{
     world::World,
 };
 use std::io;
-use sunrise_core::geometry::{Aabb, ShapeOp, Vec3, VoxelShape};
+use sunrise_core::geometry::{Aabb, ShapeOp, Vec3, VoxelShape, border::BorderGeometry};
 use sunrise_world::{
     block_collision::BlockCollisionRegistry,
     block_collision_scan::{BlockCollisionScan, BlockCollisionWorld},
@@ -28,12 +28,13 @@ impl Hub {
         let Some(binding) = ctx.collision else {
             return to;
         };
-        self.settle_in(i, from, to, ctx.world, binding, &[])
+        self.settle_in(i, from, to, ctx.world, binding, ctx.border.geometry(), &[])
             .unwrap_or(to)
     }
 
     /// [`Self::settle_in`] for the guest of connection `conn`; `None` for one the hub has no more.
     /// `entities` are the boxes of the solid entities it may meet.
+    #[allow(clippy::too_many_arguments)]
     pub fn settle_conn(
         &self,
         conn: u32,
@@ -41,6 +42,7 @@ impl Hub {
         to: [f64; 3],
         world: &World,
         binding: &BlockCollisionRegistry<'_>,
+        border: &BorderGeometry,
         entities: &[Aabb],
     ) -> Option<[f64; 3]> {
         let i = self.guests.connection_index(conn)?;
@@ -48,13 +50,14 @@ impl Hub {
         // stopped by a collider of its own vehicle stack. `settle`, the carried check's, names
         // the collider that carries the guest instead, so `settle_in` names no one.
         sunrise_world::moving_colliders::as_mover(self.guests[i].entity_id as u32, || {
-            self.settle_in(i, from, to, world, binding, entities)
+            self.settle_in(i, from, to, world, binding, border, entities)
         })
     }
 
     /// [`Self::settle`] through `world` and its collision data, `None` when the level cannot
     /// answer (a move too long for the collision query's budget): a caller that must not pass
     /// a wall on failure moves nothing.
+    #[allow(clippy::too_many_arguments)]
     fn settle_in(
         &self,
         i: usize,
@@ -62,6 +65,7 @@ impl Hub {
         to: [f64; 3],
         world: &World,
         binding: &BlockCollisionRegistry<'_>,
+        border: &BorderGeometry,
         entities: &[Aabb],
     ) -> Option<[f64; 3]> {
         let g = &self.guests[i];
@@ -84,7 +88,7 @@ impl Hub {
                 subject: None,
             },
             entities,
-            border: None,
+            border: Some((border, [from[0], from[2]])),
         };
         let done = if g.collision_exclusions.is_empty() {
             settled(g, bounds, movement, context, &mut scene)

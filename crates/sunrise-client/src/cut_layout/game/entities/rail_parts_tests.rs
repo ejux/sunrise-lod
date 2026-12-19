@@ -38,9 +38,19 @@ fn shape(game: &sunrise_gameplay::game::ServerGame<'_>, [x, y, z]: [i32; 3]) -> 
     state.properties["shape"].clone()
 }
 
+/// Installs mods and block parts into the process-global registries, so it runs in a fresh child
+/// process: no other test sees its parts, whatever the order or shard (#7128).
 #[test]
 #[ignore = "daily"]
 fn rail_parts_decide_the_track_carts_and_connections_follow() {
+    const NAME: &str = "cut_layout::game::server_side::rail_parts_tests::rail_parts_decide_the_track_carts_and_connections_follow";
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(
+        NAME,
+        "SUNRISE_RAIL_PARTS_CASE",
+        &["run"],
+    ) {
+        return;
+    }
     // The fixture's parts: a plain rail lays east-west for a cart and can't curve, a powered
     // rail can't climb, and an activator rail refuses east-west.
     mod_platform::__private::part_tests::rail_parts_game_thread();

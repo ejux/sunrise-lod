@@ -533,7 +533,7 @@ impl Goal for RunAroundLikeCrazy {
             if !cx.w.asks_animal_tame {
                 m.extra.tame = true;
             }
-            cx.events.push(MobEvent::Tamed { mob: m.id });
+            cx.events.push(MobEvent::Tamed { mob: m.core.id });
             return;
         }
         refuse_rider(m, cx.events);
@@ -543,7 +543,7 @@ impl Goal for RunAroundLikeCrazy {
 /// rider thrown off (with entity event 6) and `makeMad`.
 pub fn refuse_rider(m: &mut Mob, events: &mut Vec<MobEvent>) {
     modify_temper(m, 5);
-    events.push(MobEvent::Buck { mob: m.id });
+    events.push(MobEvent::Buck { mob: m.core.id });
     make_mad(m, events);
 }
 /// `AbstractHorse.standIfPossible`: `setStanding(20)` (which also stops the
@@ -665,7 +665,7 @@ impl Goal for RandomStand {
         // playStandSound: getAmbientStandSound is the ambient sound, plain
         // playSound(sound) at volume and pitch 1.
         let sound = super::entity_sounds::voices(m)[0];
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         cx.events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
     }
 }
@@ -748,7 +748,7 @@ pub fn play_step(
     };
     let sound_type = &w.block_sound_type(m, pos, state, mod_api::BlockSoundCause::Step);
     let (volume, pitch) = (sound_type.volume, sound_type.pitch);
-    let at = [m.position.x, m.position.y, m.position.z];
+    let at = [m.core.position.x, m.core.position.y, m.core.position.z];
     let baby = m.is_baby();
     let can_gallop = !matches!(m.species(), Species::Donkey | Species::Mule);
     if m.rider.is_some() && can_gallop {
@@ -903,11 +903,11 @@ pub fn ridden_step(m: &mut Mob, context: &LoopContext) {
     if m.ground.on_ground && r.jump > 0.0 {
         // executeRidersJump
         let impulse = m.extra.vector[0] as f32 * r.jump;
-        m.velocity.y = f64::from(impulse);
+        m.core.velocity.y = f64::from(impulse);
         if forward > 0.0 {
             let (s, c) = (m.yaw.to_radians().msin(), m.yaw.to_radians().mcos());
-            m.velocity.x += f64::from(-0.4 * s * r.jump);
-            m.velocity.z += f64::from(0.4 * c * r.jump);
+            m.core.velocity.x += f64::from(-0.4 * s * r.jump);
+            m.core.velocity.z += f64::from(0.4 * c * r.jump);
         }
         m.living_jumped(context);
         if let Some(rider) = m.rider.as_mut() {
@@ -948,9 +948,9 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // Grazing (canEatGrass: horses and donkeys alike).
     if m.alive() && m.rider.is_none() {
         let below = w.facts.get(w.world.block(
-            m.position.x.floor() as i32,
-            (m.position.y - 0.5).floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            (m.core.position.y - 0.5).floor() as i32,
+            m.core.position.z.floor() as i32,
         ));
         if !m.extra.flag
             && m.random.next_int_bound(300).unwrap_or(1) == 0
@@ -982,7 +982,7 @@ pub(crate) fn follow_mommy(m: &mut Mob, w: &MobWorld) {
     if !m.extra.bred || !m.is_baby() || m.extra.flag {
         return;
     }
-    let at = m.position;
+    let at = m.core.position;
     // `MOMMY_TARGETING`'s range is 16 from the foal's position, and the search
     // box is its own bounding box inflated by the same 16.
     let area = m.bounds().inflate(Vec3::new(16.0, 16.0, 16.0));
@@ -1589,7 +1589,7 @@ mod tests {
     fn a_mob_riding_an_untamed_horse_starts_the_bolt() {
         use crate::mobs::world::with_built_test_world;
         let mut horse = horse(Species::Horse);
-        horse.position = Vec3::new(0.5, 1.0, 0.5);
+        horse.core.position = Vec3::new(0.5, 1.0, 0.5);
         horse.ground.on_ground = true;
         horse.extra.rider = Some(9);
         let mut zombie = zombie_horse();
@@ -1649,7 +1649,7 @@ mod tests {
     /// The zombie-horse half of the test above, built like `horse`.
     fn zombie_horse() -> Mob {
         let mut m = horse(Species::ZombieHorse);
-        m.position = Vec3::new(0.5, 1.0, 0.5);
+        m.core.position = Vec3::new(0.5, 1.0, 0.5);
         m.ground.on_ground = true;
         m
     }

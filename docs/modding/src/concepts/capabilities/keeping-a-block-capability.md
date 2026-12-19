@@ -6,7 +6,7 @@ depends on has changed. It is the caching half of NeoForge's `BlockCapabilityCac
 listener: the cache is polled, never told.
 
 For a yes/no question from a read-only level view (for example, in placement prediction), use
-`LevelHost::has_item_capability`. It does not construct or cache a handler. This cache belongs to
+`LevelHost::has_item_capability` or `LevelHost::has_energy_capability`. Neither constructs or caches a handler. This cache belongs to
 the server-side acquisition and transfer path.
 
 ## Making one

@@ -40,16 +40,16 @@ pub(in crate::game) fn turned(a: [f64; 3], yaw: f32) -> Vec3 {
 pub(in crate::game) fn seat_of(m: &sunrise_sim::mobs::Mob, attachment: [f64; 3]) -> Vec3 {
     let at = turned(attachment, m.yaw);
     Vec3::new(
-        m.position.x + at.x,
-        m.position.y + at.y - 0.6,
-        m.position.z + at.z,
+        m.core.position.x + at.x,
+        m.core.position.y + at.y - 0.6,
+        m.core.position.z + at.z,
     )
 }
 
 impl crate::game::CommonGame<'_> {
     pub fn mount_index(&self) -> Option<usize> {
         let id = self.riding?;
-        self.entities.mobs.iter().position(|m| m.id == id)
+        self.entities.mobs.iter().position(|m| m.core.id == id)
     }
 
     /// `PlayerRideableJumping`: horses, camels and nautili (the dash).
@@ -98,7 +98,7 @@ pub trait MountsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         };
         let (mob_id, is_happy_ghast) = {
             let m = &self.entities.mobs[i];
-            (m.id, m.species() == Species::HappyGhast)
+            (m.core.id, m.species() == Species::HappyGhast)
         };
         let seat_index = if is_happy_ghast {
             self.side_own_passenger_index(mob_id)

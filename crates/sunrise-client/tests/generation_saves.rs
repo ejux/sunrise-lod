@@ -457,7 +457,7 @@ fn saved_proto_chunks_restore_exactly() {
             .as_ref()
             .unwrap()
             .attachments
-            .try_to_nbt()
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
             .unwrap(),
         attachment
     );
@@ -474,7 +474,13 @@ fn saved_proto_chunks_restore_exactly() {
                 extras.root.get(&"example:unknown".into()),
                 Some(&sunrise_core::nbt::Tag::Int(42))
             );
-            assert_eq!(extras.attachments.try_to_nbt().unwrap(), attachment);
+            assert_eq!(
+                extras
+                    .attachments
+                    .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                    .unwrap(),
+                attachment
+            );
         }
         for y in sunrise_client::chunk::MIN_Y..sunrise_client::chunk::MIN_Y + 384 {
             for lz in 0..16 {

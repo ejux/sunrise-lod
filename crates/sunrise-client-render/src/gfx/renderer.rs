@@ -167,6 +167,7 @@ pub struct Renderer {
     pub(crate) cloud_pipeline: wgpu::RenderPipeline,
     pub(crate) hdr_cloud_mark_pipeline: wgpu::RenderPipeline,
     pub(crate) cloud_mesh: crate::clouds::Mesh,
+    pub(crate) cloud_ranges: Vec<std::ops::Range<u32>>,
     pub(crate) cloud_buffer: wgpu::Buffer,
     pub(crate) cloud_capacity: u64,
     pub(crate) cloud_uniform: wgpu::Buffer,

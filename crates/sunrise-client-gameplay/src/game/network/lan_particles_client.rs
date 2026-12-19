@@ -227,12 +227,12 @@ impl ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                     .map(|m| {
                         [
-                            m.position.x,
-                            m.position.y + f64::from(*y_offset),
-                            m.position.z,
+                            m.core.position.x,
+                            m.core.position.y + f64::from(*y_offset),
+                            m.core.position.z,
                         ]
                     })
             }

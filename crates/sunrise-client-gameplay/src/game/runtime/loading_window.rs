@@ -40,7 +40,6 @@ pub(in crate::game) fn prepare_renderer_textures(
 pub(in crate::game) fn build_renderer(
     window: Arc<Window>,
     offscreen: bool,
-    _pack: &PackResources,
     client_pack: &ClientPackResources,
     gui: &UiResources,
     device: RendererDevice<'_>,

@@ -74,9 +74,12 @@ fn game<'a>(
 
 fn pig(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> usize {
     match game.target_with_uuid(sunrise_sim::save::uuid_from_text(PIG).unwrap()) {
-        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => {
-            game.entities.mobs.iter().position(|m| m.id == id).unwrap()
-        }
+        Some(sunrise_gameplay_common::game::commands_common::Target::Mob(id)) => game
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == id)
+            .unwrap(),
         other => panic!("{other:?}"),
     }
 }

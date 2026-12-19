@@ -101,6 +101,14 @@ pub trait FeatureContext {
     fn min_y(&mut self) -> Option<i32>;
     /// The level's maximum block Y.
     fn max_y(&mut self) -> Option<i32>;
+    /// `WorldGenLevel.getSeed()`: the seed of the world being decorated, or of the live level
+    /// for growth, commands and `place_feature`. The same for every chunk, so a layout keyed
+    /// to the seed and a grid cell does not depend on which chunk decorates first. `None` where
+    /// the level gives no seed.
+    fn seed(&mut self) -> Option<i64>;
+    /// `WorldGenLevel.getLevel().dimension()`: the id of the level being decorated or placed in
+    /// (`minecraft:overworld`, `mymod:mining`). `None` where the level gives no id.
+    fn dimension(&mut self) -> Option<&str>;
     /// The block's default state; resolve it once, not once per placed block.
     fn state(&self, block: BlockKey) -> BlockState;
     /// A block state with partial properties; missing properties keep defaults.

@@ -128,9 +128,6 @@ address. The script then checks, from both sides, what a guest's game used to ge
              server hands the rest back when the table closes (#4166).
 - modifier-release: a Shift tap or the control socket's release command leaves the next real
              inventory click as a normal pickup, rather than a stuck Shift transfer (#4166).
-- wheel:     with the Mouse Tweaks extra on, real wheel events and a right-drag in a furnace, a
-             crafting table, a hopper and a dropper: fuel and smeltables go to their slots, nothing
-             into a result slot, and down over a result takes it. The server has each.
 - sleep:     at night the guest lies down in its own bed (not the host); alone it stays night, it
              gets up with Escape, and once the host sleeps too the night ends and both wake.
 - bed-occupied: the bed the host sleeps in is occupied and the guest cannot lie down in it; it is
@@ -397,7 +394,7 @@ GUEST_NAME = 'Guest'
 CHECKS = ['tab', 'self', 'armour', 'nametags', 'walls', 'placement', 'chest', 'menu-transfer', 'crafting', 'spawned', 'sign', 'damage', 'mobs', 'hazards', 'pvp', 'deaths',
           'flow-push', 'bubble-column', 'arrows', 'projectile-vehicles', 'flame-arrows', 'kills', 'looting', 'leave', 'hurt', 'looks', 'leads', 'entity-tags', 'respawn', 'containers', 'names', 'feedback', 'titles', 'chat', 'styles',
           'commands', 'recipes', 'machines', 'brewing', 'loom', 'stonecutter', 'grindstone', 'anvil', 'smithing',
-          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'wheel', 'sleep', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'push',
+          'enchanting', 'beacon', 'crafter', 'lectern', 'cartography', 'trials', 'clicks', 'shift-double-click', 'recipe-shift', 'shift-drag', 'modifier-release', 'sleep', 'sleep-villager', 'bed-occupied', 'sleep-reload', 'predict', 'push',
           'piston-push', 'piston-entities', 'piston-slime', 'piston-slide', 'eat', 'eat-on-block', 'cauldron', 'eating', 'xp', 'objects', 'projectiles', 'thrown', 'sparks', 'hud', 'sidebar', 'border', 'particles',
           'worn', 'blast', 'blast-projectiles', 'barter', 'piglin_offspring', 'deflect', 'fireball', 'light', 'time', 'swings', 'cracks', 'plates', 'plate-projectiles', 'effects',
           'portals', 'distance', 'growth', 'doors', 'flight', 'ladder', 'boats', 'boat_ice_reboard', 'boat_shoved', 'minecarts', 'frames', 'hands',
@@ -3019,212 +3016,6 @@ def wheel(game, slot, steps):
     game.wait(4)
 
 
-def wheel_fast(game, slot, steps):
-    """Wheel events with no pause after them."""
-    x, y = slot_point(game, slot)
-    game.raw('scroll-at', f'{x:.1f}', f'{y:.1f}', steps)
-
-
-def set_mouse_tweaks(game, on):
-    """The switch on Sunrise Settings' Gameplay page, as a player flips it."""
-    game('options', page='extras')
-    switch = next(w for w in game.raw('ui')['widgets'] if w.get('label', '').startswith('Mouse Tweaks controls'))
-    if switch['label'].endswith('On') != on:
-        game('click', id=switch['id'])
-    game('close')
-    game.wait(5)
-
-
-def check_wheel(host, guest, out):
-    set_mouse_tweaks(guest, True)
-    # On the host's cleared floor, with the host behind: nothing stands in the way of the look at the
-    # one spot each block takes in turn.
-    hx, hy, hz = pos_of(host)
-    guest('command', command=f'tp @s {hx:.1f} {hy:.1f} {hz + 4:.1f}')
-    guest.wait(10)
-    x, y, z = (int(v // 1) for v in pos_of(guest))
-    spot = (x, y, z + 2)
-    guest('command', command='gamemode survival')
-
-    def place(block):
-        guest('command', command=f'setblock {spot[0]} {spot[1]} {spot[2]} minecraft:{block}')
-        guest.wait(20)  # until the client has the block, to look at it
-
-    def held(*stacks):
-        guest('command', command='clear @s')
-        for item, count in stacks:
-            guest('command', command=f'give @s minecraft:{item} {count}')
-        guest.wait(10)
-
-    def opened(screen='container'):
-        guest.raw('interact', *spot)
-        guest.raw('wait-for', 'screen', screen, '--timeout', 10)
-        guest.wait(10)
-
-    def slots():
-        return {s['slot']: (s['item'].removeprefix('minecraft:'), s['count'])
-                for s in guest('screen').get('slots', []) if s.get('item')}
-
-    def shut():
-        guest.raw('key', 'esc', 'tap')
-        guest.wait(10)
-
-    def server_view():
-        """Closing and opening again resends the whole menu: what the server has."""
-        shut()
-        opened()
-        return slots()
-
-    def where(view, item):
-        return sorted(s for s, (i, _) in view.items() if i == item)
-
-    try:
-        # A chest always worked: the extra is on, and the wheel reaches the screen.
-        held(('cobblestone', 3))
-        place('chest')
-        opened()
-        wheel(guest, hotbar_slot(guest, 'minecraft:cobblestone'), -1)
-        view = server_view()
-        assert view.get(300) == ('cobblestone', 1), f'chest: {view}'
-        shut()
-        # The furnace: each item goes to the slot vanilla's quick move picks, never the output.
-        # Raw copper can't join the ingots in the output, so the furnace stays out and burns nothing.
-        held(('coal', 3), ('raw_copper', 3), ('dirt', 3))
-        place('furnace{Items:[{Slot:2b,id:"minecraft:iron_ingot",count:5}]}')
-        opened()
-        wheel(guest, hotbar_slot(guest, 'minecraft:coal'), -1)
-        wheel(guest, hotbar_slot(guest, 'minecraft:raw_copper'), -1)
-        wheel(guest, hotbar_slot(guest, 'minecraft:dirt'), -1)
-        view = server_view()
-        guest.shot(out, 'wheel-furnace')
-        assert view.get(300) == ('raw_copper', 1), f'smeltable, input: {view}'
-        assert view.get(301) == ('coal', 1), f'fuel, fuel slot: {view}'
-        assert view.get(302) == ('iron_ingot', 5), f'the output changed: {view}'
-        assert sum(c for i, c in view.values() if i == 'dirt') == 3, f'dirt went astray: {view}'
-        # Up over the fuel slot: one more coal. Down: one back.
-        wheel(guest, 301, 1)
-        pulled = server_view()
-        assert pulled.get(301) == ('coal', 2), f'pulled: {pulled}'
-        wheel(guest, 301, -1)
-        pushed = server_view()
-        assert pushed.get(301) == ('coal', 1), f'pushed: {pushed}'
-        # Out of the input again, or taking the output would light the furnace.
-        wheel(guest, 300, -1)
-        # Up over the output brings nothing in; down takes it, whole, to the inventory.
-        wheel(guest, 302, 1)
-        kept = server_view()
-        assert kept.get(302) == ('iron_ingot', 5), f'wheel up over the output: {kept}'
-        wheel(guest, 302, -1)
-        taken = server_view()
-        assert 302 not in taken and [taken[s] for s in where(taken, 'iron_ingot')] == [('iron_ingot', 5)], \
-            f'wheel down over the output: {taken}'
-        # An ingot from the inventory has no way back into the output.
-        wheel(guest, where(taken, 'iron_ingot')[0], -1)
-        back = server_view()
-        assert 302 not in back, f'an item went into the output: {back}'
-        # The right-drag: neither an empty fuel slot (dirt isn't fuel) nor the output takes it.
-        wheel(guest, 301, -1)
-        dirt = where(back, 'dirt')[0]
-        mouse(guest, dirt)
-        mouse(guest, 301, 302, right=True)
-        mouse(guest, dirt)
-        dragged = server_view()
-        guest.shot(out, 'wheel-furnace-drag')
-        assert 301 not in dragged and 302 not in dragged, f'right-drag: {dragged}'
-        assert sum(c for i, c in dragged.values() if i == 'dirt') == 3, f'right-drag lost items: {dragged}'
-        shut()
-
-        # The crafting table: into the grid; down over the result crafts once, into the inventory.
-        held(('oak_log', 2))
-        place('crafting_table')
-        opened('inventory')
-        wheel(guest, hotbar_slot(guest, 'minecraft:oak_log'), -1)
-        grid = slots()
-        assert grid.get(100) == ('oak_log', 1) and grid.get(200) == ('oak_planks', 4), f'grid: {grid}'
-        wheel(guest, 200, 1)
-        assert slots().get(100) == ('oak_log', 1), f'wheel up over the result: {slots()}'
-        wheel(guest, 200, -1)
-        crafted = slots()
-        guest.shot(out, 'wheel-crafting')
-        assert 100 not in crafted and 200 not in crafted, f'after the result: {crafted}'
-        assert [crafted[s] for s in where(crafted, 'oak_planks')] == [('oak_planks', 4)], f'after the result: {crafted}'
-        shut()
-        counts = guest('inventory')['counts']
-        assert counts.get('minecraft:oak_planks') == 4 and counts.get('minecraft:oak_log') == 1, f'the server has {counts}'
-
-        # Wheel events as fast as they come, with no time for the server to answer: nothing stays in the
-        # cursor and no item appears or goes.
-        for mode in ('survival', 'creative'):
-            guest('command', command=f'gamemode {mode}')
-            held(('cobblestone', 40), ('coal', 40))
-            place('air')  # a chest placed on a chest keeps its items
-            place('chest')
-            opened()
-            first, second = hotbar_slot(guest, 'minecraft:cobblestone'), hotbar_slot(guest, 'minecraft:coal')
-            for round_ in range(12):
-                wheel_fast(guest, first if round_ % 3 else second, -2)
-                wheel_fast(guest, 300, 1 if round_ % 2 else -1)
-            guest.wait(30)
-            assert guest('screen').get('carried') is None, f'{mode}: a stack stayed in the cursor'
-            total = {}
-            for item, count in server_view().values():
-                total[item] = total.get(item, 0) + count
-            assert total == {'cobblestone': 40, 'coal': 40}, f'{mode}: the items became {total}'
-            shut()
-        guest('command', command='gamemode survival')
-
-        # A furnace burning the fuel the wheel is taking: the click on the emptied slot takes nothing, and
-        # what comes next picks up nothing either.
-        held(('coal', 40), ('raw_copper', 40))
-        place('furnace')
-        opened()
-        coal, copper = hotbar_slot(guest, 'minecraft:coal'), hotbar_slot(guest, 'minecraft:raw_copper')
-        for round_ in range(10):
-            wheel_fast(guest, coal, -1)
-            wheel_fast(guest, copper, -1)
-            wheel_fast(guest, 301, -1)
-            guest.wait(4)
-        guest.wait(30)
-        assert guest('screen').get('carried') is None, 'a stack stayed in the cursor over a burning furnace'
-        shut()
-
-        # The crafting table, as fast: into the grid and out, and over the result.
-        held(('oak_log', 20), ('dirt', 20))
-        place('crafting_table')
-        opened('inventory')
-        log, dirt = hotbar_slot(guest, 'minecraft:oak_log'), hotbar_slot(guest, 'minecraft:dirt')
-        for round_ in range(12):
-            wheel_fast(guest, log if round_ % 2 else dirt, -2)
-            wheel_fast(guest, 100 + round_ % 3, -1)
-            wheel_fast(guest, 200, -1)
-        guest.wait(30)
-        assert guest('screen').get('carried') is None, 'a stack stayed in the cursor over a crafting table'
-        shut()
-        counts = guest('inventory')['counts']
-        assert counts.get('minecraft:dirt') == 20, f'the dirt became {counts}'
-        guest.raw('key', 'e', 'tap')
-        guest.wait(5)
-        guest.raw('key', 'esc', 'tap')
-        guest.wait(5)
-
-        # Hopper, dropper: plain slots, both ways.
-        held(('cobblestone', 3))
-        for name in ('hopper', 'dropper'):
-            place(name)
-            opened()
-            wheel(guest, hotbar_slot(guest, 'minecraft:cobblestone'), -1)
-            view = server_view()
-            assert view.get(300) == ('cobblestone', 1), f'{name}: {view}'
-            wheel(guest, 300, -1)
-            view = server_view()
-            assert 300 not in view, f'{name}, pushed back: {view}'
-            shut()
-    finally:
-        back_to_game(guest)
-        set_mouse_tweaks(guest, False)
-        place('air')
-    return {'furnace': dragged, 'crafting': crafted}
-
 
 def check_feedback(host, guest, out):
     x, y, z = (round(v, 1) for v in pos_of(guest))
@@ -4181,7 +3972,11 @@ def check_bed_occupied(host, guest, out):
 def check_sleep_reload(host, guest, out):
     """LivingEntity's sleeping_pos is saved: a villager asleep in its bed when the host saves and quits
     is still asleep in it, its bed still occupied, when the world opens again; the bed the guest slept
-    in is saved free (ServerPlayer.disconnect gets every player up before the last save)."""
+    in is saved free (ServerPlayer.disconnect gets every player up before the last save).
+
+    The villager is given its bed alone: the guest's is placed only once the villager sleeps, so the
+    villager's choice of bed (any free one it finds) can't take the guest's. Each bed's state is read
+    on the guest once its block update has come in, not in the same instant as the server's answer."""
     guest('command', command='gamemode survival')
     host('command', command='time set midnight')
     gx, gy, gz = (int(v // 1) for v in pos_of(guest))
@@ -4189,24 +3984,30 @@ def check_sleep_reload(host, guest, out):
     guest('command', command=f'fill {x - 3} {gy - 1} {z - 2} {x + 4} {gy - 1} {z + 6} minecraft:stone')
     guest('command', command=f'fill {x - 3} {gy} {z - 2} {x + 4} {gy + 3} {z + 6} minecraft:air')
     villager_bed = bed_at(guest, (x, gy, z))
-    guest_bed = bed_at(guest, (x, gy, z + 4))
+    guest_bed = [x + 1, gy, z + 4]
     guest('command', command=f'summon minecraft:villager {x - 1.5} {gy} {z + 1.5}')
     sleeping_pos = lambda: host('command', command='data get entity @e[type=minecraft:villager,limit=1,sort=nearest] '
                                                    'sleeping_pos')
     seen = {}
     try:
-        for _ in range(90):
+        # A villager finds and reaches a bed in its own time (its bed search runs now and then): up to four
+        # minutes of game time.
+        for _ in range(240):
             seen['villager_asleep'] = sleeping_pos()
             if str(villager_bed[0]) in json.dumps(seen['villager_asleep']):
                 break
             guest.wait(20)
-        seen['villager_bed'] = state_of(guest, villager_bed, 'occupied')
+        seen['villager_bed'] = wait_state(guest, villager_bed, 'occupied', 'true', 100)
+        bed_at(guest, (x, gy, z + 4))
         guest('command', command=f'tp @s {x + 0.5} {gy} {z + 5.5}')
         guest.wait(10)
         guest.raw('interact', *guest_bed)
-        guest.wait(10)
-        seen['guest_asleep'] = guest('state').get('sleeping')
-        seen['guest_bed'] = state_of(guest, guest_bed, 'occupied')
+        for _ in range(10):
+            seen['guest_asleep'] = guest('state').get('sleeping')
+            if seen['guest_asleep'] == guest_bed:
+                break
+            guest.wait(10)
+        seen['guest_bed'] = wait_state(guest, guest_bed, 'occupied', 'true', 100)
         host.raw('disconnect')
         for attempt in range(60):
             time.sleep(1)
@@ -7315,7 +7116,7 @@ CHECK_FNS = {'tab': check_tab, 'self': check_self, 'armour': check_armour,
              'placement': check_placement,
              'effects': check_effects, 'portals': check_portals, 'distance': check_distance,
              'clicks': check_clicks, 'shift-double-click': check_shift_double_click, 'recipe-shift': check_recipe_shift,
-             'shift-drag': check_shift_drag, 'wheel': check_wheel, 'sleep': check_sleep, 'sleep-villager': check_sleep_villager,
+             'shift-drag': check_shift_drag, 'sleep': check_sleep, 'sleep-villager': check_sleep_villager,
              'modifier-release': check_modifier_release,
              'bed-occupied': check_bed_occupied, 'sleep-reload': check_sleep_reload,
              'push': check_push, 'piston-push': check_piston_push, 'piston-entities': check_piston_entities,
@@ -7606,11 +7407,9 @@ def main():
         bins = Path(args.bin_dir).resolve()
     else:
         subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib',
-                        '--bin', 'sunrise-client', '--bin', 'sunrise-ctl'],
+                        '--bin', 'sunrise-client', '--bin', 'sunrise-ctl', *lab.extras_game()],
                        cwd=ROOT, check=True)
-        meta = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=ROOT,
-                                         capture_output=True, text=True, check=True).stdout)
-        bins = Path(meta['target_directory']) / 'fast'
+        bins = lab.extras_target() / 'fast'
     resources = lab.RESOURCES.resolve()
     if not (resources / 'sunrise-resources.json').exists():
         sys.exit(f'no prepared resources in {resources}')

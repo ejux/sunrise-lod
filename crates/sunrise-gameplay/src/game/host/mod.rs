@@ -95,6 +95,22 @@ impl ServerHost for ServerGame<'_> {
             _ => false,
         }
     }
+
+    fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: mod_api::__private::SnapshotJournalId,
+        capture: &mut dyn FnMut() -> mod_api::__private::SnapshotEntry,
+    ) -> Result<(), InvalidTransactionContext> {
+        if !self.transaction_context_is_current(tx) {
+            return Err(InvalidTransactionContext);
+        }
+        let Some(level) = self.common.transactions.last_mut() else {
+            return Err(InvalidTransactionContext);
+        };
+        level.snapshot_journals.enlist(id, capture);
+        Ok(())
+    }
 }
 
 impl Backend for ServerGame<'_> {}

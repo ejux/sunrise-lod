@@ -103,41 +103,45 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
-        if self.common.options.execution_role.is_logical_server()
-            && let Some(host) = self.server.lan.as_mut()
-        {
-            let owner = host.owner.as_ref().map(|owner| owner.uuid);
+        if self.common.options.execution_role.is_logical_server() {
+            let encode_context = self.attachment_codec_context();
+            let owner = if let Some(host) = self.server.lan.as_mut() {
+                let owner = host.owner.as_ref().map(|owner| owner.uuid);
 
-            host.hub.guests.update_all(|g| {
-                if g.placed
-                    && g.participates_in_player_simulation()
-                    && !g.released
-                    && Some(g.uuid) != owner
-                    && !self.server.crash_save.excludes(g.conn)
-                {
-
-
-                    if std::env::var_os("SUNRISE_DEV_ADVANCEMENT_SELECTOR_AUDIT").is_some() {
-                        eprintln!(
-                            "advancement selector model raw: {}",
-                            serde_json::json!({"conn":g.conn,"name":g.name,
-                                "uuid":sunrise_protocol::crypto::uuid_string(g.uuid),
-                                "game_time":self.common.world.game_time,
-                                "progress":g.advancements.to_json(&self.common.adv.tree, sunrise_world::DATA_VERSION)})
+                host.hub.guests.update_all(|g| {
+                    if g.placed
+                        && g.participates_in_player_simulation()
+                        && !g.released
+                        && Some(g.uuid) != owner
+                        && !self.server.crash_save.excludes(g.conn)
+                    {
+                        if std::env::var_os("SUNRISE_DEV_ADVANCEMENT_SELECTOR_AUDIT").is_some() {
+                            eprintln!(
+                                "advancement selector model raw: {}",
+                                serde_json::json!({"conn":g.conn,"name":g.name,
+                                    "uuid":sunrise_protocol::crypto::uuid_string(g.uuid),
+                                    "game_time":self.common.world.game_time,
+                                    "progress":g.advancements.to_json(&self.common.adv.tree, sunrise_world::DATA_VERSION)})
+                            );
+                        }
+                        self.server.player_autosaves.0.enqueue_with_context(
+                            g,
+                            &self.server.world_root,
+                            self.common.res.items(),
+                            encode_context.as_ref(),
                         );
                     }
-                    self.server.player_autosaves.0.enqueue(g, &self.server.world_root, self.common.res.items());
-                }
-            });
-            let host = self
-                .server
-                .lan
-                .as_ref()
-                .expect("the player list is still installed");
-            self.save_connected_guest_statistics(host);
-            for guest in host.hub.guests.iter() {
-                if Some(guest.uuid) != owner && host.play.contains_key(&guest.conn) {
-                    self.save_guest_advancements(host, guest);
+                });
+                Some(owner)
+            } else {
+                None
+            };
+            if let (Some(owner), Some(host)) = (owner, self.server.lan.as_ref()) {
+                self.save_connected_guest_statistics(host);
+                for guest in host.hub.guests.iter() {
+                    if Some(guest.uuid) != owner && host.play.contains_key(&guest.conn) {
+                        self.save_guest_advancements(host, guest);
+                    }
                 }
             }
         }

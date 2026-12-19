@@ -20,6 +20,10 @@ including `round` and `round_f32`. These are the paths used for vanilla `Math`
 call sites; rounding can differ by machine, and universal HotSpot bit equality
 is not promised.
 
+`mod_api::mth` exposes vanilla `Mth` table-driven trigonometry (`sin`, `cos`,
+`atan2`, `DEG_TO_RAD`, `RAD_TO_DEG`) backed by the engine’s shared 65,536-entry
+sine table and `atan2` tables.
+
 ## The math profile
 
 `host.math_profile()` is a `Host` read, constant for the process lifetime. Its non-exhaustive `MathProfile` describes the

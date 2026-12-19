@@ -76,13 +76,13 @@ def main():
         return
     env = game_environment(os.environ, run)
     env.update(SUNRISE_TEST_RESOURCES=str(lab.RESOURCES.resolve()), SUNRISE_CREAKING_HIT_ORDER_OUTPUT=str(rust))
-    oracle_harness.run_logged([lab.parity_fixtures(), LIVE_TEST,
+    oracle_harness.run_tests([lab.parity_fixtures(), LIVE_TEST,
                                '--ignored', '--exact'], run, 'rust', env=env)
     if json.loads(rust.read_text()) != arrow_expected:
         raise AssertionError('Creaking arrow hit and next tick differ from vanilla')
     borrowed_result = run / 'rust-borrowed.json'
     env.update(SUNRISE_BORROWED_CREAKING_CASE='expiry', SUNRISE_CREAKING_BORROWED_OUTPUT=str(borrowed_result))
-    oracle_harness.run_logged([lab.parity_fixtures(), BORROWED_TEST,
+    oracle_harness.run_tests([lab.parity_fixtures(), BORROWED_TEST,
                                '--ignored', '--exact'], run, 'rust-borrowed', env=env)
     if json.loads(borrowed_result.read_text()) != borrowed_expected:
         raise AssertionError('Creaking remembered-player wall hurt and resumed tick differ from vanilla')

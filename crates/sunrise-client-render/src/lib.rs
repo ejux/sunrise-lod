@@ -58,7 +58,6 @@ pub mod fusion;
 pub mod gfx;
 pub mod graphics;
 pub mod graphics_style;
-pub mod graphics_ui;
 pub mod hdr_calibration;
 pub mod hud;
 pub mod hud_kit;
@@ -208,5 +207,6 @@ mod glsl_spirv_dump_tests;
 pub(crate) mod prepared_test_root;
 #[cfg(test)]
 use sunrise_level::test_log;
-#[cfg(test)]
-mod test_process;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_process;

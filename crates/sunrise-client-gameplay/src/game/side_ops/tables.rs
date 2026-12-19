@@ -67,6 +67,22 @@ impl SideOps for crate::game::client_side::ClientState {
             .as_ref()
             .and_then(|remote| remote.biome_keys.as_deref())
     }
+    fn side_professions<'__side_g>(
+        game: &'__side_g Self::Game<'_>,
+    ) -> Option<&'__side_g sunrise_sim::mobs::villager::ResolvedProfessions> {
+        game.client
+            .remote
+            .as_ref()
+            .map(|remote| remote.professions.as_ref())
+    }
+    fn side_transformers<'__side_g>(
+        game: &'__side_g Self::Game<'_>,
+    ) -> Option<&'__side_g sunrise_sim::block_transform::Transformers> {
+        game.client
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.client_effective_transformers.as_deref())
+    }
     fn side_acting_player_uuid(game: &Self::Game<'_>) -> Option<u128> {
         game.client_acting_player_uuid()
     }

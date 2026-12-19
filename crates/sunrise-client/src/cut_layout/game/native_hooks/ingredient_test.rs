@@ -23,7 +23,7 @@ mod enumeration_tests {
                 };
                 let assert_exact = |ingredient: &mod_api::Ingredient| {
                     let keys = ingredient.item_keys(host).unwrap();
-                    for name in &game.items().registry_order {
+                    for name in game.items().registry_order.iter() {
                         let key = mod_api::__private::item_key(name).unwrap();
                         assert_eq!(
                             keys.contains(&key),

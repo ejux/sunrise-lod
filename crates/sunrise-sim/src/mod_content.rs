@@ -732,8 +732,14 @@ impl Overlay<'_> {
             {
                 continue;
             }
-            if meta.is_ok() {
-                fs::remove_file(&path)?;
+            match &meta {
+                // A junction is a directory to Windows: `remove_dir` removes the junction, never the base's folder.
+                #[cfg(windows)]
+                Ok(m) if std::os::windows::fs::FileTypeExt::is_symlink_dir(&m.file_type()) => {
+                    fs::remove_dir(&path)?
+                }
+                Ok(_) => fs::remove_file(&path)?,
+                Err(_) => {}
             }
             fs::create_dir(&path)?;
             self.link_children(&at)?;
@@ -768,10 +774,25 @@ fn link(target: &Path, at: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(unix))]
 fn link(target: &Path, at: &Path) -> std::io::Result<()> {
+    link_with(target, at, true)
+}
+/// A directory of the overlay where symlinks need a privilege: with `junction`, an NTFS junction to the base's
+/// (`sunrise_threads::junction::make`), one name as the symlink is elsewhere. Where no junction can be made (a share,
+/// a path too long for a reparse point, a filesystem without reparse points), the directory is real and holds a link
+/// to each of the base's entries, as it always was on Windows, and nothing below it asks for a junction again. A
+/// file is a hard link, or a copy where no hard link can be made.
+#[cfg(not(unix))]
+fn link_with(target: &Path, at: &Path, junction: bool) -> std::io::Result<()> {
     if target.is_dir() {
+        #[cfg(windows)]
+        if junction && sunrise_threads::junction::make(target, at).is_ok() {
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        let _ = junction;
         fs::create_dir_all(at)?;
         for entry in fs::read_dir(target)?.flatten() {
-            link(&entry.path(), &at.join(entry.file_name()))?;
+            link_with(&entry.path(), &at.join(entry.file_name()), false)?;
         }
         Ok(())
     } else {

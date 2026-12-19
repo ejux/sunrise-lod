@@ -34,10 +34,18 @@ fn sprite(name: &str) -> Option<u32> {
 }
 fn draw(faces: &[BakedFace], pose: Mat4, options: NativeModelRenderOptions<'_>) -> Vec<Vertex> {
     let mut output = Vec::new();
-    draw_model(faces, pose, 0xf0f0, options, sprite, |quad| {
-        output.extend_from_slice(&quad);
-        true
-    });
+    draw_model_tinted(
+        faces,
+        pose,
+        0xf0f0,
+        options,
+        |_| None,
+        sprite,
+        |quad| {
+            output.extend_from_slice(&quad);
+            true
+        },
+    );
     output
 }
 #[test]
@@ -68,11 +76,12 @@ fn unsupported_material_skips_only_that_quad_and_missing_sprite_uses_missingno()
     assert_eq!(output[4].layer >> 16, 1);
     // Without even a fallback sprite, only the missing quad is skipped.
     let mut partial = Vec::new();
-    draw_model(
+    draw_model_tinted(
         &faces,
         Mat4::IDENTITY,
         0xf0f0,
         Default::default(),
+        |_| None,
         |name| (name == "test:source").then_some(7),
         |quad| {
             partial.extend_from_slice(&quad);
@@ -207,11 +216,12 @@ fn flattened_pose_and_unclamped_shrink_render_while_non_finite_quads_are_isolate
     assert!(output.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
     // Returning false from emit stops after the first quad.
     let mut emitted = 0usize;
-    draw_model(
+    draw_model_tinted(
         &[face(), face()],
         Mat4::IDENTITY,
         0xf0f0,
         Default::default(),
+        |_| None,
         sprite,
         |_| {
             emitted += 1;
@@ -226,7 +236,7 @@ fn a_deduplicated_array_layer_is_not_the_same_named_source_sprite() {
     let mut alias = face();
     alias.quad.material.sprite = "test:alias".into();
     let mut output = Vec::new();
-    draw_model(
+    draw_model_tinted(
         &[face(), alias],
         Mat4::IDENTITY,
         0xf0f0,
@@ -239,6 +249,7 @@ fn a_deduplicated_array_layer_is_not_the_same_named_source_sprite() {
             }),
             ..Default::default()
         },
+        |_| None,
         |name| {
             if name == "test:alias" {
                 Some(7)

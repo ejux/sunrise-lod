@@ -144,6 +144,10 @@ pub struct ChunkMap {
     /// included) are resident; absent when none is. `surrounded` asks one
     /// map instead of nine every tick, for every ticking chunk.
     near: FxHashMap<Key, u8>,
+    /// Resident columns whose `near < 9` (the outer 1-chunk perimeter).
+    /// Far smaller than `near`, so `is_ticking_ready` checks an L1-resident
+    /// set instead of probing the full `near` map after `columns.get`.
+    not_surrounded: FxHashSet<Key>,
     /// While a server sends this level to players (`track_send_ready`): the columns ready to send
     /// as far as this map can tell, and those that became so, in the order they did.
     send_ready: Option<SendReady>,
@@ -175,6 +179,7 @@ impl Default for ChunkMap {
             attachment_observer: None,
             group_residency: None,
             near: FxHashMap::default(),
+            not_surrounded: FxHashSet::default(),
             send_ready: None,
         }
     }
@@ -525,7 +530,13 @@ impl ChunkMap {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let near = (key.0.wrapping_add(dx), key.1.wrapping_add(dz));
-                *self.near.entry(near).or_insert(0) += 1;
+                let count = self.near.entry(near).or_insert(0);
+                *count += 1;
+                if *count == 9 {
+                    self.not_surrounded.remove(&near);
+                } else if near == key {
+                    self.not_surrounded.insert(key);
+                }
             }
         }
         self.revision = next_revision();
@@ -533,12 +544,15 @@ impl ChunkMap {
     }
     fn remove_visible(&mut self, key: Key) {
         self.ordered.remove(&key);
+        self.not_surrounded.remove(&key);
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let near = (key.0.wrapping_add(dx), key.1.wrapping_add(dz));
                 if let Some(n) = self.near.get_mut(&near) {
                     *n -= 1;
-                    if *n == 0 {
+                    if *n == 8 && self.columns.contains_key(&near) {
+                        self.not_surrounded.insert(near);
+                    } else if *n == 0 {
                         self.near.remove(&near);
                     }
                 }
@@ -588,6 +602,7 @@ impl ChunkMap {
             self.ordered.clear();
             self.fresh.clear();
             self.near.clear();
+            self.not_surrounded.clear();
             if let Some(send) = &mut self.send_ready {
                 send.ready.clear();
             }
@@ -613,7 +628,7 @@ impl ChunkMap {
     /// required by `ChunkMap.prepareTickingChunk`.
     #[inline]
     pub fn is_ticking_ready(&self, key: Key) -> bool {
-        self.columns.get(&key).is_some_and(|chunk| chunk.lit) && self.surrounded(key)
+        self.columns.get(&key).is_some_and(|chunk| chunk.lit) && !self.not_surrounded.contains(&key)
     }
 
     /// Keep (`on`) or stop keeping which columns are lit and resident and which became so. Turned on,
@@ -807,8 +822,8 @@ mod tests {
         name: "value",
         default: || 0,
         codec: Some(AttachmentCodec {
-            encode: |n| Ok([("n".into(), Tag::Int(*n))].into()),
-            decode: |form| match form.get(&"n".into()) {
+            encode: |n, _| Ok(Some([("n".into(), Tag::Int(*n))].into())),
+            decode: |form, _| match form.get(&"n".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -838,7 +853,9 @@ mod tests {
     fn saved_chunk() -> Arc<Chunk> {
         let mut source = Attachments::default();
         VALUE.set(&mut source, Holder::Chunk([3, 5]), 7).unwrap();
-        let form = source.try_to_nbt().unwrap();
+        let form = source
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap();
         let mut chunk = Chunk::empty(3, 5);
         chunk.saved = Some(Arc::new(crate::chunk::ChunkExtras {
             attachments: Attachments::from_nbt(form),
@@ -1231,17 +1248,21 @@ mod tests {
                 map.remove(&key);
             } else {
                 // Replacing a resident column changes nothing.
-                map.insert(key, Arc::new(Chunk::empty(key.0, key.1)));
+                let mut chunk = Chunk::empty(key.0, key.1);
+                chunk.lit = next() % 2 == 0;
+                map.insert(key, Arc::new(chunk));
             }
             if step == 2500 {
                 map.clear();
             }
             for x in -6..=6 {
                 for z in -6..=6 {
+                    let surr = expected(&map, (x, z));
+                    assert_eq!(map.surrounded((x, z)), surr, "{x},{z} at {step}");
                     assert_eq!(
-                        map.surrounded((x, z)),
-                        expected(&map, (x, z)),
-                        "{x},{z} at {step}"
+                        map.is_ticking_ready((x, z)),
+                        map.get(&(x, z)).is_some_and(|c| c.lit) && surr,
+                        "is_ticking_ready {x},{z} at {step}"
                     );
                 }
             }

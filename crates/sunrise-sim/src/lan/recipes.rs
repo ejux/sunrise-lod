@@ -238,6 +238,7 @@ fn project_book_recipe(recipe: &ResolvedRecipe) -> BookRecipe {
                     height,
                     cells,
                     result,
+                    mirrored: _,
                 } => BookRecipeKind::Shaped {
                     width: *width,
                     height: *height,

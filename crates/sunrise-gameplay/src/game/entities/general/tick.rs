@@ -25,7 +25,7 @@ use sunrise_sim::join_seq::JoinSeq;
 struct GeneralTickPass<'a> {
     born: JoinSeq,
     catalog: &'a GeneralTypeCatalog,
-    subscribed: &'a [bool],
+    subscribed: &'a [(bool, Option<mod_api::EntityTypeKey>)],
     epoch: Option<mod_api::WorldEpoch>,
     round: TickRound,
 }
@@ -89,7 +89,7 @@ impl ServerGame<'_> {
         foreign.clear();
         for index in 0..total {
             let row = &self.common.entities.general.rows[index];
-            if row.join >= born {
+            if row.core.join >= born {
                 continue;
             }
             if let Some(vehicle) = row.mount {
@@ -105,7 +105,10 @@ impl ServerGame<'_> {
                     }
                     foreign.push((depth, row.vehicle_order, index));
                 }
-            } else if entity_ticking(row.position.x.floor() as i32, row.position.z.floor() as i32) {
+            } else if entity_ticking(
+                row.core.position.x.floor() as i32,
+                row.core.position.z.floor() as i32,
+            ) {
                 self.tick_general_branch(index, None, &mut pass);
             }
         }
@@ -116,10 +119,10 @@ impl ServerGame<'_> {
             if self.common.general_row(vehicle).is_some() {
                 continue;
             }
-            let root = self.native_root_vehicle_id(row.id, Target::General(row.id));
+            let root = self.native_root_vehicle_id(row.core.id, Target::General(row.core.id));
             if self.entity(vehicle).is_none() {
                 if !self.common.persist.off_level.contains_key(&vehicle) {
-                    self.dismount_general(row.id, vehicle);
+                    self.dismount_general(row.core.id, vehicle);
                 }
                 continue;
             }
@@ -169,13 +172,13 @@ impl ServerGame<'_> {
         pass: &mut GeneralTickPass<'_>,
     ) -> Option<u32> {
         let row = &self.common.entities.general.rows[index];
-        if row.join >= pass.born
+        if row.core.join >= pass.born
             || self.common.entities.general.riders.ticked[index]
             || !general_row_live(self, index, mount)
         {
             return None;
         }
-        let (id, slot) = (row.id, row.type_slot);
+        let (id, slot) = (row.core.id, row.type_slot);
         // A callback can dismount a passenger, but cannot make it tick again
         // if its new root/seat is reached later in this pass.
         self.common.entities.general.riders.ticked[index] = true;
@@ -195,10 +198,10 @@ impl ServerGame<'_> {
             }
         }
         if ticks {
-            if pass.subscribed.get(slot).copied().unwrap_or(false)
+            if let Some(&(true, kind_key)) = pass.subscribed.get(slot)
                 && let Some(epoch) = pass.epoch
             {
-                self.dispatch_general_tick(kind, epoch, id);
+                self.dispatch_general_tick(kind, kind_key, epoch, id);
             }
             if pass.round.post() {
                 self.native_tick_post_one(&pass.round, id, kind);
@@ -219,11 +222,20 @@ impl ServerGame<'_> {
             .contains(&id)
             && let Some(seat) = self.general_seat(id, false)
         {
+            use sunrise_gameplay_common::game::{
+                native_hooks::rider_position::GameHooks as _, seats_common::Seat,
+            };
+            let slot = self.common.entities.general.rows[index].type_slot;
             let mut at = 0;
-            while let Some(mob) = self.common.entities.mobs.get_mut(at) {
+            while let Some(mob) = self.common.entities.mobs.get(at) {
                 if !mob.removed && mob.extra.mount == Some(id) {
-                    seat.position_mob(mob);
-                    let rider = mob.id;
+                    let rider = mob.core.id;
+                    let position = self.rider_position_override(slot, id, rider);
+                    let mob = &mut self.common.entities.mobs[at];
+                    match position {
+                        Some(position) => Seat::place_mob(mob, position),
+                        None => seat.position_mob(mob),
+                    }
                     self.snap_mob_passengers(rider);
                 }
                 at += 1;
@@ -242,7 +254,7 @@ impl ServerGame<'_> {
     ) {
         let min_y = self.common.world.layout().min_y();
         let row = &mut self.common.entities.general.rows[index];
-        let id = row.id;
+        let id = row.core.id;
         let bounds = sunrise_gameplay_common::game::entity::Entity::bounds(row);
         let (_, height) = general_type_catalog().dimensions(row.type_slot);
         let alive = row.base_tick(
@@ -271,24 +283,37 @@ impl ServerGame<'_> {
             }
             return;
         }
-        // General entities lack a hurt Part, so only the fire timer changes here.
-        if row.base.fire_ticks > 0 {
-            row.base.fire_ticks = if general_type_catalog().fire_immune(row.type_slot) {
-                0
-            } else {
-                row.base.fire_ticks - 1
-            };
+        // `Entity.baseTick`: clear fire on immune types; otherwise hurt every twentieth
+        // tick outside lava, then count down the (possibly changed) remaining fire time.
+        let fire_ticks = row.base.fire_ticks;
+        if fire_ticks <= 0 {
+            return;
         }
+        if general_type_catalog().fire_immune(row.type_slot) {
+            row.base.fire_ticks = 0;
+            return;
+        }
+        if fire_ticks % 20 == 0 && !row.fluids.in_lava {
+            let source = sunrise_sim::health::HurtSource {
+                damage_type: "minecraft:on_fire",
+                causing: 0,
+                direct: 0,
+                position: None,
+                direct_type: None,
+            };
+            self.hurt_general_row_by(id, 1.0, source, false);
+        }
+        self.common.entities.general.rows[index].base.fire_ticks -= 1;
     }
 
     fn position_general_row(&mut self, index: usize) {
         let row = &self.common.entities.general.rows[index];
         let Some(vehicle) = row.mount else { return };
-        let at = self.general_passenger_position(vehicle, row.id);
+        let at = self.general_passenger_position(vehicle, row.core.id);
         if let Some(at) = at {
             let row = &mut self.common.entities.general.rows[index];
-            let (id, before) = (row.id, row.position);
-            row.position = at;
+            let (id, before) = (row.core.id, row.core.position);
+            row.core.position = at;
             row.fall_distance = 0.0;
             self.entity_section_step(id, [before.x, before.y, before.z], [at.x, at.y, at.z]);
         }
@@ -296,10 +321,16 @@ impl ServerGame<'_> {
 
     /// One row's subscribed behavior, contained: the dispatch runs in a
     /// transaction. A panic aborts the row's writes without unbalancing the pass.
-    fn dispatch_general_tick(&mut self, kind: &str, epoch: mod_api::WorldEpoch, id: u32) {
+    fn dispatch_general_tick(
+        &mut self,
+        kind: &str,
+        kind_key: Option<mod_api::EntityTypeKey>,
+        epoch: mod_api::WorldEpoch,
+        id: u32,
+    ) {
         let failures = mod_api::runtime::isolated_failures();
         let _ = self.storage_transaction(|game, _| {
-            game.tick_general_row_scoped(kind, EntityRef::new(epoch, id));
+            game.tick_general_row_scoped(kind, kind_key, EntityRef::new(epoch, id));
             if mod_api::runtime::isolated_failures() == failures {
                 Ok(())
             } else {
@@ -309,20 +340,28 @@ impl ServerGame<'_> {
     }
 }
 
-/// Whether each type slot has a part subscribed to the tick hook: nothing
-/// at all when no part anywhere subscribes (the dispatch's own bit check),
-/// so a parts-free world resolves nothing.
-fn general_tick_subscribed(catalog: &GeneralTypeCatalog) -> Vec<bool> {
+/// Whether each type slot has a part subscribed to the tick hook, together
+/// with its resolved entity-type key: nothing at all when no part anywhere
+/// subscribes (the dispatch's own bit check), so a parts-free world resolves
+/// nothing.
+fn general_tick_subscribed(
+    catalog: &GeneralTypeCatalog,
+) -> Vec<(bool, Option<mod_api::EntityTypeKey>)> {
     if !mod_api::__private::has_part_hook(mod_api::HookId::GeneralEntityTick) {
         return Vec::new();
     }
     (0..catalog.len())
         .map(|slot| {
-            mod_api::__private::entity_part_hooked(
+            let id = catalog.key(slot);
+            let subscribed = mod_api::__private::entity_part_hooked(
                 mod_api::HookId::GeneralEntityTick,
                 "general_entity_tick",
-                catalog.key(slot),
-            )
+                id,
+            );
+            let key = subscribed
+                .then(|| mod_api::__private::resolved_entity_type_key(id))
+                .flatten();
+            (subscribed, key)
         })
         .collect()
 }
@@ -334,7 +373,11 @@ fn general_tick_subscribed(catalog: &GeneralTypeCatalog) -> Vec<bool> {
 /// reorders the storage, so an index read now is the row it names.
 fn general_row_live(game: &crate::game::ServerGame<'_>, index: usize, mount: Option<u32>) -> bool {
     game.entities.general.rows.get(index).is_some_and(|row| {
-        row.mount == mount && !game.persist.removals.contains(&Target::General(row.id))
+        row.mount == mount
+            && !game
+                .persist
+                .removals
+                .contains(&Target::General(row.core.id))
     })
 }
 

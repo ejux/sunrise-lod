@@ -352,6 +352,7 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             let mut owner = self.player_owner(Some(&stack));
+            owner.entity_id = u32::try_from(self.own_entity_id()).ok();
             // The other hand may hold an equal stack: only the used
             // hand's item is in use, only the main hand's selected.
             owner.using_this_item &= used_hand == Some(hand);

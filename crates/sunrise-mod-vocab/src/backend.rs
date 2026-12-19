@@ -241,6 +241,39 @@ impl HostSide<'_> {
     }
 }
 
+/// A mutable host on either logical side (`&mut dyn ServerHost`, `&mut dyn ClientHost`,
+/// `&mut HostSide<'_>`, or a concrete `ServerHost`). Passed to handle operations that act on
+/// both sides, such as [`PlayerRef::anvil_update`], [`LevelRef::check_light`], and [`EntityRef`]
+/// movement writes.
+pub trait HostSideMut {
+    /// Borrows the active hook host with its logical side.
+    fn host_side_mut(&mut self) -> HostSide<'_>;
+}
+
+impl<H: ServerHost> HostSideMut for H {
+    fn host_side_mut(&mut self) -> HostSide<'_> {
+        HostSide::Server(self)
+    }
+}
+
+impl HostSideMut for dyn ServerHost + '_ {
+    fn host_side_mut(&mut self) -> HostSide<'_> {
+        HostSide::Server(self)
+    }
+}
+
+impl HostSideMut for dyn ClientHost + '_ {
+    fn host_side_mut(&mut self) -> HostSide<'_> {
+        HostSide::Client(self)
+    }
+}
+
+impl HostSideMut for HostSide<'_> {
+    fn host_side_mut(&mut self) -> HostSide<'_> {
+        self.reborrow()
+    }
+}
+
 /// The write backend behind `host`, or `None` where the host has none; the
 /// caller answers its typed refusal instead of running on.
 // hidden: a game-side helper, not part of the mod authoring API
@@ -279,6 +312,9 @@ macro_rules! host_attachment_store {
             }
             fn queue_sync(&mut self, holder: Holder, key: &AttachmentStoreKey<'_>) -> AttachmentResult<()> {
                 self.attachments().queue_sync(holder, key)
+            }
+            fn decode_context(&mut self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+                self.attachments().decode_context()
             }
         }
     )+ };

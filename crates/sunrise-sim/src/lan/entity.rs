@@ -1294,6 +1294,9 @@ pub struct Entities {
     /// Tests: force the send strategy.
     #[cfg(test)]
     send_apart_always: Option<bool>,
+    /// Context passed to persistence and sync attachment codecs when
+    /// projecting initial synced attachments during entity pairing.
+    pub attachment_codec_context: sunrise_mod_runtime::attachments::SharedCodecContext,
 }
 
 /// The isolated send benchmark regresses at 120 viewers, but consistently improves
@@ -1412,14 +1415,17 @@ pub fn report_attachment_sync_refusal(
     log::warn!("Sunrise: attachment sync for {holder:?} not sent: {error}");
 }
 
-fn capture_attachment_projection() -> impl Fn(
+fn capture_attachment_projection(
+    codec_context: sunrise_mod_runtime::attachments::SharedCodecContext,
+    initial: bool,
+) -> impl Fn(
     AttachmentHolder,
     &mod_api::JavaString,
     &mod_api::JavaString,
     AttachmentSyncInput<'_>,
 ) -> Option<mod_api::Compound>
 + Sync {
-    let project = mod_api::__private::attachment_sync_projection();
+    let project = mod_api::__private::attachment_sync_projection(codec_context, initial);
     move |holder, namespace, name, input| match project(namespace, name, input) {
         Ok(value) => value,
         Err(error) => {
@@ -1438,12 +1444,14 @@ fn capture_attachment_projection() -> impl Fn(
 
 pub fn project_attachment_sync(
     holder: AttachmentHolder,
+    codec_context: sunrise_mod_runtime::attachments::SharedCodecContext,
+    initial: bool,
 ) -> impl FnMut(
     &mod_api::JavaString,
     &mod_api::JavaString,
     AttachmentSyncInput<'_>,
 ) -> Option<mod_api::Compound> {
-    let project = capture_attachment_projection();
+    let project = capture_attachment_projection(codec_context, initial);
     move |namespace, name, input| project(holder, namespace, name, input)
 }
 
@@ -1602,7 +1610,7 @@ impl Entities {
         attachments: Option<&InitialAttachmentLookup<'_>>,
         mut kind: impl FnMut(&str) -> Option<i32>,
     ) {
-        let project = capture_attachment_projection();
+        let project = capture_attachment_projection(self.attachment_codec_context.clone(), true);
         for e in entities {
             if self.states.contains_key(&e.id) {
                 continue;
@@ -1816,8 +1824,14 @@ impl Entities {
                 self.moved.push(index);
             }
             self.is_moved.push(moved);
-            self.quiet
-                .push(!moved && !s.added && e.idle && !e.needs_sync && e.leash == s.leash);
+            self.quiet.push(
+                !moved
+                    && !s.added
+                    && e.idle
+                    && !e.needs_sync
+                    && !e.sync_velocity
+                    && e.leash == s.leash,
+            );
             let at = (
                 (e.position[0].floor() as i32) >> 4,
                 (e.position[2].floor() as i32) >> 4,
@@ -2070,7 +2084,7 @@ impl Entities {
         active: &[usize],
         attachments: Option<&InitialAttachmentLookup<'_>>,
     ) {
-        let project = capture_attachment_projection();
+        let project = capture_attachment_projection(self.attachment_codec_context.clone(), true);
         for &index in active {
             let e = entities[self.probes[index].input as usize];
             let s = self.states.at_mut(self.states.slot_of_index(index));
@@ -2090,7 +2104,7 @@ impl Entities {
                 // ChunkMap.tick: sendChanges for an entity that changed
                 // section, needs sync or is in entity-ticking range. An idle
                 // one's update clock stands still and its changes wait.
-                if e.idle && !self.is_moved[index] && !e.needs_sync {
+                if e.idle && !self.is_moved[index] && !e.needs_sync && !e.sync_velocity {
                     s.send_leash(e, &mut self.packets);
                 } else {
                     s.send_changes(e, riding, &mut self.packets);
@@ -2182,6 +2196,7 @@ impl Entities {
             synced: synced_ranges,
             flags,
             probes,
+            attachment_codec_context,
             ..
         } = self;
         let mut laps = crate::spans::laps();
@@ -2212,7 +2227,7 @@ impl Entities {
                         .iter()
                         .any(|&(after, through)| e.id > after && e.id <= through);
                 if !s.added || m.synced {
-                    if e.idle && !is_moved[m.index] && !e.needs_sync {
+                    if e.idle && !is_moved[m.index] && !e.needs_sync && !e.sync_velocity {
                         s.send_leash(e, &mut packets);
                     } else {
                         s.send_changes(e, riding, &mut packets);
@@ -2236,7 +2251,7 @@ impl Entities {
         // Only a new, eligible negotiated tracker causes an encode. Mod codecs
         // run on the server owner; parallel packet assembly consumes only bytes.
         if attachments.is_some() && viewers.iter().any(|v| v.attachment_sender.is_some()) {
-            let project = capture_attachment_projection();
+            let project = capture_attachment_projection(attachment_codec_context.clone(), true);
             for m in &made {
                 if let (Some(pairing), Some(kind)) = (&m.pairing, m.state.kind)
                     && viewers.iter().zip(&*flags).any(|(v, flags)| {
@@ -2305,9 +2320,9 @@ mod send_bench;
 pub(super) fn with_synced_tags(names: &'static [&'static str], run: impl FnOnce()) {
     with_synced_tags_codec(
         names,
-        mod_api::AttachmentCodec {
-            encode: |value| Ok(value.clone()),
-            decode: |value| Ok(value.clone()),
+        mod_api::AttachmentSyncCodec {
+            encode: |value, _, _| Ok(Some(value.clone())),
+            decode: |value, _| Ok(value.clone()),
         },
         run,
     );
@@ -2316,12 +2331,12 @@ pub(super) fn with_synced_tags(names: &'static [&'static str], run: impl FnOnce(
 #[cfg(test)]
 fn with_synced_tags_codec(
     names: &'static [&'static str],
-    codec: mod_api::AttachmentCodec<mod_api::Compound>,
+    codec: mod_api::AttachmentSyncCodec<mod_api::Compound>,
     run: impl FnOnce(),
 ) {
     struct Declare(
         &'static [&'static str],
-        mod_api::AttachmentCodec<mod_api::Compound>,
+        mod_api::AttachmentSyncCodec<mod_api::Compound>,
     );
     #[mod_api::__subscriptions]
     impl mod_api::Hooks for Declare {
@@ -3936,14 +3951,15 @@ mod tests {
         OWNER.set(true);
         with_synced_tags_codec(
             &["test:fuel", "test:blob", "test:refused"],
-            mod_api::AttachmentCodec {
-                encode: |value| {
+            mod_api::AttachmentSyncCodec {
+                encode: |value, _, initial| {
+                    assert!(initial, "pairing snapshot must pass initial = true");
                     OWNER
                         .get()
-                        .then(|| value.clone())
+                        .then(|| Some(value.clone()))
                         .ok_or(mod_api::AttachmentError::Encode)
                 },
-                decode: |value| Ok(value.clone()),
+                decode: |value, _| Ok(value.clone()),
             },
             assert_pairing_attachment_sync,
         );

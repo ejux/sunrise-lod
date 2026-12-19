@@ -34,8 +34,13 @@ impl ListenIndex {
             .iter()
             .map(|table| {
                 let mut bits = Vec::new();
-                for key in table.iter().flat_map(|table| table.block_keys.keys()) {
-                    set(&mut bits, *key);
+                for (slot, entry) in table
+                    .iter()
+                    .flat_map(|table| table.block_keys.iter().enumerate())
+                {
+                    if entry.is_some() {
+                        set(&mut bits, crate::BlockKey(slot as u32));
+                    }
                 }
                 (!bits.is_empty()).then(|| bits.into_boxed_slice())
             })
@@ -44,13 +49,19 @@ impl ListenIndex {
         let resistance = hooks
             .get(HookId::ExplosionResistance as usize)
             .and_then(Option::as_ref);
-        for (key, entry) in resistance.iter().flat_map(|table| &table.block_keys) {
+        for (slot, entry) in resistance
+            .iter()
+            .flat_map(|table| table.block_keys.iter().enumerate())
+        {
+            let Some(entry) = entry else {
+                continue;
+            };
             if !entry
                 .parts()
                 .iter()
                 .all(|a| a.part.explosion_resistance_is_pure())
             {
-                set(&mut impure, *key);
+                set(&mut impure, crate::BlockKey(slot as u32));
             }
         }
         Self {
@@ -219,7 +230,8 @@ impl BlockHookParts {
 impl HookParts {
     /// Prepared subscribers for an API block key; missing keys have no subscribers.
     pub fn block_key(&self, key: Option<crate::BlockKey>) -> &[Attached<dyn BlockPart>] {
-        key.and_then(|key| self.block_keys.get(&key))
+        key.and_then(|key| self.block_keys.get(key.0 as usize))
+            .and_then(Option::as_ref)
             .map_or(&[], BlockHookParts::parts)
     }
     /// Parts for a checked API state. Key lookup does not depend on world state numbers.
@@ -232,7 +244,7 @@ impl HookParts {
         let key = state.block();
         let definition = blocks.definitions.get(key.0 as usize)?;
         definition.property(state.ordinal(), "").ok()?;
-        self.block_keys.get(&key)
+        self.block_keys.get(key.0 as usize)?.as_ref()
     }
 }
 

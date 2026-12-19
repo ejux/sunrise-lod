@@ -1,6 +1,7 @@
 //! The creaking heart block entity in the game: `mobs::creaking_heart`
 //! ticks each heart (spawning, letting go of and bleeding for its creaking)
 //! and this applies what it reports to the world, the mobs and the speakers.
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use std::sync::Arc;
 use sunrise_core::{
     geometry::Vec3,
@@ -45,13 +46,16 @@ impl HeartHost for Host<'_> {
     fn mob(&self, id: u32) -> Option<&Mob> {
         match self.slot(id) {
             Some(slot) => Some(&self.mobs[slot]),
-            None => self.added.iter().find(|m| m.id == id && !m.removed),
+            None => self.added.iter().find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_mut(&mut self, id: u32) -> Option<&mut Mob> {
         match self.slot(id) {
             Some(slot) => Some(&mut self.mobs[slot]),
-            None => self.added.iter_mut().find(|m| m.id == id && !m.removed),
+            None => self
+                .added
+                .iter_mut()
+                .find(|m| m.core.id == id && !m.removed),
         }
     }
     fn mob_for_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
@@ -68,7 +72,7 @@ impl HeartHost for Host<'_> {
         self.creaking.clone()
     }
     fn create_mob(&mut self, kind: Arc<MobType>, at: Vec3) -> Mob {
-        *self.next_entity += 1;
+        advance_entity_id_counter(self.next_entity);
         // A new entity's random is its own (Mob::new seeds it).
         Mob::new(*self.next_entity, kind, at, 0.0)
     }
@@ -108,50 +112,51 @@ impl crate::game::ServerGame<'_> {
             &mut Vec<HeartEvent>,
         ),
     ) -> Result<()> {
-        let mut mobs = self.common.entities.mobs.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        let mut uuids = std::mem::take(&mut self.common.persist.uuids);
-        let mut next_entity = self.server.next_entity;
-        let mut random = self.common.world.random.clone();
-        let spawning = self.spawning_monsters();
-        let creaking = self
-            .common
-            .res
-            .mob_types()
-            .get("minecraft:creaking")
-            .cloned();
-        let player_uuid = self.common.level.player_uuid;
-        let snapshot: Vec<_> = if others {
-            mobs.iter()
-                .map(|m| seen(m, player_uuid, world_items!(self)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut events = Vec::new();
-        let index = std::cell::RefCell::new(std::mem::take(&mut self.common.mob_index));
-        let (added, index) = {
-            let w = others.then(|| self.mob_world_base(&snapshot));
-            let mut host = Host {
-                mobs: &mut mobs,
-                added: Vec::new(),
-                uuids: &mut uuids,
-                creaking,
-                next_entity: &mut next_entity,
-                spawning,
-                index,
-            };
-            f(heart, w.as_ref(), &mut random, &mut host, &mut events);
-            (host.added, host.index.into_inner())
-        };
-        // The heart's additions go after every slot the index holds.
-        self.common.mob_index = index;
-        mobs.extend(added);
-        self.common
-            .entities
-            .mobs
-            .restore(mobs, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        let (uuids, next_entity, random, events, _snapshot) = self.with_lifted_mobs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, mobs| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                let mut uuids = std::mem::take(&mut game.common.persist.uuids);
+                let mut next_entity = game.server.next_entity;
+                let mut random = game.common.world.random.clone();
+                let spawning = game.spawning_monsters();
+                let creaking = game
+                    .common
+                    .res
+                    .mob_types()
+                    .get("minecraft:creaking")
+                    .cloned();
+                let player_uuid = game.common.level.player_uuid;
+                let snapshot: Vec<_> = if others {
+                    mobs.iter()
+                        .map(|m| seen(m, player_uuid, world_items!(game)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut events = Vec::new();
+                let index = std::cell::RefCell::new(std::mem::take(&mut game.common.mob_index));
+                let (added, index) = {
+                    let w = others.then(|| game.mob_world_base(&snapshot));
+                    let mut host = Host {
+                        mobs,
+                        added: Vec::new(),
+                        uuids: &mut uuids,
+                        creaking,
+                        next_entity: &mut next_entity,
+                        spawning,
+                        index,
+                    };
+                    f(heart, w.as_ref(), &mut random, &mut host, &mut events);
+                    (host.added, host.index.into_inner())
+                };
+                // The heart's additions go after every slot the index holds.
+                game.common.mob_index = index;
+                mobs.extend(added);
+                (uuids, next_entity, random, events, snapshot)
+            },
+        );
         self.common.persist.uuids = uuids;
         self.server.next_entity = next_entity;
         self.common.world.random = random;
@@ -188,7 +193,7 @@ impl crate::game::ServerGame<'_> {
     /// After `Creaking.hurtServer` posts ENTITY_ACTION, check the live protector, let
     /// a player-credited hit reach the heart, then play the mob's hurt sound.
     pub fn creaking_hurt(&mut self, home: [i32; 3], id: u32, by_player: bool) {
-        let Some(join) = self.common.mob_object(id).map(|m| m.join) else {
+        let Some(join) = self.common.mob_object(id).map(|m| m.core.join) else {
             return;
         };
         let [x, y, z] = home;
@@ -229,7 +234,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id && m.join == join && !m.removed)
+                .find(|m| m.core.id == id && m.core.join == join && !m.removed)
         {
             let mut events = Vec::new();
             sunrise_sim::mobs::creaking::sway(mob, &mut events);

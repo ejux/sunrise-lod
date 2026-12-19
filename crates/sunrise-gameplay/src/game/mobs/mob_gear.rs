@@ -75,7 +75,13 @@ impl ServerGame<'_> {
     pub fn enchant_item(&mut self, id: u32, slot: usize, special: f32) {
         let items = server_world_items!(self);
         let enchantments = &server_world_stations!(self).enchantments;
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         let Some(stack) = sunrise_sim::mobs::finalize::item_stack(m, slot) else {
@@ -107,15 +113,21 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
-            .map(|m| [m.position.x, m.position.y, m.position.z])
+            .find(|m| m.core.id == id)
+            .map(|m| [m.core.position.x, m.core.position.y, m.core.position.z])
         else {
             return;
         };
         let special = self.local_difficulty(pos).special();
         let items = server_world_items!(self);
         let enchantments = &server_world_stations!(self).enchantments;
-        let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return;
         };
         let enchant = m.random.next_float() <= odds;
@@ -232,7 +244,7 @@ mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap();
             assert_eq!(gear::level(m, MAIN, "minecraft:multishot"), 1);
             assert_eq!(gear::level(m, MAIN, "minecraft:quick_charge"), 0);

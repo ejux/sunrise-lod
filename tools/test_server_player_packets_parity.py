@@ -58,7 +58,7 @@ def main():
                             '-cp', str(classes) + os.pathsep + cp, 'dev.sunriselab.parity.' + ORACLE,
                             scratch, vanilla], cwd=scratch, env=env, stdout=log,
                            stderr=subprocess.STDOUT, timeout=180, check=True)
-        oracle_harness.run_logged([lab.parity_fixtures(),
+        oracle_harness.run_tests([lab.parity_fixtures(),
                                    TEST, '--exact', '--ignored', '--nocapture'],
                                   build, 'rust', env=env)
     expected, actual = (json.loads(path.read_text(encoding='utf-8')) for path in (vanilla, rust))

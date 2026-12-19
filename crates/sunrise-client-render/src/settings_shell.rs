@@ -4,10 +4,9 @@
 //!
 //! A new screen implements [`Screen`], describing its rows from the settings, and [`Shell`] does
 //! everything else: drawing, clicks, one scroll path, a controller's focus and its declared
-//! buttons, keys and each row's description (`extras_ui` is the smallest; `graphics_ui` has
-//! pages, sliders, costs and Undo; `controller_ui` has bindings, [`Value::Binding`], whose wait
-//! for a button or a key the shell runs; `shader_ui` has pages read from a shader pack, rows that
-//! link to pages out of the page list, and Apply; `sunrise_ui` hosts other screens' rows). A page
+//! buttons, keys and each row's description (`extras_ui` is the smallest; `shader_ui` has pages
+//! read from a shader pack, rows that link to pages out of the page list, and Apply;
+//! `sunrise_ui` hosts other screens' rows). A page
 //! list with more pages than the column has room for scrolls, or, when it has section lines,
 //! collapses its last section into one `‹ Name ›` row (`hud_kit::tabs`), leaving none out.
 use crate::{
@@ -46,12 +45,6 @@ const NOTE_LINE_H: f32 = 10.0;
 /// The strip's text from its left edge, and its first line (the name) from its top.
 const DOCK_INSET: f32 = 12.0;
 const DOCK_NAME_Y: f32 = 8.0;
-/// A cost's square before the name: its side, how far down it sits, and the name after it.
-const COST_SQUARE: f32 = 4.0;
-const COST_SQUARE_Y: f32 = 10.0;
-const COST_NAME_X: f32 = 8.0;
-/// What the strip keeps clear at its right of a name with its cost.
-const COST_LINE_SLACK: f32 = 32.0;
 /// A taller strip leaves the list at least this high.
 const MIN_LIST_H: f32 = 60.0;
 /// From one place in the page list to the next.
@@ -1306,8 +1299,6 @@ pub(crate) struct Row<R> {
     pub(crate) live: bool,
     /// Why it can't be used now: shown in the strip, greyed, instead of what it does.
     pub(crate) why: Option<String>,
-    /// What it costs, beside its name in the strip.
-    pub(crate) cost: Option<style::Cost>,
 }
 impl<R> Row<R> {
     pub(crate) fn new(id: R, name: String, value: Value) -> Self {
@@ -1319,7 +1310,6 @@ impl<R> Row<R> {
             chosen: None,
             live: true,
             why: None,
-            cost: None,
         }
     }
     pub(crate) fn about(mut self, about: String) -> Self {
@@ -1336,10 +1326,6 @@ impl<R> Row<R> {
         self.why = why;
         self
     }
-    pub(crate) fn cost(mut self, cost: style::Cost) -> Self {
-        self.cost = Some(cost);
-        self
-    }
     /// The same row under another screen's id (a screen that hosts another's rows).
     pub(crate) fn map_id<T>(self, id: impl FnOnce(R) -> T) -> Row<T> {
         Row {
@@ -1350,7 +1336,6 @@ impl<R> Row<R> {
             chosen: self.chosen,
             live: self.live,
             why: self.why,
-            cost: self.cost,
         }
     }
     /// Its whole caption ("Name: value"), for the narrator and the widget tree.
@@ -2563,6 +2548,11 @@ impl<S: Screen> Shell<S> {
         row.binding()
             .is_some_and(|b| self.waiting == Some(b.capture))
     }
+    /// Returns the slider's mouse-held and keyboard-editing sprite marks, in that order.
+    fn slider_marks(&self, row: S::Row) -> (bool, bool) {
+        let focused = self.shows_focus(Target::Row(row));
+        (self.dragging == Some(row), focused && self.can_change_value)
+    }
     /// A row of the list at `y`; `pointer`: the cursor, while it is over the list.
     fn draw_row(
         &self,
@@ -2604,6 +2594,7 @@ impl<S: Screen> Shell<S> {
             crate::widgets::last_narratable(|n| n.hint = Some(hint.clone()));
             return;
         }
+        let (held, editing) = self.slider_marks(row.id);
         let view = RowView {
             label: &label,
             name: &row.name,
@@ -2619,8 +2610,8 @@ impl<S: Screen> Shell<S> {
             live: row.live,
             hover,
             focused,
-            held: self.dragging == Some(row.id),
-            editing: focused && self.can_change_value,
+            held,
+            editing,
             key: row.binding().map(|_| waits),
         };
         self::row(batch, atlas, cols, y, &view);
@@ -2640,7 +2631,7 @@ impl<S: Screen> Shell<S> {
         current: Option<S::Page>,
     ) {
         let cols = &view.cols;
-        let [x, y, w, _] = cols.dock;
+        let [x, y, _, _] = cols.dock;
         let left = x + DOCK_INSET;
         let top = y + DOCK_NAME_Y;
         let row = described.map(|i| &view.rows[i]);
@@ -2655,22 +2646,8 @@ impl<S: Screen> Shell<S> {
                 (page.name.as_str(), page.about.as_str())
             }
         };
-        match row.and_then(|row| row.cost) {
-            // Its cost in its colour, after a square of it.
-            Some(cost) => {
-                let line = format!("{name} · {}", lang::get(cost.label()));
-                let line = style::fit(atlas, &line, w - COST_LINE_SLACK);
-                let line = Text::literal(line).with_color(cost.rgb());
-                let square = [left, y + COST_SQUARE_Y, COST_SQUARE, COST_SQUARE];
-                style::fill(batch, atlas, square, style::cost_color(cost));
-                let after = left + COST_NAME_X;
-                batch.text_styled(atlas, &line, after, top, style::WHITE, true);
-            }
-            None => {
-                let name = Text::literal(name.to_owned());
-                batch.text_styled(atlas, &name, left, top, style::WHITE, true);
-            }
-        }
+        let name = Text::literal(name.to_owned());
+        batch.text_styled(atlas, &name, left, top, style::WHITE, true);
         // Labelled for the widget tree: what the strip says is what a test or an agent reads.
         crate::widgets::record(about, cols.dock, false);
         let color = if why.is_some() {
@@ -3436,17 +3413,9 @@ impl<S: Screen> Shell<S> {
         self.focus = focus;
         self.keyed = true;
     }
-    /// Left and Right move the focused slider.
-    pub(crate) fn changes_value(&self) -> bool {
-        self.can_change_value
-    }
     /// Undo shows: the screen changed something since it opened.
     pub(crate) fn changed(&self) -> bool {
         self.changed
-    }
-    /// The scrollbar is held.
-    pub(crate) fn scroller_held(&self) -> bool {
-        self.scroll.held()
     }
     /// The page shown while nothing is searched, as opened or picked.
     pub(crate) fn open_page(&self) -> Option<S::Page> {
@@ -3477,24 +3446,6 @@ impl<S: Screen> Shell<S> {
         lines
             .filter_map(|l| Some((l.page, view.rows[l.setting?].id)))
             .collect()
-    }
-    /// The page the plate is headed with.
-    pub(crate) fn current_page(&mut self, s: &Settings, size: (f32, f32)) -> Option<S::Page> {
-        let view = self.view(s, size);
-        self.current(&view)
-    }
-    /// Whether `row` is all in the list's view now.
-    pub(crate) fn in_view(&mut self, s: &Settings, size: (f32, f32), row: S::Row) -> bool {
-        let view = self.view(s, size);
-        let cols = view.cols;
-        let mut placed = self.placed(&view);
-        placed.any(|(r, y)| r.id == row && y >= cols.top && y + style::ROW <= cols.bottom)
-    }
-    /// Whether Tab reaches `row` now.
-    pub(crate) fn tab_reaches(&mut self, s: &Settings, size: (f32, f32), row: S::Row) -> bool {
-        let view = self.view(s, size);
-        let focusables = self.focusables(&view, false);
-        focusables.iter().any(|(t, _)| *t == Target::Row(row))
     }
     /// The row the shell's own focus is on.
     pub(crate) fn focused_row(&self) -> Option<S::Row> {

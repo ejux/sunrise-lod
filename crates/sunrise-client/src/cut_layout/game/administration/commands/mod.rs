@@ -732,21 +732,21 @@ pub(crate) mod global_selector_order_tests {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
                         .join_seq(),
                     Target::Stand(id) => game
                         .entities
                         .armor_stands
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
                         .join_seq(),
                     Target::Item(id) => game
                         .entities
                         .dropped
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .unwrap()
                         .join_seq(),
                     _ => panic!("actual admitted family"),

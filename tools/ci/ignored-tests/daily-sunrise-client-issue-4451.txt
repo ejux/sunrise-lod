@@ -17,12 +17,10 @@ sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_drains_behind_a_large_player_burst lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_drops_its_own_click_not_a_players_in_the_same_tick lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_ends_without_a_click_on_death_or_without_ticks lib daily resources
-sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_expiry_retires_only_its_queued_click lib daily child-process
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_follows_the_listener_decision lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_hits_the_entity_it_turned_to lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_reports_a_click_no_tick_took lib daily child-process
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_reports_the_pick_the_click_was_taken_with lib daily resources
-sunrise-client cut_layout::game::client_side::agent::face_pick_tests::attack_by_id_stop_retires_only_its_queued_click lib daily child-process
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::look_at_entity_replies_after_a_tick_pick_with_no_frame lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::look_at_entity_replies_with_the_entity_it_turned_to lib daily resources
 sunrise-client cut_layout::game::client_side::agent::face_pick_tests::look_at_entity_waits_for_a_running_turn lib daily resources
@@ -599,9 +597,6 @@ sunrise-client cut_layout::game::server_side::explosion::explosion_part_tests::b
 sunrise-client cut_layout::game::server_side::explosion::explosion_part_tests::block_parts_xp_and_explosion_contract lib daily resources
 sunrise-client cut_layout::game::server_side::explosion::shulker_lock_drop_tests::destruction_captures_the_external_shulker_lock_before_removal lib daily resources
 sunrise-client cut_layout::game::server_side::explosion::tests::rays_reusing_their_last_block_explode_what_each_step_did lib daily resources
-sunrise-client cut_layout::game::client_side::extras::mouse_tweaks::result_tests::a_chests_first_slot_keeps_its_own_item lib daily resources
-sunrise-client cut_layout::game::client_side::extras::mouse_tweaks::result_tests::a_predicted_take_carries_the_servers_result_and_empties_its_slot lib daily resources
-sunrise-client cut_layout::game::client_side::extras::mouse_tweaks::result_tests::the_wheel_finds_room_for_a_servers_crafting_result lib daily resources
 sunrise-client cut_layout::game::falling_air_tick_tests::loaded_air_is_discarded_on_first_actual_game_tick lib daily resources
 sunrise-client cut_layout::game::server_side::falling_blocks::geometry_tests::falling_model_cache_matches_direct_vertices lib daily resources
 sunrise-client cut_layout::game::server_side::falling_damage::helmet_tests::falling_impacts_wear_the_helmet_before_normal_armor_and_reduction lib daily resources

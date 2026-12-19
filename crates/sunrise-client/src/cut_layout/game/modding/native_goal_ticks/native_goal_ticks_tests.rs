@@ -150,7 +150,7 @@ pub(crate) fn zombie(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32,
     let mut m = Mob::new(id, kind, Vec3::new(at[0], at[1], at[2]), 0.0);
     m.ground.on_ground = true;
     game.entities.mobs.push(m);
-    let join = game.entities.mobs.last().unwrap().join;
+    let join = game.entities.mobs.last().unwrap().core.join;
     game.flush_resident_mob_parts(id, join);
 }
 
@@ -159,7 +159,7 @@ fn restage_and_flush_goals(game: &mut sunrise_gameplay::game::ServerGame<'_>, in
     let (id, join) = {
         let m = &mut game.entities.mobs[index];
         m.stage_mod_goals();
-        (m.id, m.join)
+        (m.core.id, m.core.join)
     };
     game.flush_resident_mob_parts(id, join);
 }
@@ -606,7 +606,7 @@ fn mob_of(game: &mut sunrise_gameplay::game::ServerGame<'_>, id: u32, kind: &str
     let mut m = Mob::new(id, kind, Vec3::new(at[0], at[1], at[2]), 0.0);
     m.ground.on_ground = true;
     game.entities.mobs.push(m);
-    let join = game.entities.mobs.last().unwrap().join;
+    let join = game.entities.mobs.last().unwrap().core.join;
     game.flush_resident_mob_parts(id, join);
 }
 
@@ -1366,8 +1366,8 @@ fn leap_trace(mod_goal: bool) -> Vec<[u64; 7]> {
         for _ in 0..40 {
             game.world.game_time += 1;
             game.tick_mobs().unwrap();
-            let wolf = game.entities.mobs.iter().find(|m| m.id == 70).unwrap();
-            let (p, v) = (wolf.position, wolf.velocity);
+            let wolf = game.entities.mobs.iter().find(|m| m.core.id == 70).unwrap();
+            let (p, v) = (wolf.core.position, wolf.core.velocity);
             trace.push([
                 p.x.to_bits(),
                 p.y.to_bits(),

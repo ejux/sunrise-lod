@@ -103,24 +103,30 @@ impl ClientGame<'_> {
             if &*m.kind.id != "minecraft:iron_golem" {
                 continue;
             }
-            let movement = m.position.subtract(m.previous);
+            let movement = m.core.position.subtract(m.previous);
             let moving =
                 movement.x * movement.x + movement.z * movement.z > f64::from(2.5000003E-7_f32);
             if moving && m.random.next_int_bound(5).unwrap_or(1) == 0 {
-                runners.push((m.position, movement, None, f64::from(m.width()), Some(i)));
+                runners.push((
+                    m.core.position,
+                    movement,
+                    None,
+                    f64::from(m.width()),
+                    Some(i),
+                ));
             }
         }
         for (i, m) in self.common.entities.mobs.iter().enumerate() {
             // Another player's fluids aren't known here: none where they stand.
             let feet = [
-                m.position.x.floor() as i32,
-                m.position.y.floor() as i32,
-                m.position.z.floor() as i32,
+                m.core.position.x.floor() as i32,
+                m.core.position.y.floor() as i32,
+                m.core.position.z.floor() as i32,
             ];
             if &*m.kind.id == "minecraft:iron_golem" {
                 continue;
             }
-            let movement = m.position.subtract(m.previous);
+            let movement = m.core.position.subtract(m.previous);
             if m.extra.sprinting
                 && !m.extra.crouching
                 && m.alive()
@@ -133,7 +139,7 @@ impl ClientGame<'_> {
                     .fluid_level
                     == 0
             {
-                runners.push((m.position, movement, None, f64::from(0.6f32), Some(i)));
+                runners.push((m.core.position, movement, None, f64::from(0.6f32), Some(i)));
             }
         }
         for (position, movement, support, width, mob) in runners {
@@ -161,7 +167,7 @@ impl ClientGame<'_> {
         let Some([x, y, z]) = self.entity_position(entity) else {
             return false;
         };
-        let Some([vx, vy, vz]) = self.entity_velocity(entity) else {
+        let Some([vx, vy, vz]) = self.entity_delta_movement(entity) else {
             return false;
         };
         let Some([min, max]) = self.entity_bounding_box(entity) else {
@@ -179,7 +185,7 @@ impl ClientGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(|m| m.ground.supporting_block)
                 .map(|p| [p.x, p.y, p.z]),
             _ => None,
@@ -326,7 +332,7 @@ impl ClientGame<'_> {
                 swirl(
                     &mut self.client.particles.0,
                     &level,
-                    m.position,
+                    m.core.position,
                     size,
                     &list,
                     false,
@@ -338,7 +344,7 @@ impl ClientGame<'_> {
                 swirl(
                     &mut self.client.particles.0,
                     &level,
-                    m.position,
+                    m.core.position,
                     size,
                     list,
                     ambient,

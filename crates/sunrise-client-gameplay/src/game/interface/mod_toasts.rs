@@ -32,6 +32,12 @@ impl crate::game::ClientGame<'_> {
             .hold(mod_api::content::crash::current_native_mod(), held)
     }
 
+    /// `ScreensClientHost::visible_toasts`: the toasts of `ToastManager.visibleToasts` the last
+    /// toast draw put on screen, in its order.
+    pub(in crate::game) fn visible_toasts(&self) -> Vec<[f32; 4]> {
+        self.client.toast_manager.drawn.clone()
+    }
+
     /// Queue from a shared ClientHost without dispatching back into a running hook.
     pub fn add_toast(&self, request: ModToast) -> Result<(), AddToastError> {
         let title = to_engine(&request.title).map_err(AddToastError::Text)?;
@@ -97,17 +103,20 @@ impl crate::game::ClientGame<'_> {
         }
     }
 
+    /// The mod toast in `slot`; the rectangle drawn, `[x, y, width, height]`.
     pub(in crate::game::client_side) fn draw_mod_toast(
         &self,
         batch: &mut HudBatch,
         entry: &Entry,
         slot: usize,
-    ) {
+    ) -> [f32; 4] {
         let atlas = &self.client.gui.atlas;
         let [x, y] = entry
             .request
             .toast
             .draw_wrapped(&entry.layout, atlas, batch, slot);
+        let [width, height] = entry.layout.size();
+        let rect = [x, y, width, height];
         // AdvancementToast's icon: 16 pixels square at (8, 8).
         let (x, y) = (x + 8.0, y + 8.0);
         match &entry.request.icon {
@@ -115,5 +124,6 @@ impl crate::game::ClientGame<'_> {
             Some(Icon::Sprite(id)) => batch.sprite_scaled(atlas, id, x, y, 16.0, 16.0, u32::MAX),
             None => {}
         }
+        rect
     }
 }

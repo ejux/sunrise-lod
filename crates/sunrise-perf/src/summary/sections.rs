@@ -181,7 +181,7 @@ fn phases(
     } else {
         format!("{unit} phases")
     };
-    let cpu_width = if table.rows.iter().any(|row| row.cpu_ms.is_none()) {
+    let cpu_width = if ordered.iter().any(|(row, _)| row.cpu_ms.is_none()) {
         14
     } else {
         8

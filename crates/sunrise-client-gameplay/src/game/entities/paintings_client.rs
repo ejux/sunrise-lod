@@ -31,12 +31,12 @@ impl crate::game::ClientGame<'_> {
             if culling.hides_entity() {
                 continue;
             }
-            if let Some(resolved) = super::native_entity_renderers::painting_renderer() {
-                let entity_start = out.len();
-                self.mark_motion(
-                    entity_start,
-                    sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(p.id),
-                );
+            let resolved = super::native_entity_renderers::painting_renderer();
+            if resolved.is_some()
+                || super::native_render_state_modifiers::has_render_state_modifiers(
+                    "minecraft:painting",
+                )
+            {
                 let (lo, hi) = p.bounds();
                 let at = glam::DVec3::new(
                     (lo[0] + hi[0]) / 2.0,
@@ -49,7 +49,7 @@ impl crate::game::ClientGame<'_> {
                     2 => mod_api::Direction::North,
                     _ => mod_api::Direction::East,
                 };
-                let entity: mod_api::EntityRenderState =
+                let mut entity: mod_api::EntityRenderState =
                     mod_api::__private::built::EntityRenderState {
                         id: p.id,
                         partial,
@@ -71,33 +71,48 @@ impl crate::game::ClientGame<'_> {
                         }),
                         item_frame: None,
                         attachments: None,
+                        equipment: None,
                     }
                     .into();
-                let light = self.common.world.light(p.pos[0], p.pos[1], p.pos[2]);
-                let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-                if self.mod_entity_renderer_geometry(
-                    &resolved,
-                    &entity,
+                self.apply_render_state_modifiers(
                     "minecraft:painting",
-                    at - camera,
-                    Some(at),
-                    p.pos,
-                    packed,
-                    out,
-                ) {
-                    self.finish_entity_occlusion(culling, p, out, entity_start);
-                    continue;
+                    None,
+                    (p.id != 0).then_some(p.id),
+                    &mut entity,
+                );
+                if let Some(resolved) = resolved {
+                    let entity_start = out.len();
+                    self.mark_motion(
+                        entity_start,
+                        sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(p.id),
+                    );
+                    let light = self.common.world.light(p.pos[0], p.pos[1], p.pos[2]);
+                    let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+                    if self.mod_entity_renderer_geometry_prepared(
+                        &resolved,
+                        &entity,
+                        "minecraft:painting",
+                        at - camera,
+                        Some(at),
+                        camera,
+                        None,
+                        p.pos,
+                        packed,
+                        out,
+                    ) {
+                        self.finish_entity_occlusion(culling, p, out, entity_start);
+                        continue;
+                    }
                 }
             }
             let Some(back) = sprites.get("painting/back").copied() else {
                 continue;
             };
-            let asset = match p.asset.as_deref() {
-                Some(asset) => asset,
-                None => match world_paintings!(self).get(&p.variant) {
-                    Some(v) => v.asset.as_str(),
-                    None => continue,
-                },
+            let Some(asset) = p.asset.as_deref().or_else(|| {
+                let key = p.variant.as_deref()?;
+                world_paintings!(self).get(key).map(|v| v.asset.as_str())
+            }) else {
+                continue;
             };
             let Some(front) = sprites.get(&format!("painting/{asset}")).copied() else {
                 continue;

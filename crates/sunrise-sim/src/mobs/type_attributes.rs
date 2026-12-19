@@ -78,8 +78,8 @@ impl MobType {
         catalog: &Arc<Catalog>,
     ) {
         let fields = Self::catalog_fields(&attributes, catalog);
+        self.attribute_bounds = AttrBounds::of(catalog).with_defaults(&attributes);
         self.attributes = attributes;
-        self.attribute_bounds = AttrBounds::of(catalog);
         self.max_health = fields.max_health;
         self.speed = fields.speed;
         self.flying_speed = fields.flying_speed;
@@ -147,5 +147,52 @@ mod tests {
         let row = HashMap::from([("minecraft:armor_toughness".to_owned(), f64::NAN)]);
         kind.take_attribute_row(Arc::new(row), &catalog);
         assert_eq!(kind.armor_toughness, 0.0);
+    }
+
+    /// A type's default of an attribute reads the same through the pre-indexed defaults a load
+    /// builds as through its attribute map, and a type whose row a mod replaced keeps both in step.
+    #[test]
+    fn a_types_default_reads_the_same_through_the_index_and_the_map() {
+        use super::super::finalize::{Attr, default_value};
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("entity-types.json"),
+            r#"{"minecraft:zombie":{"width":0.6,"height":1.95,"eye_height":1.74,"category":"monster","fire_immune":false,"attributes":{"minecraft:max_health":20.0}}}"#,
+        )
+        .unwrap();
+        let catalog = catalog();
+        let types = super::super::MobTypes::load_for_server(root.path(), &catalog).unwrap();
+        let mob_of = |kind: &MobType| {
+            super::super::Mob::new(
+                1,
+                Arc::new(kind.clone()),
+                sunrise_core::geometry::Vec3::ZERO,
+                0.0,
+            )
+        };
+        let loaded = &types.types["minecraft:zombie"];
+        let mob = mob_of(loaded);
+        assert_eq!(default_value(&mob, Attr::MaxHealth), Some(20.0));
+        assert_eq!(default_value(&mob, Attr::Armor), None);
+        for attr in Attr::ALL {
+            assert_eq!(
+                default_value(&mob, attr),
+                loaded.attributes.get(attr.id()).copied(),
+                "{attr:?}"
+            );
+        }
+        let mut replaced = loaded.clone();
+        let row = HashMap::from([("minecraft:armor".to_owned(), 7.0)]);
+        replaced.take_attribute_row(Arc::new(row), &catalog);
+        let mob = mob_of(&replaced);
+        assert_eq!(default_value(&mob, Attr::Armor), Some(7.0));
+        assert_eq!(default_value(&mob, Attr::MaxHealth), None);
+        for attr in Attr::ALL {
+            assert_eq!(
+                default_value(&mob, attr),
+                replaced.attributes.get(attr.id()).copied(),
+                "{attr:?}"
+            );
+        }
     }
 }

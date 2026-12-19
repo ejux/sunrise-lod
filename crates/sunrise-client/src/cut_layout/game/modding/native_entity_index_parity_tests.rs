@@ -10,14 +10,14 @@ use sunrise_sim::join_seq::residency::table::EntityLookup;
 
 fn live_mob_ids(game: &sunrise_gameplay::game::ServerGame<'_>, expected: usize) -> HashSet<u32> {
     let mut ids = Vec::new();
-    ids.extend(game.entities.mobs.iter().map(|mob| mob.id));
+    ids.extend(game.entities.mobs.iter().map(|mob| mob.core.id));
     for dimension in [
         "minecraft:overworld",
         "minecraft:the_nether",
         "minecraft:the_end",
     ] {
         if let Some(parked) = game.server.levels.0.parked_of(dimension) {
-            ids.extend(parked.entities.mobs.iter().map(|mob| mob.id));
+            ids.extend(parked.entities.mobs.iter().map(|mob| mob.core.id));
         }
     }
     assert_eq!(ids.len(), expected, "no live body lost during travel");

@@ -71,7 +71,7 @@ pub fn sound(m: &Mob, what: &str) -> &'static str {
 /// `CopperGolem.setupAnimationStates` (client) and the sound of the head spin.
 pub fn ai_step(m: &mut Mob, _w: &MobWorld, events: &mut Vec<MobEvent>) {
     if animate(m) {
-        let at = [m.position.x, m.position.y, m.position.z];
+        let at = [m.core.position.x, m.core.position.y, m.core.position.z];
         events.push(MobEvent::LocalSound(sound(m, "spin"), at, 1.0, 1.0));
     }
 }
@@ -99,7 +99,7 @@ pub fn animate(m: &mut Mob) -> bool {
             } else if m.extra.ints[0] == 0 {
                 // The client entity's own random, not the server's.
                 let mut r =
-                    sunrise_core::random::LegacyRandom::new(i64::from(m.id) ^ i64::from(tick));
+                    sunrise_core::random::LegacyRandom::new(i64::from(m.core.id) ^ i64::from(tick));
                 m.extra.ints[0] = tick + 200 + r.next_int_bound(40).unwrap_or(0);
             }
             if tick == m.extra.ints[0] + 10 {
@@ -153,12 +153,12 @@ pub fn update_weathering(
     }
     if fully {
         let p = [
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ];
         if w.facts.is_air(w.world.block(p[0], p[1], p[2])) && lr.next_float() <= 0.0058 {
-            events.push(MobEvent::BecomeStatue { mob: m.id });
+            events.push(MobEvent::BecomeStatue { mob: m.core.id });
         }
     }
 }

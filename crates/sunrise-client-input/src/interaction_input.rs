@@ -44,6 +44,8 @@ pub trait InteractionWorld {
     fn pick(&mut self);
     fn use_delay(&self) -> u32;
     fn continue_attack(&mut self, down: bool);
+    /// handleKeybinds' `while (keyX.consumeClick()) {}` while an item is in use: a pending click taken without acting.
+    fn drained_click(&mut self, _button: Button) {}
 }
 
 /// Minecraft.startUseItem dispatches one hit result per hand. A passing
@@ -82,7 +84,9 @@ pub fn tick(world: &mut impl InteractionWorld) {
             if !world.consume_click(button) {
                 break;
             }
-            if !using {
+            if using {
+                world.drained_click(button);
+            } else {
                 match button {
                     Button::Attack => instant |= world.start_attack(),
                     Button::Use => world.start_use(false),
@@ -148,6 +152,8 @@ mod tests {
         events: Vec<&'static str>,
         use_attempts: Vec<bool>,
         callback: bool,
+        drained: u32,
+        release_clicks: u32,
         input: [KeyState; 3],
     }
     impl InteractionWorld for World {
@@ -166,6 +172,9 @@ mod tests {
         fn release_using(&mut self) {
             self.events.push("release");
             self.using = false;
+            for _ in 0..self.release_clicks {
+                self.input[Button::Attack as usize].click();
+            }
         }
         fn start_attack(&mut self) -> bool {
             self.events.push("attack");
@@ -187,6 +196,11 @@ mod tests {
         }
         fn continue_attack(&mut self, _: bool) {
             self.events.push("continue");
+        }
+        fn drained_click(&mut self, button: Button) {
+            if matches!(button, Button::Attack) {
+                self.drained += 1;
+            }
         }
     }
 
@@ -370,5 +384,31 @@ mod tests {
         world.events.clear();
         step(&mut world, false, false);
         assert_eq!(world.events, ["continue"]);
+    }
+
+    #[test]
+    fn drained_attack_clicks_are_reported_and_a_release_click_waits() {
+        let mut world = World {
+            using: true,
+            release_clicks: 1,
+            ..Default::default()
+        };
+        world.input[Button::Attack as usize].click();
+        world.input[Button::Attack as usize].click();
+        step(&mut world, false, false);
+        assert_eq!(world.drained, 2);
+        assert_eq!(world.events, ["release", "continue"]);
+        assert_eq!(world.input[Button::Attack as usize].pending_clicks(), 1);
+        world.events.clear();
+        step(&mut world, false, false);
+        assert_eq!(world.drained, 2);
+        assert_eq!(
+            world
+                .events
+                .iter()
+                .filter(|&&event| event == "attack")
+                .count(),
+            1
+        );
     }
 }

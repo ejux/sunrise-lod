@@ -880,9 +880,9 @@ mod custom_bundle_integration_tests {
                     .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
                 game.entities.dropped.clear();
                 game.spawn_item(updated, [4.5, 64.0, 4.5], [0.0; 3], 0);
-                let id = game.entities.dropped.last().unwrap().id;
+                let id = game.entities.dropped.last().unwrap().core.id;
                 assert!(game.hurt_item_entity(id, 10.0, "minecraft:on_fire", None, None, None));
-                assert!(game.entities.dropped.iter().all(|e| e.id != id));
+                assert!(game.entities.dropped.iter().all(|e| e.core.id != id));
                 assert_eq!(game.entities.dropped.len(), 1);
                 assert_eq!(&*game.entities.dropped[0].stack.item, "minecraft:arrow");
                 assert_eq!(game.entities.dropped[0].stack.count, 20);

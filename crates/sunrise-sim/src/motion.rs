@@ -217,12 +217,17 @@ impl MotionResources {
     }
     /// Load motion tables using the startup inventory for damage definitions.
     /// Finalize the attribute catalog before binding the player to its defaults.
+    ///
+    /// Replaceable (#7161): a mod's weave entry may take the motion tables as they load (a
+    /// movement-table library binding registered factors). So that one compiled copy stands for
+    /// every call, `finalize_attributes` is a plain function, not a closure.
+    #[sunrise_mod_api_macros::replaceable]
     pub fn load_with_conditions(
         root: &Path,
         assets: &Assets,
         facts: &crate::blocks::BlockFacts,
         conditions: &sunrise_world::conditions::LoadConditions,
-        finalize_attributes: impl FnOnce(Catalog) -> Result<Catalog>,
+        finalize_attributes: fn(Catalog) -> Result<Catalog>,
     ) -> Result<Self> {
         let (player_supplier, maximum_health, player_movement_speed) =
             player_init::load_player_attributes(root, finalize_attributes)?;
@@ -802,7 +807,7 @@ impl PlayerMotion {
     pub fn bounds(&self) -> Aabb {
         self.dimensions.bounds(self.position)
     }
-    pub fn attribute(&mut self, name: &str) -> Result<f64> {
+    pub fn attribute(&self, name: &str) -> Result<f64> {
         let key = self
             .attributes
             .key(name)
@@ -1801,7 +1806,7 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         ]
     }
 
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         [
             self.m.player.velocity.x,
             self.m.player.velocity.y,
@@ -1838,7 +1843,7 @@ impl mod_api::InsideEntityAccess for PlayerInsideAccess<'_, '_, '_, '_> {
         true
     }
 
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }

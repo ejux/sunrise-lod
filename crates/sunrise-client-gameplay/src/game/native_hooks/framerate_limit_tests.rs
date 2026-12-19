@@ -38,6 +38,15 @@ fn a_mods_frame_rate_takes_the_games_place() {
             assert_eq!(with(game, 1000), 260, "capped at unlimited");
             assert_eq!(with(game, 0), 0, "the frame is skipped");
             assert_eq!(with(game, -1), own, "no answer keeps the game's limit");
+            // The overlay names the mod when it lowered the limit, and nothing otherwise (#7242).
+            *answer.lock().unwrap() = 5;
+            assert_eq!(
+                game.framerate_limit_and_cap(),
+                (5, Some(crate::game::client_side::options::FrameCap::Mod))
+            );
+            *answer.lock().unwrap() = 120;
+            assert_eq!(game.framerate_limit_and_cap(), (120, None));
+            *answer.lock().unwrap() = -1;
             game.limit_frame(0);
         });
     });

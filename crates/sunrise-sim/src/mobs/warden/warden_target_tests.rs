@@ -95,10 +95,16 @@ fn the_warden_leaves_its_allies_and_invulnerable_mobs_alone() {
         let mut w = w.clone();
         w.player = Some(player.clone());
         w.teams = Arc::new(allied.clone());
-        assert!(!can_target(&w, warden.id, Who::Player), "an allied player");
-        assert!(!can_target(&w, warden.id, Who::Mob(2)), "an allied mob");
         assert!(
-            !can_target(&w, warden.id, Who::Mob(3)),
+            !can_target(&w, warden.core.id, Who::Player),
+            "an allied player"
+        );
+        assert!(
+            !can_target(&w, warden.core.id, Who::Mob(2)),
+            "an allied mob"
+        );
+        assert!(
+            !can_target(&w, warden.core.id, Who::Mob(3)),
             "an invulnerable mob"
         );
     });
@@ -109,10 +115,13 @@ fn the_warden_leaves_its_allies_and_invulnerable_mobs_alone() {
             let mut w = w.clone();
             w.player = Some(player);
             w.teams = Arc::new(alone.clone());
-            assert!(can_target(&w, warden.id, Who::Player), "a stranger");
-            assert!(can_target(&w, warden.id, Who::Mob(2)), "a stranger mob");
+            assert!(can_target(&w, warden.core.id, Who::Player), "a stranger");
             assert!(
-                !can_target(&w, warden.id, Who::Mob(3)),
+                can_target(&w, warden.core.id, Who::Mob(2)),
+                "a stranger mob"
+            );
+            assert!(
+                !can_target(&w, warden.core.id, Who::Mob(3)),
                 "an invulnerable mob"
             );
         });
@@ -142,17 +151,17 @@ fn an_allied_vibration_is_not_heard() {
             targetable: true,
             ..Context::default()
         };
-        let ally = heard_by(ctx, &teams, m.id);
+        let ally = heard_by(ctx, &teams, m.core.id);
         assert!(!ally.targetable, "the team mate is not one it may target");
         assert!(!can_receive_vibration(&m, 0, &ally), "an ally is unheard");
-        let stranger = heard_by(ctx, &w.teams, m.id);
+        let stranger = heard_by(ctx, &w.teams, m.core.id);
         assert!(stranger.targetable);
         assert!(
             can_receive_vibration(&m, 0, &stranger),
             "a stranger is heard"
         );
         // A source on no team at all: `teams_allied` needs both sides.
-        let none = heard_by(ctx, &Teams::default(), m.id);
+        let none = heard_by(ctx, &Teams::default(), m.core.id);
         assert!(can_receive_vibration(&m, 0, &none));
     });
     assert!(ran, "vanilla data is missing");

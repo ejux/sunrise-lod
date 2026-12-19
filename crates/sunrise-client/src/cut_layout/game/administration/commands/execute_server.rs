@@ -93,7 +93,7 @@ pub(crate) mod passenger_relation_tests {
                     game.entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == ids[child - 1])
+                        .find(|m| m.core.id == ids[child - 1])
                         .unwrap()
                         .extra
                         .mount,
@@ -162,7 +162,7 @@ pub(crate) mod passenger_relation_tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == ids[1])
+                    .find(|m| m.core.id == ids[1])
                     .unwrap()
                     .extra
                     .mount,

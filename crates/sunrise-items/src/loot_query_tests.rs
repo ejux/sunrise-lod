@@ -956,6 +956,47 @@ fn an_interaction_drop_selects_the_interacting_entity() {
     assert_eq!(roll("test:this", Some(&player)), 0);
 }
 
+#[test]
+fn an_entity_interact_drop_selects_target_and_interacting_entities() {
+    let items = data(vec![
+        (
+            "test:target",
+            entity_guarded_table("target_entity", "minecraft:armadillo"),
+        ),
+        (
+            "test:interacting",
+            entity_guarded_table("interacting_entity", "minecraft:player"),
+        ),
+        (
+            "test:this",
+            entity_guarded_table("this", "minecraft:armadillo"),
+        ),
+    ]);
+    let armadillo = sunrise_world::loot::LootEntity::new("minecraft:armadillo");
+    let player = sunrise_world::loot::LootEntity::new("minecraft:player");
+    let zombie = sunrise_world::loot::LootEntity::new("minecraft:zombie");
+    let matcher: &EntityMatcher = &matches_entity_type;
+    let roll = |id: &str,
+                target: &sunrise_world::loot::LootEntity,
+                actor: Option<&sunrise_world::loot::LootEntity>| {
+        items
+            .entity_interact_loot(
+                id,
+                (target, matcher),
+                actor.map(|a| (a, matcher)),
+                None,
+                &mut LegacyRandom::new(0),
+            )
+            .len()
+    };
+    assert_eq!(roll("test:target", &armadillo, None), 1);
+    assert_eq!(roll("test:target", &zombie, None), 0);
+    assert_eq!(roll("test:interacting", &armadillo, Some(&player)), 1);
+    assert_eq!(roll("test:interacting", &armadillo, None), 0);
+    assert_eq!(roll("test:interacting", &armadillo, Some(&zombie)), 0);
+    assert_eq!(roll("test:this", &armadillo, Some(&player)), 0);
+}
+
 /// `copy_components` names its source as a `LootContext.EntityTarget`: the
 /// clicking player's custom data reaches the drop, and an interaction without
 /// that entity copies nothing.

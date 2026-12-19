@@ -488,16 +488,14 @@ fn event_reserved(kind: &str, key: &str) -> bool {
             _ => false,
         }
 }
-/// `ExtraCodecs.PLAYER_NAME` on a Rust string.
-pub fn valid_profile_name(name: &str) -> bool {
-    name.len() <= 16 && name.bytes().all(|b| (33..127).contains(&b))
-}
-
 /// The UTF-16 length limits of `ExtraCodecs.PROPERTY`.
 pub fn valid_profile_property(name: &str, value: &str, signature: Option<&str>) -> bool {
-    name.encode_utf16().count() <= 64
-        && value.encode_utf16().count() <= 32767
-        && signature.is_none_or(|s| s.encode_utf16().count() <= 1024)
+    use sunrise_level::profile_lookup::{
+        MAX_PROPERTY_NAME_LENGTH, MAX_PROPERTY_SIGNATURE_LENGTH, MAX_PROPERTY_VALUE_LENGTH,
+    };
+    name.encode_utf16().count() <= MAX_PROPERTY_NAME_LENGTH
+        && value.encode_utf16().count() <= MAX_PROPERTY_VALUE_LENGTH
+        && signature.is_none_or(|s| s.encode_utf16().count() <= MAX_PROPERTY_SIGNATURE_LENGTH)
 }
 
 fn profile(
@@ -507,7 +505,8 @@ fn profile(
     lenient: bool,
 ) -> Result<TextProfile, Error> {
     fn name(value: &str, validate_codec: bool) -> Result<String, Error> {
-        if validate_codec && !valid_profile_name(value) {
+        // `ExtraCodecs.PLAYER_NAME`.
+        if validate_codec && !sunrise_level::profile_lookup::valid_player_name(value) {
             return Err(Error::Malformed);
         }
         Ok(value.into())

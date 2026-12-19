@@ -19,9 +19,8 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         fall_distance: 0.0,
         random: sunrise_core::random::LegacyRandom::new(0),
         rotation: [0.0, 0.0],
-        join: Default::default(),
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         no_gravity: true,
-        id,
         thrower: None,
         target: None,
         stack: ItemStack {
@@ -32,9 +31,7 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
         },
         health: 5,
         fire_ticks: 0,
-        position: at,
         previous: at,
-        velocity: Vec3::ZERO,
         ground: Default::default(),
         vertical_collision: false,
         age: 97,
@@ -54,7 +51,8 @@ fn item(id: u32, at: Vec3) -> ItemEntity {
 #[ignore = "daily"]
 fn items_past_the_simulation_distance_enter_no_end_gateway() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     game.dim = Dim::End;
     game.server.settings.simulation_distance = 4;
     game.server.settings.render_distance = 12;
@@ -99,7 +97,7 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
     );
     // It waits there: the gateways' pass leaves it alone.
     game.handle_end_gateway_portals();
-    assert!(game.entities.dropped.iter().any(|d| d.id == 2));
+    assert!(game.entities.dropped.iter().any(|d| d.core.id == 2));
 }
 
 /// `TheEndGatewayBlockEntity.portalTick` counts the Age up in the block entity
@@ -110,7 +108,8 @@ fn items_past_the_simulation_distance_enter_no_end_gateway() {
 fn a_ticking_gateway_counts_its_age_in_its_block_entity() {
     use sunrise_level::containers::BlockEntity;
     let mut game_resources = None;
-    let mut game = server_game(&mut game_resources);
+    let mut fixture = server_game(&mut game_resources);
+    let game = fixture.game_mut();
     game.build_registries();
     game.set_allow_commands(true);
     game.dim = Dim::End;
@@ -138,15 +137,15 @@ fn a_ticking_gateway_counts_its_age_in_its_block_entity() {
         Some(BlockEntity::EndGateway(g)) => Some(g.age),
         _ => None,
     };
-    assert_eq!(age(&game), Some(0));
+    assert_eq!(age(&*game), Some(0));
     for _ in 0..5 {
         game.tick_block_entities().unwrap();
     }
-    assert_eq!(age(&game), Some(5));
+    assert_eq!(age(&*game), Some(5));
     for _ in 0..20 {
         game.tick_block_entities().unwrap();
     }
-    assert_eq!(age(&game), Some(25));
+    assert_eq!(age(&*game), Some(25));
 }
 
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

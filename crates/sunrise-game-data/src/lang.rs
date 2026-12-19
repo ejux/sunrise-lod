@@ -974,20 +974,25 @@ thread_local! {
     static PUBLICATION: RefCell<Option<IsolatedPublication>> = const { RefCell::new(None) };
 }
 
+/// Restores the previous language publication on this thread when dropped.
+#[cfg(any(test, feature = "test-language-publication"))]
+pub struct PublicationGuard(
+    Option<IsolatedPublication>,
+    std::marker::PhantomData<std::rc::Rc<()>>,
+);
+
+#[cfg(any(test, feature = "test-language-publication"))]
+impl Drop for PublicationGuard {
+    fn drop(&mut self) {
+        PUBLICATION.with(|slot| *slot.borrow_mut() = self.0.take());
+        scope_changed();
+    }
+}
+
 /// Isolate language reload publication on this fixture thread, including nested scopes.
 /// Unlike `scoped`, subsequent `set` calls replace the visible language.
 #[cfg(any(test, feature = "test-language-publication"))]
-pub fn isolate_publication(language: Language) -> impl Drop {
-    struct Restore(
-        Option<IsolatedPublication>,
-        std::marker::PhantomData<std::rc::Rc<()>>,
-    );
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PUBLICATION.with(|slot| *slot.borrow_mut() = self.0.take());
-            scope_changed();
-        }
-    }
+pub fn isolate_publication(language: Language) -> PublicationGuard {
     let previous = PUBLICATION.with(|slot| {
         slot.replace(Some(IsolatedPublication {
             current: Some(Arc::new(language)),
@@ -995,7 +1000,7 @@ pub fn isolate_publication(language: Language) -> impl Drop {
         }))
     });
     scope_changed();
-    Restore(previous, std::marker::PhantomData)
+    PublicationGuard(previous, std::marker::PhantomData)
 }
 
 #[cfg(test)]
@@ -1818,8 +1823,10 @@ mod tests {
             .map(|file| std::fs::read_to_string(file).unwrap())
             .collect();
         let sentences: Vec<&String> = en.keys().filter(|k| !k.starts_with("sunrise.")).collect();
+        // A floor that catches a file read as nearly empty, well under the 90 the game has
+        // since the extended graphics screen moved to the Video+ mod with its own keys (#7459).
         assert!(
-            sentences.len() > 100,
+            sentences.len() > 50,
             "found only {} sentence keys",
             sentences.len()
         );

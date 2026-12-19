@@ -202,7 +202,7 @@ impl Hooks for Probe {
 
     fn entity_leave_level(
         &self,
-        _: &mut dyn ServerHost,
+        _: mod_api::HostSide<'_>,
         event: &mut mod_api::EntityLeaveLevelEvent<'_>,
     ) {
         self.observed.leaves.lock().unwrap().push(event.entity);
@@ -240,7 +240,7 @@ impl Hooks for UnsubscribedProbe {
 
     fn entity_leave_level(
         &self,
-        host: &mut dyn ServerHost,
+        host: mod_api::HostSide<'_>,
         event: &mut mod_api::EntityLeaveLevelEvent<'_>,
     ) {
         self.0.entity_leave_level(host, event);

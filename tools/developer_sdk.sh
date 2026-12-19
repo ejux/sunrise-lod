@@ -26,8 +26,9 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-export TMPDIR="$work/tmp"
-mkdir "$TMPDIR"
+# The build keeps the caller's TMPDIR: a compiler-cache server (sccache) Cargo starts for it,
+# from an environment variable or from Cargo's config, outlives this script, and must not be
+# left writing into the root deleted on exit (#6629).
 
 # The surface and API-source builders read the working tree. Give every stage the same
 # commit, leaving edits and untracked (including ignored) declarations behind.

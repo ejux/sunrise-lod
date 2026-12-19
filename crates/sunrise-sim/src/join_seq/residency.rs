@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use sunrise_core::fast_hash::FxHashMap;
 
 #[path = "residency/member.rs"]
 pub mod member;
@@ -146,6 +147,26 @@ pub struct Event {
     pub change: Change,
 }
 
+/// A structural operation that affects membership without publishing a directory event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MembershipChange {
+    /// Publish a pending or exceptional owner, or refresh an exact address's metadata.
+    Install(table::MembershipRecord),
+    /// Retire only this exact address, including its generation and source.
+    Remove(table::MembershipAddress),
+    /// Open a loan for this exact address.
+    Extract(table::MembershipAddress),
+    /// Close an exact loan or publish an unoccupied pending binding with the supplied identity details.
+    PutBack(table::MembershipAddress, IdentityDetails),
+}
+
+/// The ordered membership input, including the existing directory events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MembershipOp {
+    Legacy(Event),
+    Membership(MembershipChange),
+}
+
 /// A level's saved UUID changed independently of its entity's residency.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SavedUuidUpdate {
@@ -154,16 +175,125 @@ pub(super) struct SavedUuidUpdate {
     pub uuid: Option<[i32; 4]>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PlayerEvents {
+    Extracted(Owner, Identity),
+    Paired(Owner, Identity),
+    Other,
+}
+
 #[derive(Debug, Default)]
-struct Batches {
+struct PendingPlayers {
+    by_id: FxHashMap<NonZeroU32, PlayerEvents>,
+    owner_event: bool,
+}
+
+impl PendingPlayers {
+    fn push(&mut self, Event { owner, change }: Event) {
+        use PlayerEvents::{Extracted, Other, Paired};
+
+        let (identity, next) = match change {
+            Change::Extract(identity) => (identity, Extracted(owner, identity)),
+            Change::PutBack(identity) => (identity, Paired(owner, identity)),
+            Change::Install(identity) | Change::Spawned(identity) | Change::Remove(identity) => {
+                (identity, Other)
+            }
+            Change::Lifted | Change::Restored => {
+                self.owner_event = true;
+                return;
+            }
+        };
+        let entry = self.by_id.entry(identity.id);
+        match entry {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(if matches!(next, Extracted(..)) {
+                    next
+                } else {
+                    Other
+                });
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                let paired = match (*slot.get(), next) {
+                    (Extracted(a, i), Paired(b, j)) | (Paired(a, i), Extracted(b, j)) => {
+                        a == b && i == j
+                    }
+                    _ => false,
+                };
+                slot.insert(if paired { next } else { Other });
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.owner_event = false;
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Batches {
     structural: Vec<Event>,
-    saved_uuids: Vec<SavedUuidUpdate>,
+    players: PendingPlayers,
+    structural_ordinals: Vec<u64>,
+    membership: Vec<(u64, MembershipChange)>,
+    pub(super) saved_uuids: Vec<SavedUuidUpdate>,
+    next_ordinal: u64,
 }
 
 impl Batches {
     fn is_empty(&self) -> bool {
-        self.structural.is_empty() && self.saved_uuids.is_empty()
+        self.structural.is_empty() && self.membership.is_empty() && self.saved_uuids.is_empty()
     }
+
+    fn next_ordinal(&mut self) -> u64 {
+        let ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        ordinal
+    }
+
+    pub(super) fn membership_ops(&self) -> impl Iterator<Item = MembershipOp> + '_ {
+        merge_membership_ops(
+            self.structural_ordinals
+                .iter()
+                .copied()
+                .zip(self.structural.iter().copied()),
+            self.membership.iter().copied(),
+        )
+    }
+
+    pub(super) fn drain_membership_ops(&mut self) -> impl Iterator<Item = MembershipOp> + '_ {
+        let mut ordinals = self.structural_ordinals.drain(..);
+        merge_membership_ops(
+            self.structural
+                .drain(..)
+                .map(move |event| (ordinals.next().unwrap_or_default(), event)),
+            self.membership.drain(..),
+        )
+    }
+
+    pub(super) fn clear_structural(&mut self) {
+        self.players.clear();
+        self.structural.clear();
+        self.structural_ordinals.clear();
+        self.membership.clear();
+    }
+}
+
+fn merge_membership_ops(
+    legacy: impl Iterator<Item = (u64, Event)>,
+    membership: impl Iterator<Item = (u64, MembershipChange)>,
+) -> impl Iterator<Item = MembershipOp> {
+    let mut legacy = legacy.peekable();
+    let mut membership = membership.peekable();
+    std::iter::from_fn(move || match (legacy.peek(), membership.peek()) {
+        (Some((legacy_at, _)), Some((member_at, _))) if legacy_at > member_at => membership
+            .next()
+            .map(|(_, change)| MembershipOp::Membership(change)),
+        (Some(_), _) => legacy.next().map(|(_, event)| MembershipOp::Legacy(event)),
+        (None, _) => membership
+            .next()
+            .map(|(_, change)| MembershipOp::Membership(change)),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -171,15 +301,34 @@ struct Pending {
     events: Mutex<Batches>,
     ready: AtomicBool,
     retired: AtomicBool,
+    membership_enabled: bool,
     #[cfg(any(test, feature = "test-residency-observer"))]
     observer: OnceLock<Journal>,
 }
 
-/// Shared only by the owners of one game instance and its parked dimensions.
-/// Cloning shares the sink, never an entity or a reference back to the game.
-#[derive(Clone, Debug, Default)]
+/// One game’s shared residency sink; membership-disabled parked reads publish no transition.
+#[derive(Clone, Debug)]
 pub struct Journal(Arc<Pending>);
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self::with_membership(cfg!(test))
+    }
+}
+
 impl Journal {
+    fn with_membership(membership_enabled: bool) -> Self {
+        Self(Arc::new(Pending {
+            membership_enabled,
+            ..Pending::default()
+        }))
+    }
+
+    /// Whether this epoch collects and materializes membership for passive consumers.
+    pub fn membership_enabled(&self) -> bool {
+        self.0.membership_enabled
+    }
+
     /// Whether these bindings share the same epoch's event sink.
     pub fn same_epoch(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -203,12 +352,58 @@ impl Journal {
             events.structural.len() < 1_000_000,
             "entity journal was not drained"
         );
+        if self.membership_enabled() {
+            let ordinal = events.next_ordinal();
+            events.structural_ordinals.push(ordinal);
+        }
+        if event.owner.kind == Kind::Player {
+            events.players.push(event);
+        }
         events.structural.push(event);
         #[cfg(any(test, feature = "test-residency-observer"))]
         if let Some(observer) = self.0.observer.get() {
             observer.push(event);
         }
         self.0.ready.store(true, Ordering::Release);
+    }
+
+    // Only complete matching swaps are inert when the applied row is already settled.
+    fn player_events_are_neutral(&self, owner: Owner, identity: Identity) -> bool {
+        let events = self.0.events.lock().unwrap();
+        !events.players.owner_event
+            && match events.players.by_id.get(&identity.id) {
+                None => true,
+                Some(PlayerEvents::Paired(bound, member)) => *bound == owner && *member == identity,
+                _ => false,
+            }
+    }
+
+    /// Record a membership-only operation without forwarding it to structural observers.
+    pub fn push_membership(&self, change: MembershipChange) {
+        if !self.membership_enabled() {
+            return;
+        }
+        let mut events = self.0.events.lock().unwrap();
+        if self.0.retired.load(Ordering::Relaxed) {
+            return;
+        }
+        debug_assert!(
+            events.membership.len() < 1_000_000,
+            "membership journal was not drained"
+        );
+        let ordinal = events.next_ordinal();
+        events.membership.push((ordinal, change));
+        self.0.ready.store(true, Ordering::Release);
+    }
+
+    /// Replace scratch with the ordered structural inputs, leaving every queue untouched.
+    pub fn copy_membership_ops_into(&self, scratch: &mut Vec<MembershipOp>) {
+        scratch.clear();
+        if !self.membership_enabled() || !self.0.ready.load(Ordering::Acquire) {
+            return;
+        }
+        let events = self.0.events.lock().unwrap();
+        scratch.extend(events.membership_ops());
     }
 
     /// Record a write in the level's persisted UUID store.
@@ -231,39 +426,45 @@ impl Journal {
         self.0.ready.store(true, Ordering::Release);
     }
 
-    /// Exchange the pending structural batch with an empty reusable scratch buffer.
-    /// Consumers run after releasing the lock and can safely produce events.
-    /// An idle drain takes no mutex and performs no allocation.
+    /// Exchange only the legacy structural batch with empty reusable scratch without locking when idle.
     pub fn drain_into(&self, scratch: &mut Vec<Event>) {
-        self.drain_batches(scratch, None);
-    }
-
-    pub(super) fn drain_batches(
-        &self,
-        scratch: &mut Vec<Event>,
-        saved_uuids: Option<&mut Vec<SavedUuidUpdate>>,
-    ) {
         assert!(scratch.is_empty(), "previous entity batch was not consumed");
         if !self.0.ready.load(Ordering::Acquire) {
             return;
         }
         let mut events = self.0.events.lock().unwrap();
         std::mem::swap(&mut events.structural, scratch);
-        if let Some(saved_uuids) = saved_uuids {
-            assert!(
-                saved_uuids.is_empty(),
-                "previous UUID batch was not consumed"
-            );
-            std::mem::swap(&mut events.saved_uuids, saved_uuids);
-        }
+        events.players.clear();
+        events.structural_ordinals.clear();
         self.0.ready.store(!events.is_empty(), Ordering::Release);
+    }
+
+    pub(super) fn drain_batches(&self, scratch: &mut Batches) {
+        assert!(scratch.is_empty(), "previous entity batch was not consumed");
+        if !self.0.ready.load(Ordering::Acquire) {
+            return;
+        }
+        let mut events = self.0.events.lock().unwrap();
+        std::mem::swap(&mut events.structural, &mut scratch.structural);
+        events.players.clear();
+        std::mem::swap(
+            &mut events.structural_ordinals,
+            &mut scratch.structural_ordinals,
+        );
+        std::mem::swap(&mut events.membership, &mut scratch.membership);
+        std::mem::swap(&mut events.saved_uuids, &mut scratch.saved_uuids);
+        self.0.ready.store(false, Ordering::Release);
     }
 
     /// Retire this epoch and all of its producer clones, discarding its queue.
     /// The fresh sink is the new epoch identity; old producers cannot append to
     /// either queue. Rebind live owners to fresh clones after a table reset.
     pub fn reset_epoch(&mut self) {
-        let next = Self::default();
+        self.reset_epoch_with_membership(self.membership_enabled());
+    }
+
+    pub(super) fn reset_epoch_with_membership(&mut self, enabled: bool) {
+        let next = Self::with_membership(enabled);
         {
             let mut events = self.0.events.lock().unwrap();
             self.0.retired.store(true, Ordering::Relaxed);
@@ -277,10 +478,18 @@ impl Journal {
     /// This is a queue clear, not a table/epoch reset barrier.
     pub fn clear(&self) {
         let mut events = self.0.events.lock().unwrap();
-        events.structural.clear();
+        events.clear_structural();
         events.saved_uuids.clear();
         self.0.ready.store(false, Ordering::Release);
     }
+}
+
+/// Zero-ID transitions for bound containers before their legacy Spawned event.
+pub(super) enum PendingIdChange {
+    Install,
+    Remove,
+    Extract,
+    PutBack,
 }
 
 /// Storage-local identity accessor and journal sink, never a Game reference.
@@ -344,6 +553,45 @@ impl<T> Binding<T> {
             && self.subtype.is_some() == other.subtype.is_some()
             && self.journal.same_epoch(&other.journal)
     }
+    /// Emit a zero-ID operation when only the storage join is available.
+    pub(super) fn pending_membership(&self, join: JoinSeq, change: PendingIdChange) {
+        if !self.journal.membership_enabled() {
+            return;
+        }
+        self.emit_pending(join, change, IdentityDetails::default());
+    }
+
+    /// Emit a zero-ID operation with identity details borrowed from the body and its already read join.
+    pub(super) fn pending_entity(&self, entity: &T, join: JoinSeq, change: PendingIdChange) {
+        if !self.journal.membership_enabled() {
+            return;
+        }
+        let details = match change {
+            PendingIdChange::Install | PendingIdChange::PutBack => {
+                self.identity_details(Some(entity))
+            }
+            PendingIdChange::Remove | PendingIdChange::Extract => IdentityDetails::default(),
+        };
+        self.emit_pending(join, change, details);
+    }
+
+    fn emit_pending(&self, join: JoinSeq, change: PendingIdChange, details: IdentityDetails) {
+        let address = table::MembershipAddress::pending(table::Location {
+            owner: self.owner,
+            join,
+            source: self.source,
+        });
+        self.journal.push_membership(match change {
+            PendingIdChange::Install => MembershipChange::Install(table::MembershipRecord::bound(
+                address.location,
+                None,
+                details,
+            )),
+            PendingIdChange::Remove => MembershipChange::Remove(address),
+            PendingIdChange::Extract => MembershipChange::Extract(address),
+            PendingIdChange::PutBack => MembershipChange::PutBack(address, details),
+        });
+    }
     pub(super) fn marker(&self, change: Change) {
         self.journal.push(Event {
             owner: self.owner,
@@ -361,16 +609,10 @@ impl<T> Binding<T> {
         change: fn(Identity) -> Change,
     ) {
         if let Some(identity) = Identity::new(id, join) {
-            let known = entity.and_then(|entity| self.known_uuid.and_then(|uuid| uuid(entity)));
-            let subtype = entity
-                .and_then(|entity| self.subtype.map(|subtype| subtype(entity)))
-                .unwrap_or_default();
-            self.marker(change(
-                identity
-                    .at_source(self.source)
-                    .with_known_uuid(known)
-                    .with_subtype(subtype),
-            ));
+            self.marker(change(Identity {
+                details: self.identity_details(entity),
+                ..identity.at_source(self.source)
+            }));
             if let Some((kind, count, uuid)) = self.children {
                 for offset in 0..count {
                     let Some(child) = Identity::new(id.wrapping_add(u32::from(offset) + 1), join)
@@ -390,6 +632,27 @@ impl<T> Binding<T> {
                     });
                 }
             }
+        }
+    }
+    fn identity_details(&self, entity: Option<&T>) -> IdentityDetails {
+        IdentityDetails {
+            known_uuid: entity.and_then(|entity| self.known_uuid.and_then(|uuid| uuid(entity))),
+            subtype: entity
+                .and_then(|entity| self.subtype.map(|subtype| subtype(entity)))
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn membership_address(&self, entity: &T) -> table::MembershipAddress {
+        let (id, join) = self.read(entity);
+        table::MembershipAddress {
+            location: table::Location {
+                owner: self.owner,
+                join,
+                source: self.source,
+            },
+            id: NonZeroU32::new(id),
+            storage: table::MembershipStorage::Bound,
         }
     }
     pub(super) fn location(&self, entity: &T) -> Option<table::Location> {
@@ -513,6 +776,22 @@ mod tests {
     }
 
     #[test]
+    fn disabled_membership_keeps_zero_id_binding_and_drain_idle() {
+        let journal = Journal::with_membership(false);
+        let owner = Owner {
+            dimension: DimensionKey::OVERWORLD,
+            kind: Kind::Projectile,
+        };
+        let binding = journal.bind(owner, |value: &(u32, JoinSeq)| *value);
+        let entity = (0, JoinSeq::next());
+        binding.transition_entity(&entity, PendingIdChange::Install);
+        binding.transition_entity(&entity, PendingIdChange::Remove);
+        assert!(!journal.0.ready.load(Ordering::Acquire));
+        assert!(journal.0.events.lock().unwrap().is_empty());
+        assert_idle_drain_does_not_wait_for_the_pending_mutex(journal);
+    }
+
+    #[test]
     fn idle_drain_after_consuming_a_batch_does_not_lock() {
         let journal = Journal::default();
         journal.push(event(DimensionKey::OVERWORLD, Kind::Mob, Change::Lifted));
@@ -578,23 +857,35 @@ mod tests {
     #[test]
     fn retirement_is_rechecked_after_a_blocked_push_takes_the_mutex() {
         use std::{sync::mpsc, time::Duration};
-        let stale = Journal::default();
-        let guard = stale.0.events.lock().unwrap();
-        let pusher = stale.clone();
-        let (started_tx, started_rx) = mpsc::channel();
-        let pusher = std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            pusher.push(event(DimensionKey::NETHER, Kind::Mob, Change::Lifted));
-        });
-        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        // Give an incorrect pre-lock load time to observe retired=false.
-        // Correct code cannot read retirement until this guard is released.
-        std::thread::sleep(Duration::from_millis(100));
-        stale.0.retired.store(true, Ordering::Relaxed);
-        drop(guard);
-        pusher.join().unwrap();
-        assert!(stale.0.events.lock().unwrap().is_empty());
-        assert!(!stale.0.ready.load(Ordering::Acquire));
+        for membership_only in [false, true] {
+            let stale = Journal::default();
+            let guard = stale.0.events.lock().unwrap();
+            let pusher = stale.clone();
+            let (started_tx, started_rx) = mpsc::channel();
+            let pusher = std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let legacy = event(DimensionKey::NETHER, Kind::Mob, Change::Lifted);
+                if membership_only {
+                    let address = table::MembershipAddress::pending(table::Location {
+                        owner: legacy.owner,
+                        join: JoinSeq::next(),
+                        source: Source::Ordinary,
+                    });
+                    pusher.push_membership(MembershipChange::Remove(address));
+                } else {
+                    pusher.push(legacy);
+                }
+            });
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            // Give an incorrect pre-lock load time to observe retired=false.
+            // Correct code cannot read retirement until this guard is released.
+            std::thread::sleep(Duration::from_millis(100));
+            stale.0.retired.store(true, Ordering::Relaxed);
+            drop(guard);
+            pusher.join().unwrap();
+            assert!(stale.0.events.lock().unwrap().is_empty());
+            assert!(!stale.0.ready.load(Ordering::Acquire));
+        }
     }
 
     #[test]

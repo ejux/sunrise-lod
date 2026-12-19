@@ -32,6 +32,7 @@ fn a_split_frame_group_bundle_refuses_a_mismatched_companion() {
                 entries: vec![Entry {
                     cell: Cell::of([4, 70, 5]),
                     group: Some(7),
+                    appearance: None,
                 }],
             }
             .encode()

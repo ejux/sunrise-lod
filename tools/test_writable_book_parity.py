@@ -78,14 +78,14 @@ def main():
     if args.record:
         print(f"Recorded vanilla writable book witness: {witness}")
         return
-    oracle_harness.run_logged(
+    oracle_harness.run_tests(
         ["cargo", "test", "--locked", "-p", "sunrise-items", "--lib", "--", "--ignored", "--exact", ITEMS_TEST],
         build, "rust-items",
         env=lab.game_env(SUNRISE_WRITABLE_BOOK_WITNESS=witness.resolve()),
     )
     if f"test {ITEMS_TEST} ... ok" not in (build / "rust-items.log").read_text(encoding="utf-8"):
         raise AssertionError(f"Rust witness replay did not run: {ITEMS_TEST}")
-    oracle_harness.run_logged(
+    oracle_harness.run_tests(
         [lab.parity_fixtures(), CLIENT_TEST, "--ignored", "--exact"],
         build, "rust-client",
         env=lab.game_env(

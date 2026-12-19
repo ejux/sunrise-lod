@@ -487,7 +487,7 @@ impl crate::game::ServerGame<'_> {
                     self.entity_stop_riding(entity);
                 }
                 if let Some(row) = self.common.entities.general.row_mut(id) {
-                    row.position = v;
+                    row.core.position = v;
                     row.previous = v;
                     if let Some([yaw, pitch]) = rotation {
                         if yaw.is_finite() {
@@ -546,9 +546,16 @@ impl crate::game::ServerGame<'_> {
                 // transition is never asPassenger). A rider moved without this
                 // is seated again by the next sync, so nothing moves.
                 self.dismount_mob(id);
-                if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     m.ai.nav.stop();
-                    m.velocity = teleport_velocity(m.velocity, relative, m.extra.fall_flying);
+                    m.core.velocity =
+                        teleport_velocity(m.core.velocity, relative, m.extra.fall_flying);
                     if !m.extra.fall_flying {
                         m.ground.on_ground = true;
                     }
@@ -571,8 +578,14 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Item(id) => {
-                if let Some(i) = self.common.entities.dropped.iter_mut().find(|i| i.id == id) {
-                    i.position = v;
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .dropped
+                    .iter_mut()
+                    .find(|i| i.core.id == id)
+                {
+                    i.core.position = v;
                     i.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(i, r);
@@ -580,8 +593,14 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Orb(id) => {
-                if let Some(o) = self.common.entities.orbs.iter_mut().find(|o| o.id == id) {
-                    o.position = v;
+                if let Some(o) = self
+                    .common
+                    .entities
+                    .orbs
+                    .iter_mut()
+                    .find(|o| o.core.id == id)
+                {
+                    o.core.position = v;
                     o.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(o, r);
@@ -594,10 +613,10 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .projectiles
                     .iter()
-                    .position(|a| a.id == id)
+                    .position(|a| a.core.id == id)
                 {
                     self.common.entities.projectiles.update(i, |a| {
-                        a.position = v;
+                        a.core.position = v;
                         a.previous = v;
                         if let Some(r) = rotation {
                             Entity::set_rotation(a, r);
@@ -611,9 +630,9 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 {
-                    a.position = v;
+                    a.core.position = v;
                     a.previous = v;
                     // Entity.teleport's stopRiding(), as for a mob: a stand a
                     // server seats on a vehicle (a name tag hologram) leaves it.
@@ -625,9 +644,15 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Boat(id) => {
-                if let Some(i) = self.common.entities.boats.iter().position(|b| b.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .position(|b| b.core.id == id)
+                {
                     self.common.entities.boats.update(i, |b| {
-                        b.position = v;
+                        b.core.position = v;
                         b.previous = v;
                         if let Some(r) = rotation {
                             Entity::set_rotation(b, r);
@@ -636,9 +661,15 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Cart(id) => {
-                if let Some(i) = self.common.entities.carts.iter().position(|c| c.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .carts
+                    .iter()
+                    .position(|c| c.core.id == id)
+                {
                     self.common.entities.carts.update(i, |c| {
-                        c.position = v;
+                        c.core.position = v;
                         c.previous = v;
                         if let Some(r) = rotation {
                             Entity::set_rotation(c, r);
@@ -697,10 +728,16 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Tnt(id) => {
-                if let Some(t) = self.common.entities.tnts.iter_mut().find(|t| t.id == id) {
+                if let Some(t) = self
+                    .common
+                    .entities
+                    .tnts
+                    .iter_mut()
+                    .find(|t| t.core.id == id)
+                {
                     // `PrimedTnt.teleport` includes same-level command teleports.
                     t.used_portal = true;
-                    t.position = v;
+                    t.core.position = v;
                     t.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(t, r);
@@ -724,9 +761,15 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Falling(id) => {
-                if let Some(i) = self.common.entities.falling.iter().position(|f| f.id == id) {
+                if let Some(i) = self
+                    .common
+                    .entities
+                    .falling
+                    .iter()
+                    .position(|f| f.core.id == id)
+                {
                     self.common.entities.falling.update(i, |f| {
-                        f.position = v;
+                        f.core.position = v;
                         f.previous = v;
                         if let Some(r) = rotation {
                             Entity::set_rotation(f, r);
@@ -735,8 +778,14 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Rocket(id) => {
-                if let Some(r) = self.common.entities.rockets.iter_mut().find(|r| r.id == id) {
-                    r.position = v;
+                if let Some(r) = self
+                    .common
+                    .entities
+                    .rockets
+                    .iter_mut()
+                    .find(|r| r.core.id == id)
+                {
+                    r.core.position = v;
                     r.previous = v;
                     if let Some(rot) = rotation {
                         Entity::set_rotation(r, rot);
@@ -749,9 +798,9 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .tridents
                     .iter_mut()
-                    .find(|t| t.id == id)
+                    .find(|t| t.core.id == id)
                 {
-                    t.position = v;
+                    t.core.position = v;
                     t.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(t, r);

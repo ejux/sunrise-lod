@@ -51,7 +51,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sunrise-breeze-hook-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         env.update(SUNRISE_BREEZE_HOOK_INPUT=str(inputs), SUNRISE_BREEZE_HOOK_OUTPUT=str(build / 'rust.txt'))
-        harness.run_logged([lab.parity_fixtures(),
+        harness.run_tests([lab.parity_fixtures(),
                             'game::server_side::fishing::tests::breeze_hook_parity_fixture', '--exact', '--ignored'],
                            build, 'rust', env=env)
     matched = harness.compare(build / 'client.txt', build / 'rust.txt', len(rows))

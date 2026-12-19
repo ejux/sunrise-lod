@@ -127,7 +127,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
         game.entities
             .dropped
             .iter()
-            .filter(|item| ids.contains(&item.id))
+            .filter(|item| ids.contains(&item.core.id))
             .map(|item| item.stack.count)
             .collect()
     }
@@ -221,7 +221,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                         .entities
                         .dropped
                         .iter()
-                        .find(|item| item.id == id)
+                        .find(|item| item.core.id == id)
                         .unwrap();
                     // Nothing of the entity's own tick ran: not its age, nor its delay's
                     // countdown; only the part's write is there.
@@ -232,7 +232,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                         .entities
                         .dropped
                         .iter()
-                        .find(|item| item.id == id)
+                        .find(|item| item.core.id == id)
                         .unwrap();
                     assert_eq!((ticked.age, ticked.pickup_delay), (1, 19));
                 }
@@ -240,7 +240,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                     .entities
                     .dropped
                     .iter()
-                    .find(|item| item.id == gold_id)
+                    .find(|item| item.core.id == gold_id)
                     .unwrap();
                 // The part wrote 7, and then the item's own tick counted down.
                 assert_eq!((gold_item.age, gold_item.pickup_delay), (1, 6));
@@ -256,7 +256,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                     game.entities
                         .dropped
                         .iter()
-                        .filter(|item| irons.contains(&item.id))
+                        .filter(|item| irons.contains(&item.core.id))
                         .all(|item| item.age == 0)
                 );
 
@@ -280,7 +280,13 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                 );
                 assert!(game.entity(removed).is_none());
                 game.native_removals_flush();
-                assert!(!game.entities.dropped.iter().any(|item| item.id == removed));
+                assert!(
+                    !game
+                        .entities
+                        .dropped
+                        .iter()
+                        .any(|item| item.core.id == removed)
+                );
                 let pair = [
                     rest(game, "minecraft:copper_ingot", 8.5, 8.5),
                     rest(game, "minecraft:copper_ingot", 8.7, 8.5),
@@ -333,7 +339,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                                             );
                                             assert!(view.set_pickup_delay(7));
                                             assert!(view.set_target(Some(8)));
-                                            assert!(view.set_velocity([9.0; 3]));
+                                            assert!(view.set_delta_movement([9.0; 3]));
                                             STACK_PROJECTIONS.set(0);
                                             assert_eq!(
                                                 view.with_stack(|stack| stack.count()),
@@ -368,7 +374,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                                 item.stack.count,
                                 item.pickup_delay,
                                 item.target,
-                                item.velocity.components(),
+                                item.core.velocity.components(),
                                 game.entities.dropped[1].stack.count
                             ),
                             if commit {
@@ -419,7 +425,7 @@ pub(crate) use sunrise_gameplay::game::server_side::native_hooks_server::on_enti
                     assert_eq!(access.game.entities.dropped[0].pickup_delay, 7);
                     assert_eq!(
                         (
-                            access.game.entities.dropped[1].id,
+                            access.game.entities.dropped[1].core.id,
                             access.game.entities.dropped[1].pickup_delay
                         ),
                         (behind, 20)

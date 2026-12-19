@@ -84,6 +84,7 @@ fn only_mob(game: &mut ServerGame<'_>, dim: Dim) -> EntityRef {
         .iter()
         .next()
         .expect("the mob was summoned")
+        .core
         .id;
     let entity = game.entity(id).expect("a summoned mob has a handle");
     if let Some(back) = back {
@@ -438,7 +439,7 @@ fn execute_on_origin_reaches_a_fake_players_projectile() {
                     Some(Who::Player),
                 );
                 game.server.next_entity += 1;
-                snowball.id = game.server.next_entity;
+                snowball.core.id = game.server.next_entity;
                 snowball.guest = Some(conn);
                 game.entities.projectiles.push(snowball);
 

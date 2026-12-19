@@ -114,7 +114,11 @@ fn candidates(m: &Mob, w: &MobWorld) -> Vec<Candidate> {
     let r = 6.0;
     let area = m.bounds().inflate(Vec3::new(r, r, r));
     for s in w.others_near(area) {
-        if s.id == m.id || !s.alive || m.extra.mount == Some(s.id) || m.extra.rider == Some(s.id) {
+        if s.id == m.core.id
+            || !s.alive
+            || m.extra.mount == Some(s.id)
+            || m.extra.rider == Some(s.id)
+        {
             continue;
         }
         out.push(Candidate {
@@ -180,12 +184,12 @@ fn damage_entities(
         .enumerate()
         .map(|(i, t)| (i, t.bounds))
         .collect();
-    let eye = Vec3::new(m.position.x, m.eye_y(), m.position.z);
+    let eye = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
     let hits = hits_in_reach(
         &boxes,
         eye,
         head_look_angle(m),
-        m.velocity,
+        m.core.velocity,
         reach,
         |from, to| w.clip_block(from, to),
     );
@@ -239,9 +243,9 @@ fn damage_entities(
     if affected {
         // `Level.broadcastEntityEvent(mob, 2)`: the hit is felt and heard.
         events.push(MobEvent::EntityEvent {
-            mob: m.id,
+            mob: m.core.id,
             event: 2,
-            at: [m.position.x, m.position.y, m.position.z],
+            at: [m.core.position.x, m.core.position.y, m.core.position.z],
         });
     }
 }
@@ -262,7 +266,7 @@ fn stab_attack(
     let Some(weapon) = m.extra.main_hand_stack() else {
         return false;
     };
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     let to_rad = std::f32::consts::PI / 180.0;
     // `LivingEntity.stabAttack`: a type in `cannot_be_dismounted_by_item_usage` stays seated.
     let flag = crate::items::EntityTypeTags::CANNOT_BE_DISMOUNTED_BY_ITEM_USAGE;
@@ -277,9 +281,10 @@ fn stab_attack(
         target,
         source: Damage {
             kind: DamageKind::Spear,
-            attacker: Some(Who::Mob(m.id)),
+            attacker: Some(Who::Mob(m.core.id)),
             from: Some(from),
             direct: None,
+            direct_on_fire: false,
             attacker_species: Some(crate::mobs::species::vanilla_id(m.species())),
         },
         weapon: weapon.clone(),
@@ -298,7 +303,7 @@ fn stab_attack(
     let affected = deals_damage || deals_knockback || dismounts;
     if affected {
         events.push(w.route_player_event(MobEvent::StabMemory {
-            attacker: m.id,
+            attacker: m.core.id,
             target,
             contact,
             attempted_damage: deals_damage,
@@ -953,7 +958,7 @@ mod tests {
         let others = [target.seen(None, &crate::items::Items::empty())];
         let charge = |modifier: Option<f64>| {
             let mut m = spear_zombie();
-            m.position = Vec3::new(0.0, 80.0, 0.0);
+            m.core.position = Vec3::new(0.0, 80.0, 0.0);
             finalize::set_base(&mut m, Attr::AttackDamage, 3.0);
             if let Some(amount) = modifier {
                 finalize::add_modifier(

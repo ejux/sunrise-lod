@@ -33,7 +33,7 @@ impl ClientGame<'_> {
         {
             return None;
         }
-        let entity = self.entity(self.common.entities.mobs[index].id)?;
+        let entity = self.entity(self.common.entities.mobs[index].core.id)?;
         let metadata = stack_read_metadata(shears).ok()?;
         let project = |metadata| project_stack(shears, metadata).ok();
         let shears_view = mod_api::ItemStackView::resident(metadata, &project);
@@ -58,7 +58,7 @@ impl ClientGame<'_> {
             return false;
         };
         let (id, kind) = (
-            self.common.entities.mobs[index].id,
+            self.common.entities.mobs[index].core.id,
             std::sync::Arc::clone(&self.common.entities.mobs[index].kind),
         );
         let (Some(entity), Ok(metadata)) = (self.entity(id), stack_read_metadata(&shears)) else {

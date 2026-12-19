@@ -692,7 +692,11 @@ pub(crate) mod combat_query_tests {
         game: &'a mut sunrise_gameplay::game::ServerGame<'_>,
         id: u32,
     ) -> &'a mut sunrise_sim::mobs::Mob {
-        game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap()
+        game.entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+            .unwrap()
     }
 
     /// Pack enchantments whose `minecraft:knockback` effects have requirements on the damage

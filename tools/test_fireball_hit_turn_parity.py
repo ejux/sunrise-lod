@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import lab, oracle_harness, test_rust_parity as base
 
 ORACLE = 'VanillaFireballHitTurnOracle'
 SOURCE = lab.ROOT / f'mods/sunrise/src/test/java/dev/sunriselab/parity/{ORACLE}.java'
@@ -99,10 +99,8 @@ def main():
         return 0
 
     env = {**os.environ, WITNESS_ENV: str(witness_path)}
-    log = run(['cargo', 'test', '--locked', '-p', 'sunrise-client-lib', '--lib',
-               '--', '--ignored', '--exact', TEST], 'rust-test', env=env)
-    if '1 passed; 0 failed' not in log.read_text(encoding='utf-8'):
-        sys.exit(f'expected 1 passed; 0 failed for {TEST} in {log}')
+    oracle_harness.run_tests(['cargo', 'test', '--locked', '-p', 'sunrise-sim', '--lib', '--', '--ignored', '--exact', TEST],
+                              build, 'rust-test', timeout=3600, env=env)
     print(f'Fireball hit-turn parity passed ({TEST} against {witness_path})')
     return 0
 

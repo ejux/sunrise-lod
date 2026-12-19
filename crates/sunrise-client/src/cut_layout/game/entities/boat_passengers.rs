@@ -53,7 +53,8 @@ pub(crate) mod tests {
         use sunrise_gameplay_common::game::minecarts::{CartKind, Minecart};
         let pushed = [0, 12].map(|crowd: u32| {
             let mut resources = None;
-            let mut game = super::super::game_tests::tests::server_game(&mut resources);
+            let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+            let game = fixture.game_mut();
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             for (i, (x, z)) in [(0.5, 0.5), (20.5, 0.5), (0.5, 20.5), (20.5, 20.5)]
                 .into_iter()
@@ -79,8 +80,9 @@ pub(crate) mod tests {
                 game.entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.core.id == id)
                     .unwrap()
+                    .core
                     .velocity
             };
             assert!(velocity(1).x < 0.0, "pushed back west: {:?}", velocity(1));
@@ -88,7 +90,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .filter(|m| m.velocity == Vec3::ZERO);
+                .filter(|m| m.core.velocity == Vec3::ZERO);
             assert_eq!(idle.count(), game.entities.mobs.len() - 1);
             velocity(1)
         });
@@ -101,7 +103,8 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_vehicles_box_query_matches_a_walk_over_every_mob() {
         let mut resources = None;
-        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
         // A small LCG keeps the scene the same on every run.
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -124,7 +127,7 @@ pub(crate) mod tests {
             let area = Aabb::new(corner, corner.add_vector(size));
             if round % 40 == 20 {
                 let j = round % game.entities.mobs.len();
-                game.entities.mobs[j].position = area.center();
+                game.entities.mobs[j].core.position = area.center();
             }
             let walked: Vec<Aabb> = game
                 .entities
@@ -167,7 +170,8 @@ pub(crate) mod tests {
     #[ignore = "daily"]
     fn a_vehicle_knows_its_mob_riders_as_soon_as_they_board() {
         let mut resources = None;
-        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        let mut fixture = super::super::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
         let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
         for id in 1..=4 {
             game.entities
@@ -180,15 +184,18 @@ pub(crate) mod tests {
         game.entities.mobs[0].extra.mount = Some(100);
         game.vehicles_ticking(true);
         let none = (false, vec![]);
-        assert_eq!(riders(&game), [(true, vec![0]), none.clone(), none.clone()]);
+        assert_eq!(
+            riders(&*game),
+            [(true, vec![0]), none.clone(), none.clone()]
+        );
         game.entities.mobs[0].removed = true;
         game.entities.mobs[1].extra.mount = Some(101);
         game.entities.mobs[3].extra.mount = Some(102);
         game.entities.mobs[3].health = 0.0;
         let after = [none, (true, vec![1]), (true, vec![])];
-        assert_eq!(riders(&game), after);
+        assert_eq!(riders(&*game), after);
         game.vehicles_ticking(false);
-        assert_eq!(riders(&game), after);
+        assert_eq!(riders(&*game), after);
     }
 }
 
@@ -221,8 +228,8 @@ mod off_level_tests {
                 sunrise_gameplay_common::game::entity_memory::OffLevel::Mob(ghost),
             );
             game.position_riders();
-            assert_eq!(game.mob_object(73).unwrap().position, expected);
-            assert_eq!(game.mob_object(72).unwrap().position, Vec3::ZERO);
+            assert_eq!(game.mob_object(73).unwrap().core.position, expected);
+            assert_eq!(game.mob_object(72).unwrap().core.position, Vec3::ZERO);
         });
     }
 }
@@ -354,14 +361,14 @@ mod boat_callback_review_tests {
                 child.extra.mount = Some(72);
                 game.entities.mobs.push(child);
                 let mut boat = game.entities.boats[0].clone();
-                boat.position = Vec3::new(40.0, 70.0, 40.0);
+                boat.core.position = Vec3::new(40.0, 70.0, 40.0);
                 game.entities.boats.store_back(0, boat);
                 assert!(game.kill_vehicle_object(
                     sunrise_gameplay_common::game::commands_common::Target::Boat(71)
                 ));
                 assert!(game.mob_object(72).unwrap().removed);
-                assert_eq!(game.mob_object(72).unwrap().position, original);
-                assert_eq!(game.mob_object(73).unwrap().position, original);
+                assert_eq!(game.mob_object(72).unwrap().core.position, original);
+                assert_eq!(game.mob_object(73).unwrap().core.position, original);
             });
         });
     }

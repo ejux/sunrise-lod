@@ -110,7 +110,13 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         let saved = name.as_ref().map(|n| json_to_tag(&n.component()));
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.custom_name = name.as_ref().map(Text::plain);
             m.custom_name_text = name;
         } else if let Some(a) = self
@@ -118,7 +124,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             a.custom_name = name;
         } else if let Some(f) = self
@@ -154,13 +160,13 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .any(|m| m.id == id && m.name_visible),
+                .any(|m| m.core.id == id && m.name_visible),
             Target::Stand(_) => self
                 .common
                 .entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == id && a.name_visible),
+                .any(|a| a.core.id == id && a.name_visible),
             Target::General(_) => self
                 .common
                 .entities
@@ -184,14 +190,20 @@ impl crate::game::ServerGame<'_> {
         let Some(id) = self.name_holder(entity) else {
             return false;
         };
-        if let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        {
             m.name_visible = visible;
         } else if let Some(a) = self
             .common
             .entities
             .armor_stands
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             a.name_visible = visible;
         } else if let Some(row) = self.entities.general.row_mut(id) {
@@ -212,7 +224,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .category(),
             ),
             Target::Dragon(_) => MobCategory::Monster,

@@ -287,6 +287,24 @@ thread_local! {
     static SORT_SCRATCH: std::cell::RefCell<SortScratch> = Default::default();
 }
 
+/// Give back this thread's sort buffers, which keep the capacity of the largest section it
+/// sorted (#7429). The next sort allocates them again.
+pub(super) fn release_sort_scratch() {
+    SORT_SCRATCH.with_borrow_mut(|scratch| *scratch = SortScratch::default());
+}
+
+/// The bytes this thread's sort buffers hold.
+#[cfg(test)]
+fn sort_scratch_bytes() -> usize {
+    SORT_SCRATCH.with_borrow(|s| {
+        s.slots.capacity()
+            + s.keys.capacity() * std::mem::size_of::<u64>()
+            + s.sorted.capacity() * std::mem::size_of::<[TerrainVertex; 4]>()
+            + s.tints.capacity() * std::mem::size_of::<u32>()
+            + s.sources.capacity() * std::mem::size_of::<TerrainSource>()
+    })
+}
+
 /// `f32::total_cmp`'s order as an unsigned integer's.
 fn total_order_key(v: f32) -> u32 {
     let bits = v.to_bits() as i32;
@@ -416,6 +434,29 @@ mod tests {
             sorted.extend(part);
         }
         sorted.into_flattened()
+    }
+
+    /// A released sort scratch holds nothing, and a sort after it orders the quads as before
+    /// (#7429).
+    #[test]
+    fn a_released_sort_scratch_holds_nothing_and_sorts_the_same_after() {
+        let mut solid = Vec::new();
+        for i in 0..200 {
+            let faces = cube([(i % 16) as f32, (i / 16) as f32, 0.0], OPAQUE_LAYER);
+            let face = i % 6;
+            solid.extend_from_slice(&faces[face * 4..face * 4 + 4]);
+        }
+        let mut before = solid.clone();
+        let sides = sort(&mut before);
+        assert!(sort_scratch_bytes() > 0, "the sort kept its buffers");
+        release_sort_scratch();
+        assert_eq!(sort_scratch_bytes(), 0);
+        let mut after = solid.clone();
+        assert_eq!(sort(&mut after), sides);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&after),
+            bytemuck::cast_slice::<_, u8>(&before)
+        );
     }
 
     #[test]

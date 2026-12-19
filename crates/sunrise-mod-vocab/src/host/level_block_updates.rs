@@ -32,6 +32,17 @@ pub trait LevelBlockUpdatesBackendMut {
     /// place, for a stale handle, on a client and for a position that isn't loaded.
     fn level_invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
+    /// Register a push-invalidated validity flag pair `(pos_valid, session_valid)` for
+    /// `BlockCapabilityCache` at `at` in the in-place level. Returns `None` when the level is
+    /// not in place, stale, unloaded, or on a mock backend without push invalidation.
+    fn level_register_capability_listener(
+        &mut self,
+        at: BlockSide,
+    ) -> Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )>;
+    /// Side: server.
     /// Send `ServerLevel.destroyBlockProgress` in this level: stages 0..9 show a crack,
     /// any other stage removes it. A machine uses a stable negative breaker id.
     /// Inside a transaction, notices wait for the root commit in call order; abort publishes

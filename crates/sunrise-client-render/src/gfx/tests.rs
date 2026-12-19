@@ -1565,3 +1565,91 @@ fn selection_outline_preserves_shape_edges_without_inflation() {
     );
     assert!(super::outline_vertices(&[], glam::DVec3::ZERO).is_empty());
 }
+
+#[test]
+fn hand_depth_reset_scissor_bounds_clamps_and_falls_back() {
+    use super::draw_frame::hand_depth_reset_scissor;
+
+    let v = |pos: [f32; 3]| super::Vertex {
+        pos,
+        uv: [0.0; 2],
+        layer: 0,
+        color: u32::MAX,
+        light: 0,
+        normal: [0; 4],
+        glint_uv: [0.0; 2],
+    };
+
+    // Exact NDC -> framebuffer conversion (including wgpu Y flip) plus 2 px padding.
+    let quad = [
+        v([0.25, -0.75, 0.5]),
+        v([0.75, -0.75, 0.5]),
+        v([0.75, -0.25, 0.5]),
+        v([0.25, -0.25, 0.5]),
+    ];
+    assert_eq!(
+        hand_depth_reset_scissor(&quad, glam::Mat4::IDENTITY, [1920, 1080]),
+        Some([1198, 673, 484, 274])
+    );
+
+    // Partial off-screen bounds clamp strictly inside the framebuffer.
+    let edge = [
+        v([-1.5, 0.5, 0.5]),
+        v([-0.5, 0.5, 0.5]),
+        v([-0.5, 1.5, 0.5]),
+        v([-1.5, 1.5, 0.5]),
+    ];
+    assert_eq!(
+        hand_depth_reset_scissor(&edge, glam::Mat4::IDENTITY, [1920, 1080]),
+        Some([0, 0, 482, 272])
+    );
+
+    // Strictly off-screen geometry needs no depth clear at all.
+    let offscreen = [v([1.2, 0.0, 0.5]), v([1.5, 0.5, 0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&offscreen, glam::Mat4::IDENTITY, [1920, 1080]),
+        None
+    );
+
+    // Empty geometry or empty viewport returns None.
+    assert_eq!(
+        hand_depth_reset_scissor(&[], glam::Mat4::IDENTITY, [1920, 1080]),
+        None
+    );
+    assert_eq!(
+        hand_depth_reset_scissor(&quad, glam::Mat4::IDENTITY, [0, 1080]),
+        None
+    );
+
+    // Realistic perspective hand projection stays tight and strictly encloses all vertices.
+    let proj =
+        glam::Mat4::from_cols_array(&crate::camera::hand_projection(70.0, 1920.0, 1080.0, 192.0));
+    let hand = [
+        v([0.2, -0.45, -0.8]),
+        v([0.6, -0.45, -0.8]),
+        v([0.6, -0.1, -0.5]),
+        v([0.2, -0.1, -0.5]),
+    ];
+    let [sx, sy, sw, sh] = hand_depth_reset_scissor(&hand, proj, [1920, 1080]).expect("visible");
+    assert!(sx + sw <= 1920 && sy + sh <= 1080);
+    assert!(u64::from(sw) * u64::from(sh) < 1920 * 1080 / 3);
+    for vert in &hand {
+        let clip = proj * glam::Vec4::new(vert.pos[0], vert.pos[1], vert.pos[2], 1.0);
+        let px = (clip.x / clip.w * 0.5 + 0.5) * 1920.0;
+        let py = (0.5 - clip.y / clip.w * 0.5) * 1080.0;
+        assert!(px >= sx as f32 + 1.0 && px <= (sx + sw) as f32 - 1.0);
+        assert!(py >= sy as f32 + 1.0 && py <= (sy + sh) as f32 - 1.0);
+    }
+
+    // Any vertex on or behind the camera plane (clip.w <= 1e-5) or non-finite falls back safely.
+    let behind_camera = [v([0.2, -0.2, -0.5]), v([0.2, -0.2, 0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&behind_camera, proj, [1920, 1080]),
+        Some([0, 0, 1920, 1080])
+    );
+    let nan_vert = [v([f32::NAN, 0.0, -0.5])];
+    assert_eq!(
+        hand_depth_reset_scissor(&nan_vert, proj, [1920, 1080]),
+        Some([0, 0, 1920, 1080])
+    );
+}

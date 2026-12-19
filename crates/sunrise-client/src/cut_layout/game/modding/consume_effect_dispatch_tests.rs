@@ -74,7 +74,10 @@ fn nested_consume_effects_follow_call_order_even_for_the_same_kind() {
                     "on_consume_effects": [{"type": kind}]
                 }))
                 .unwrap();
-                items.items.get_mut(item).unwrap().consumable = Some(Arc::new(component));
+                Arc::make_mut(&mut items.items)
+                    .get_mut(item)
+                    .unwrap()
+                    .consumable = Some(Arc::new(component));
             }
             game.server_items = Some(Arc::new(items));
             let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
@@ -523,8 +526,7 @@ fn a_foxs_later_custom_effect_keeps_the_original_user_and_stack_after_discard() 
     mod_platform::testing::with_mods(mods.into(), || {
         with_game(|game| {
             let mut items = game.items().clone();
-            let consumable = items
-                .items
+            let consumable = Arc::make_mut(&mut items.items)
                 .get_mut("minecraft:chorus_fruit")
                 .unwrap()
                 .consumable

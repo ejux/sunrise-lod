@@ -553,6 +553,7 @@ impl Store {
     /// silently adopted: what the journal does not know is deleted or
     /// refused, never inferred into ownership.
     pub fn cleanup(&mut self) -> Result<Cleanup, StoreIoError> {
+        durable::remove_abandoned(&self.data).map_err(|e| StoreIoError(e.to_string()))?;
         let mut report = Cleanup::default();
         let names = fs::read_dir(&self.data)
             .map_err(|e| StoreIoError(e.to_string()))?

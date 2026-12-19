@@ -68,7 +68,13 @@ impl crate::game::ServerGame<'_> {
                     .for_player(t, |g| g.remove_player_effects(Some(e.index)))
                     .unwrap_or(false),
                 (Target::Mob(id), e) => {
-                    match self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                    match self
+                        .common
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                    {
                         Some(m) => {
                             m.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id)))
                         }
@@ -182,7 +188,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .and_then(|m| sunrise_sim::mobs::finalize::item_stack(m, MAINHAND)),
             _ => self
                 .equipment_stack_for(t, EquipmentSlot::MainHand)
@@ -218,7 +224,13 @@ impl crate::game::ServerGame<'_> {
         match t {
             Target::Player => self.common.inventory[self.common.selected] = Some(stack),
             Target::Mob(id) => {
-                let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(mob) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return Ok(false);
                 };
                 mob.set_equipment_stack(MAINHAND, Some(stack));
@@ -229,7 +241,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter_mut()
-                    .find(|a| a.id == id)
+                    .find(|a| a.core.id == id)
                 else {
                     return Ok(false);
                 };

@@ -318,6 +318,9 @@ pub trait ClientRenderClientBackend {
     /// Retire a prepared item render state; called through [`PreparedItemRef::destroy`].
     #[manual_handle]
     fn prepared_item_destroy(&self, item: PreparedItemRef) -> Result<(), ModelError>;
+    /// Retire a prepared text mesh; called through [`TextMeshRef::destroy`].
+    #[manual_handle]
+    fn text_mesh_destroy(&self, mesh: TextMeshRef) -> Result<(), TextMeshError>;
     /// Partially or fully update a retained mesh's vertex buffer; called through
     /// [`MeshRef::write_vertices`].
     #[manual_handle]

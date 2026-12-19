@@ -14,9 +14,9 @@ pub fn register(m: &mut Mob) {
     m.ai.mov.kind = MoveKind::Custom;
     m.extra.phantom_move_speed = 0.1;
     m.extra.home = Some([
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32 + 5,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32 + 5,
+        m.core.position.z.floor() as i32,
     ]);
     m.ai.goals.add(1, AttackStrategy { next_sweep: 0 });
     m.ai.goals.add(
@@ -79,9 +79,9 @@ impl Goal for AttackPlayerTarget {
             return false;
         };
         let d = p.position;
-        let near = (d.x - m.position.x).abs() <= 16.0 + f64::from(m.width())
-            && (d.y - m.position.y).abs() <= 64.0
-            && (d.z - m.position.z).abs() <= 16.0 + f64::from(m.width());
+        let near = (d.x - m.core.position.x).abs() <= 16.0 + f64::from(m.width())
+            && (d.y - m.core.position.y).abs() <= 64.0
+            && (d.z - m.core.position.z).abs() <= 16.0 + f64::from(m.width());
         if near && can_attack_seen(m, cx.w) {
             m.set_ai_target(cx.w, Some(Who::Player));
             return true;
@@ -165,9 +165,9 @@ struct CircleAroundAnchor {
 impl CircleAroundAnchor {
     fn select_next(&mut self, m: &mut Mob) {
         let a = *m.extra.home.get_or_insert([
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         ]);
         self.angle += self.clockwise * 15.0f32.to_radians();
         m.extra.vector = [
@@ -218,22 +218,22 @@ impl Goal for CircleAroundAnchor {
             self.select_next(m);
         }
         let t = m.extra.vector;
-        let d2 = (t[0] - m.position.x).powi(2)
-            + (t[1] - m.position.y).powi(2)
-            + (t[2] - m.position.z).powi(2);
+        let d2 = (t[0] - m.core.position.x).powi(2)
+            + (t[1] - m.core.position.y).powi(2)
+            + (t[2] - m.core.position.z).powi(2);
         if d2 < 4.0 {
             self.select_next(m);
         }
         let (x, y, z) = (
-            m.position.x.floor() as i32,
-            m.position.y.floor() as i32,
-            m.position.z.floor() as i32,
+            m.core.position.x.floor() as i32,
+            m.core.position.y.floor() as i32,
+            m.core.position.z.floor() as i32,
         );
-        if m.extra.vector[1] < m.position.y && !empty(cx.w, x, y - 1, z) {
+        if m.extra.vector[1] < m.core.position.y && !empty(cx.w, x, y - 1, z) {
             self.height = self.height.max(1.0);
             self.select_next(m);
         }
-        if m.extra.vector[1] > m.position.y && !empty(cx.w, x, y + 1, z) {
+        if m.extra.vector[1] > m.core.position.y && !empty(cx.w, x, y + 1, z) {
             self.height = self.height.min(-1.0);
             self.select_next(m);
         }
@@ -263,9 +263,11 @@ impl Goal for SweepAttack {
         if m.age > self.cat_search {
             self.cat_search = m.age + 20;
             let cats: Vec<u32> =
-                cx.w.nearby(m.position, 16.0, |s| s.species == Species::Cat && s.alive)
-                    .map(|s| s.id)
-                    .collect();
+                cx.w.nearby(m.core.position, 16.0, |s| {
+                    s.species == Species::Cat && s.alive
+                })
+                .map(|s| s.id)
+                .collect();
             for cat in &cats {
                 cx.events.push(MobEvent::Hiss { mob: *cat });
             }
@@ -298,9 +300,9 @@ impl Goal for SweepAttack {
                 cx.events.push(MobEvent::LevelEvent {
                     id: 1039,
                     pos: [
-                        m.position.x.floor() as i32,
-                        m.position.y.floor() as i32,
-                        m.position.z.floor() as i32,
+                        m.core.position.x.floor() as i32,
+                        m.core.position.y.floor() as i32,
+                        m.core.position.z.floor() as i32,
                     ],
                     data: 0,
                 });
@@ -331,9 +333,9 @@ pub fn move_control(m: &mut Mob) {
     }
     let t = m.extra.vector;
     let (mut dx, dy, mut dz) = (
-        t[0] - m.position.x,
-        t[1] - m.position.y,
-        t[2] - m.position.z,
+        t[0] - m.core.position.x,
+        t[1] - m.core.position.y,
+        t[2] - m.core.position.z,
     );
     let mut sd = (dx * dx + dz * dz).sqrt();
     if sd.abs() > 1.0e-5 {
@@ -361,8 +363,8 @@ pub fn move_control(m: &mut Mob) {
         let tx = f64::from(speed * move_angle.mcos()) * (dx / sd2).abs();
         let tz = f64::from(speed * move_angle.msin()) * (dz / sd2).abs();
         let ty = f64::from(speed * x_rot.to_radians().msin()) * (dy / sd2).abs();
-        let v = m.velocity;
-        m.velocity = Vec3::new(
+        let v = m.core.velocity;
+        m.core.velocity = Vec3::new(
             v.x + (tx - v.x) * 0.2,
             v.y + (ty - v.y) * 0.2,
             v.z + (tz - v.z) * 0.2,
@@ -374,7 +376,7 @@ pub fn move_control(m: &mut Mob) {
 }
 /// `PhantomModel.setupAnim` (flap time offset by the id).
 pub fn anim(m: &Mob, s: &super::anim::State, p: &mut super::anim::Poses) {
-    let flap = (m.id as f32 * 3.0 + s.age) * 7.448_451_f32.to_radians();
+    let flap = (m.core.id as f32 * 3.0 + s.age) * 7.448_451_f32.to_radians();
     let wing = flap.mcos() * 16.0f32.to_radians();
     p.zrot("left_wing_base", wing);
     p.zrot("left_wing_tip", wing);
@@ -386,7 +388,7 @@ pub fn anim(m: &Mob, s: &super::anim::State, p: &mut super::anim::Poses) {
 }
 /// The flap sound when a wingbeat begins (`Phantom.isFlapping`).
 pub fn flap_sound(m: &Mob, events: &mut Vec<MobEvent>) {
-    let t = m.id as f32 * 3.0 + m.age as f32;
+    let t = m.core.id as f32 * 3.0 + m.age as f32;
     let a = (t * 7.448_451_f32.to_radians() + std::f32::consts::PI).mcos();
     let b = ((t + 1.0) * 7.448_451_f32.to_radians() + std::f32::consts::PI).mcos();
     if a > 0.0 && b <= 0.0 {

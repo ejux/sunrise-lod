@@ -6,6 +6,7 @@ the newest `cargo-sunrise-mod` built from main, for the three hosts, with a sign
     mod_tool.py decide [--force]             what mod-tool.yml's `decide` job writes to GITHUB_OUTPUT (reads COMMIT)
     mod_tool.py tool-json COMMIT OUT         OUT = tool.json for COMMIT
     mod_tool.py newer COMMIT                 fails when the published tool is a commit that COMMIT does not contain
+    mod_tool.py latest-dev-sdk               prints the tag of the newest published Dev release (dev-YYYY-MM-DD-<sha>)
 
 The folders are the workspace packages `cargo-sunrise-mod` depends on (normal and build dependencies, not dev), found
 by `cargo metadata`, so a crate the tool starts to use is watched without anyone editing a list here.
@@ -35,6 +36,7 @@ BUILD_FILES = ("Cargo.toml", "Cargo.lock", "tools/ci/rust-version", "tools/ci/mo
 BUILD_PROGRAM = "tools/prebuilt_game.py"
 CONTRACT_SOURCE = "crates/sunrise-native-build/src/contract.rs"
 RELEASE_CONTRACT_SOURCE = "crates/sunrise-mod-package/src/page.rs"
+DEV_TAG = re.compile(r"^dev-\d{4}-\d{2}-\d{2}-[0-9a-f]{7,40}$")
 
 
 def run(*command: str, check: bool = True) -> str:
@@ -152,6 +154,30 @@ def newer(commit: str) -> None:
         sys.exit(f"::error::not publishing: {TAG} holds {held}, which {commit} does not contain")
 
 
+def select_latest_dev_sdk(releases: list[dict]) -> str:
+    """Return the tag of the newest published (non-draft) `dev-YYYY-MM-DD-<sha>` release."""
+    candidates = [
+        r for r in releases
+        if not r.get("draft") and DEV_TAG.fullmatch(r.get("tag_name") or "")
+    ]
+    if not candidates:
+        raise ValueError("no published dev-* release found")
+    candidates.sort(key=lambda r: (r.get("published_at") or r.get("created_at") or "", r["tag_name"]))
+    return candidates[-1]["tag_name"]
+
+
+def latest_dev_sdk() -> str:
+    repo = os.environ.get("GH_REPO")
+    if not repo:
+        sys.exit("::error::GH_REPO is not set")
+    pages = json.loads(run("gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
+    releases = [release for page in pages for release in page]
+    try:
+        return select_latest_dev_sdk(releases)
+    except ValueError as error:
+        sys.exit(f"::error::{error}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -161,6 +187,7 @@ def main() -> None:
     made.add_argument("commit")
     made.add_argument("out", type=Path)
     commands.add_parser("newer").add_argument("commit")
+    commands.add_parser("latest-dev-sdk")
     args = parser.parse_args()
     if args.command == "crates":
         print("\n".join(crates()))
@@ -168,6 +195,8 @@ def main() -> None:
         decide(args.force)
     elif args.command == "tool-json":
         tool_json(args.commit, args.out)
+    elif args.command == "latest-dev-sdk":
+        print(latest_dev_sdk())
     else:
         newer(args.commit)
 

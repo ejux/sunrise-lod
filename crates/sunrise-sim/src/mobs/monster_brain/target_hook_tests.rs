@@ -28,7 +28,10 @@ impl MobHooks for Decide {
         brain: bool,
         proposed: Option<Who>,
     ) -> TargetChange {
-        self.calls.lock().unwrap().push((mob.id, brain, proposed));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((mob.core.id, brain, proposed));
         self.outcome
     }
 }

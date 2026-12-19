@@ -36,7 +36,7 @@ impl crate::game::ServerGame<'_> {
         {
             return None;
         }
-        let entity = self.entity(self.common.entities.mobs[index].id)?;
+        let entity = self.entity(self.common.entities.mobs[index].core.id)?;
         let metadata = stack_read_metadata(shears).ok()?;
         let project = |metadata| project_stack(shears, metadata).ok();
         let shears_view = mod_api::ItemStackView::resident(metadata, &project);
@@ -57,8 +57,8 @@ impl crate::game::ServerGame<'_> {
         shears: &ItemStack,
     ) -> Result<(), ()> {
         let (id, at, kind) = (
-            self.common.entities.mobs[index].id,
-            self.common.entities.mobs[index].position,
+            self.common.entities.mobs[index].core.id,
+            self.common.entities.mobs[index].core.position,
             std::sync::Arc::clone(&self.common.entities.mobs[index].kind),
         );
         let (Some(entity), Ok(metadata)) = (self.entity(id), stack_read_metadata(shears)) else {
@@ -83,8 +83,8 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == id && !m.removed);
-        let at = index.map_or(at, |i| self.common.entities.mobs[i].position);
+            .position(|m| m.core.id == id && !m.removed);
+        let at = index.map_or(at, |i| self.common.entities.mobs[i].core.position);
         for stack in accepted {
             // `IShearable.spawnShearedDrop`: each species' own height; a mooshroom's drop has
             // no pickup delay and the rest fall with `Sheep.shear`'s push, drawn from the mob's
@@ -119,8 +119,8 @@ impl crate::game::ServerGame<'_> {
                         f64::from((r.next_float() - r.next_float()) * 0.1),
                     ];
                     if let Some(item) = self.just_spawned_item() {
-                        let v = item.velocity;
-                        item.velocity = Vec3::new(v.x + push[0], v.y + push[1], v.z + push[2]);
+                        let v = item.core.velocity;
+                        item.core.velocity = Vec3::new(v.x + push[0], v.y + push[1], v.z + push[2]);
                     }
                 }
             }
@@ -141,7 +141,7 @@ impl crate::game::ServerGame<'_> {
             return Some(false);
         }
         let mob = &self.common.entities.mobs[index];
-        let (id, at) = (mob.id, mob.position);
+        let (id, at) = (mob.core.id, mob.core.position);
         let shearable = part.is_some()
             || match mob.species() {
                 Species::Sheep => !mob.extra.sheared && !mob.is_baby(),
@@ -165,7 +165,13 @@ impl crate::game::ServerGame<'_> {
             // its id, and it must still be there, not removed, with the same
             // shears in hand. Otherwise the click is spent and nothing is
             // sheared.
-            match self.common.entities.mobs.iter().position(|m| m.id == id) {
+            match self
+                .common
+                .entities
+                .mobs
+                .iter()
+                .position(|m| m.core.id == id)
+            {
                 Some(now)
                     if !self.common.entities.mobs[now].removed
                         && Self::same_item_and_count(self.common.held(), Some(&shears)) =>
@@ -303,7 +309,7 @@ mod tests {
                     .entities
                     .mobs
                     .iter()
-                    .any(|m| m.id == 2 && m.extra.sheared)
+                    .any(|m| m.core.id == 2 && m.extra.sheared)
             );
             assert!(
                 !game

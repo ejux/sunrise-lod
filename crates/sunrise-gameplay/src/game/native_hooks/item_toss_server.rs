@@ -33,7 +33,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .rposition(|d| d.id == id)
+                    .rposition(|d| d.core.id == id)
                 {
                     self.remove_dropped(at);
                 }
@@ -49,7 +49,7 @@ impl crate::game::ServerGame<'_> {
             .dropped
             .iter()
             .rev()
-            .any(|d| d.id == id)
+            .any(|d| d.core.id == id)
             .then_some(id)
     }
 }

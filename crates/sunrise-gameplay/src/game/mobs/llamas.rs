@@ -45,7 +45,7 @@ impl ServerGame<'_> {
         }
         if happy {
             // AbstractHorse.handleEating: one at rest about the body.
-            let id = m.id;
+            let id = m.core.id;
             self.common.particles_around_mob(
                 id,
                 "happy_villager",
@@ -57,7 +57,7 @@ impl ServerGame<'_> {
         }
         // Animal.setInLove: entity event 18.
         if loved {
-            let id = self.common.entities.mobs[index].id;
+            let id = self.common.entities.mobs[index].core.id;
             self.server.love_cause.insert(id, self.server.lan_acting);
             let kind = self.common.entities.mobs[index].kind.id.clone();
             self.native_entity_enter_love_mode(id, &kind, self.server.lan_acting_uuid);
@@ -73,7 +73,7 @@ impl ServerGame<'_> {
             && matches!(
                 m.extra.leash,
                 Some(sunrise_sim::mobs::leash::Holder::Mob(id))
-                    if self.entities.mobs.iter().any(|o| o.id == id
+                    if self.entities.mobs.iter().any(|o| o.core.id == id
                         && o.species() == sunrise_sim::mobs::Species::WanderingTrader)
             )
     }
@@ -84,7 +84,7 @@ impl ServerGame<'_> {
     /// llamas and trader llamas. Returns whether the click was used.
     pub fn interact_llama(&mut self, index: usize, item: &str) -> bool {
         let m = &self.common.entities.mobs[index];
-        if !m.alive() || Some(m.id) == self.common.riding {
+        if !m.alive() || Some(m.core.id) == self.common.riding {
             return false;
         }
         let sneaking = self.server_acting_sneak();
@@ -135,8 +135,8 @@ impl ServerGame<'_> {
                 self.server_play_sound("minecraft:item.llama_carpet.unequip", at, 1.0, 1.0);
                 self.spawn_item(carpet, at, [0.0, 0.2, 0.0], 10);
                 self.damage_held_tool();
-                let id = self.common.entities.mobs[index].id;
-                let pos = self.common.entities.mobs[index].position;
+                let id = self.common.entities.mobs[index].core.id;
+                let pos = self.common.entities.mobs[index].core.position;
                 self.mob_equip_event(id, [pos.x, pos.y, pos.z], false);
                 return true;
             }
@@ -150,8 +150,8 @@ impl ServerGame<'_> {
                 self.common.entities.mobs[index].extra.set_body_stack(held);
                 self.llama_sound(index, "entity.llama.swag", 1.0);
                 self.consume_held();
-                let id = self.common.entities.mobs[index].id;
-                let pos = self.common.entities.mobs[index].position;
+                let id = self.common.entities.mobs[index].core.id;
+                let pos = self.common.entities.mobs[index].core.position;
                 self.mob_equip_event(id, [pos.x, pos.y, pos.z], true);
                 return true;
             }
@@ -161,7 +161,7 @@ impl ServerGame<'_> {
             return true;
         }
         // doPlayerRide; mounting drops a lead.
-        let id = self.common.entities.mobs[index].id;
+        let id = self.common.entities.mobs[index].core.id;
         if !self.native_may_board(id) {
             return true;
         }

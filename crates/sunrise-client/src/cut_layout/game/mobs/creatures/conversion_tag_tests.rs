@@ -75,7 +75,7 @@ fn converted_mobs_keep_command_tags_at_the_new_id_and_on_save() {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == old_id)
+            .find(|m| m.core.id == old_id)
             .unwrap()
             .clone();
         let new_id = game
@@ -97,7 +97,7 @@ fn converted_mobs_keep_command_tags_at_the_new_id_and_on_save() {
             .entities
             .mobs
             .iter()
-            .position(|m| m.id == new_id)
+            .position(|m| m.core.id == new_id)
             .unwrap();
         let saved = game.mob_tree_nbt(index);
         assert_eq!(saved.get("Tags"), Some(&tags));

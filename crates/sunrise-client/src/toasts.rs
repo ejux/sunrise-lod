@@ -200,8 +200,8 @@ impl SystemToast {
         })
     }
     /// `extractRenderState` at `y`, in from the right edge by the visible
-    /// portion (`Toast.xPos`).
-    pub fn draw(&self, atlas: &HudAtlas, batch: &mut HudBatch, y: f32) {
+    /// portion (`Toast.xPos`). The rectangle drawn, `[x, y, width, height]`.
+    pub fn draw(&self, atlas: &HudAtlas, batch: &mut HudBatch, y: f32) -> [f32; 4] {
         let width = std::iter::once(&self.title)
             .chain(&self.message)
             .map(|line| atlas.font.width_text(line))
@@ -218,6 +218,7 @@ impl SystemToast {
             std::slice::from_ref(&self.title),
             self.message.as_slice(),
         );
+        [x, y, width, 32.0]
     }
 
     /// `SystemToast.update` and `recalculateWidth` for a notification with wrapped text.
@@ -307,6 +308,11 @@ impl SystemToastLayout {
     /// `Toast.occcupiedSlotCount`: one slot per 32 pixels of height, rounding up.
     pub fn slots(&self) -> usize {
         self.height.div_ceil(32)
+    }
+
+    /// The toast's `[width, height]` as drawn.
+    pub fn size(&self) -> [f32; 2] {
+        [self.width, self.height as f32]
     }
 }
 

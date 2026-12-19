@@ -49,9 +49,6 @@ pub mod native_item_places;
 #[path = "modding/native_harvest_queries.rs"]
 pub mod native_harvest_queries;
 
-#[path = "modding/native_entity_riding.rs"]
-pub(in crate::game) mod native_entity_riding;
-
 #[path = "modding/native_entity_motion.rs"]
 pub mod native_entity_motion;
 

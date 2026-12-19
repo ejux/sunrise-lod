@@ -925,6 +925,11 @@ pub enum ScreenTarget {
     /// On the title: Add Server (`EditServerScreen` for a new server),
     /// `add_server`; it returns to the server list.
     AddServer,
+    /// In a world or on the title: Video Settings (`VideoSettingsScreen`), `video_settings`.
+    VideoSettings,
+    /// When HDR output is active on the current renderer: the fullscreen HDR calibration wizard,
+    /// `hdr_calibration`. Refused when HDR output is inactive.
+    HdrCalibration,
     /// On the title: Direct Connection (`DirectJoinServerScreen`),
     /// `direct_connect`; it returns to the server list.
     DirectConnect,

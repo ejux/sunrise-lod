@@ -22,10 +22,10 @@ impl Taken {
     /// The render state's position: the entity's at partial tick 1.
     fn position(&self) -> [f64; 3] {
         let p = match self {
-            Taken::Item(i) => i.position,
-            Taken::Orb(o) => o.position,
-            Taken::Arrow(a) => a.position,
-            Taken::Trident(t) => t.position,
+            Taken::Item(i) => i.core.position,
+            Taken::Orb(o) => o.core.position,
+            Taken::Arrow(a) => a.core.position,
+            Taken::Trident(t) => t.core.position,
         };
         [p.x, p.y, p.z]
     }
@@ -91,8 +91,8 @@ impl ClientGame<'_> {
                 (p.position, f64::from(p.dimensions.eye_height))
             }
             Collector::Mob(id) => {
-                let m = self.common.entities.mobs.iter().find(|m| m.id == id)?;
-                (m.position, m.eye_height())
+                let m = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
+                (m.core.position, m.eye_height())
             }
         };
         Some([p.x, (p.y + (p.y + eye)) / 2.0, p.z])
@@ -114,9 +114,9 @@ impl ClientGame<'_> {
         let item_render = match &taken {
             Taken::Item(item) => {
                 let scene_light = self.dropped_item_eye_light([
-                    item.position.x,
-                    item.position.y,
-                    item.position.z,
+                    item.core.position.x,
+                    item.core.position.y,
+                    item.core.position.z,
                 ]);
                 let on_fire = self.dropped_item_is_on_fire(item);
                 Some((scene_light, on_fire))
@@ -170,12 +170,13 @@ mod tests {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
             rotation: [0.0, 0.0],
-            join: Default::default(),
+            core: sunrise_sim::entity_core::EntityCore::new(
+                0,
+                at,
+                sunrise_core::geometry::Vec3::new(0.0, 0.0, 0.0),
+            ),
             no_gravity: false,
-            id: 0,
-            position: at,
             previous: at,
-            velocity: sunrise_core::geometry::Vec3::new(0.0, 0.0, 0.0),
             value: 1,
             age: 0,
             ground: Default::default(),

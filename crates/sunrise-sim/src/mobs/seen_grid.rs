@@ -1,6 +1,8 @@
 //! The tick's mob snapshot indexed by where the boxes are, so a box query
 //! (`LivingEntity.pushEntities`) reads the mobs near it instead of every
 //! mob, and still meets them in snapshot order.
+use std::collections::BTreeMap;
+
 use crate::fast_hash::FxHashMap;
 use sunrise_core::geometry::{Aabb, Axis};
 
@@ -32,7 +34,67 @@ fn width(b: Aabb) -> f64 {
     (b.max(Axis::X) - b.min(Axis::X)).max(b.max(Axis::Z) - b.min(Axis::Z))
 }
 
+pub struct SnapshotWidths(BTreeMap<u64, usize>);
+
+impl SnapshotWidths {
+    fn key(bounds: Aabb) -> Option<u64> {
+        let width = width(bounds);
+        if !width.is_finite() || width.to_bits() == (-0.0_f64).to_bits() {
+            return None;
+        }
+        Some(width.max(0.0).to_bits())
+    }
+
+    pub fn new(boxes: impl Iterator<Item = Aabb>) -> Option<Self> {
+        let mut widths = BTreeMap::new();
+        for bounds in boxes {
+            *widths.entry(Self::key(bounds)?).or_insert(0) += 1;
+        }
+        Some(Self(widths))
+    }
+
+    pub fn accepts(bounds: Aabb) -> bool {
+        Self::key(bounds).is_some()
+    }
+
+    pub fn replace(&mut self, old: Aabb, new: Aabb) -> Option<()> {
+        let old = Self::key(old)?;
+        let new = Self::key(new)?;
+        if old != new {
+            let count = self.0.get_mut(&old)?;
+            *count -= 1;
+            if *count == 0 {
+                self.0.remove(&old);
+            }
+            *self.0.entry(new).or_insert(0) += 1;
+        }
+        Some(())
+    }
+}
+
 impl SeenGrid {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn assert_same_projection(&self, expected: &Self) {
+        assert_eq!(self.cell_of, expected.cell_of, "snapshot columns");
+        assert_eq!(self.reach.to_bits(), expected.reach.to_bits(), "grid reach");
+        assert_eq!(self.entries, expected.entries, "grid entry override");
+        for (at, slots) in self.cells.iter().filter(|(_, slots)| !slots.is_empty()) {
+            assert_eq!(Some(slots), expected.cells.get(at), "grid column {at:?}");
+        }
+        assert_eq!(
+            self.cells
+                .values()
+                .filter(|slots| !slots.is_empty())
+                .count(),
+            expected
+                .cells
+                .values()
+                .filter(|slots| !slots.is_empty())
+                .count(),
+            "occupied grid columns"
+        );
+    }
+
     /// The boxes of the snapshot's entries, in order.
     pub fn new(boxes: impl Iterator<Item = Aabb>) -> Self {
         let mut grid = Self::default();
@@ -98,6 +160,12 @@ impl SeenGrid {
             Ok(k) | Err(k) => k,
         };
         list.insert(idx, i as u32);
+    }
+    pub fn reset_reach(&mut self, widths: &SnapshotWidths) {
+        self.reach = widths
+            .0
+            .last_key_value()
+            .map_or(0.0, |(&key, _)| f64::from_bits(key));
     }
     /// The indices, ascending, of every entry whose box can meet `area`
     /// (a superset: callers still test it). False when the area spans more
@@ -247,6 +315,25 @@ mod tests {
 
     fn boxed(x: f64, y: f64, z: f64, w: f64) -> Aabb {
         Aabb::new(Vec3::new(x, y, z), Vec3::new(x + w, y + 1.8, z + w))
+    }
+
+    #[test]
+    fn projection_comparison_ignores_empty_columns() {
+        let old = boxed(0.0, 64.0, 0.0, 0.5);
+        let moved = boxed(8.0, 64.0, 0.0, 0.5);
+        let mut grid = SeenGrid::new([old].into_iter());
+        grid.update(0, moved);
+        grid.assert_same_projection(&SeenGrid::new([moved].into_iter()));
+    }
+
+    #[test]
+    #[should_panic(expected = "grid reach")]
+    fn projection_comparison_detects_reach_retained_after_a_shrink() {
+        let old = boxed(0.0, 64.0, 0.0, 2.0);
+        let smaller = boxed(0.0, 64.0, 0.0, 0.6);
+        let mut grid = SeenGrid::new([old].into_iter());
+        grid.update(0, smaller);
+        grid.assert_same_projection(&SeenGrid::new([smaller].into_iter()));
     }
 
     #[test]

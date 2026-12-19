@@ -17,23 +17,23 @@ impl ClientGame<'_> {
             return Some((lo, hi, at(i.position)));
         }
         let id = u32::try_from(id).ok()?;
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             let (lo, hi) = corners(b.bounds());
-            return Some((lo, hi, at(b.position)));
+            return Some((lo, hi, at(b.core.position)));
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
             let (lo, hi) = corners(c.bounds());
-            return Some((lo, hi, at(c.position)));
+            return Some((lo, hi, at(c.core.position)));
         }
         if let Some(a) = self
             .common
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             let (lo, hi) = corners(a.bounds());
-            return Some((lo, hi, at(a.position)));
+            return Some((lo, hi, at(a.core.position)));
         }
         if let Some(c) = self.common.entities.cushions.iter().find(|c| c.id == id) {
             let (lo, hi) = corners(Aabb::new(
@@ -50,13 +50,19 @@ impl ClientGame<'_> {
             let (lo, hi) = p.bounds();
             return Some((lo, hi, centre(p.pos)));
         }
-        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             let (lo, hi) = corners(t.bounds());
-            return Some((lo, hi, at(t.position)));
+            return Some((lo, hi, at(t.core.position)));
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             let (lo, hi) = corners(f.bounds());
-            return Some((lo, hi, at(f.position)));
+            return Some((lo, hi, at(f.core.position)));
         }
         if !self.common.persist.removals.is_empty()
             && self
@@ -69,6 +75,6 @@ impl ClientGame<'_> {
         }
         let row = self.common.entities.general.row(id)?;
         let (lo, hi) = corners(sunrise_gameplay_common::game::entity::Entity::bounds(row));
-        Some((lo, hi, at(row.position)))
+        Some((lo, hi, at(row.core.position)))
     }
 }

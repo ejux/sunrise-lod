@@ -9,6 +9,118 @@
 //! that chunk read again after it reloads differs from anything read before. That costs the
 //! level's other uninvalidated positions one changed read, so their caches look again once.
 use std::collections::HashMap;
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Push-invalidated capability cache listeners keyed by chunk and block position (NeoForge's
+/// `ILevelExtension.registerCapabilityListener`). Dropping invalidates all registered listeners.
+#[derive(Debug, Default)]
+pub struct CapabilityListeners {
+    chunks: HashMap<(i32, i32), HashMap<(i32, i32, i32), Vec<Weak<AtomicBool>>>>,
+}
+
+impl CapabilityListeners {
+    /// Register a cache's validity flag at `pos`.
+    pub fn register(&mut self, pos: (i32, i32, i32), flag: &Arc<AtomicBool>) {
+        let list = self
+            .chunks
+            .entry(chunk_of(pos))
+            .or_default()
+            .entry(pos)
+            .or_default();
+        // Prune dead listeners if the slot grows so repeated churn doesn't accumulate Weak pointers.
+        if list.len() >= 8 {
+            list.retain(|w| w.strong_count() > 0);
+        }
+        list.push(Arc::downgrade(flag));
+    }
+
+    /// Invalidate all caches registered at `pos`. Constant-time no-op when no listeners exist.
+    #[inline]
+    pub fn invalidate_pos(&mut self, pos: (i32, i32, i32)) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        let chunk_key = chunk_of(pos);
+        if let Some(chunk) = self.chunks.get_mut(&chunk_key) {
+            if let Some(list) = chunk.remove(&pos) {
+                for weak in list {
+                    if let Some(flag) = weak.upgrade() {
+                        flag.store(false, Ordering::Release);
+                    }
+                }
+            }
+            if chunk.is_empty() {
+                self.chunks.remove(&chunk_key);
+            }
+        }
+    }
+
+    /// Invalidate all caches registered in `chunk`.
+    #[inline]
+    pub fn unload_chunk(&mut self, chunk: (i32, i32)) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        if let Some(positions) = self.chunks.remove(&chunk) {
+            for (_, list) in positions {
+                for weak in list {
+                    if let Some(flag) = weak.upgrade() {
+                        flag.store(false, Ordering::Release);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Invalidate all caches whose position matches `pred` (used by `BlockEntities::unload`).
+    #[inline]
+    pub fn invalidate_matching(&mut self, mut pred: impl FnMut(&(i32, i32, i32)) -> bool) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        self.chunks.retain(|_, positions| {
+            positions.retain(|pos, list| {
+                if pred(pos) {
+                    for weak in list.drain(..) {
+                        if let Some(flag) = weak.upgrade() {
+                            flag.store(false, Ordering::Release);
+                        }
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            !positions.is_empty()
+        });
+    }
+
+    /// Invalidate every registered listener across the whole level (on park, clear, or drop).
+    #[inline]
+    pub fn invalidate_all(&mut self) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        for (_, positions) in self.chunks.drain() {
+            for (_, list) in positions {
+                for weak in list {
+                    if let Some(flag) = weak.upgrade() {
+                        flag.store(false, Ordering::Release);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for CapabilityListeners {
+    fn drop(&mut self) {
+        self.invalidate_all();
+    }
+}
 
 /// The capability generations of one level, dropped with it.
 #[derive(Debug, Default)]
@@ -19,6 +131,8 @@ pub struct CapabilityGenerations {
     floor: u64,
     /// The positions invalidated since their chunk loaded, by chunk.
     chunks: HashMap<(i32, i32), HashMap<(i32, i32, i32), u64>>,
+    /// Push-invalidated listeners registered by `BlockCapabilityCache`.
+    listeners: CapabilityListeners,
 }
 
 fn chunk_of((x, _, z): (i32, i32, i32)) -> (i32, i32) {
@@ -26,16 +140,35 @@ fn chunk_of((x, _, z): (i32, i32, i32)) -> (i32, i32) {
 }
 
 impl CapabilityGenerations {
-    /// The generation at `pos`: two map lookups, no allocation.
+    /// The generation at `pos`: O(1) floor read when empty, else two map lookups, no allocation.
+    #[inline]
     pub fn get(&self, pos: (i32, i32, i32)) -> u64 {
+        if self.chunks.is_empty() {
+            return self.floor;
+        }
         self.chunks
             .get(&chunk_of(pos))
             .and_then(|chunk| chunk.get(&pos))
             .copied()
             .unwrap_or(self.floor)
     }
+    /// Register a cache's validity flag at `pos`.
+    pub fn register_listener(&mut self, pos: (i32, i32, i32), flag: &Arc<AtomicBool>) {
+        self.listeners.register(pos, flag);
+    }
+    /// Invalidate push listeners at `pos` (called on block-state changes).
+    #[inline]
+    pub fn invalidate_pos(&mut self, pos: (i32, i32, i32)) {
+        self.listeners.invalidate_pos(pos);
+    }
+    /// Invalidate all push listeners in this level (called when the level is parked).
+    #[inline]
+    pub fn invalidate_all_listeners(&mut self) {
+        self.listeners.invalidate_all();
+    }
     /// Advances the generation at `pos` to a number not read before.
     pub fn invalidate(&mut self, pos: (i32, i32, i32)) {
+        self.listeners.invalidate_pos(pos);
         let next = self.draw();
         self.chunks
             .entry(chunk_of(pos))
@@ -45,6 +178,7 @@ impl CapabilityGenerations {
     /// Drops the entries of chunk `(x, z)`, which leaves the level; when it had any, the floor
     /// moves on, so none of its positions reads an earlier number again.
     pub fn unload_chunk(&mut self, chunk: (i32, i32)) {
+        self.listeners.unload_chunk(chunk);
         if self.chunks.remove(&chunk).is_some() {
             self.floor = self.draw();
         }

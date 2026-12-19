@@ -6,10 +6,10 @@ pub(crate) mod tests {
     use super::*;
     use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1;
 
-    macro_rules! pending {
+    macro_rules! pending_core {
         ($list:expr) => {{
             let mut owner = $list.pop().unwrap();
-            owner.id = 0;
+            owner.core.id = 0;
             $list.push(owner);
         }};
     }
@@ -168,21 +168,21 @@ pub(crate) mod tests {
             ] {
                 game.summon_with_nbt(kind, [1.0, 70.0, 1.0], nbt).unwrap();
             }
-            pending!(game.entities.tnts);
-            pending!(game.entities.falling);
-            pending!(game.entities.projectiles);
-            pending!(game.entities.tridents);
-            pending!(game.entities.rockets);
+            pending_core!(game.entities.tnts);
+            pending_core!(game.entities.falling);
+            pending_core!(game.entities.projectiles);
+            pending_core!(game.entities.tridents);
+            pending_core!(game.entities.rockets);
             let base = game.server.next_entity;
             let joined = game.persist.joined_seq;
             let announced = game.persist.live.clone();
             game.assign_pending_join_ids();
             let ids = [
-                game.entities.tnts[0].id,
-                game.entities.falling[0].id,
-                game.entities.projectiles[0].id,
-                game.entities.tridents[0].id,
-                game.entities.rockets[0].id,
+                game.entities.tnts[0].core.id,
+                game.entities.falling[0].core.id,
+                game.entities.projectiles[0].core.id,
+                game.entities.tridents[0].core.id,
+                game.entities.rockets[0].core.id,
             ];
             assert_eq!(ids, [base + 1, base + 2, base + 3, base + 4, base + 5]);
             let mut identities =
@@ -191,24 +191,24 @@ pub(crate) mod tests {
             identities.observe(
                 &mut game.common.entities.falling,
                 game.common.native_lifecycle.epoch().unwrap(),
-                |f| f.id,
+                |f| f.core.id,
             );
             game.assign_pending_join_ids();
             identities.observe(
                 &mut game.common.entities.falling,
                 game.common.native_lifecycle.epoch().unwrap(),
-                |f| f.id,
+                |f| f.core.id,
             );
             assert_eq!(game.server.next_entity, base + 5);
             assert_eq!(game.persist.joined_seq, joined);
             assert_eq!(game.persist.live, announced);
             assert_eq!(
                 [
-                    game.entities.tnts[0].id,
-                    game.entities.falling[0].id,
-                    game.entities.projectiles[0].id,
-                    game.entities.tridents[0].id,
-                    game.entities.rockets[0].id
+                    game.entities.tnts[0].core.id,
+                    game.entities.falling[0].core.id,
+                    game.entities.projectiles[0].core.id,
+                    game.entities.tridents[0].core.id,
+                    game.entities.rockets[0].core.id
                 ],
                 ids
             );
@@ -233,9 +233,9 @@ pub(crate) mod tests {
                     .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
                 game.summon_with_nbt(kind, [2.0, 70.0, 1.0], nbt).unwrap();
                 match kind {
-                    "minecraft:tnt" => pending!(game.entities.tnts),
-                    "minecraft:falling_block" => pending!(game.entities.falling),
-                    _ => pending!(game.entities.rockets),
+                    "minecraft:tnt" => pending_core!(game.entities.tnts),
+                    "minecraft:falling_block" => pending_core!(game.entities.falling),
+                    _ => pending_core!(game.entities.rockets),
                 }
                 let base = game.server.next_entity;
                 let (Tag::Compound(tag), _) = sunrise_core::nbt::parse_snbt(nbt).unwrap() else {
@@ -251,9 +251,9 @@ pub(crate) mod tests {
                 assert_eq!(game.server.next_entity, base + 1);
                 assert_eq!(game.entity(id), Some(entity));
                 let waiting = match kind {
-                    "minecraft:tnt" => game.entities.tnts[0].id,
-                    "minecraft:falling_block" => game.entities.falling[0].id,
-                    _ => game.entities.rockets[0].id,
+                    "minecraft:tnt" => game.entities.tnts[0].core.id,
+                    "minecraft:falling_block" => game.entities.falling[0].core.id,
+                    _ => game.entities.rockets[0].core.id,
                 };
                 assert_eq!(waiting, 0);
                 if kind == "minecraft:falling_block" {
@@ -271,9 +271,9 @@ pub(crate) mod tests {
                     assert_eq!(fallback, base + 2);
                     assert_eq!(game.server.next_entity, base + 2);
                     assert_eq!(game.entities.falling.len(), 3);
-                    assert_eq!(game.entities.falling[0].id, 0);
-                    assert_eq!(game.entities.falling[1].id, id);
-                    assert_eq!(game.entities.falling[2].id, fallback);
+                    assert_eq!(game.entities.falling[0].core.id, 0);
+                    assert_eq!(game.entities.falling[1].core.id, id);
+                    assert_eq!(game.entities.falling[2].core.id, fallback);
                     assert_eq!(
                         game.entities.falling[2].state,
                         game.pack
@@ -301,14 +301,14 @@ pub(crate) mod tests {
                 .unwrap();
             }
             for t in &mut game.entities.tridents {
-                t.id = 0;
+                t.core.id = 0;
                 t.in_ground = true;
-                t.previous = t.position;
+                t.previous = t.core.position;
             }
             game.entities.tridents[0].in_ground = false;
             game.entities.tridents[2].previous.x -= 1.0;
             for r in &mut game.entities.rockets {
-                r.id = 0;
+                r.core.id = 0;
                 r.attached = false;
                 r.attached_to = None;
             }
@@ -322,7 +322,7 @@ pub(crate) mod tests {
                 game.entities
                     .tridents
                     .iter()
-                    .map(|t| t.id)
+                    .map(|t| t.core.id)
                     .collect::<Vec<_>>(),
                 [base + 1, 0, base + 2]
             );
@@ -330,7 +330,7 @@ pub(crate) mod tests {
                 game.entities
                     .rockets
                     .iter()
-                    .map(|r| r.id)
+                    .map(|r| r.core.id)
                     .collect::<Vec<_>>(),
                 [base + 3, 0, 0]
             );
@@ -369,7 +369,7 @@ pub(crate) mod tests {
                 macro_rules! bind_zero {
                     ($list:expr) => {{
                         let mut owner = $list.pop().unwrap();
-                        owner.id = 0;
+                        owner.core.id = 0;
                         owner.attachment_lifetime.bind(&mut values, &index, holder);
                         $list.push(owner);
                     }};
@@ -385,8 +385,13 @@ pub(crate) mod tests {
                 }));
                 assert!(result.is_err());
                 assert_eq!(game.server.next_entity, before);
-                assert!(game.entities.falling.iter().all(|owner| owner.id == 0));
-                assert!(game.entities.projectiles.iter().all(|owner| owner.id == 0));
+                assert!(game.entities.falling.iter().all(|owner| owner.core.id == 0));
+                assert!(
+                    game.entities
+                        .projectiles
+                        .iter()
+                        .all(|owner| owner.core.id == 0)
+                );
             });
         }
     }
@@ -423,7 +428,7 @@ pub(crate) mod tests {
             }
             fn entity_leave_level(
                 &self,
-                _: &mut dyn ServerHost,
+                _: mod_api::HostSide<'_>,
                 event: &mut EntityLeaveLevelEvent<'_>,
             ) {
                 self.leaves.lock().unwrap().push(event.entity);
@@ -466,7 +471,7 @@ pub(crate) mod tests {
                     .mobs
                     .push(Mob::new(base + 3, sheep, Vec3::ZERO, 0.0));
                 assert!(!game.native_joins_flush(true, base + 3));
-                assert!(!game.entities.mobs.iter().any(|mob| mob.id == base + 3));
+                assert!(!game.entities.mobs.iter().any(|mob| mob.core.id == base + 3));
                 game.native_entity_left(base + 3);
                 assert!(leaves.lock().unwrap().is_empty());
                 assert_eq!(
@@ -501,7 +506,7 @@ pub(crate) mod tests {
                         id: base + 6,
                         pos: [0; 3],
                         facing: 0,
-                        variant: "minecraft:kebab".into(),
+                        variant: Some("minecraft:kebab".into()),
                         asset: None,
                         width: 1,
                         height: 1,
@@ -553,11 +558,8 @@ pub(crate) mod tests {
                         size_answer: None,
                         attachment_lifetime: Default::default(),
                         rotation: [0.0, 0.0],
-                        join: Default::default(),
-                        id: 0,
-                        position: Vec3::ZERO,
+                        core: sunrise_sim::entity_core::EntityCore::new(0, Vec3::ZERO, Vec3::ZERO),
                         previous: Vec3::ZERO,
-                        velocity: Vec3::ZERO,
                         fuse: 80,
                         ticks: 0,
                         ground: Default::default(),
@@ -573,7 +575,7 @@ pub(crate) mod tests {
                     });
                 game.native_joins_flush(false, 0);
                 game.native_joins_flush(false, 0);
-                assert_eq!(game.entities.tnts.last().unwrap().id, base + 9);
+                assert_eq!(game.entities.tnts.last().unwrap().core.id, base + 9);
                 assert_eq!(
                     joins.lock().unwrap().last(),
                     Some(&(base + 9, "minecraft:tnt".into(), false))

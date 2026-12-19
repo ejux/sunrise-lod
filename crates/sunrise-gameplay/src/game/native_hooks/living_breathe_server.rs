@@ -67,7 +67,7 @@ impl crate::game::ServerGame<'_> {
             game.entities
                 .armor_stands
                 .iter()
-                .any(|a| a.id == id && a.health > 0.0 && a.air == step.air)
+                .any(|a| a.core.id == id && a.health > 0.0 && a.air == step.air)
         })
     }
 }

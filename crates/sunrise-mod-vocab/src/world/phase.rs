@@ -191,6 +191,12 @@ pub trait ReloadContext:
     fn biome_key_id(&self, _key: &crate::BiomeKey) -> Result<&str, crate::BiomeKeyError> {
         Err(crate::BiomeKeyError::Unavailable)
     }
+    /// Borrow the canonical villager profession id for `key` from the installed profession
+    /// table. Returns [`crate::DataMapError::Unavailable`] if no profession table is installed,
+    /// or [`crate::DataMapError::InvalidKey`] if the profession is not registered there.
+    fn profession_key_id(&self, _key: &crate::ProfessionKey) -> Result<&str, crate::DataMapError> {
+        Err(crate::DataMapError::Unavailable)
+    }
     /// Borrow the canonical dimension id for `key`.
     fn dimension_key_id(&self, _key: crate::DimensionKey) -> Option<&str> {
         None

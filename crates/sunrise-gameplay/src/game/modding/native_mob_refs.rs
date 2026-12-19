@@ -56,7 +56,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|state| state.id == id)
+                .find(|state| state.core.id == id)
                 .is_some_and(|state| self.native_mob_valid_target(state, kind))
         });
         // Cancellation leaves the newly loaded mob's target unchanged.
@@ -132,7 +132,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)
+                    .find(|m| m.core.id == id && !m.removed)
                 else {
                     return false;
                 };
@@ -194,7 +194,7 @@ impl crate::game::ServerGame<'_> {
         if let Some((actor, world)) = scope {
             // The actor and disjoint mob loan are not in Game's resident list
             // during a tick. Players and the dragon remain on the level.
-            let loaned = if id == actor.id {
+            let loaned = if id == actor.core.id {
                 Some(actor)
             } else {
                 world.live_mobs.and_then(|mobs| mobs.find(id))
@@ -226,7 +226,7 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         let (bounds, team) = match target {
             Target::Mob(id) => {
-                let Some(other) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+                let Some(other) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                     return false;
                 };
                 let Some(bounds) = warden_mob_target_bounds(other) else {
@@ -306,7 +306,7 @@ impl crate::game::ServerGame<'_> {
         let Target::Mob(id) = self.native_entity_target(mob.entity())? else {
             return self.native_dragon_target(mob.entity());
         };
-        let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+        let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
         if mob.species() == Species::Warden {
             let (id, _) = self.warden_attack_target(mob, None)?;
             return Some(LivingRef::new(EntityRef::new(
@@ -344,7 +344,7 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return self.native_dragon_set_target(mob.entity(), target);
         };
-        let Some(mob_state) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+        let Some(mob_state) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
             return false;
         };
         if mob_state.refuses_set_target() {
@@ -365,7 +365,7 @@ impl crate::game::ServerGame<'_> {
             let Some(kind) = self.native_entity_target(target.entity()) else {
                 return false;
             };
-            let Some(state) = self.common.entities.mobs.iter().find(|m| m.id == id) else {
+            let Some(state) = self.common.entities.mobs.iter().find(|m| m.core.id == id) else {
                 return false;
             };
             if !self.native_mob_valid_target(state, kind) {
@@ -375,7 +375,13 @@ impl crate::game::ServerGame<'_> {
         let Some(who) = self.native_mob_bind_target(id, target) else {
             return false;
         };
-        let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         mob.set_target(who);
@@ -471,7 +477,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return false;
         };
@@ -488,7 +494,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .is_some_and(|m| {
                 sunrise_sim::mobs::ai::set_brain_target(m, who, target.map(|t| t.entity().id()))
             })
@@ -502,7 +508,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<bool> {
         match self.native_entity_target(mob.entity())? {
             Target::Mob(id) => {
-                let mob = self.common.entities.mobs.iter().find(|m| m.id == id)?;
+                let mob = self.common.entities.mobs.iter().find(|m| m.core.id == id)?;
                 Some(match flag {
                     MobFlag::Aggressive => mob.ai.aggressive,
                     MobFlag::Persistent => mob.persistent,
@@ -530,7 +536,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|mob| match flag {
                     MobFlag::Aggressive => &mut mob.ai.aggressive,
                     MobFlag::Persistent => &mut mob.persistent,
@@ -567,7 +573,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id && !m.removed)?;
+            .find(|m| m.core.id == id && !m.removed)?;
         mob.is_tamable_animal().then_some(mob.extra.sitting_pose)
     }
 
@@ -583,7 +589,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
         else {
             return false;
         };
@@ -620,7 +626,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .map(mobs::ai::requires_custom_persistence)
     }
 
@@ -646,7 +652,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.no_ai = no_ai)
             .is_some()
     }
@@ -664,7 +670,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .no_action_time,
         )
@@ -682,7 +688,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.ai.no_action_time = ticks)
             .is_some()
     }
@@ -697,7 +703,13 @@ impl crate::game::ServerGame<'_> {
         let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
             return false;
         };
-        let Some(mob) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+        let Some(mob) = self
+            .common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id)
+        else {
             return false;
         };
         if !mobs::species::can_be_a_baby(mob.species()) {
@@ -727,7 +739,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.look_at(at))
             .is_some()
     }
@@ -747,9 +759,35 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.ai.jump = true)
             .is_some()
+    }
+
+    /// `SlimeMoveControl.setDirection` and `setWantedMovement`: the yaw,
+    /// aggressive flag and speed a slime, magma cube or sulfur cube hops by.
+    /// False for any other mob, a non-finite yaw or speed, a stale or
+    /// unavailable mob, a client, and the dragon.
+    #[inline(always)]
+    pub fn mob_set_slime_direction(
+        &mut self,
+        mob: MobRef,
+        yaw: f32,
+        aggressive: bool,
+        speed: f64,
+    ) -> bool {
+        if !yaw.is_finite() || !speed.is_finite() {
+            return false;
+        }
+        let Some(Target::Mob(id)) = self.native_entity_target(mob.entity()) else {
+            return false;
+        };
+        self.common
+            .entities
+            .mobs
+            .iter_mut()
+            .find(|m| m.core.id == id && !m.removed)
+            .is_some_and(|m| mobs::cube::steer(m, yaw, aggressive, speed))
     }
 
     /// `Mob.restrictTo(pos, radius)`: the home area the mob keeps to — its
@@ -766,7 +804,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.ai.restore_home(at, radius))
             .is_some()
     }
@@ -784,7 +822,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .home_position(),
         )
@@ -801,7 +839,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .home
                 .map_or(-1, |(_, radius)| radius),
@@ -819,7 +857,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .home
                 .is_some(),
@@ -837,7 +875,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.ai.clear_home())
             .is_some()
     }
@@ -855,7 +893,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .ai
                 .is_within_home(at),
         )
@@ -872,7 +910,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .extra
                 .left_handed,
         )
@@ -889,7 +927,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.extra.left_handed = left_handed)
             .is_some()
     }
@@ -906,7 +944,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id && !m.removed)?
+                .find(|m| m.core.id == id && !m.removed)?
                 .can_pick_up_loot(),
         )
     }
@@ -923,7 +961,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id && !m.removed)
+            .find(|m| m.core.id == id && !m.removed)
             .map(|m| m.extra.pick_up_loot = can_pick_up)
             .is_some()
     }

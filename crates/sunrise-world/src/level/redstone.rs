@@ -1621,7 +1621,9 @@ impl<L: super::signal_access::SignalAccess + ?Sized> Signals<'_, L> {
             if placeable_above
                 && self.should_wire_connect_to(above_pos, self.state(above_pos), None, has_hook)
             {
-                return if b.is_face_sturdy(relative, direction.opposite()) {
+                // The positioned `isFaceSturdy`: shulker boxes and moving pistons
+                // have dynamic shapes, so their block entity decides this face.
+                return if self.sturdy(relative_pos, direction.opposite()) {
                     "up"
                 } else {
                     "side"

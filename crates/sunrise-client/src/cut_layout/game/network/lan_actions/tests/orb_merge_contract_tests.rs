@@ -19,11 +19,8 @@ fn orb(id: u32, x: f64, value: i32, count: u32) -> ExperienceOrb {
         attachment_lifetime: Default::default(),
         fall_distance: 0.0,
         rotation: [0.0, 0.0],
-        join: Default::default(),
-        id,
-        position: at,
+        core: sunrise_sim::entity_core::EntityCore::new(id, at, Vec3::ZERO),
         previous: at,
-        velocity: Vec3::ZERO,
         value,
         age: 0,
         ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -227,7 +224,7 @@ fn a_canceled_merge_keeps_both_orbs_as_they_were() {
                 .entities
                 .orbs
                 .iter()
-                .map(|o| (o.id, o.value, o.count, o.age))
+                .map(|o| (o.core.id, o.value, o.count, o.age))
                 .collect();
             assert_eq!(left, [(1, 3, 2, 0), (41, 5, 1, 0)]);
         });

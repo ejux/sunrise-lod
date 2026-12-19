@@ -38,6 +38,10 @@ pub trait GameAttachmentHost<'g>: crate::game::SideGame<'g> {
     ) -> Result<&mut mod_api::Attachments, mod_api::AttachmentError> {
         self.side_attachment_map(holder, access)
     }
+
+    fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        self.side_attachment_codec_context()
+    }
 }
 
 use crate::game::side_ops::modapi::ModapiSideGameExt as _;

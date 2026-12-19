@@ -257,12 +257,12 @@ mod tests {
         let (saved_record, saved) = crate::parts::registered_attachment_fixture(
             "demo",
             crate::AttachmentDescriptor::new("demo:saved", || 0i32).serialize(AttachmentCodec {
-                encode: |value| {
+                encode: |value, _| {
                     let mut tag = Compound::new();
                     tag.insert("n".into(), Tag::Int(*value));
-                    Ok(tag)
+                    Ok(Some(tag))
                 },
-                decode: |tag| {
+                decode: |tag, _| {
                     DECODES.fetch_add(1, Ordering::SeqCst);
                     match tag.get(&"n".into()) {
                         Some(Tag::Int(n)) => Ok(*n),
@@ -288,7 +288,10 @@ mod tests {
             .unwrap()
             .set(&mut seed, Holder::Level, 77)
             .unwrap();
-        let attachments = Attachments::from_nbt(seed.try_to_nbt().unwrap());
+        let attachments = Attachments::from_nbt(
+            seed.try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+                .unwrap(),
+        );
 
         let mut persistent = Compound::new();
         persistent.insert("tag".into(), Tag::Int(12));

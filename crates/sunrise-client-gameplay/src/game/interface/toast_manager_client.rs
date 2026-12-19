@@ -59,9 +59,10 @@ impl ClientGame<'_> {
             self.play_audio("minecraft:ui.toast.challenge_complete", None, 1.0, 1.0);
         }
         let atlas = &self.client.gui.atlas;
+        let mut drawn = Vec::with_capacity(self.client.toast_manager.visible.len());
         for entry in &self.client.toast_manager.visible {
             let y = entry.slot as f32 * 32.0;
-            match &entry.toast {
+            let rect = match &entry.toast {
                 Toast::Diagnostic {
                     toast,
                     hide_with_f1,
@@ -76,9 +77,12 @@ impl ClientGame<'_> {
                 Toast::Tutorial(t) if !hidden => t.draw(atlas, batch, y),
                 Toast::System(_, t) if !hidden => t.draw(atlas, batch, y),
                 Toast::Mod(t) if !hidden => self.draw_mod_toast(batch, t, entry.slot),
-                _ => {}
-            }
+                _ => continue,
+            };
+            drawn.push(rect);
         }
+        // `ScreensClientHost::visible_toasts` reads where this draw put them.
+        self.client.toast_manager.drawn = drawn;
         self.draw_music_toast(batch, hidden, clock);
     }
 }

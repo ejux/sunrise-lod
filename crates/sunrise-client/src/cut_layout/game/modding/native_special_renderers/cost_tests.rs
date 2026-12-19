@@ -84,7 +84,12 @@ static UNMATCHED_ASKED: AtomicBool = AtomicBool::new(false);
 impl SpecialModelRenderer for Unmatched {
     type Argument = ();
 
-    fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {
+    fn extract_argument(
+        &self,
+        _: &dyn ClientHost,
+        _: &SpecialModelStack<'_>,
+        _: &SpecialModelContext,
+    ) {
         UNMATCHED_ASKED.store(true, Ordering::Relaxed);
     }
 
@@ -157,7 +162,13 @@ struct Stone(SpecialModelGeometry);
 impl SpecialModelRenderer for Stone {
     type Argument = ();
 
-    fn extract_argument(&self, _: &dyn ClientHost, _: &SpecialModelStack<'_>) {}
+    fn extract_argument(
+        &self,
+        _: &dyn ClientHost,
+        _: &SpecialModelStack<'_>,
+        _: &SpecialModelContext,
+    ) {
+    }
 
     fn submit(
         &self,

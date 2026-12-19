@@ -504,7 +504,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// `DebugEntryFps`.
     pub(in crate::game::client_side) fn debug_fps_line(&self, d: &mut debug_overlay::Displayer) {
-        let limit = self.framerate_limit();
+        let (limit, cap) = self.framerate_limit_and_cap();
         let present = self
             .client
             .renderer
@@ -536,10 +536,11 @@ impl crate::game::ClientGame<'_> {
         d.priority(format!(
             "{} fps{generated} T: {}{present} @{refresh}Hz{}",
             self.client.fps.round() as i32,
-            if limit == 260 {
-                "inf".into()
-            } else {
-                limit.to_string()
+            match (limit, cap) {
+                (260, _) => "inf".into(),
+                // Sunrise: which of its settings caps it, where one does (#7242).
+                (limit, Some(cap)) => format!("{limit} ({})", cap.label()),
+                (limit, None) => limit.to_string(),
             },
             self.debug_fps_suffix(),
         ));
@@ -1066,7 +1067,7 @@ impl crate::game::ClientGame<'_> {
         {
             let (kind, position, id) = {
                 let m = &self.common.entities.mobs[index];
-                (m.kind.id.clone(), m.position, m.id)
+                (m.kind.id.clone(), m.core.position, m.core.id)
             };
             if query {
                 // DebugQueryHandler.queryEntityTag: the answer copies it.
@@ -1165,8 +1166,8 @@ impl crate::game::ClientGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)
-                    .map_or(position, |m| m.position);
+                    .find(|m| m.core.id == id)
+                    .map_or(position, |m| m.core.position);
                 self.copy_create_entity_command(&kind, position, tag);
                 self.debug_translated("debug.inspect.server.entity");
             }
@@ -1243,13 +1244,13 @@ impl crate::game::ClientGame<'_> {
         let lerp = |a: f64, b: f64| a + f64::from(alpha) * (b - a);
         let lerpf = |a: f32, b: f32| a + alpha * (b - a);
         for m in self.common.entities.mobs.iter() {
-            if m.removed || m.is_invisible() || hide_camera == Some(m.id) {
+            if m.removed || m.is_invisible() || hide_camera == Some(m.core.id) {
                 continue;
             }
             let pos = [
-                lerp(m.previous.x, m.position.x),
-                lerp(m.previous.y, m.position.y),
-                lerp(m.previous.z, m.position.z),
+                lerp(m.previous.x, m.core.position.x),
+                lerp(m.previous.y, m.core.position.y),
+                lerp(m.previous.z, m.core.position.z),
             ];
             let view = (
                 lerpf(m.previous_head_pitch, m.head_pitch),
@@ -1270,16 +1271,16 @@ impl crate::game::ClientGame<'_> {
             None => (size, eye),
         };
         for item in &self.common.entities.dropped {
-            if hide_camera == Some(item.id) {
+            if hide_camera == Some(item.core.id) {
                 continue;
             }
             let pos = [
-                lerp(item.previous.x, item.position.x),
-                lerp(item.previous.y, item.position.y),
-                lerp(item.previous.z, item.position.z),
+                lerp(item.previous.x, item.core.position.x),
+                lerp(item.previous.y, item.core.position.y),
+                lerp(item.previous.z, item.core.position.z),
             ];
             // EntityType.ITEM: 0.25 by 0.25, eyes at 0.2125.
-            let (size, eye) = sized(item.id, (0.25, 0.25), 0.2125);
+            let (size, eye) = sized(item.core.id, (0.25, 0.25), 0.2125);
             g.hitbox(pos, size, eye, false, (0.0, 0.0));
         }
         // The other entities (EntityTypes sizes; eyes at 0.85 of the height
@@ -1349,7 +1350,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .filter(|a| !a.invisible && hide_camera != Some(a.id))
+            .filter(|a| !a.invisible && hide_camera != Some(a.core.id))
         {
             // ArmorStand.getDimensions: a marker has none, a small one is
             // half scale with its eyes at 0.9875.
@@ -1358,9 +1359,9 @@ impl crate::game::ClientGame<'_> {
                 (_, true) => ((0.25, 0.9875), 0.9875),
                 _ => ((0.5, 1.975), 1.7775),
             };
-            let (size, eye) = sized(a.id, size, eye);
+            let (size, eye) = sized(a.core.id, size, eye);
             g.hitbox(
-                at(a.previous, a.position),
+                at(a.previous, a.core.position),
                 size,
                 eye,
                 true,
@@ -1368,48 +1369,78 @@ impl crate::game::ClientGame<'_> {
             );
         }
         for b in &self.common.entities.boats {
-            if hide_camera == Some(b.id) {
+            if hide_camera == Some(b.core.id) {
                 continue;
             }
             let h = sunrise_gameplay_common::game::boats_common::HEIGHT as f32;
             let (size, eye) = sized(
-                b.id,
+                b.core.id,
                 (sunrise_gameplay_common::game::boats_common::WIDTH as f32, h),
                 h,
             );
-            g.hitbox(at(b.previous, b.position), size, eye, false, (0.0, b.yaw));
+            g.hitbox(
+                at(b.previous, b.core.position),
+                size,
+                eye,
+                false,
+                (0.0, b.yaw),
+            );
         }
         for c in &self.common.entities.carts {
-            if hide_camera == Some(c.id) {
+            if hide_camera == Some(c.core.id) {
                 continue;
             }
             let (w, h) = (
                 super::minecarts::WIDTH as f32,
                 super::minecarts::HEIGHT as f32,
             );
-            let (size, eye) = sized(c.id, (w, h), h * 0.85);
-            g.hitbox(at(c.previous, c.position), size, eye, false, (0.0, c.yaw));
+            let (size, eye) = sized(c.core.id, (w, h), h * 0.85);
+            g.hitbox(
+                at(c.previous, c.core.position),
+                size,
+                eye,
+                false,
+                (0.0, c.yaw),
+            );
         }
         for o in &self.common.entities.orbs {
-            if hide_camera == Some(o.id) {
+            if hide_camera == Some(o.core.id) {
                 continue;
             }
-            let (size, eye) = sized(o.id, (0.5, 0.5), 0.425);
-            g.hitbox(at(o.previous, o.position), size, eye, false, (0.0, 0.0));
+            let (size, eye) = sized(o.core.id, (0.5, 0.5), 0.425);
+            g.hitbox(
+                at(o.previous, o.core.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for f in &self.common.entities.falling {
-            if hide_camera == Some(f.id) {
+            if hide_camera == Some(f.core.id) {
                 continue;
             }
-            let (size, eye) = sized(f.id, (0.98, 0.98), 0.833);
-            g.hitbox(at(f.previous, f.position), size, eye, false, (0.0, 0.0));
+            let (size, eye) = sized(f.core.id, (0.98, 0.98), 0.833);
+            g.hitbox(
+                at(f.previous, f.core.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for t in &self.common.entities.tnts {
-            if hide_camera == Some(t.id) {
+            if hide_camera == Some(t.core.id) {
                 continue;
             }
-            let (size, eye) = sized(t.id, (0.98, 0.98), 0.15);
-            g.hitbox(at(t.previous, t.position), size, eye, false, (0.0, 0.0));
+            let (size, eye) = sized(t.core.id, (0.98, 0.98), 0.15);
+            g.hitbox(
+                at(t.previous, t.core.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for c in &self.common.entities.crystals {
             if hide_camera == Some(c.id) {
@@ -1420,7 +1451,7 @@ impl crate::game::ClientGame<'_> {
             g.hitbox([p.x, p.y, p.z], size, eye, false, (0.0, 0.0));
         }
         for p in &self.common.entities.projectiles {
-            if hide_camera == Some(p.id) {
+            if hide_camera == Some(p.core.id) {
                 continue;
             }
             use sunrise_sim::projectiles::ProjectileKind as K;
@@ -1439,9 +1470,9 @@ impl crate::game::ClientGame<'_> {
                 K::WindCharge | K::BreezeWindCharge => (0.3125, 0.0),
                 K::LargeFireball { .. } | K::DragonFireball => (1.0, 0.85),
             };
-            let (size, eye) = sized(p.id, (size, size), eye);
+            let (size, eye) = sized(p.core.id, (size, size), eye);
             g.hitbox(
-                at(p.previous, p.position),
+                at(p.previous, p.core.position),
                 size,
                 eye,
                 false,
@@ -1449,12 +1480,12 @@ impl crate::game::ClientGame<'_> {
             );
         }
         for t in &self.common.entities.tridents {
-            if hide_camera == Some(t.id) {
+            if hide_camera == Some(t.core.id) {
                 continue;
             }
-            let (size, eye) = sized(t.id, (0.5, 0.5), 0.13);
+            let (size, eye) = sized(t.core.id, (0.5, 0.5), 0.13);
             g.hitbox(
-                at(t.previous, t.position),
+                at(t.previous, t.core.position),
                 size,
                 eye,
                 false,
@@ -1473,15 +1504,21 @@ impl crate::game::ClientGame<'_> {
             );
         }
         for r in &self.common.entities.rockets {
-            if hide_camera == Some(r.id) {
+            if hide_camera == Some(r.core.id) {
                 continue;
             }
             // Projectile.updateRotation: the look follows the motion.
-            let v = r.velocity;
+            let v = r.core.velocity;
             let yaw = v.x.atan2(v.z).to_degrees() as f32;
             let pitch = v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32;
-            let (size, eye) = sized(r.id, (0.25, 0.25), 0.2125);
-            g.hitbox(at(r.previous, r.position), size, eye, false, (pitch, yaw));
+            let (size, eye) = sized(r.core.id, (0.25, 0.25), 0.2125);
+            g.hitbox(
+                at(r.previous, r.core.position),
+                size,
+                eye,
+                false,
+                (pitch, yaw),
+            );
         }
         for h in self
             .common

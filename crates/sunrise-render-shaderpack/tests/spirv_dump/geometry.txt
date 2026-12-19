@@ -10,19 +10,19 @@ subgroups false
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Pages
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -33,19 +33,19 @@ subgroups false
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Normals
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -56,19 +56,19 @@ subgroups false
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Flat
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -77,37 +77,37 @@ subgroups false
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 3 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 4 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 5 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
 subgroups true
   folder "" draws Attributes
     note no program for terrain; nothing draws it
@@ -119,19 +119,19 @@ subgroups true
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Pages
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -142,19 +142,19 @@ subgroups true
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Normals
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -165,19 +165,19 @@ subgroups true
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
   folder "" draws Flat
     note no program for terrain; nothing draws it
     note no program for translucent terrain; nothing draws it
@@ -186,34 +186,34 @@ subgroups true
       settings 370e2fbb86ede7a0cded3ae375442faebc50f84adacae12083bd6086c165d1ef
       vertex spirv 019d1b59139a6e01b99e7be1e53171fa449b8a4fcf278224cc98ce2a37a2150c words 1924
       fragment spirv b69e27b57e754b53c9f5c64fb9011f6849eb01f514a97b9fd71853d906ca8977 words 5009
-      interface e6c03d9b2493e6893e46ddfc8297942ecdbce98499ba2786fe8d4aeff1098f8c
+      interface 475f5f7d14b3bb8ed415a251380fce8f6fa3a931fa5f6d2c5903cfc9bebd0230
     program 1 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 2 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 3 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
-      geometry-vertex spirv 464c615225e45ce81c9ad71641e18d56fdb4fb1c7325e72dab02c2347a907e6e words 10024
+      geometry-vertex spirv a24d3f818123c2417a24b988df22cdc31825fd838bb06bab10ef419db3ac0a0c words 9954
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 4 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac
     program 5 shadow Shadow
       settings acf8ab3123a126567b2429c08e1bff18cf3a25759f003cbd2d4854f6a20e0ec6
       geometry triangles 4
       geometry-vertex spirv 9a12f0436ca34e669ca5077968f94706007d7097629e6063a33170a2c7aa6f2f words 6581
       fragment spirv bd9492b1415b1aa0b57b0f4694f4674e603f7f9e67649c5ce55f24056629560a words 2123
-      interface accb515286113ece3440d69a0d619dba3d44559adea47ddcf0fabb4f24027bec
+      interface 52cc7e6b7e87e30ed39218472535a0a734a39ccac5b7a49d68fa909a92e0d9ac

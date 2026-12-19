@@ -292,6 +292,7 @@ impl ServerGame<'_> {
         // Clear world maps and publications even if startup failed after publishing them.
         if let Some(rest) = self.common.res.rest.get() {
             rest.behaviours.set_block_maps(None);
+            rest.behaviours.monster_room_mobs().publish(None);
         }
         super::cauldron_interactions::clear();
         self.finish_close_world_server();

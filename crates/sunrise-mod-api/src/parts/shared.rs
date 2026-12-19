@@ -89,6 +89,7 @@ pub struct PartRegistrar {
     pub(crate) custom_registries: Vec<PendingCustomRegistry>,
     pub(crate) data_maps: Vec<Arc<mod_vocab::__private::RegisteredDataMap>>,
     pub(crate) load_conditions: Vec<mod_vocab::__private::RegisteredLoadCondition>,
+    pub(crate) holder_set_types: Vec<mod_vocab::__private::RegisteredHolderSetKind>,
     pub(crate) type_identities: TypeIdentityTable,
     pub(crate) configs: Vec<mod_vocab::__private::RegisteredConfig>,
     pub(crate) consume_effects: Vec<RegisteredConsumeEffect>,
@@ -171,6 +172,7 @@ impl PartRegistrar {
             custom_registries: Vec::new(),
             data_maps: Vec::new(),
             load_conditions: Vec::new(),
+            holder_set_types: Vec::new(),
             type_identities,
             configs: Vec::new(),
             consume_effects: Vec::new(),
@@ -354,6 +356,11 @@ pub(crate) fn register_all(
     }
     registrar.expand_block_entity_parts();
     registrar.refuse_unknown_generators_and_biome_sources();
+    registrar.refuse_single_registrant_conflicts(crate::HookId::RiderPosition, "rider_position");
+    registrar.refuse_single_registrant_conflicts(
+        crate::HookId::GeneralEntityHurt,
+        "general_entity_hurt",
+    );
     registrar
 }
 
@@ -396,6 +403,9 @@ pub(crate) fn install_registrar(
         super::registration_refusal::discard_load_conditions(std::mem::take(
             &mut registrar.load_conditions,
         ));
+        super::registration_refusal::discard_holder_set_types(std::mem::take(
+            &mut registrar.holder_set_types,
+        ));
         return Err(refused);
     }
     if let Err(refused) = registrar.validate_attachment_admission() {
@@ -403,9 +413,15 @@ pub(crate) fn install_registrar(
         super::registration_refusal::discard_load_conditions(std::mem::take(
             &mut registrar.load_conditions,
         ));
+        super::registration_refusal::discard_holder_set_types(std::mem::take(
+            &mut registrar.holder_set_types,
+        ));
         return Err(refused);
     }
     let game_rule_slots = slots.expect("every schema refusal was collected");
+    let holder_set_type_directory: Arc<dyn mod_vocab::__private::RegistryDirectory> = Arc::new(
+        mod_vocab::__private::HolderSetTypeDirectory::new(&registrar.holder_set_types),
+    );
     let installed = Installed {
         dependencies: crate::load_state::effective_dependencies(),
         effect_ticks: Default::default(),
@@ -419,6 +435,8 @@ pub(crate) fn install_registrar(
         custom_registries,
         data_maps: registrar.data_maps,
         load_conditions: registrar.load_conditions,
+        holder_set_types: registrar.holder_set_types,
+        holder_set_type_directory: Some(holder_set_type_directory),
         configs: registrar.configs,
         consume_effects: registrar.consume_effects,
         menu_screen_factories: registrar.menu_screen_factories,

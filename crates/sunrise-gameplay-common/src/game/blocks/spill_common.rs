@@ -354,7 +354,7 @@ impl mod_api::PreparedBlockDropsAccess for EnginePreparedDrops<'_> {
     }
 
     #[inline]
-    fn velocity(&self, index: usize) -> Option<[f64; 3]> {
+    fn delta_movement(&self, index: usize) -> Option<[f64; 3]> {
         self.items.get(index).map(|item| item.velocity)
     }
 
@@ -407,7 +407,7 @@ impl mod_api::PreparedBlockDropsAccess for EnginePreparedDrops<'_> {
     }
 
     #[inline]
-    fn set_velocity(&mut self, index: usize, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, index: usize, velocity: [f64; 3]) -> bool {
         let Some(item) = self.items.get_mut(index) else {
             return false;
         };

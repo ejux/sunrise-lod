@@ -140,14 +140,16 @@ derivative work. These rules are part of the pipeline, not advice to users:
    has given written permission, recorded in the index entry. The tooling refuses to package
    anything else. No-derivatives and non-commercial licences (14 in ATM10) are never published.
    For them, even a local port gets a warning that the licence may not allow it.
-4. **Mod code never enters this repository, and nobody reads it.** Mod jars, Java oracle builds
-   with mod code, and ports of mods we have no permission to publish all live outside the
+4. **Mod code never enters this repository, and only MIT code is read.** Mod jars, Java oracle
+   builds with mod code, and ports of mods we have no permission to publish all live outside the
    repo: in the user's pipeline work directory, or for our own development in
-   `~/code/sunrise-parity/modports/` (dev-only, never pushed). A mod's code is never
-   decompiled, read, quoted or paraphrased, by people or agents. Ports are written only from
-   the mod's observed behaviour (the oracle and the harness), its own data files and its
-   public documentation. The repository holds the pipeline, the API, metadata (ids, names, versions, licences, counts)
-   and test fixtures we write ourselves.
+   `~/code/sunrise-parity/modports/` (dev-only, never pushed). The code of a mod whose licence
+   is not MIT is never decompiled, read, quoted or paraphrased, by people or agents; its port
+   is written only from the mod's observed behaviour (the oracle and the harness), its own data
+   files and its public documentation. A mod under the MIT licence, as recorded in the
+   inventory, is the exception: its source may be read and ported directly, and the port keeps
+   the original copyright notice and licence text. The repository holds the pipeline, the API,
+   metadata (ids, names, versions, licences, counts) and test fixtures we write ourselves.
 5. **Contacting authors or publishing any port is Ludovic's call.** Agents ask first.
 
 This is engineering policy, not legal advice. Before anything is published, Ludovic decides,
@@ -738,7 +740,8 @@ budget allows:
 
 - **Input:** the inventory record, the carried-over data, the oracle's exports and traces, the
   harness, [modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md), the ports of its dependencies, and the mod's public
-  documentation. Never its code: the agent doesn't decompile, read or quote it.
+  documentation. Never its code, unless the mod is MIT-licensed (rule 4 under Licences): then
+  the agent may read its source and must keep its copyright notice and licence text.
 - **Output:** a native mod, a horizon-mixins bundle started from
   [sunrise-native-mod-template](https://github.com/horizon-rust/horizon-native-mod-template), and its `.smod`.
 - **Loop:** write → build → run the harness → read the differences → fix, until the harness

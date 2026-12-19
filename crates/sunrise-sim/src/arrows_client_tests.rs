@@ -183,7 +183,7 @@ fn run_in(
         Vec3::new(0.5, 18.5, 0.5),
         None,
     );
-    p.velocity = Vec3::new(1.0, 0.2, 0.0);
+    p.core.velocity = Vec3::new(1.0, 0.2, 0.0);
     p.arrow.as_mut().unwrap().synced_fire = shared_fire;
     p.arrow.as_mut().unwrap().fire_ticks = 80;
     setup(&mut p);
@@ -212,9 +212,9 @@ fn first_water_tick_moves_before_water_inertia_and_keeps_synced_flames() {
     for shared_fire in [false, true] {
         let steps = run(&cells, 5, shared_fire);
         let p = &steps[0];
-        assert_eq!(p.position, Vec3::new(1.5, 18.7, 0.5));
-        assert_eq!(p.velocity.x.to_bits(), 0x3fef_ae14_8000_0000);
-        assert_eq!(p.velocity.y.to_bits(), 0x3fc2_f1aa_0000_0000);
+        assert_eq!(p.core.position, Vec3::new(1.5, 18.7, 0.5));
+        assert_eq!(p.core.velocity.x.to_bits(), 0x3fef_ae14_8000_0000);
+        assert_eq!(p.core.velocity.y.to_bits(), 0x3fc2_f1aa_0000_0000);
         for p in steps {
             let st = p.arrow.as_ref().unwrap();
             assert!(st.was_touching_water);
@@ -271,7 +271,7 @@ fn client_arrow_tick_waits_for_a_non_self_move_to_leave_its_block() {
     let p = &steps[0];
     let arrow = p.arrow.as_ref().unwrap();
     assert!(arrow.in_ground);
-    assert_eq!(p.velocity, Vec3::new(1.0, 0.2, 0.0));
+    assert_eq!(p.core.velocity, Vec3::new(1.0, 0.2, 0.0));
 }
 
 #[test]
@@ -335,8 +335,8 @@ fn client_arrow_parity_fixture() {
                 let st = p.arrow.as_ref().unwrap();
                 let mut record = format!(
                     "{}/{}/{}",
-                    bits(p.position),
-                    bits(p.velocity),
+                    bits(p.core.position),
+                    bits(p.core.velocity),
                     st.was_touching_water
                 );
                 if row.get("sharedFire").is_some() {
@@ -360,7 +360,7 @@ fn water_bubbles_use_damped_motion_and_crit_streaks_use_original_motion() {
     let steps = run_with(&cells, 2, false, |p| p.set_critical(true));
     let previous = &steps[0];
     let current = &steps[1];
-    let original = previous.velocity;
+    let original = previous.core.velocity;
     let damped = original.scale(f64::from(0.6f32));
     let events = &current.arrow.as_ref().unwrap().events;
     let bubbles: Vec<_> = events
@@ -377,7 +377,10 @@ fn water_bubbles_use_damped_motion_and_crit_streaks_use_original_motion() {
     assert_eq!(bubbles.len(), 4);
     for (position, velocity) in bubbles {
         assert_eq!(*velocity, damped);
-        assert_eq!(*position, previous.position.add_vector(damped.scale(-0.25)));
+        assert_eq!(
+            *position,
+            previous.core.position.add_vector(damped.scale(-0.25))
+        );
     }
     let crits: Vec<_> = events
         .iter()
@@ -394,7 +397,10 @@ fn water_bubbles_use_damped_motion_and_crit_streaks_use_original_motion() {
     for (i, (position, velocity)) in crits.into_iter().enumerate() {
         assert_eq!(
             *position,
-            previous.position.add_vector(original.scale(i as f64 / 4.0))
+            previous
+                .core
+                .position
+                .add_vector(original.scale(i as f64 / 4.0))
         );
         assert_eq!(
             *velocity,

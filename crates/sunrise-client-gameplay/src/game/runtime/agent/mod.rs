@@ -291,6 +291,19 @@ pub(in crate::game) enum AttackAim {
     /// that is the ID).
     Taken(Option<u32>),
 }
+impl AttackAim {
+    /// KeyMapping.consumeClick took the oldest queued attack click: true when it was the command's.
+    pub(in crate::game) fn click_consumed(&mut self) -> bool {
+        match self {
+            Self::Clicked { ahead } if *ahead > 0 => {
+                *ahead -= 1;
+                false
+            }
+            Self::Clicked { .. } => true,
+            _ => false,
+        }
+    }
+}
 impl TaskKind {
     /// Whether the keys and buttons are released when the task ends. A wait
     /// holds nothing, so what `key w down` pressed stays down through it.
@@ -537,8 +550,8 @@ impl crate::game::ClientGame<'_> {
         });
         let entity = self.mob_hit().map(|(i, d, _)| {
             let m = &self.common.entities.mobs[i];
-            json!({ "id": m.id, "type": m.kind.id, "health": m.health, "distance": d,
-                    "pos": [m.position.x, m.position.y, m.position.z] })
+            json!({ "id": m.core.id, "type": m.kind.id, "health": m.health, "distance": d,
+                    "pos": [m.core.position.x, m.core.position.y, m.core.position.z] })
         });
         let kind = match (&block, &entity) {
             (Some(b), Some(e)) if e["distance"].as_f64() <= b["distance"].as_f64() => "entity",
@@ -793,7 +806,7 @@ impl crate::game::ClientGame<'_> {
         // CAN_BE_PICKED's isPickable (`!isRemoved`): a dead-but-tracked mob
         // — a fake player the server keeps at health 0 — is still here.
         for m in self.common.entities.mobs.iter().filter(|m| !m.removed) {
-            let mut v = json!({ "id": m.id, "kind": "mob", "health": m.health, "baby": m.is_baby(), "hurt_time": m.hurt_time });
+            let mut v = json!({ "id": m.core.id, "kind": "mob", "health": m.health, "baby": m.is_baby(), "hurt_time": m.hurt_time });
             // VillagerData as this game knows it: on a client, what the
             // server's synched data says.
             if matches!(m.species(), Species::Villager | Species::ZombieVillager) {
@@ -804,23 +817,31 @@ impl crate::game::ClientGame<'_> {
                 });
             }
             push(
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 m.kind.id.as_ref(),
                 v,
             );
         }
         for item in &self.common.entities.dropped {
             push(
-                [item.position.x, item.position.y, item.position.z],
+                [
+                    item.core.position.x,
+                    item.core.position.y,
+                    item.core.position.z,
+                ],
                 "minecraft:item",
-                json!({ "id": item.id, "kind": "item", "item": self.stack_value(&item.stack) }),
+                json!({ "id": item.core.id, "kind": "item", "item": self.stack_value(&item.stack) }),
             );
         }
         for orb in &self.common.entities.orbs {
             push(
-                [orb.position.x, orb.position.y, orb.position.z],
+                [
+                    orb.core.position.x,
+                    orb.core.position.y,
+                    orb.core.position.z,
+                ],
                 "minecraft:experience_orb",
-                json!({ "kind": "orb", "value": orb.value, "velocity": [orb.velocity.x, orb.velocity.y, orb.velocity.z] }),
+                json!({ "kind": "orb", "value": orb.value, "velocity": [orb.core.velocity.x, orb.core.velocity.y, orb.core.velocity.z] }),
             );
         }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1419,7 +1440,7 @@ impl crate::game::ClientGame<'_> {
                             .entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == id)
+                            .find(|m| m.core.id == id)
                             .ok_or_else(|| format!("no entity {id}"))?;
                         let c = m.center();
                         self.face_point(c)?;
@@ -1463,7 +1484,7 @@ impl crate::game::ClientGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .find(|m| m.id == id)
+                        .find(|m| m.core.id == id)
                         .ok_or_else(|| format!("no entity {id}"))?;
                     let c = m.center();
                     self.face_point(c)?;
@@ -1482,7 +1503,7 @@ impl crate::game::ClientGame<'_> {
                 }
                 let target = self.mob_hit().map(|(i, _, _)| {
                     (
-                        self.common.entities.mobs[i].id,
+                        self.common.entities.mobs[i].core.id,
                         self.common.entities.mobs[i].health,
                     )
                 });
@@ -1513,7 +1534,13 @@ impl crate::game::ClientGame<'_> {
                 let task = Break {
                     pos,
                     before,
-                    items_before: self.common.entities.dropped.iter().map(|i| i.id).collect(),
+                    items_before: self
+                        .common
+                        .entities
+                        .dropped
+                        .iter()
+                        .map(|i| i.core.id)
+                        .collect(),
                     inventory: self.inventory_counts(),
                     started_tick: self.common.ticks,
                     collect_until: None,
@@ -2051,23 +2078,20 @@ impl crate::game::ClientGame<'_> {
     /// clicks queued before the command's, and any with no `attack ID` waiting, go on.
     pub(in crate::game) fn agent_attack_click_refused(&mut self) -> bool {
         let Some(Task {
-            kind:
-                TaskKind::Attack {
-                    aimed: Some(AttackAim::Clicked { ahead }),
-                    ..
-                },
+            kind: TaskKind::Attack {
+                aimed: Some(aim), ..
+            },
             ..
         }) = self.client.agent.task.as_mut()
         else {
             return false;
         };
-        if *ahead > 0 {
-            *ahead -= 1;
+        if !aim.click_consumed() {
             return false;
         }
         let picked = self
             .mob_hit()
-            .map(|(i, _, _)| self.common.entities.mobs[i].id);
+            .map(|(i, _, _)| self.common.entities.mobs[i].core.id);
         let Some(Task {
             kind: TaskKind::Attack { id, aimed, .. },
             ..
@@ -2079,8 +2103,23 @@ impl crate::game::ClientGame<'_> {
         picked != *id
     }
 
+    /// An item in use drained an attack click (`handleKeybinds`): the command's click, once its turn comes, is dropped.
+    pub(in crate::game) fn agent_attack_click_drained(&mut self) {
+        if let Some(Task {
+            kind: TaskKind::Attack {
+                aimed: Some(aim), ..
+            },
+            ..
+        }) = self.client.agent.task.as_mut()
+            && aim.click_consumed()
+        {
+            *aim = AttackAim::Dropped;
+        }
+    }
+
     /// Resolve a queued `attack ID` click that keybinds didn't take or whose task is ending.
-    /// If keybinds ran, an empty mapping means the click was drained (while using an item).
+    /// The drain hook records a drained click; if keybinds ran and the command still waits
+    /// with no click queued, the click vanished without being consumed.
     pub(in crate::game) fn finish_agent_attack_input(&mut self, keybinds_ran: bool) {
         if keybinds_ran && self.remote_attack_clicks_queued() != 0 {
             return;
@@ -2332,7 +2371,7 @@ impl crate::game::ClientGame<'_> {
                     let target = self
                         .mob_hit()
                         .map(|(i, _, _)| &self.common.entities.mobs[i]);
-                    if target.map(|m| m.id) != *id {
+                    if target.map(|m| m.core.id) != *id {
                         return Some(
                             json!({ "error": "that entity is out of reach or hidden; get closer" }),
                         );
@@ -2367,7 +2406,8 @@ impl crate::game::ClientGame<'_> {
                 if matches!(*aimed, Some(AttackAim::Clicked { .. } | AttackAim::Dropped)) {
                     return Some(json!({ "error": "the attack click was not taken" }));
                 }
-                let now = id.and_then(|id| self.common.entities.mobs.iter().find(|m| m.id == id));
+                let now =
+                    id.and_then(|id| self.common.entities.mobs.iter().find(|m| m.core.id == id));
                 Some(json!({
                     "ok": true,
                     "target": id,
@@ -2547,16 +2587,29 @@ impl crate::game::ClientGame<'_> {
         // New item entities near the block are its drops.
         let centre = b.pos.map(|v| f64::from(v) + 0.5);
         for item in &self.common.entities.dropped {
-            if !b.items_before.contains(&item.id)
-                && dist(centre, [item.position.x, item.position.y, item.position.z]) < 3.0
+            if !b.items_before.contains(&item.core.id)
+                && dist(
+                    centre,
+                    [
+                        item.core.position.x,
+                        item.core.position.y,
+                        item.core.position.z,
+                    ],
+                ) < 3.0
             {
-                b.drops.insert(item.id, item.stack.clone());
+                b.drops.insert(item.core.id, item.stack.clone());
             }
         }
         let remaining = b
             .drops
             .keys()
-            .filter(|id| self.common.entities.dropped.iter().any(|i| i.id == **id))
+            .filter(|id| {
+                self.common
+                    .entities
+                    .dropped
+                    .iter()
+                    .any(|i| i.core.id == **id)
+            })
             .count();
         let until = b.collect_until.unwrap_or(0);
         if (self.common.ticks < until && (remaining > 0 || self.common.ticks < b.broke_tick + 3))
@@ -2574,9 +2627,9 @@ impl crate::game::ClientGame<'_> {
             "picked_up": delta(&b.inventory, &self.inventory_counts()),
             "held": self.held().map(|s| self.stack_value(s)),
             "items_left_on_ground": remaining,
-            "on_ground": self.entities.dropped.iter().filter(|i| b.drops.contains_key(&i.id)).map(|i| json!({
-                "id": i.id, "item": &*i.stack.item, "count": i.stack.count,
-                "pos": [i.position.x, i.position.y, i.position.z],
+            "on_ground": self.entities.dropped.iter().filter(|i| b.drops.contains_key(&i.core.id)).map(|i| json!({
+                "id": i.core.id, "item": &*i.stack.item, "count": i.stack.count,
+                "pos": [i.core.position.x, i.core.position.y, i.core.position.z],
             })).collect::<Vec<_>>(),
         }))
     }
@@ -2677,5 +2730,30 @@ pub(in crate::game) mod tests {
                 ("c".to_owned(), 1)
             ])
         );
+    }
+}
+
+#[cfg(test)]
+mod attack_aim_tests {
+    use super::AttackAim;
+
+    #[test]
+    fn click_consumed_counts_down_the_clicks_ahead_then_claims_its_own() {
+        let mut a = AttackAim::Clicked { ahead: 2 };
+        assert!(!a.click_consumed());
+        assert_eq!(a, AttackAim::Clicked { ahead: 1 });
+        assert!(!a.click_consumed());
+        assert_eq!(a, AttackAim::Clicked { ahead: 0 });
+        assert!(a.click_consumed());
+
+        for mut aim in [
+            AttackAim::Dropped,
+            AttackAim::Taken(Some(5)),
+            AttackAim::Turned(3),
+        ] {
+            let before = aim;
+            assert!(!aim.click_consumed());
+            assert_eq!(aim, before);
+        }
     }
 }

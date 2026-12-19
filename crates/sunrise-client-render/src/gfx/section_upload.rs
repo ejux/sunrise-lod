@@ -982,7 +982,8 @@ impl Renderer {
     /// per-section draws that read the pages (`pack_reads_pages`), can read them
     /// (`pack_atlas`'s `hz_sources`); none otherwise. Switching off frees every sidecar, and
     /// meshes still carrying a dropped pack's sources are kept without them. The translucent
-    /// arena, which no draw binds as storage, never keeps any.
+    /// arena, which no draw binds as storage, never keeps any. Switching on drops every
+    /// section, for the game to mesh again (`take_dropped_sections`).
     pub fn keep_pack_sources(&mut self, on: bool) {
         self.pack_sources_on = on;
         self.follow_pack_sources();
@@ -991,6 +992,18 @@ impl Renderer {
     fn follow_pack_sources(&mut self) {
         let read = self.pack_sources_on && (self.flat.is_some() || self.pack_reads_pages());
         if read != self.arena.sources_read() {
+            // 🤖 Agent: sections uploaded while the arena read no sources have none
+            // (`Arena::write_sources`), and their pages only get zeroed sidecars, so a pack
+            // would read every quad's id as unknown (#7257, after F3+T): on the edge to reading,
+            // and only then, they are dropped for the game to mesh again, as
+            // `follow_arena_layout` does. Calls without an edge (every frame) drop nothing.
+            // Only sections with quads are lost: with none resident (empty meshes alone, which
+            // carry no sources), nothing is dropped, so their compiled marks (`set_detail`)
+            // stay, as no re-mesh would bring them back.
+            if read && self.sections.len() > 0 {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
             let released = self.arena.read_sources(read);
             self.graveyard.add(released);
         }

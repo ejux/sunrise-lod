@@ -10,6 +10,8 @@ pub(crate) mod test_fixtures;
 mod test_game_dir;
 #[cfg(test)]
 mod test_log;
+#[cfg(test)]
+mod worldgen_fluid_tag_tests;
 
 pub use sunrise_assets::resource_source;
 pub use sunrise_assets::zip;
@@ -135,6 +137,7 @@ pub mod dialog;
 pub mod enchantment_levels;
 pub mod end_gateway;
 pub mod entities;
+pub mod entity_core;
 pub mod entity_nbt;
 pub mod entity_rules;
 pub mod entity_solids;
@@ -148,7 +151,6 @@ pub mod gossip;
 pub mod health;
 pub mod hotbar;
 pub mod hunger;
-pub mod inv_sort;
 pub mod item_attributes;
 pub mod item_damage;
 pub mod item_models;
@@ -208,6 +210,7 @@ pub mod text_display_data;
 pub mod text_grammar;
 pub mod thrown_trident;
 pub mod tick_chunk_membership;
+pub mod tick_schedule;
 pub mod ticket_levels;
 pub mod travel_gate;
 pub mod vanillagen;

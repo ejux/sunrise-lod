@@ -15,31 +15,31 @@ use sunrise_protocol::{
 
 /// Configuration S->C channel listing every synced (`Optional` or `Required`) data map on
 /// the server (`KnownRegistryDataMapsPayload`).
-pub const KNOWN_CHANNEL: &str = "sunrise:data_map_known";
+pub use sunrise_protocol::packets::custom_payload::DATA_MAP_KNOWN_CHANNEL as KNOWN_CHANNEL;
 
 /// Configuration C->S channel listing every synced data map the client declared
 /// (`KnownRegistryDataMapsReplyPayload`).
-pub const KNOWN_REPLY_CHANNEL: &str = "sunrise:data_map_known_reply";
+pub use sunrise_protocol::packets::custom_payload::DATA_MAP_KNOWN_REPLY_CHANNEL as KNOWN_REPLY_CHANNEL;
 
 /// Play S->C channel syncing one registry's data maps on initial join and every `/reload`
 /// (`RegistryDataMapSyncPayload`).
-pub const SYNC_CHANNEL: &str = "sunrise:data_map_sync";
+pub use sunrise_protocol::packets::custom_payload::DATA_MAP_SYNC_CHANNEL as SYNC_CHANNEL;
 
-/// Built-in synced NeoForge data maps (`NeoForgeDataMaps.java`, all `.synced(..., false)` /
-/// `Optional`).
-pub const BUILTIN_SYNCED_MAPS: &[(&str, &str)] = &[
-    ("minecraft:block", "neoforge:flammable"),
-    ("minecraft:block", "neoforge:oxidizables"),
-    ("minecraft:block", "neoforge:waxables"),
-    (
-        "minecraft:entity_type",
-        "neoforge:acceptable_villager_distances",
-    ),
-    ("minecraft:entity_type", "neoforge:parrot_imitations"),
-    ("minecraft:worldgen/biome", "neoforge:villager_types"),
-    ("minecraft:villager_profession", "neoforge:raid_hero_gifts"),
-    ("minecraft:game_event", "neoforge:vibration_frequencies"),
-];
+/// The NBT nesting bound of one data-map entry's value, shared by sender and receiver:
+/// vanilla `NbtAccounter.unlimitedHeap()` (depth 512 matching `NbtAccounter.MAX_STACK_DEPTH`,
+/// with no separate per-value byte or node cap; whole-packet wire size is bounded by the
+/// vanilla/Sunrise frame limits).
+pub fn value_limits() -> sunrise_core::nbt::Limits {
+    sunrise_core::nbt::Limits::unlimited_heap()
+}
+
+/// Whether `(registry, map_id)` is one of NeoForge's built-in synced data maps, read from
+/// the single authoritative [`mod_api::__private::BUILTIN_DATA_MAPS`] catalog.
+pub fn is_builtin_synced_map(registry: &str, map_id: &str) -> bool {
+    mod_api::__private::BUILTIN_DATA_MAPS
+        .iter()
+        .any(|spec| spec.synced && spec.registry == registry && spec.id == map_id)
+}
 
 /// Vanilla string length limit (`FriendlyByteBuf.DEFAULT_MAX_STRING_LENGTH`).
 const MAX_STRING_LEN: usize = 32767;
@@ -159,11 +159,12 @@ pub fn served() -> Option<Arc<SyncedDataMapsSnapshot>> {
 }
 
 fn installed_synced_entries() -> Vec<KnownEntry> {
-    let mut entries: Vec<KnownEntry> = BUILTIN_SYNCED_MAPS
+    let mut entries: Vec<KnownEntry> = mod_api::__private::BUILTIN_DATA_MAPS
         .iter()
-        .map(|&(registry, map_id)| KnownEntry {
-            registry: registry.to_owned(),
-            map_id: map_id.to_owned(),
+        .filter(|spec| spec.synced)
+        .map(|spec| KnownEntry {
+            registry: spec.registry.to_owned(),
+            map_id: spec.id.to_owned(),
             mandatory: false,
         })
         .collect();
@@ -385,7 +386,7 @@ pub fn encode_sync_payload(
     let map_count = i32::try_from(maps.len())
         .map_err(|_| format!("Too many data maps for registry {registry}."))?;
     w.varint(map_count);
-    let limits = sunrise_core::nbt::Limits::default();
+    let limits = value_limits();
     for (map_id, entries) in maps {
         let mut encoded_entries: Vec<(&str, Vec<u8>)> = Vec::with_capacity(entries.len());
         let mut warned = false;
@@ -463,7 +464,7 @@ pub fn decode_sync_payload(
             let entry_id = r
                 .string(MAX_STRING_LEN)
                 .map_err(|e| format!("invalid entry id in data map {map_id} ({registry}): {e}"))?;
-            let tag = r.nbt().map_err(|e| {
+            let tag = r.nbt_within(value_limits()).map_err(|e| {
                 format!(
                     "undecodable NBT in data map {map_id} ({registry}) for entry {entry_id}: {e}"
                 )
@@ -494,7 +495,14 @@ pub fn decode_sync_payload(
 
 /// Send the latest synced data-map payloads to one live Sunrise connection, filtered to the
 /// maps that connection advertised in `sunrise:data_map_known_reply`.
-pub fn sync_connection(sender: &crate::lan::PlayerSender, server_local: &LocalDataMaps) {
+///
+/// Registry admission is owned solely by `DataMaps::load` / `DataMaps::synced_snapshot`:
+/// only registries present in the served snapshot are synced, and empty admitted maps are
+/// already represented in `snapshot.registries` so `/reload` clears removed rows.
+pub fn sync_connection(sender: &crate::lan::PlayerSender) {
+    if !crate::raw_payloads::negotiated(sender.payload_transport(), SYNC_CHANNEL) {
+        return;
+    }
     let Some(known) = sender.known_data_maps.as_ref() else {
         return;
     };
@@ -505,21 +513,13 @@ pub fn sync_connection(sender: &crate::lan::PlayerSender, server_local: &LocalDa
         if client_maps.is_empty() {
             continue;
         }
+        let Some(reg_maps) = snapshot.registries.get(registry) else {
+            continue;
+        };
         let mut out_maps: Vec<(String, Vec<(String, Tag)>)> = Vec::new();
-        if let Some(reg_maps) = snapshot.registries.get(registry) {
-            for (map_id, entries) in reg_maps {
-                if client_maps.contains(map_id) {
-                    out_maps.push((map_id.clone(), entries.clone()));
-                }
-            }
-        }
-        // Always include every known map that exists on the server even when its entry list
-        // is empty so a `/reload` that drops all entries clears the client's copy.
-        for map_id in client_maps {
-            if !out_maps.iter().any(|(id, _)| id == map_id)
-                && server_local.contains(registry, map_id)
-            {
-                out_maps.push((map_id.clone(), Vec::new()));
+        for (map_id, entries) in reg_maps {
+            if client_maps.contains(map_id) {
+                out_maps.push((map_id.clone(), entries.clone()));
             }
         }
         if out_maps.is_empty() {
@@ -531,7 +531,14 @@ pub fn sync_connection(sender: &crate::lan::PlayerSender, server_local: &LocalDa
                     channel: SYNC_CHANNEL.into(),
                     data,
                 });
-                sender.send(packet.encode());
+                match packet.try_encode() {
+                    Ok(bytes) => sender.send(bytes),
+                    Err(error) => {
+                        log::error!(
+                            "Sunrise: failed to encode data map sync packet for {registry}: {error}"
+                        );
+                    }
+                }
             }
             Err(error) => {
                 log::error!("Sunrise: failed to encode data map sync for {registry}: {error}");
@@ -726,5 +733,91 @@ mod tests {
             .or_default()
             .insert("chemlib:fuel".to_owned());
         assert_eq!(validate_client_reply(&server_req, &ok_reply), Ok(()));
+    }
+
+    #[test]
+    fn sync_payload_uses_same_nbt_limits_on_both_ends_and_exceeds_one_mib() {
+        use sunrise_protocol::packets::custom_payload::CLIENTBOUND_LIMIT;
+
+        // A single entry exceeding vanilla's 2 MiB network NBT quota still round-trips
+        // because sender and receiver share `value_limits()`.
+        let big_entry = Tag::ByteArray(vec![7; 2_200_000]);
+        let encoded = encode_sync_payload(
+            "minecraft:item",
+            &[(
+                "chemlib:big".to_owned(),
+                vec![("minecraft:coal".to_owned(), big_entry.clone())],
+            )],
+        )
+        .unwrap();
+        assert!(encoded.len() > CLIENTBOUND_LIMIT);
+        let (registry, maps) = decode_sync_payload(&encoded).unwrap();
+        assert_eq!(registry, "minecraft:item");
+        assert_eq!(maps["chemlib:big"][0].1, big_entry);
+
+        // A combined snapshot exceeding 1 MiB passes checked play clientbound packet encode/decode.
+        let combined: Vec<(String, Tag)> = (0..20_000)
+            .map(|i| {
+                (
+                    format!("test:block_{i:05}"),
+                    Tag::compound([("ignite_odds", Tag::Int(5)), ("burn_odds", Tag::Int(20))]),
+                )
+            })
+            .collect();
+        let combined_bytes = encode_sync_payload(
+            "minecraft:block",
+            &[("neoforge:flammable".to_owned(), combined)],
+        )
+        .unwrap();
+        assert!(combined_bytes.len() > CLIENTBOUND_LIMIT);
+        let wire = play::Clientbound::CustomPayload(cfg::CustomPayload {
+            channel: SYNC_CHANNEL.into(),
+            data: combined_bytes,
+        })
+        .try_encode()
+        .unwrap();
+        let mut r = Reader::new(&wire);
+        let id = r.varint().unwrap();
+        let play::Clientbound::CustomPayload(decoded_pkt) =
+            play::Clientbound::decode(id, r.rest()).unwrap()
+        else {
+            panic!("expected play clientbound CustomPayload");
+        };
+        let (decoded_reg, decoded_maps) = decode_sync_payload(&decoded_pkt.data).unwrap();
+        assert_eq!(decoded_reg, "minecraft:block");
+        assert_eq!(decoded_maps["neoforge:flammable"].len(), 20_000);
+
+        // `value_limits()` uses `NbtAccounter.unlimitedHeap()`: depth 512 passes, depth 513 fails.
+        assert_eq!(value_limits().max_depth, 512);
+        assert_eq!(value_limits().max_bytes, usize::MAX);
+        assert_eq!(value_limits().max_nodes, usize::MAX);
+        let nested = |depth: usize| {
+            let mut tag = Tag::Int(1);
+            for _ in 0..depth {
+                tag = Tag::List(vec![tag]);
+            }
+            tag
+        };
+        let depth_512 = encode_sync_payload(
+            "minecraft:item",
+            &[(
+                "chemlib:deep".to_owned(),
+                vec![("minecraft:coal".to_owned(), nested(512))],
+            )],
+        )
+        .unwrap();
+        let (_, deep_maps) = decode_sync_payload(&depth_512).unwrap();
+        assert_eq!(deep_maps["chemlib:deep"].len(), 1);
+        // Depth 513 is omitted on encode (exceeds MAX_STACK_DEPTH) and rejected on decode.
+        let depth_513_encoded = encode_sync_payload(
+            "minecraft:item",
+            &[(
+                "chemlib:too_deep".to_owned(),
+                vec![("minecraft:coal".to_owned(), nested(513))],
+            )],
+        )
+        .unwrap();
+        let (_, omitted_maps) = decode_sync_payload(&depth_513_encoded).unwrap();
+        assert!(omitted_maps["chemlib:too_deep"].is_empty());
     }
 }

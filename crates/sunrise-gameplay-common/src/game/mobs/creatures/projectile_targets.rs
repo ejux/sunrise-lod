@@ -27,7 +27,7 @@ impl TargetQuery {
             skip_no_physics: projectile_skips_no_physics(&p.kind),
             skip_crystals: is_wind,
             skip_wind_charges: is_wind,
-            skip_self_id: (p.id != 0).then_some(p.id),
+            skip_self_id: (p.core.id != 0).then_some(p.core.id),
             include_guests,
             include_items: false,
             arrow_friendly_fire: p
@@ -93,13 +93,13 @@ impl ProjectileHitInfo {
     ) -> Self {
         let burning_arrow = p.arrow.as_ref().is_some_and(|a| a.on_fire());
         Self {
-            direct_id: p.id,
+            direct_id: p.core.id,
             owner: p.owner,
             guest: p.guest,
             damage_type,
             amount,
-            velocity: p.velocity,
-            position: p.position,
+            velocity: p.core.velocity,
+            position: p.core.position,
             is_arrow: p.arrow.is_some(),
             burning_arrow,
             ignite_seconds,

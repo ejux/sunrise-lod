@@ -22,7 +22,10 @@ net-trace = ["sunrise-game/net-trace"]
 [dependencies]
 mod-api = { package = "sunrise-mod-api", path = "../sunrise-mod-api" }
 distantsunrises = { path = "../../extras/mods/distant-sunrises" }
+jei = { path = "../../extras/mods/jei" }
 sunrise-controllers = { path = "../../extras/mods/controllers" }
+sunrise-inventory = { path = "../../extras/mods/inventory" }
+sunrise-video-plus = { path = "../../extras/mods/video-plus" }
 sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio"] }
 sunrise-platform = { path = "../sunrise-platform" }
 sunrise-heartbeat = { path = "../sunrise-heartbeat" }
@@ -37,6 +40,15 @@ log = "0.4"
 [build-dependencies]
 # The build script runs on the host, but embeds resources based on the target OS.
 winresource = "0.1"
+
+[dev-dependencies]
+sunrise-client-gameplay = { path = "../sunrise-client-gameplay", features = ["test-support"] }
+sunrise-core = { path = "../sunrise-core" }
+sunrise-gameplay-common = { path = "../sunrise-gameplay-common", features = ["test-support"] }
+sunrise-items = { path = "../sunrise-items" }
+sunrise-level = { path = "../sunrise-level" }
+sunrise-sim = { path = "../sunrise-sim" }
+mod-api = { package = "sunrise-mod-api", path = "../sunrise-mod-api", features = ["engine-test-platform"] }
 
 [lints]
 workspace = true

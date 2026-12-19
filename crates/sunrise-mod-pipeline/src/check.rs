@@ -41,6 +41,18 @@ pub fn problem(file: &str, stage: Option<ShaderStage>, message: impl Into<String
     }
 }
 
+/// The SPIR-V version the engine's Vulkan backend writes: 1.3, the first with subgroup operations
+/// in its core. The check translates for exactly the targets the engine ships (#7202), so it
+/// neither accepts a shader they would refuse nor refuses one they take. The three values
+/// are the writer options `sunrise-shaders` checks its translated shaders against
+/// (`check_shipped_writers` in `crates/sunrise-shaders/src/translate/mod.rs`).
+pub const SPIRV_VERSION: (u8, u8) = (1, 3);
+/// The Metal Shading Language version the engine's Metal backend writes: 2.4.
+pub const MSL_VERSION: (u8, u8) = (2, 4);
+/// The HLSL shader model the engine's DirectX 12 backend writes: 6.0, the first with wave
+/// (subgroup) operations.
+pub const HLSL_SHADER_MODEL: naga::back::hlsl::ShaderModel = naga::back::hlsl::ShaderModel::V6_0;
+
 /// Backend artifacts emitted for one validated entry point.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +64,7 @@ pub(crate) struct EntryPointOutputs {
 
 pub(crate) fn hlsl_options() -> naga::back::hlsl::Options {
     naga::back::hlsl::Options {
-        shader_model: naga::back::hlsl::ShaderModel::V6_0,
+        shader_model: HLSL_SHADER_MODEL,
         ..Default::default()
     }
 }
@@ -93,7 +105,7 @@ fn translate_validated(
                 module,
                 info,
                 &naga::back::spv::Options {
-                    lang_version: (1, 3),
+                    lang_version: SPIRV_VERSION,
                     ..Default::default()
                 },
                 Some(&naga::back::spv::PipelineOptions {
@@ -113,7 +125,7 @@ fn translate_validated(
                     module,
                     info,
                     &naga::back::msl::Options {
-                        lang_version: (2, 4),
+                        lang_version: MSL_VERSION,
                         ..Default::default()
                     },
                     &naga::back::msl::PipelineOptions {

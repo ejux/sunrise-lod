@@ -124,9 +124,15 @@ thread_local! {
 pub(super) fn measure_cpu_hz() -> io::Result<f64> {
     install_handler()?;
     let target = Target::current().ok_or(io::ErrorKind::Unsupported)?;
-    CALIBRATION.with(|count| count.set(Some(0)));
-    let timer = arm(&target, 1000)?;
     let started = thread_cpu_ns();
+    CALIBRATION.with(|count| count.set(Some(0)));
+    let timer = match arm(&target, 1000) {
+        Ok(timer) => timer,
+        Err(err) => {
+            CALIBRATION.with(|count| count.set(None));
+            return Err(err);
+        }
+    };
     let mut value = 1u64;
     // CPU work, not a sleep/retry: measure deliveries over actual thread CPU time.
     while thread_cpu_ns() - started < 300_000_000 {
@@ -134,9 +140,9 @@ pub(super) fn measure_cpu_hz() -> io::Result<f64> {
             value = std::hint::black_box(value.wrapping_mul(6364136223846793005).wrapping_add(1));
         }
     }
-    let elapsed = thread_cpu_ns() - started;
     disarm(timer);
     let signals = CALIBRATION.with(|count| count.replace(None).unwrap());
+    let elapsed = thread_cpu_ns() - started;
     std::hint::black_box(value);
     if signals == 0 || elapsed == 0 {
         return Err(io::Error::other(

@@ -64,8 +64,8 @@ pub fn assert_resident_mobs(
         let found = table.entity_lookup(&owner.dimension, identity.0, |at| {
             let mob = &game.common.entities.mobs[game.common.entities.mobs.locate(at.join)?];
             Some(SourceEntity {
-                id: mob.id,
-                value: (mob.id, mob.join),
+                id: mob.core.id,
+                value: (mob.core.id, mob.core.join),
             })
         });
         let EntityLookup::Found { location, value } = found else {

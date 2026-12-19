@@ -58,19 +58,34 @@ fn flowing_of(kind: FluidKind) -> FluidKind {
 /// the origin: no hashing and no allocation on the hot path. A position
 /// outside them is read uncached.
 struct SpreadContext {
+    kind: FluidKind,
     origin: BlockPos,
     states: [Option<BlockStateId>; SPREAD_CELLS],
     holes: [Option<bool>; SPREAD_CELLS],
+    /// The shallowest slope-search depth each cell was entered at in the current direction's
+    /// search (`u8::MAX`: not yet), so a deeper or equal revisit is skipped. Only filled when
+    /// `memoize_depth`.
+    visited: [u8; SPREAD_CELLS],
+    /// Whether the slope search skips cells it already entered at a shallower or equal depth.
+    /// The skip is sound when what leaves a cell depends only on that cell, which the fixed
+    /// rules of water and lava guarantee. A mod fluid's rules (`mod_rules`) and `fluid_passage`
+    /// are answered by listeners and parts, which are not required to, so it keeps the search
+    /// that visits a cell once per path and takes only the `limit` cut-off, which needs no such
+    /// assumption (a path at or past the best distance found cannot improve it).
+    memoize_depth: bool,
 }
 const SPREAD_REACH: i32 = 5;
 const SPREAD_SIDE: i32 = 2 * SPREAD_REACH + 1;
 const SPREAD_CELLS: usize = (SPREAD_SIDE * SPREAD_SIDE) as usize;
 impl SpreadContext {
-    fn new(origin: BlockPos) -> Self {
+    fn new(kind: FluidKind, origin: BlockPos) -> Self {
         Self {
+            kind,
             origin,
             states: [None; SPREAD_CELLS],
             holes: [None; SPREAD_CELLS],
+            visited: [u8::MAX; SPREAD_CELLS],
+            memoize_depth: kind.mod_fluid().is_none(),
         }
     }
     fn index(&self, pos: BlockPos) -> Option<usize> {
@@ -682,14 +697,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     fn slope_distance(
         &mut self,
-        kind: FluidKind,
         pos: BlockPos,
         pass: i32,
         from: Direction,
         state: BlockStateId,
         context: &mut SpreadContext,
+        mut limit: i32,
     ) -> i32 {
-        let mut lowest = 1000;
+        let kind = context.kind;
+        if pass >= limit {
+            return limit;
+        }
         for direction in HORIZONTAL {
             if direction == from {
                 continue;
@@ -701,20 +719,29 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 if self.context_is_hole(kind, context, test_pos) {
                     return pass;
                 }
-                if pass < self.slope_find_distance(kind, test_pos) {
+                let next_pass = pass + 1;
+                if next_pass < limit && pass < self.slope_find_distance(kind, test_pos) {
+                    if context.memoize_depth
+                        && let Some(i) = context.index(test_pos)
+                    {
+                        if context.visited[i] <= next_pass as u8 {
+                            continue;
+                        }
+                        context.visited[i] = next_pass as u8;
+                    }
                     let distance = self.slope_distance(
-                        kind,
                         test_pos,
-                        pass + 1,
+                        next_pass,
                         direction.opposite(),
                         test_state,
                         context,
+                        limit,
                     );
-                    lowest = lowest.min(distance);
+                    limit = limit.min(distance);
                 }
             }
         }
-        lowest
+        limit
     }
     /// `FlowingFluid.getSpread` (EnumMap: iteration in Direction order).
     fn spread_targets(
@@ -744,11 +771,26 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 }
                 _ => continue,
             };
-            let context = context.get_or_insert_with(|| SpreadContext::new(pos));
+            let context = context.get_or_insert_with(|| SpreadContext::new(kind, pos));
             let distance = if self.context_is_hole(kind, context, test_pos) {
                 0
             } else {
-                self.slope_distance(kind, test_pos, 1, direction.opposite(), test_state, context)
+                // Only distances <= lowest can win or tie; anything >= lowest + 1 is discarded.
+                let limit = (lowest + 1).min(1000);
+                context.visited = [u8::MAX; SPREAD_CELLS];
+                if context.memoize_depth
+                    && let Some(i) = context.index(test_pos)
+                {
+                    context.visited[i] = 1;
+                }
+                self.slope_distance(
+                    test_pos,
+                    1,
+                    direction.opposite(),
+                    test_state,
+                    context,
+                    limit,
+                )
             };
             if distance < lowest {
                 result.clear();
@@ -1323,7 +1365,7 @@ mod tests {
     #[ignore = "daily"]
     fn a_closed_side_is_not_flowed_into() {
         use super::super::tests::{World, fixture};
-        let f = fixture().expect("prepared resources");
+        let f = fixture();
         let mut w = World::new(f);
         w.floor(0, 10, "stone");
         let origin = BlockPos::new(0, 1, 0);
@@ -1353,7 +1395,7 @@ mod tests {
     #[ignore = "daily"]
     fn an_open_answer_does_not_open_a_wall() {
         use super::super::tests::{World, fixture};
-        let f = fixture().expect("prepared resources");
+        let f = fixture();
         let mut w = World::new(f);
         w.floor(0, 10, "stone");
         let wall = BlockPos::new(1, 1, 0);
@@ -1369,5 +1411,183 @@ mod tests {
             FluidKind::Empty
         );
         assert_eq!(w.get(wall), stone);
+    }
+    /// The slope search as it was before the `limit` cut-off and the depth memo (`FlowingFluid
+    /// .getSlopeDistance` as vanilla writes it), kept to check the pruned search against.
+    impl<L: LevelAccess + ?Sized> Sim<'_, L> {
+        fn unpruned_slope_distance(
+            &mut self,
+            kind: FluidKind,
+            pos: BlockPos,
+            pass: i32,
+            from: Direction,
+            state: BlockStateId,
+            context: &mut SpreadContext,
+        ) -> i32 {
+            let mut lowest = 1000;
+            for direction in HORIZONTAL {
+                if direction == from {
+                    continue;
+                }
+                let test_pos = rel(pos, direction);
+                let test_state = self.context_state(context, test_pos);
+                let test_fluid = self.b.fluid(test_state);
+                if self.can_pass_through(kind, pos, state, direction, test_state, test_fluid) {
+                    if self.context_is_hole(kind, context, test_pos) {
+                        return pass;
+                    }
+                    if pass < self.slope_find_distance(kind, test_pos) {
+                        let distance = self.unpruned_slope_distance(
+                            kind,
+                            test_pos,
+                            pass + 1,
+                            direction.opposite(),
+                            test_state,
+                            context,
+                        );
+                        lowest = lowest.min(distance);
+                    }
+                }
+            }
+            lowest
+        }
+
+        /// `spread_targets` over `unpruned_slope_distance`.
+        fn unpruned_spread_targets(
+            &mut self,
+            kind: FluidKind,
+            pos: BlockPos,
+            state: BlockStateId,
+        ) -> Vec<(Direction, FluidState, BlockStateId, bool)> {
+            let mut lowest = 1000;
+            let mut result = Vec::new();
+            let mut context = SpreadContext::new(kind, pos);
+            for direction in HORIZONTAL {
+                let test_pos = rel(pos, direction);
+                let test_state = self.state(test_pos);
+                let test_fluid = self.b.fluid(test_state);
+                if !self.can_maybe_pass_through(kind, pos, state, direction, test_state, test_fluid)
+                {
+                    continue;
+                }
+                let new_fluid = self.new_liquid(kind, test_pos, test_state);
+                let container = match self.spread_container(test_pos, test_state, new_fluid.kind())
+                {
+                    Some(true) => true,
+                    None if self
+                        .b
+                        .in_set(test_state, &self.b.tags.washed_away_by_fluids) =>
+                    {
+                        false
+                    }
+                    _ => continue,
+                };
+                let distance = if self.context_is_hole(kind, &mut context, test_pos) {
+                    0
+                } else {
+                    self.unpruned_slope_distance(
+                        kind,
+                        test_pos,
+                        1,
+                        direction.opposite(),
+                        test_state,
+                        &mut context,
+                    )
+                };
+                if distance < lowest {
+                    result.clear();
+                }
+                if distance <= lowest {
+                    if self.can_be_replaced_with(test_fluid, test_pos, new_fluid.kind(), direction)
+                    {
+                        result.push((direction, new_fluid, test_state, container));
+                    }
+                    lowest = distance;
+                }
+            }
+            result.sort_by_key(|(direction, ..)| *direction as u8);
+            result
+        }
+    }
+
+    /// Fills the 11 x 11 columns around the origin with a stone floor, walls and floor holes
+    /// from a small deterministic generator, and puts a water source on the origin. A
+    /// `density` of 0 leaves no hole to reach.
+    fn lay_out_grid(w: &mut super::super::tests::World<'_>, seed: u64, density: u64) -> BlockPos {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        let stone = w.id("stone", &[]);
+        let air = w.b().air();
+        for x in -SPREAD_REACH..=SPREAD_REACH {
+            for z in -SPREAD_REACH..=SPREAD_REACH {
+                let r = roll() % 100;
+                let wall = r < 22;
+                let hole = (22..22 + density).contains(&r);
+                w.put(BlockPos::new(x, 0, z), if hole { air } else { stone });
+                w.put(BlockPos::new(x, 1, z), if wall { stone } else { air });
+            }
+        }
+        let origin = BlockPos::new(0, 1, 0);
+        w.put(BlockPos::new(0, 0, 0), stone);
+        let source = w.id("water", &[("level", "0")]);
+        w.put(origin, source);
+        origin
+    }
+
+    /// The `limit` cut-off and the depth memo change nothing the spread decides: over many small
+    /// generated floors (walls, holes at varied distances, equal-distance ties, floors with no
+    /// reachable hole) the pruned search gives the unpruned search's distances and spread
+    /// targets, for water, and for a mod fluid, which takes the cut-off without the memo.
+    #[test]
+    #[ignore = "daily"]
+    fn the_pruned_slope_search_matches_the_unpruned_one() {
+        use super::super::tests::{World, isolated_fixture};
+        let f = isolated_fixture();
+        let mut w = World::new(&f);
+        let oil = mod_fluid("slope_search", 5);
+        let mut distances = std::collections::BTreeSet::new();
+        for seed in 0..400u64 {
+            let origin = lay_out_grid(&mut w, seed, [0, 6, 14, 30][(seed % 4) as usize]);
+            let source = w.get(origin);
+            let behaviours = w.b();
+            let mut sim = behaviours.sim(&mut w.level, &mut w.ticks);
+            assert_eq!(
+                sim.spread_targets(FluidKind::Water, origin, source),
+                sim.unpruned_spread_targets(FluidKind::Water, origin, source),
+                "spread targets, seed {seed}"
+            );
+            for kind in [FluidKind::Water, oil] {
+                for direction in HORIZONTAL {
+                    let at = rel(origin, direction);
+                    let state = sim.state(at);
+                    let pruned = sim.slope_distance(
+                        at,
+                        1,
+                        direction.opposite(),
+                        state,
+                        &mut SpreadContext::new(kind, origin),
+                        1000,
+                    );
+                    let unpruned = sim.unpruned_slope_distance(
+                        kind,
+                        at,
+                        1,
+                        direction.opposite(),
+                        state,
+                        &mut SpreadContext::new(kind, origin),
+                    );
+                    assert_eq!(pruned, unpruned, "{kind:?} {direction:?}, seed {seed}");
+                    distances.insert(unpruned);
+                }
+            }
+        }
+        // The generated floors reach holes at several distances and some never do.
+        assert!(distances.contains(&1000));
+        assert!(distances.range(1..5).count() >= 2, "{distances:?}");
     }
 }

@@ -127,14 +127,14 @@ fn section_center(s: [i32; 3]) -> [f64; 3] {
 /// (`ServerLevel.isVillage` at its feet, at most 1 section from a village
 /// section) goes back to it.
 fn outside_village(m: &Mob, w: &MobWorld) -> bool {
-    sections_to_village(&village_sections(m, w), section_of(m.position)) > 1
+    sections_to_village(&village_sections(m, w), section_of(m.core.position)) > 1
 }
 /// `MoveBackToVillageGoal.getPosition`: toward the section within 2 that
 /// is closest to a village, a quarter turn either side; none when the
 /// golem's own section already is.
 fn back_to_village_position(m: &mut Mob, cx: &mut Cx) -> Option<[f64; 3]> {
     let villages = village_sections(m, cx.w);
-    let here = section_of(m.position);
+    let here = section_of(m.core.position);
     let best = closest_section(&villages, here, 2);
     if best == here {
         return None;
@@ -193,7 +193,7 @@ fn towards_villager_who_wants_golem(m: &mut Mob, cx: &mut Cx) -> Option<[f64; 3]
 /// within 2 sections of the golem.
 fn towards_poi(m: &mut Mob, cx: &mut Cx) -> Option<[f64; 3]> {
     let villages = village_sections(m, cx.w);
-    let here = section_of(m.position);
+    let here = section_of(m.core.position);
     let mut sections = Vec::new();
     for z in here[2] - 2..=here[2] + 2 {
         for y in here[1] - 2..=here[1] + 2 {
@@ -259,7 +259,7 @@ impl Goal for DefendVillage {
         // The box around the golem: 10 across, 8 up and down.
         let b = m.bounds().inflate(Vec3::new(10.0, 8.0, 10.0));
         let range = (64.0 * p.visibility_percent(m.species())).max(2.0);
-        if !b.intersects(p.bounds) || m.position.distance_squared(p.position) > range * range {
+        if !b.intersects(p.bounds) || m.core.position.distance_squared(p.position) > range * range {
             return false;
         }
         // A position inside `b` puts the box's bottom face there (one block
@@ -276,7 +276,7 @@ impl Goal for DefendVillage {
                     .as_ref()
                     .is_some_and(|v| v.gossips.reputation(p.uuid) <= -100)
                 && b.contains(s.position)
-                && s.position.distance_squared(m.position) <= 64.0 * 64.0
+                && s.position.distance_squared(m.core.position) <= 64.0 * 64.0
                 && m.sees(cx.w, Who::Mob(s.id))
         });
         bad && m.sees(cx.w, Who::Player)
@@ -287,7 +287,7 @@ impl Goal for DefendVillage {
         m.target_info(cx.w).is_some_and(|t| {
             t.alive
                 && !(t.is_player && (t.creative || spares))
-                && m.position.distance_squared(t.position) <= 64.0 * 64.0
+                && m.core.position.distance_squared(t.position) <= 64.0 * 64.0
         })
     }
     #[inline]
@@ -378,7 +378,7 @@ fn gift_candidate(m: &mut Mob, w: &MobWorld) -> Option<u32> {
         {
             continue;
         }
-        let d = s.position.distance_squared(m.position);
+        let d = s.position.distance_squared(m.core.position);
         if d > 36.0 || best.is_some_and(|(b, _)| d >= b) || !m.sees(w, Who::Mob(s.id)) {
             continue;
         }
@@ -466,13 +466,13 @@ pub fn iron_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     } else {
         attack
     };
-    let from = [m.position.x, m.position.y, m.position.z];
+    let from = [m.core.position.x, m.core.position.y, m.core.position.z];
     // The hit, then the toss only if it landed (game/creatures.rs).
     cx.events
         .push(cx.w.route_player_event(MobEvent::IronGolemHit {
             target: who,
             amount,
-            source: super::Damage::mob(m.id, from),
+            source: super::Damage::mob(m.core.id, from),
         }));
     cx.events.push(MobEvent::Sound(
         "entity.iron_golem.attack",
@@ -484,9 +484,9 @@ pub fn iron_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
 /// `Level.broadcastEntityEvent` for an iron golem (guests run `client_event`).
 fn entity_event(m: &Mob, event: i8, cx: &mut Cx) {
     cx.events.push(MobEvent::EntityEvent {
-        mob: m.id,
+        mob: m.core.id,
         event,
-        at: [m.position.x, m.position.y, m.position.z],
+        at: [m.core.position.x, m.core.position.y, m.core.position.z],
     });
 }
 /// `IronGolem.handleEntityEvent` on a client: 4 the swing, 11 and 34 the
@@ -590,12 +590,16 @@ fn snowball_attack(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     };
     // ThrowableItemProjectile starts at getEyeY() - 0.1F; the aim uses 1.1F
     // and 0.2F: all floats widened.
-    let start = Vec3::new(m.position.x, m.eye_y() - f64::from(0.1_f32), m.position.z);
-    let xd = t.position.x - m.position.x;
+    let start = Vec3::new(
+        m.core.position.x,
+        m.eye_y() - f64::from(0.1_f32),
+        m.core.position.z,
+    );
+    let xd = t.position.x - m.core.position.x;
     let yd = t.eye_y - f64::from(1.1_f32);
-    let zd = t.position.z - m.position.z;
+    let zd = t.position.z - m.core.position.z;
     let yo = (xd * xd + zd * zd).sqrt() * f64::from(0.2_f32);
-    let mut p = Projectile::new(ProjectileKind::Snowball, start, Some(Who::Mob(m.id)));
+    let mut p = Projectile::new(ProjectileKind::Snowball, start, Some(Who::Mob(m.core.id)));
     // SnowGolem.rangedAttackUncertainty: 12 on every difficulty.
     p.shoot_own([xd, yd + yo - start.y, zd], 1.6, 12.0);
     cx.events.push(MobEvent::Projectile(p));
@@ -610,25 +614,25 @@ fn snowball_attack(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
 /// `SnowGolem.aiStep`: melting in hot biomes, the snow trail.
 pub fn snow_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let (x, y, z) = (
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     );
     // EnvironmentAttributes.SNOW_GOLEM_MELTS: the hot biomes and the Nether.
     if w.dimension_type.snow_golem_melts || w.temperature(x, y, z) > 1.0 {
         events.push(MobEvent::HurtSelf {
-            mob: m.id,
+            mob: m.core.id,
             kind: super::DamageKind::OnFire,
             amount: 1.0,
         });
     }
-    if !w.can_grief(m.id) {
+    if !w.can_grief(m.core.id) {
         return;
     }
     let mut placed = Vec::new();
     for i in 0..4 {
-        let xx = (m.position.x + f64::from((i % 2 * 2 - 1) as f32 * 0.25)).floor() as i32;
-        let zz = (m.position.z + f64::from((i / 2 % 2 * 2 - 1) as f32 * 0.25)).floor() as i32;
+        let xx = (m.core.position.x + f64::from((i % 2 * 2 - 1) as f32 * 0.25)).floor() as i32;
+        let zz = (m.core.position.z + f64::from((i / 2 % 2 * 2 - 1) as f32 * 0.25)).floor() as i32;
         let below_state = w.world.block(xx, y - 1, zz);
         let below = w.facts.get(below_state);
         // SnowLayerBlock.canSurvive: the two snow-layer tags decide first,
@@ -653,7 +657,7 @@ pub fn snow_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         {
             placed.push([xx, y, zz]);
             events.push(MobEvent::PlaceBlock {
-                mob: m.id,
+                mob: m.core.id,
                 pos: [xx, y, zz],
                 state,
             });
@@ -661,7 +665,7 @@ pub fn snow_ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
                 events.push(MobEvent::GameEvent {
                     event: "minecraft:block_place",
                     at: [f64::from(xx) + 0.5, f64::from(y) + 0.5, f64::from(zz) + 0.5],
-                    source: m.id,
+                    source: m.core.id,
                     state,
                 });
             }
@@ -888,7 +892,7 @@ mod tests {
                             let MobEvent::PlaceBlock { mob, pos, state } = event else {
                                 return false;
                             };
-                            assert_eq!(*mob, golem.id);
+                            assert_eq!(*mob, golem.core.id);
                             assert_eq!(*pos, [1, 1, 1]);
                             assert_eq!(&*w.facts.get(*state).name, "minecraft:snow");
                             true
@@ -959,17 +963,17 @@ mod tests {
             }
             let (m, goal) = found.expect("a spot among ten candidates");
             let wanted = goal.wanted;
-            let (dx, dz) = (wanted[0] - m.position.x, wanted[2] - m.position.z);
+            let (dx, dz) = (wanted[0] - m.core.position.x, wanted[2] - m.core.position.z);
             assert!((dx * dx + dz * dz).sqrt() <= 16.0, "within 16 blocks");
             assert!(
-                (wanted[1] - m.position.y).abs() <= 7.0,
+                (wanted[1] - m.core.position.y).abs() <= 7.0,
                 "within 7 up or down"
             );
             // `DefaultRandomPos.getPosTowards` only accepts a spot within a
             // quarter turn of the target, so the horizontal step to the spot
             // is at most 90 degrees off the step to the target.
-            let to_target = (8.5 - m.position.x, 0.5 - m.position.z);
-            let to_spot = (wanted[0] - m.position.x, wanted[2] - m.position.z);
+            let to_target = (8.5 - m.core.position.x, 0.5 - m.core.position.z);
+            let to_spot = (wanted[0] - m.core.position.x, wanted[2] - m.core.position.z);
             assert!(
                 to_target.0 * to_spot.0 + to_target.1 * to_spot.1 >= 0.0,
                 "the spot is toward the target"

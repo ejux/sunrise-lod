@@ -63,7 +63,7 @@ impl crate::game::ClientGame<'_> {
             .client
             .remote
             .as_ref()
-            .and_then(|r| r.lerps.get(&(boat.id as i32)))
+            .and_then(|r| r.lerps.get(&(boat.core.id as i32)))
             && lerp.steps > 0
         {
             let [x, y, z] = lerp.target;
@@ -74,7 +74,7 @@ impl crate::game::ClientGame<'_> {
                     .as_mut()
                     .unwrap()
                     .lerps
-                    .get_mut(&(boat.id as i32))
+                    .get_mut(&(boat.core.id as i32))
                     .unwrap()
                     .target = to.components();
             }
@@ -101,7 +101,11 @@ impl crate::game::ClientGame<'_> {
                         let pitch = 0.8 + 0.4 * b.random.next_float();
                         audio.play(
                             sound,
-                            Some([b.position.x + dx, b.position.y, b.position.z + dz]),
+                            Some([
+                                b.core.position.x + dx,
+                                b.core.position.y,
+                                b.core.position.z + dz,
+                            ]),
                             1.0,
                             pitch,
                         );
@@ -117,7 +121,7 @@ impl crate::game::ClientGame<'_> {
     /// the splash sound and particle at the boat.
     pub(in crate::game::client_side) fn boat_bubble_splash(&mut self, i: usize) {
         use sunrise_level::particle_options::{ParticleOptions, ParticleType};
-        let p = self.common.entities.boats[i].position;
+        let p = self.common.entities.boats[i].core.position;
         let pitch = 0.8 + 0.4 * self.common.world.random.next_float();
         self.play_audio(
             "minecraft:entity.generic.splash",
@@ -148,11 +152,11 @@ impl crate::game::ClientGame<'_> {
         );
         for b in &self.common.entities.boats[run] {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
-            if self.hides_as_camera(b.id) {
+            if self.hides_as_camera(b.core.id) {
                 continue;
             }
             // EntityRenderer.shouldRender.
-            let (previous, position) = (at(b.previous), at(b.position));
+            let (previous, position) = (at(b.previous), at(b.core.position));
             if !self.standing_entity_in_view(
                 camera, previous, position, alpha, WIDTH, HEIGHT, range, 0.0,
             ) {
@@ -165,7 +169,7 @@ impl crate::game::ClientGame<'_> {
             let entity_start = out.len();
             self.mark_motion(
                 entity_start,
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(b.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(b.core.id),
             );
             let models = if b.chest {
                 &self.client.boat_models.chest_models
@@ -187,11 +191,27 @@ impl crate::game::ClientGame<'_> {
                 continue;
             };
             let p = glam::DVec3::new(
-                b.previous.x + (b.position.x - b.previous.x) * alpha,
-                b.previous.y + (b.position.y - b.previous.y) * alpha,
-                b.previous.z + (b.position.z - b.previous.z) * alpha,
+                b.previous.x + (b.core.position.x - b.previous.x) * alpha,
+                b.previous.y + (b.core.position.y - b.previous.y) * alpha,
+                b.previous.z + (b.core.position.z - b.previous.z) * alpha,
             ) - camera;
             let yaw = b.previous_yaw + (b.yaw - b.previous_yaw) * a;
+            if super::native_render_state_modifiers::any_render_state_modifiers() {
+                let kind = b.entity_type();
+                self.run_stock_render_state_modifiers(&kind, b.core.id, || {
+                    super::native_render_state_modifiers::basic_entity_render_state(
+                        b.core.id,
+                        a,
+                        b.age as f32 + a,
+                        yaw,
+                        b.pitch,
+                        (p + camera).to_array(),
+                        [WIDTH as f32, HEIGHT as f32],
+                        (HEIGHT as f32) * 0.85,
+                        camera,
+                    )
+                });
+            }
             let hurt = b.hurt_time as f32 - a;
             let damage = (b.damage - a).max(0.0);
             let mut base =
@@ -230,9 +250,9 @@ impl crate::game::ClientGame<'_> {
                 }
             }
             let l = self.common.world.light(
-                b.position.x.floor() as i32,
-                (b.position.y + 0.3).floor() as i32,
-                b.position.z.floor() as i32,
+                b.core.position.x.floor() as i32,
+                (b.core.position.y + 0.3).floor() as i32,
+                b.core.position.z.floor() as i32,
             );
             let packed = (u32::from(l >> 4) * 16) | ((u32::from(l & 15) * 16) << 8);
             sunrise_client::mobs::render::draw(
@@ -286,18 +306,18 @@ impl crate::game::ClientGame<'_> {
             return false;
         }
         let Some(remote) = self.client.remote.as_ref() else {
-            return usize::from(self.common.riding == Some(b.id)) < b.max_passengers();
+            return usize::from(self.common.riding == Some(b.core.id)) < b.max_passengers();
         };
         let local_id = remote.entity_id as u32;
         let mut count = 0usize;
         let mut local_seated = false;
-        for (pid, _) in remote.passenger_seats(b.id) {
+        for (pid, _) in remote.passenger_seats(b.core.id) {
             count += 1;
             if pid == local_id {
                 local_seated = true;
             }
         }
-        if self.common.riding == Some(b.id) && !local_seated {
+        if self.common.riding == Some(b.core.id) && !local_seated {
             count += 1;
         }
         count < b.max_passengers()
@@ -308,7 +328,7 @@ impl crate::game::ClientGame<'_> {
         let b = &self.common.entities.boats[i];
         let (index, count) = if let Some(remote) = self.client.remote.as_ref() {
             let local_id = remote.entity_id as u32;
-            let mut seats: Vec<_> = remote.passenger_seats(b.id).collect();
+            let mut seats: Vec<_> = remote.passenger_seats(b.core.id).collect();
             seats.sort_unstable_by_key(|&(_, idx)| idx);
             if let Some(pos) = seats.iter().position(|&(pid, _)| pid == local_id) {
                 (pos, seats.len().max(1))
@@ -381,7 +401,7 @@ impl crate::game::ClientGame<'_> {
             self.common.entities.boats.clear();
             let mut boat = Boat::new(1, "oak".into(), Vec3::new(0.0, 100.0, 0.0), 0.0);
             let [x, y, z] = case.velocity;
-            boat.velocity = Vec3::new(x, y, z);
+            boat.core.velocity = Vec3::new(x, y, z);
             boat.delta_rotation = case.spin;
             self.common.entities.boats.push(boat);
             let mut steps = Vec::new();
@@ -437,7 +457,7 @@ impl crate::game::ClientGame<'_> {
                 steps.push(json!({
                     "owned": owned,
                     "spin": format!("{:08x}", boat.delta_rotation.to_bits()),
-                    "velocity": boat.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
+                    "velocity": boat.core.velocity.components().map(|v| format!("{:016x}", v.to_bits())),
                 }));
             }
             indexed.push((index, json!({"name": case.name, "steps": steps})));

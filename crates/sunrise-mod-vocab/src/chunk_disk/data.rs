@@ -2,23 +2,56 @@
 use super::*;
 use std::sync::Arc;
 use sunrise_core::nbt::{self, Limits, NamedTag};
-use sunrise_mod_runtime::attachments::{ATTACHMENTS_KEY, CheckedAttachmentType};
+use sunrise_mod_runtime::attachments::{
+    ATTACHMENTS_KEY, CheckedAttachmentType, SharedCodecContext,
+};
 
 /// A job-local attachment transaction. No decoded value is shared with live state.
 /// Use [`Self::get`], [`Self::set`] and [`Self::remove`] with an issued [`AttachmentKey`].
 /// Disk operations consume only the key's persistence codec; any refusal returns locally
 /// without modifying the stored envelopes or poisoning unrelated edits.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ChunkDiskData {
     entries: Arc<Compound>,
+    codec_context: SharedCodecContext,
+}
+
+impl PartialEq for ChunkDiskData {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+struct DiskStore<'a> {
+    store: &'a mut Attachments,
+    codec_context: &'a SharedCodecContext,
+}
+
+impl AttachmentHost for DiskStore<'_> {
+    fn validate_attachment(&self, _: &str, _: &str, _: bool) -> Result<(), AttachmentError> {
+        Ok(())
+    }
+
+    fn attachments(
+        &mut self,
+        _: Holder,
+        _: AttachmentAccess,
+    ) -> Result<&mut Attachments, AttachmentError> {
+        Ok(self.store)
+    }
+
+    fn attachment_decode_context(&self) -> SharedCodecContext {
+        self.codec_context.clone()
+    }
 }
 
 impl ChunkDiskData {
     /// Open a transaction over the captured envelopes. The ordinary chunk writer owns NBT encoding.
-    pub(crate) fn from_nbt(entries: Compound) -> Self {
+    pub(crate) fn from_nbt(entries: Compound, codec_context: SharedCodecContext) -> Self {
         Self {
             entries: Arc::new(entries),
+            codec_context,
         }
     }
 
@@ -55,7 +88,7 @@ impl ChunkDiskData {
     fn edit<T: 'static, R>(
         &mut self,
         key: &AttachmentKey<T>,
-        apply: impl FnOnce(&CheckedAttachmentType<T>, &mut Attachments) -> Result<R, AttachmentError>,
+        apply: impl FnOnce(&CheckedAttachmentType<T>, &mut DiskStore<'_>) -> Result<R, AttachmentError>,
     ) -> Result<R, ChunkDiskFailure> {
         let key_name = key.id();
         let refused = |error| failure(key_name, ChunkDiskFailureKind::Attachment(error));
@@ -68,8 +101,17 @@ impl ChunkDiskData {
         }
         let disk = checked.disk_only();
         let mut store = Attachments::from_nbt((*self.entries).clone());
-        let value = apply(&disk, &mut store).map_err(refused)?;
-        let encoded = store.to_staged_nbt();
+        let value = apply(
+            &disk,
+            &mut DiskStore {
+                store: &mut store,
+                codec_context: &self.codec_context,
+            },
+        )
+        .map_err(refused)?;
+        let encoded = store
+            .try_to_nbt(self.codec_context.as_ref())
+            .map_err(|error| refused(error.error))?;
         // Mount the envelopes at their real depth in the saved record. The region writer's
         // write guard is not the reader's depth limit (vanilla NbtIo.write/read).
         let mut root = NamedTag {

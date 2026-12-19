@@ -37,10 +37,10 @@ def main():
     vanilla = subprocess.check_output([
         'java', '-cp', str(classes) + os.pathsep + dependencies,
         'dev.sunriselab.parity.VanillaEntityLookupOrderOracle'], text=True)
-    rust = subprocess.check_output([
-        'cargo', 'test', '-p', 'sunrise-client-lib', '--lib',
-        'lookup_iteration_preserves_insertion_order_not_id_or_family_order',
-        '--', '--nocapture'], cwd=lab.ROOT, text=True)
+    rust = h.run_tests([
+        'cargo', 'test', '-p', 'sunrise-sim', '--lib',
+        'join_seq::residency::table::tests::lookup_iteration_preserves_insertion_order_not_id_or_family_order',
+        '--', '--exact', '--nocapture'], build, 'rust')
     expected, actual = snapshots(vanilla), snapshots(rust)
     if len(expected) != 6 or actual != expected:
         raise AssertionError(f'vanilla {expected!r} != engine {actual!r}')

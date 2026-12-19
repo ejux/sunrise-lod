@@ -39,13 +39,13 @@ impl ServerGame<'_> {
                 .entities
                 .falling
                 .locate(join)
-                .filter(|&i| self.common.entities.falling[i].id == id)
+                .filter(|&i| self.common.entities.falling[i].core.id == id)
             else {
                 continue;
             };
             let (state, p) = (
                 self.common.entities.falling[i].state,
-                self.common.entities.falling[i].position,
+                self.common.entities.falling[i].core.position,
             );
             let pos = BlockPos::new(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
             self.native_falling_tick(state, pos, mod_api::EntityRef::new(epoch, id));

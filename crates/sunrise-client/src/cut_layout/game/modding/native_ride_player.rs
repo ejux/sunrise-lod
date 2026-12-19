@@ -63,7 +63,7 @@ mod tests {
                         game.entities
                             .mobs
                             .iter()
-                            .find(|m| m.id == 80 && !m.removed)
+                            .find(|m| m.core.id == 80 && !m.removed)
                             .map(|m| m.extra.mount)
                     };
                     assert!(
@@ -238,7 +238,7 @@ mod tests {
                 "a player vehicle stays valid"
             );
             assert_eq!(
-                [m.position.x, m.position.y, m.position.z],
+                [m.core.position.x, m.core.position.y, m.core.position.z],
                 [x, high[1] - offset, z]
             );
             assert!(m.extra.passenger);

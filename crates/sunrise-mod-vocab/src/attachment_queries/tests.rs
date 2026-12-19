@@ -274,9 +274,9 @@ fn stale_key_is_refused_by_queries_and_retained_row_reads_and_writes() {
 
 #[test]
 fn retained_raw_query_uses_the_current_installations_decoder() {
-    let first_codec = AttachmentCodec {
-        encode: |_| Err(AttachmentError::Encode),
-        decode: |_| Ok(17u32),
+    let first_codec = AttachmentSyncCodec {
+        encode: |_, _, _| Err(AttachmentError::Encode),
+        decode: |_, _| Ok(17u32),
     };
     let first = crate::parts::install_attachment_fixture(
         "mapping",
@@ -298,8 +298,8 @@ fn retained_raw_query_uses_the_current_installations_decoder() {
 
     let second = crate::parts::install_attachment_fixture(
         "mapping",
-        AttachmentDescriptor::new("mapping:raw", || 0u32).sync(AttachmentCodec {
-            decode: |_| Ok(38),
+        AttachmentDescriptor::new("mapping:raw", || 0u32).sync(AttachmentSyncCodec {
+            decode: |_, _| Ok(38),
             ..first_codec
         }),
     );
@@ -333,13 +333,33 @@ fn retained_raw_query_uses_the_current_installations_decoder() {
 
 #[test]
 fn public_store_only_writes_the_issued_descriptor_type_and_policy() {
-    const CODEC: AttachmentCodec<u32> = AttachmentCodec {
-        encode: |value| Ok([("projection".into(), Tag::Int(*value as i32 + 100))].into()),
-        decode: |_| Err(AttachmentError::Decode),
+    const SYNC_CODEC: AttachmentSyncCodec<u32> = AttachmentSyncCodec {
+        encode: |value, _, _| {
+            Ok(Some(
+                [("projection".into(), Tag::Int(*value as i32 + 100))].into(),
+            ))
+        },
+        decode: |_, _| Err(AttachmentError::Decode),
+    };
+    const RAW_CODEC: runtime::AttachmentCodec<u32> = runtime::AttachmentCodec {
+        encode: |value, _| {
+            Ok(Some(
+                [("projection".into(), Tag::Int(*value as i32 + 100))].into(),
+            ))
+        },
+        decode: |_, _| Err(AttachmentError::Decode),
+    };
+    const RAW_SYNC_CODEC: runtime::AttachmentSyncCodec<u32> = runtime::AttachmentSyncCodec {
+        encode: |value, _, _| {
+            Ok(Some(
+                [("projection".into(), Tag::Int(*value as i32 + 100))].into(),
+            ))
+        },
+        decode: |_, _| Err(AttachmentError::Decode),
     };
     let key = crate::parts::install_attachment_fixture(
         "mapping",
-        AttachmentDescriptor::new("mapping:sync", || 0u32).sync(CODEC),
+        AttachmentDescriptor::new("mapping:sync", || 0u32).sync(SYNC_CODEC),
     );
     let mut host = Store::default();
     host.maps.insert(Holder::Level, Attachments::default());
@@ -347,9 +367,9 @@ fn public_store_only_writes_the_issued_descriptor_type_and_policy() {
         namespace: "mapping",
         name: "sync",
         default: || 0u32,
-        codec: Some(CODEC),
+        codec: Some(RAW_CODEC),
         copy_on_death: false,
-        sync_codec: Some(CODEC),
+        sync_codec: Some(RAW_SYNC_CODEC),
     };
     assert_eq!(
         imposter.set(ModStateHost::attachments(&mut host), Holder::Level, 8),
@@ -374,9 +394,16 @@ fn public_store_only_writes_the_issued_descriptor_type_and_policy() {
 
     key.set(&mut host, Holder::Level, 9).unwrap();
     let map = host.maps.get_mut(&Holder::Level).unwrap();
-    assert!(map.try_to_nbt().unwrap().is_empty());
+    assert!(
+        map.try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap()
+            .is_empty()
+    );
     let changes = map.take_sync_changes(|namespace, name, input| {
-        crate::__private::attachment_sync_projection()(namespace, name, input).unwrap()
+        crate::__private::attachment_sync_projection(runtime::SharedCodecContext::empty(), false)(
+            namespace, name, input,
+        )
+        .unwrap()
     });
     assert_eq!(changes.len(), 1);
     assert_eq!(
@@ -387,9 +414,9 @@ fn public_store_only_writes_the_issued_descriptor_type_and_policy() {
 
 #[test]
 fn a_captured_bucket_refuses_another_live_key_of_the_same_type() {
-    let codec = AttachmentCodec {
-        encode: |_| Err(AttachmentError::Encode),
-        decode: |_| Ok(17u32),
+    let codec = AttachmentSyncCodec {
+        encode: |_, _, _| Err(AttachmentError::Encode),
+        decode: |_, _| Ok(17u32),
     };
     let (fuel, fuel_key) = crate::parts::registered_attachment_fixture(
         "mapping",
@@ -397,8 +424,8 @@ fn a_captured_bucket_refuses_another_live_key_of_the_same_type() {
     );
     let (charge, charge_key) = crate::parts::registered_attachment_fixture(
         "mapping",
-        AttachmentDescriptor::new("mapping:charge", || 0u32).sync(AttachmentCodec {
-            decode: |_| Ok(99),
+        AttachmentDescriptor::new("mapping:charge", || 0u32).sync(AttachmentSyncCodec {
+            decode: |_, _| Ok(99),
             ..codec
         }),
     );
@@ -445,8 +472,8 @@ fn read_loans_project_nonclone_values_from_the_live_holder_and_its_snapshot() {
     let key = crate::parts::install_attachment_fixture(
         "mapping",
         AttachmentDescriptor::new("mapping:counter", || Counter(7)).serialize(AttachmentCodec {
-            encode: |n| Ok([("value".into(), Tag::Int(n.0))].into()),
-            decode: |data| match data.get(&"value".into()) {
+            encode: |n, _| Ok(Some([("value".into(), Tag::Int(n.0))].into())),
+            decode: |data, _| match data.get(&"value".into()) {
                 Some(Tag::Int(n)) => Ok(Counter(*n)),
                 _ => Err(AttachmentError::Decode),
             },
@@ -495,8 +522,8 @@ fn an_issued_promotion_cannot_retarget_a_binding_or_write_into_a_malformed_names
     let key = crate::parts::install_attachment_fixture(
         "mapping",
         AttachmentDescriptor::new("mapping:counter", || 0i32).serialize(AttachmentCodec {
-            encode: |n| Ok([("value".into(), Tag::Int(*n))].into()),
-            decode: |data| match data.get(&"value".into()) {
+            encode: |n, _| Ok(Some([("value".into(), Tag::Int(*n))].into())),
+            decode: |data, _| match data.get(&"value".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -515,7 +542,12 @@ fn an_issued_promotion_cannot_retarget_a_binding_or_write_into_a_malformed_names
         key.get_existing(&mut host, to, |value| value.cloned()),
         Err(AttachmentError::Decode)
     );
-    assert_eq!(host.maps[&to].try_to_nbt().unwrap(), counter_on_disk(1));
+    assert_eq!(
+        host.maps[&to]
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+        counter_on_disk(1)
+    );
     host.read_from = None;
     assert_eq!(
         key.get_existing(&mut host, to, |value| value.cloned()),
@@ -530,7 +562,12 @@ fn an_issued_promotion_cannot_retarget_a_binding_or_write_into_a_malformed_names
         key.set(&mut host, to, 42),
         Err(AttachmentError::InvalidNamespace)
     );
-    assert_eq!(host.maps[&to].try_to_nbt().unwrap(), malformed);
+    assert_eq!(
+        host.maps[&to]
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+        malformed
+    );
 }
 
 #[test]
@@ -580,8 +617,8 @@ fn assert_single_drop_after_attachment_refusals() {
         "mapping",
         AttachmentDescriptor::new("mapping:counter", || PanickingValue).serialize(
             AttachmentCodec {
-                encode: |_| Ok(Compound::new()),
-                decode: |_| Ok(PanickingValue),
+                encode: |_, _| Ok(Some(Compound::new())),
+                decode: |_, _| Ok(PanickingValue),
             },
         ),
     );
@@ -612,7 +649,12 @@ fn assert_single_drop_after_attachment_refusals() {
     };
     run(&mut host, false);
     assert_eq!(DROPS.load(Relaxed), 1);
-    assert_eq!(host.maps[&to].try_to_nbt().unwrap(), counter_on_disk(1));
+    assert_eq!(
+        host.maps[&to]
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+        counter_on_disk(1)
+    );
 
     // No entry is visible to the read adapter, but the real store must refuse the
     // default because its destination preserves a malformed namespace.
@@ -623,5 +665,10 @@ fn assert_single_drop_after_attachment_refusals() {
     run(&mut host, true);
     assert_eq!(DROPS.load(Relaxed), 2);
     assert_eq!(CLONES.load(Relaxed), 0);
-    assert_eq!(host.maps[&to].try_to_nbt().unwrap(), malformed);
+    assert_eq!(
+        host.maps[&to]
+            .try_to_nbt(sunrise_mod_runtime::attachments::CodecContext::empty())
+            .unwrap(),
+        malformed
+    );
 }

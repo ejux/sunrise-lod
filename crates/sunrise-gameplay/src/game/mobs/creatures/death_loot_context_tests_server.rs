@@ -323,7 +323,12 @@ fn death_loot_uses_call_scoped_source_and_hand() {
                 if refused {
                     assert!(!landed);
                 }
-                let victim = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+                let victim = game
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                    .unwrap();
                 victim.invulnerable_flag = false;
                 victim.invulnerable = 0;
                 let before = seen.lock().unwrap().len();
@@ -334,7 +339,7 @@ fn death_loot_uses_call_scoped_source_and_hand() {
                 );
             }
             // IDs belong to the killing blow, not a lookup of a surviving mob.
-            game.entities.mobs.retain(|m| m.id != 41);
+            game.entities.mobs.retain(|m| m.core.id != 41);
             let mut victim = Mob::new(73, ty.clone(), Vec3::ZERO, 0.0);
             let mut damage = Damage::of(DamageKind::Arrow);
             damage.attacker = Some(Who::Mob(41));

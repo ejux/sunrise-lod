@@ -19,6 +19,9 @@ impl<T> WeightedList<T> {
         if entries.len() > 8192 {
             return Err(DecodeError::Field("weighted list size"));
         }
+        Self::build_unbounded(entries, allow_empty)
+    }
+    fn build_unbounded(entries: Vec<(T, i32)>, allow_empty: bool) -> Result<Self, DecodeError> {
         let mut total = 0_i32;
         let mut cumulative = Vec::with_capacity(entries.len());
         for (_, weight) in &entries {
@@ -85,6 +88,11 @@ pub struct OptionalWeightedList<T>(WeightedList<T>);
 impl<T> OptionalWeightedList<T> {
     pub fn new(entries: Vec<(T, i32)>) -> Result<Self, DecodeError> {
         WeightedList::build(entries, true).map(Self)
+    }
+    /// Build a non-empty, positive-total weighted list with no artificial entry-count cap
+    /// (`WeightedRandom.getTotalWeight` still enforces total weight `<= i32::MAX`).
+    pub fn new_positive_unbounded(entries: Vec<(T, i32)>) -> Result<Self, DecodeError> {
+        WeightedList::build_unbounded(entries, false).map(Self)
     }
     pub fn entries(&self) -> &[(T, i32)] {
         self.0.entries()

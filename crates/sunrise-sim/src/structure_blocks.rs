@@ -330,15 +330,26 @@ mod tests {
                 };
                 assert_eq!(entity.id(), "test:machine");
                 assert_eq!(entity.nbt.get(&"energy".into()), Some(&Tag::Long(900)));
-                assert_eq!(
-                    entity.nbt.get(&"LootTable".into()),
-                    Some(&Tag::String("test:loot".into()))
-                );
                 if block == "test:ornate_banner" {
+                    assert_eq!(
+                        entity.nbt.get(&"LootTable".into()),
+                        Some(&Tag::String("test:loot".into()))
+                    );
                     assert!(entity.items.is_empty());
                     assert_eq!(entity.nbt.get(&"Items".into()), nbt.get(&"Items".into()));
                     continue;
                 }
+                // RandomizableContainer.tryLoadLootTable: a table leaves the payload and Items is not read.
+                assert_eq!(entity.nbt.get(&"LootTable".into()), None);
+                assert!(entity.items.iter().all(Option::is_none));
+                let (_, loot) = generated_container(block, &nbt).unwrap();
+                assert!(loot.is_some(), "the press's table waits beside it");
+                let mut stocked = nbt.clone();
+                stocked.remove(&JavaString::from("LootTable"));
+                let generated = generated_block_entity(block, &stocked).unwrap();
+                let BlockEntity::Mod(entity) = &generated else {
+                    panic!("declared type did not override {block}");
+                };
                 assert_eq!(entity.items[0].as_ref().unwrap().count, 3);
                 let expected = ItemStack::new("minecraft:dirt", 7);
                 assert_eq!(

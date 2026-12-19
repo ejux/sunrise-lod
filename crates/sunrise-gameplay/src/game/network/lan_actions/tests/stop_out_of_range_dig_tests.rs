@@ -20,8 +20,9 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         return;
     }
     let mut resources = None;
-    let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(&mut game);
+    let mut fixture = crate::game::game_tests::tests::server_game(&mut resources);
+    let game = fixture.game_mut();
+    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(game);
     game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
         g.dimension = "minecraft:overworld".into();
         g.position = [0.5, 64.0, 0.5];
@@ -122,5 +123,178 @@ fn issue_6853_out_of_range_stop_keeps_the_active_dig() {
         game.common.world.block(pos[0], pos[1], pos[2]),
         torch,
         "an active dig's tick must not break the block"
+    );
+}
+
+/// A hosted game with guest 1 at the origin, in reach of `pos` on an empty chunk, facing it.
+fn dig_game<'a>(
+    resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
+) -> crate::game::game_tests::tests::TestServerGame<'a> {
+    let mut fixture = crate::game::game_tests::tests::server_game(resources);
+    let game = fixture.game_mut();
+    let _rx = crate::game::lan::world_spawn_sync_tests::host_for(game);
+    game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+        g.dimension = "minecraft:overworld".into();
+        g.position = [0.5, 64.0, 0.5];
+        g.yaw = -90.0;
+        g.pitch = 30.0;
+    });
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
+    fixture
+}
+
+fn action(game: &mut crate::game::ServerGame<'_>, action: i32, pos: [i32; 3], sequence: i32) {
+    game.lan_guest_packet(
+        1,
+        S::PlayerAction(play::PlayerAction {
+            action,
+            pos,
+            direction: 1,
+            sequence,
+        }),
+    );
+}
+
+/// #7119: `ServerPlayerGameMode` decides creative destruction at START. A guest who turns
+/// creative after a survival START keeps that dig, and its tick only advances the dig's
+/// feedback: the block is not broken.
+#[test]
+#[ignore = "daily"]
+fn issue_7119_a_guest_turned_creative_keeps_its_dig_and_breaks_nothing_on_the_tick() {
+    const TEST: &str = "game::server_side::lan_actions_server::packets::stop_out_of_range_dig_tests::issue_7119_a_guest_turned_creative_keeps_its_dig_and_breaks_nothing_on_the_tick";
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(TEST, CASE, &["creative"]) {
+        return;
+    }
+    let mut resources = None;
+    let mut fixture = dig_game(&mut resources);
+    let game = fixture.game_mut();
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    let pos = [2, 64, 0];
+    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+    action(game, 0, pos, 1);
+    assert!(
+        game.server.lan.as_ref().unwrap().play[&1].digging.is_some(),
+        "the survival START began a dig"
+    );
+    game.server.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+        g.game_mode = sunrise_sim::lan::guest::CREATIVE;
+    });
+    for _ in 0..6 {
+        game.tick_guests();
+    }
+    assert_eq!(
+        game.common.world.block(pos[0], pos[1], pos[2]),
+        stone,
+        "a retained dig's tick breaks nothing, creative or not"
+    );
+    let play = &game.server.lan.as_ref().unwrap().play[&1];
+    assert_eq!(
+        play.digging.map(|(at, _)| at),
+        Some(pos),
+        "the begun dig stays"
+    );
+}
+
+/// #7119: a survival START whose block breaks at once destroys it and sets only the dig clock:
+/// no active dig, no `destroyPos`, so a block planted there afterwards survives a STOP and the
+/// next ticks.
+#[test]
+#[ignore = "daily"]
+fn issue_7119_an_instant_start_arms_no_dig() {
+    const TEST: &str = "game::server_side::lan_actions_server::packets::stop_out_of_range_dig_tests::issue_7119_an_instant_start_arms_no_dig";
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(TEST, CASE, &["instant"]) {
+        return;
+    }
+    let mut resources = None;
+    let mut fixture = dig_game(&mut resources);
+    let game = fixture.game_mut();
+    let torch = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:torch")
+        .unwrap();
+    let pos = [2, 64, 0];
+    game.world.set(pos[0], pos[1], pos[2], torch).unwrap();
+    action(game, 0, pos, 1);
+    assert!(
+        game.common
+            .res
+            .facts()
+            .is_air(game.common.world.block(pos[0], pos[1], pos[2])),
+        "the instant START destroyed the torch"
+    );
+    {
+        let host = game.server.lan.as_ref().unwrap();
+        let play = &host.play[&1];
+        assert!(play.digging.is_none(), "no active dig");
+        assert!(play.mining.is_none(), "no mining record");
+        assert_eq!(play.destroy_pos, None, "no destroyPos");
+    }
+    // A torch planted in the same place survives the guest's STOP and the next ticks.
+    game.world.set(pos[0], pos[1], pos[2], torch).unwrap();
+    action(game, 3, pos, 2);
+    for _ in 0..3 {
+        game.tick_guests();
+    }
+    assert_eq!(game.common.world.block(pos[0], pos[1], pos[2]), torch);
+}
+
+/// #7119: an instant START resets only the dig clock, so an earlier begun dig stays as it was: its
+/// dig, its `destroyPos` and its mining record, not the instant block's.
+#[test]
+#[ignore = "daily"]
+fn issue_7119_an_instant_start_keeps_an_earlier_dig() {
+    const TEST: &str = "game::server_side::lan_actions_server::packets::stop_out_of_range_dig_tests::issue_7119_an_instant_start_keeps_an_earlier_dig";
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(TEST, CASE, &["earlier"]) {
+        return;
+    }
+    let mut resources = None;
+    let mut fixture = dig_game(&mut resources);
+    let game = fixture.game_mut();
+    let stone = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:stone")
+        .unwrap();
+    let torch = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:torch")
+        .unwrap();
+    let (dug, instant) = ([2, 64, 0], [2, 65, 0]);
+    game.world.set(dug[0], dug[1], dug[2], stone).unwrap();
+    game.world
+        .set(instant[0], instant[1], instant[2], torch)
+        .unwrap();
+    action(game, 0, dug, 1);
+    action(game, 0, instant, 2);
+    assert!(
+        game.common
+            .res
+            .facts()
+            .is_air(game.common.world.block(instant[0], instant[1], instant[2])),
+        "the instant START destroyed the torch"
+    );
+    let play = &game.server.lan.as_ref().unwrap().play[&1];
+    assert_eq!(
+        play.digging.map(|(at, _)| at),
+        Some(dug),
+        "the begun dig stays"
+    );
+    assert_eq!(play.destroy_pos, Some(dug), "its destroyPos stays");
+    assert_eq!(
+        play.mining.as_ref().map(|m| m.pos),
+        Some(dug),
+        "its mining record stays"
     );
 }

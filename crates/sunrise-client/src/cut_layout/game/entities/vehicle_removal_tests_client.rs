@@ -39,9 +39,12 @@ fn wind_charged_mob_removal_cannot_reenter_through_its_own_burst() {
 
         fn entity_leave_level(
             &self,
-            host: &mut dyn ServerHost,
+            host: mod_api::HostSide<'_>,
             event: &mut mod_api::EntityLeaveLevelEvent<'_>,
         ) {
+            let mod_api::HostSide::Server(host) = host else {
+                return;
+            };
             if event.entity == 71 {
                 assert!(host.entity(71).is_none());
                 self.0.leaves.fetch_add(1, Ordering::Relaxed);

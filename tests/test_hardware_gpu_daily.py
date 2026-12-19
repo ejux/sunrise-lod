@@ -44,8 +44,10 @@ class HardwareGpuDailyTests(unittest.TestCase):
                   patch.object(ignored_tests, "has_vulkan", return_value=True),
                   patch.object(ignored_tests, "vulkan_adapter_summaries", return_value=summaries),
                   patch.object(ignored_tests, "built_test_binaries", return_value={}),
-                  patch.object(ignored_tests, "run", side_effect=lambda package, *_args, **_kwargs:
-                               {ordinary.test: True} if package == ordinary.package else {}) as run,
+                  # The ordinary row's package shard passes it; the daily-rows group runs of the same package
+                  # (`only`, its integration-test targets' hardware rows) report nothing.
+                  patch.object(ignored_tests, "run", side_effect=lambda package, *_args, only=None, **_kwargs:
+                               {ordinary.test: True} if package == ordinary.package and only is None else {}) as run,
                   contextlib.redirect_stdout(io.StringIO()) as log):
                 path = Path(scratch) / "report.json"
                 # The fake binaries report no result for any hardware row: red only if they were required.
@@ -57,7 +59,9 @@ class HardwareGpuDailyTests(unittest.TestCase):
                             for name in run_call.kwargs.get("only", ([], []))[1]}
                 excluded = {(run_call.args[0], name) for run_call in run.call_args_list for name in run_call.args[1]}
                 if detected:
-                    self.assertEqual(selected, {("sunrise-core", "gpu::hardware")})
+                    # Which leg runs each row is pinned with literal rows in
+                    # test_each_leg_selects_and_skips_its_own_hardware_rows; here every row is required somewhere.
+                    self.assertIn(("sunrise-core", "gpu::hardware"), selected)
                     self.assertFalse(excluded)
                     self.assertEqual(verdict["skipped"], [])
                     self.assertCountEqual(
@@ -71,6 +75,78 @@ class HardwareGpuDailyTests(unittest.TestCase):
                     self.assertCountEqual(verdict["skipped"], expected)
                     for row in rows:
                         self.assertEqual(log.getvalue().count(f"{row.package} {row.test}: SKIPPED (hardware-gpu:"), 1)
+
+    def test_each_leg_selects_and_skips_its_own_hardware_rows(self):
+        """A library row runs in its package's shard, and so does an integration-test row of a package in
+        INTEGRATION_TESTS (sunrise-client); any other package's integration-test row, and a package without a shard
+        of its own (sunrise-core), runs in daily-rows. Without a hardware adapter each is reported skipped by the leg
+        that would have run it, and only there."""
+        def row(package, test, target):
+            return ignored_tests.Row(package, test, target, "daily", "daily-gpu.txt", "hardware-gpu")
+        render_lib = row("sunrise-client-render", "gfx::hardware_lib", "lib")
+        render_fixture = row("sunrise-client-render", "hardware_fixture", "test:pack_terrain_normals")
+        client_fixture = row("sunrise-client", "hardware_client_fixture", "test:pack_frames")
+        core_lib = row("sunrise-core", "gpu::hardware", "lib")
+        rows = [render_lib, render_fixture, client_fixture, core_lib]
+        package_shards = ignored_shards.expand(["sunrise-client", "sunrise-client-render"])
+        hardware = ADAPTER.format(index=1, name="GPU", kind="discrete-gpu")
+
+        def main(shards, summaries):
+            with (tempfile.TemporaryDirectory() as scratch,
+                  patch.object(ignored_tests, "listed_entries", return_value=rows),
+                  patch.object(ignored_tests, "has_vulkan", return_value=True),
+                  patch.object(ignored_tests, "vulkan_adapter_summaries", return_value=summaries),
+                  patch.object(ignored_tests, "built_test_binaries", return_value={}),
+                  patch.object(ignored_tests, "run", return_value={}) as run,
+                  contextlib.redirect_stdout(io.StringIO()) as log):
+                path = Path(scratch) / "report.json"
+                code = ignored_tests.main(shards, path)
+                verdict = json.loads(path.read_text())
+            grouped = {(call.args[0], tuple(call.kwargs["only"][0]), tuple(call.kwargs["only"][1]))
+                       for call in run.call_args_list if call.kwargs.get("only") is not None}
+            sharded = {call.args[0] for call in run.call_args_list if call.kwargs.get("only") is None}
+            excluded = {(call.args[0], name) for call in run.call_args_list for name in call.args[1]}
+            skipped = [(item["package"], item["test"]) for item in verdict["skipped"]]
+            logged = [line.split(": SKIPPED (hardware-gpu:")[0] for line in log.getvalue().splitlines()
+                      if ": SKIPPED (hardware-gpu:" in line]
+            return code, verdict, grouped, sharded, excluded, skipped, logged
+
+        # A hardware adapter: daily-rows runs exactly these targets and tests, the package shards the rest, and
+        # every row is required (the fake runs report none of them).
+        code, verdict, grouped, sharded, excluded, skipped, logged = main([*package_shards, "daily-rows"],
+                                                                          [SOFTWARE, hardware])
+        self.assertEqual(code, 1)
+        self.assertEqual(grouped, {
+            ("sunrise-client-render", ("test:pack_terrain_normals",), ("hardware_fixture",)),
+            ("sunrise-core", ("lib",), ("gpu::hardware",)),
+        })
+        self.assertEqual(sharded, {"sunrise-client", "sunrise-client-render"})
+        self.assertEqual(excluded, set())
+        self.assertEqual((skipped, logged), ([], []))
+        self.assertCountEqual([(item["package"], item["test"], item["kind"]) for item in verdict["problems"]], [
+            ("sunrise-client-render", "gfx::hardware_lib", "no-longer-runs"),
+            ("sunrise-client-render", "hardware_fixture", "no-longer-runs"),
+            ("sunrise-client", "hardware_client_fixture", "no-longer-runs"),
+            ("sunrise-core", "gpu::hardware", "no-longer-runs"),
+        ])
+
+        # Software only, the package shards alone: they skip and report their own rows, never daily-rows' ones.
+        code, verdict, grouped, sharded, excluded, skipped, logged = main(package_shards, [SOFTWARE])
+        self.assertEqual(code, 0)
+        self.assertEqual(verdict["problems"], [])
+        self.assertEqual(grouped, set())
+        expected = [("sunrise-client", "hardware_client_fixture"), ("sunrise-client-render", "gfx::hardware_lib")]
+        self.assertCountEqual(skipped, expected)
+        self.assertCountEqual(logged, [f"{package} {test}" for package, test in expected])
+
+        # Software only, daily-rows alone: it reports the rows it would have run, and runs nothing for them.
+        code, verdict, grouped, sharded, excluded, skipped, logged = main(["daily-rows"], [SOFTWARE])
+        self.assertEqual(code, 0)
+        self.assertEqual(verdict["problems"], [])
+        self.assertEqual((grouped, sharded), (set(), set()))
+        expected = [("sunrise-client-render", "hardware_fixture"), ("sunrise-core", "gpu::hardware")]
+        self.assertCountEqual(skipped, expected)
+        self.assertCountEqual(logged, [f"{package} {test}" for package, test in expected])
 
     def test_daily_summary_shows_hardware_skips_without_closing_their_issues(self):
         package, test = "sunrise-client-render", "gfx::hardware"

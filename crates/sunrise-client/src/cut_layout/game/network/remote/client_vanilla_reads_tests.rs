@@ -433,7 +433,12 @@ fn the_contextual_bar_facts_read_the_jumpable_mount_and_the_tracked_waypoints() 
                     (32, "minecraft:camel"),
                 ] {
                     add(game, id, kind);
-                    let mount = game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap();
+                    let mount = game
+                        .entities
+                        .mobs
+                        .iter_mut()
+                        .find(|m| m.core.id == id)
+                        .unwrap();
                     mount.extra.set_saddled(true);
                 }
                 ride(game, 30, vec![PLAYER as i32]);
@@ -460,7 +465,7 @@ fn the_contextual_bar_facts_read_the_jumpable_mount_and_the_tracked_waypoints() 
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 32)
+                    .find(|m| m.core.id == 32)
                     .unwrap()
                     .extra
                     .camel_sitting = true;
@@ -538,7 +543,7 @@ fn a_dying_mount_stays_the_jumpable_vehicle() {
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 30)
+                    .find(|m| m.core.id == 30)
                     .unwrap()
                     .extra
                     .set_saddled(true);
@@ -552,7 +557,7 @@ fn a_dying_mount_stays_the_jumpable_vehicle() {
                 game.entities
                     .mobs
                     .iter_mut()
-                    .find(|m| m.id == 30)
+                    .find(|m| m.core.id == 30)
                     .unwrap()
                     .health = 0.0;
                 assert_eq!((&*game as &dyn ClientHost).jumpable_vehicle(), horse);
@@ -578,7 +583,12 @@ fn the_jump_riding_scale_follows_the_charge_on_a_jumpable_mount() {
                 };
                 assert_eq!(scale(game), 0.0);
                 add(game, 30, "minecraft:horse");
-                let horse = game.entities.mobs.iter().position(|m| m.id == 30).unwrap();
+                let horse = game
+                    .entities
+                    .mobs
+                    .iter()
+                    .position(|m| m.core.id == 30)
+                    .unwrap();
                 game.entities.mobs[horse].extra.set_saddled(true);
                 game.handle_packet(C::SetPassengers(play::SetPassengers {
                     vehicle: 30,

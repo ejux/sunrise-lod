@@ -446,6 +446,16 @@ jobs:
           if [ "$status_native" -ne 0 ] || [ "$status_server" -ne 0 ]; then
             exit 1
           fi
+      # The vanilla game the parity harnesses build and test: sound, no extras. Its flags are
+      # tools/lab.py's VANILLA_GAME, the harnesses' own. In the server lint's target folder, after it: the two builds
+      # differ only in sound.
+      - name: Lint the vanilla game without Sunrise's extras
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (needs.changes.outputs.rust_required != 'false') }}
+        id: vanilla-lint
+        run: |
+          vanilla=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import lab; print(" ".join(lab.VANILLA_GAME))')
+          python3 tools/ci/check_warnings.py cargo clippy $JOBS --keep-going --target-dir target/server-lint \
+            -p sunrise-game --all-targets $vanilla
       # The full boundary audit: the mod API's generated signatures (mod_api_generated*.rs, written by sunrise-mod-vocab's
       # build script during the lint above), which the source-only check cannot see. Only Cargo's build-script outputs
       # are scanned: the persistent target holds far more.

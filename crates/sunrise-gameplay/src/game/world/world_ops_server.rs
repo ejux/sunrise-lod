@@ -362,7 +362,9 @@ impl crate::game::ServerGame<'_> {
     ) {
         let old = self.common.pack.assets.registry.state(old).cloned();
         let Some(old) = old else { return };
-        if !old.name.ends_with("copper_chest") {
+        if !sunrise_level::containers::stock_factory(&old.name)
+            .is_some_and(|name| name.ends_with("copper_chest"))
+        {
             return;
         }
         let kind = old
@@ -430,13 +432,13 @@ impl crate::game::ServerGame<'_> {
     /// `Player.getVehicle().getBoundingBox()` for the local player's vehicle (`riding`).
     pub(in crate::game) fn riding_box(&self) -> Option<Aabb> {
         let id = self.common.riding?;
-        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+        if let Some(m) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             return Some(m.bounds());
         }
-        if let Some(b) = self.common.entities.boats.iter().find(|b| b.id == id) {
+        if let Some(b) = self.common.entities.boats.iter().find(|b| b.core.id == id) {
             return Some(b.bounds());
         }
-        if let Some(c) = self.common.entities.carts.iter().find(|c| c.id == id) {
+        if let Some(c) = self.common.entities.carts.iter().find(|c| c.core.id == id) {
             return Some(c.bounds());
         }
         if let Some(a) = self
@@ -444,7 +446,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             return Some(a.bounds());
         }
@@ -468,10 +470,16 @@ impl crate::game::ServerGame<'_> {
                 Vec3::new(hi[0], hi[1], hi[2]),
             ));
         }
-        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.id == id) {
+        if let Some(t) = self.common.entities.tnts.iter().find(|t| t.core.id == id) {
             return Some(t.bounds());
         }
-        if let Some(f) = self.common.entities.falling.iter().find(|f| f.id == id) {
+        if let Some(f) = self
+            .common
+            .entities
+            .falling
+            .iter()
+            .find(|f| f.core.id == id)
+        {
             return Some(f.bounds());
         }
         if let Some(row) = self.common.entities.general.row(id) {

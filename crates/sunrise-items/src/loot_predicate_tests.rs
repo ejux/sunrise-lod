@@ -106,23 +106,24 @@ fn block_tables_resolve_predicate_ids_from_the_packs() {
 }
 
 /// The game's own `minecraft:tool/can_silk_touch` file, read through the
-/// registry: stone drops itself only under Silk Touch (skips without the
-/// prepared resources CI doesn't have).
+/// registry: stone drops itself only under Silk Touch.
 #[test]
+#[ignore = "daily"]
 fn the_games_own_silk_touch_predicate_still_drops_stone() {
-    let Some(items) = crate::items::prepared_items() else {
-        return;
-    };
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/sunrise-client/26.3");
-    let Ok((registry, _)) =
+    let root = crate::prepared_test_root::prepared_root(&[&[
+        "items.json",
+        "facts.json",
+        "block-behaviours.json",
+        "data/minecraft/loot_table/blocks/stone.json",
+        "data/minecraft/predicate/tool/can_silk_touch.json",
+    ]]);
+    let (registry, _) =
         BlockRegistry::from_facts_json_with_flags(fs::File::open(root.join("facts.json")).unwrap())
-    else {
-        return;
-    };
-    let Some(stone) = registry.default_state("minecraft:stone") else {
-        return;
-    };
+            .unwrap();
+    let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
+    let defaults = sunrise_world::item_defaults::read(&root).unwrap();
+    let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();
+    let stone = registry.default_state("minecraft:stone").unwrap();
     let drops = |held: &ItemStack| -> Vec<String> {
         items
             .block_drops(

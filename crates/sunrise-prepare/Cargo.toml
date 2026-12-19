@@ -23,3 +23,6 @@ libc = "0.2"
 [[bin]]
 name = "sunrise-prepare"
 path = "src/main.rs"
+
+[lints]
+workspace = true

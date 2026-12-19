@@ -258,6 +258,11 @@ impl ServerPerf {
         self.slow.records()
     }
 
+    /// The time origin of the active capture, on the caller’s clock.
+    pub fn capture_origin(&self) -> Option<f64> {
+        self.session.as_ref().map(|session| session.origin)
+    }
+
     pub fn capturing(&self) -> bool {
         self.session.is_some()
     }
@@ -447,6 +452,9 @@ impl ServerPerf {
                 )
             })
             .flatten();
+        // Samples asked for that no sampler can take (no backend on this platform, or a thread it
+        // cannot sample): the capture says so instead of leaving the side silently without them.
+        let sampler_unavailable = options.samples && sampling.is_none();
         self.health.advance(t);
         let (_, pushed) = self.health.samples_since(u64::MAX, t);
         let partial = (t - self.base).fract() > 1e-9;
@@ -536,6 +544,14 @@ impl ServerPerf {
         session.entries();
         for window in self.health.history(origin) {
             session.tx.send(Field::History(window));
+        }
+        if sampler_unavailable {
+            session.tx.send(Field::Warning(Warning {
+                side: self.role.side as i32,
+                t: 0.0,
+                code: WarningCode::SamplerUnavailable as i32,
+                args: Vec::new(),
+            }));
         }
         self.session = Some(session);
     }
@@ -773,12 +789,12 @@ impl Session {
         }
         self.send_with_strings(Field::Spans(summary));
         self.send_with_strings(Field::Workers(workers));
-        self.send_with_strings(Field::Net(traffic));
-        self.gpu(rel, end.gpu.as_ref());
+        self.tx.send(Field::Net(traffic));
         self.send_with_strings(Field::World(world));
+        self.gpu(rel, end.gpu.as_ref());
         for mut bench in end.bench {
             bench.side = self.side as i32;
-            self.send_with_strings(Field::Bench(bench));
+            self.tx.send(Field::Bench(bench));
         }
         overhead
     }

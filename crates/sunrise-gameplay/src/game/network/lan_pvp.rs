@@ -370,7 +370,7 @@ impl crate::game::ServerGame<'_> {
         let (Some(host), Some(shooter)) = (self.server.lan.as_ref(), p.guest) else {
             return;
         };
-        if self.server.lan_acting == Some(shooter) || self.entity_silent(p.id) {
+        if self.server.lan_acting == Some(shooter) || self.entity_silent(p.core.id) {
             return;
         }
         host.hub.send_to(

@@ -50,11 +50,6 @@ pub trait PlayersClientHost {
     /// with no player of its own.
     fn start_local_player_gliding(&mut self) -> bool;
     /// Side: client.
-    /// For a client mod: a push added to the local player's velocity, in blocks a tick, as an
-    /// explosion's knockback is (the window's player moves itself, as vanilla's client does). Each component is
-    /// clamped to -4..4; a spectator, or a value that is not a number, is left alone.
-    fn push_player(&mut self, kick: [f32; 3]);
-    /// Side: client.
     /// For a client mod: chooses the local player's hotbar slot, `slot` (0 to 8), as
     /// `Inventory.setSelectedSlot` does for a number key. It sends nothing itself: the game
     /// sends the carried-item packet at the next tick's start at the latest, and before the
@@ -72,40 +67,6 @@ pub trait PlayersClientHost {
         &mut self,
         boxes: &[[f64; 6]],
     ) -> Result<(), CollisionExclusionsError>;
-    /// Side: client.
-    /// For a client mod: sets the local player's velocity (`Entity.setDeltaMovement`), in blocks
-    /// per tick. Write it from `player_tick_pre`: the tick's own move then integrates it, and
-    /// the position report the move produces is checked by the server as any report is, so a
-    /// velocity the server's speed test or collision check refuses is corrected there. The write
-    /// replaces the velocity outright, as the client's handling of a motion packet does, and
-    /// nothing is sent. `false`, and nothing changes, with no player of its own and for a value
-    /// that is not finite.
-    fn set_local_player_velocity(&mut self, velocity: [f64; 3]) -> bool;
-    /// Side: client.
-    /// For a client mod: sets the local player's on-ground flag. Write it from `player_tick_pre`:
-    /// this tick's jump decision reads it, and the move that follows sets it again from the
-    /// collision, so the report to the server carries the flag the move left. `false`, and
-    /// nothing changes, with no player of its own.
-    fn set_local_player_on_ground(&mut self, on_ground: bool) -> bool;
-    /// Side: client.
-    /// Moves the local player by `delta` in blocks, as `Entity.move(MoverType.SELF, delta)`.
-    /// The move uses the player's usual collisions and step height, and updates its ground
-    /// and fall state, including the usual effects of collisions and blocks on velocity.
-    /// Available to client hooks with world access. For per-tick movement call from the local
-    /// player's client-side `player_tick_pre`, before its own movement. This sends no packet
-    /// and fires no `entity_move` hook (that hook is server-only). A section change is
-    /// reported through `entity_entering_section` at the position write, before the move
-    /// updates collision flags, ground, fall distance and velocity.
-    /// The normal position report carries the movement and ground flag, and the server checks
-    /// the report as usual.
-    /// Returns the displacement actually made, or `Ok(None)` without moving if there is no
-    /// local player, the player is dead, sleeping or riding, or a component is non-finite or
-    /// outside ±64 blocks. `Err(LevelWriteError::Unavailable)` means the call is outside a
-    /// world phase or the engine couldn't finish the move.
-    fn move_local_player_by(
-        &mut self,
-        delta: [f64; 3],
-    ) -> Result<Option<[f64; 3]>, LevelWriteError>;
     /// Moves the window's player through `passage` (#3775), one its server told it of, as
     /// Immersive Portals' client does: its feet, where it was a tick ago (so the frames
     /// between two ticks do not jump), its velocity and its look come out at the far side,
@@ -154,14 +115,6 @@ pub trait PlayersClientBackend {
 #[doc(hidden)]
 #[sunrise_mod_api_macros::host_area]
 pub trait PlayersClientBackendMut {
-    /// Side: client.
-    /// Clears the local player's accumulated fall distance (`Entity.resetFallDistance`).
-    /// This is client prediction only and sends no packet. Returns `Ok(false)` for a
-    /// stale or non-local player or if no local player is in the world, and
-    /// `Err(LevelWriteError::Unavailable)` without writable client-world access,
-    /// such as in pack discovery or while a section crossing borrows the world.
-
-    fn player_reset_fall_distance(&mut self, player: PlayerRef) -> Result<bool, LevelWriteError>;
     /// Side: client.
     /// Request a new pair for the local player's negotiated book. True means
     /// queued, not accepted; only an authoritative reply changes saved state.

@@ -177,7 +177,8 @@ impl crate::game::CommonGame<'_> {
         &self,
         pos: BlockPos,
         piston: &MovingPiston,
-    ) -> Result<Tag, sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+        encode_context: sunrise_mod_runtime::attachments::CodecContext<'_>,
+    ) -> Tag {
         let mut tag = self.moving_piston_to_nbt(pos, piston);
         if let Some(Carried {
             entity,
@@ -198,11 +199,15 @@ impl crate::game::CommonGame<'_> {
                     "sunrise:position_data".into(),
                     Tag::Compound(position_data.clone()),
                 );
-                match attachments
-                    .as_ref()
-                    .map(Attachments::try_to_nbt)
-                    .transpose()?
-                {
+                let holder =
+                    sunrise_mod_runtime::attachments::Holder::BlockEntity([pos.x, pos.y, pos.z]);
+                match attachments.as_ref().map(|a| {
+                    a.to_nbt_for_save(encode_context, |owner, namespace, name, error| {
+                        mod_api::__private::report_attachment_save_error(
+                            holder, owner, namespace, name, error,
+                        );
+                    })
+                }) {
                     Some(data) if !data.is_empty() => {
                         fields.insert(ATTACHMENTS_KEY.into(), Tag::Compound(data));
                     }
@@ -213,7 +218,7 @@ impl crate::game::CommonGame<'_> {
             }
             map.insert(CARRIED_KEY.into(), carried);
         }
-        Ok(tag)
+        tag
     }
     /// `PistonMovingBlockEntity.loadAdditional`: the moving piston at `pos`
     /// as a new ticker, holding again the block entity its saved tag in

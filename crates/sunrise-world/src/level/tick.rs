@@ -7,7 +7,6 @@ use super::{
     update::{HORIZONTAL, above, below, rel},
 };
 use crate::{fluid::FluidKind, registry::BlockStateId};
-use std::rc::Rc;
 use std::sync::Arc;
 use sunrise_core::{
     geometry::Direction,
@@ -285,6 +284,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `BlockState.randomTick` followed by the fluid's random tick.
     pub fn random_tick_at(&mut self, pos: BlockPos) {
         let state = self.state(pos);
+        self.random_tick_at_state(pos, state);
+    }
+
+    /// [`Self::random_tick_at`] with the caller's already-read block state at `pos`.
+    pub fn random_tick_at_state(&mut self, pos: BlockPos, state: BlockStateId) {
         sunrise_threads::work::set_block(self.b.block(state).0);
         if self.b.is_randomly_ticking(state) {
             let (mut current, mut handled) = (state, false);
@@ -541,8 +545,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     fn leaves_update_distance(&self, state: BlockStateId, pos: BlockPos) -> BlockStateId {
         let mut distance = 7;
-        for direction in Direction::ALL {
-            distance = distance.min(self.leaf_distance_at(self.rel_state(pos, direction)) + 1);
+        for neighbour in self.level.cardinal_blocks(pos) {
+            distance = distance.min(self.leaf_distance_at(neighbour) + 1);
             if distance == 1 {
                 break;
             }
@@ -1980,21 +1984,30 @@ impl Behaviours {
         chunk: ChunkPos,
         mut next_ticking: impl FnMut(&mut L, i32) -> Option<i32>,
     ) {
-        self.tick_chunk_random_masked(level, ticks, chunk, |level, from| {
-            next_ticking(level, from).map(|min_y| (min_y, RandomTickMaskUpdate::Replace(None)))
-        });
+        let speed = level.game_rules().random_tick_speed;
+        if speed <= 0 {
+            return;
+        }
+        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        self.tick_chunk_precipitation(level, ticks, chunk);
+        let mut from = level.min_y();
+        while let Some(min_y) = next_ticking(level, from) {
+            if min_y >= level.max_y() {
+                break;
+            }
+            for _ in 0..speed {
+                let pos = ticks.block_random_pos(min_x, min_y, min_z, 15);
+                self.sim(level, ticks).random_tick_at(pos);
+            }
+            from = min_y + 16;
+        }
     }
-    /// [`Self::tick_chunk_random`], where `next_ticking` may also give the
-    /// section's [`RandomTickMask`]: a drawn position outside it is not read,
-    /// as its random tick would do nothing. The draws are the same. After a
-    /// position that did tick, the section is asked for again (its blocks may
-    /// have changed): a mask is only trusted for the blocks as they are.
-    pub fn tick_chunk_random_masked<L: LevelAccess>(
+    /// `ServerLevel.tickChunk` precipitation draws (before section random ticks).
+    pub fn tick_chunk_precipitation<L: LevelAccess>(
         &self,
         level: &mut L,
         ticks: &mut Ticks,
         chunk: ChunkPos,
-        mut next_ticking: impl FnMut(&mut L, i32) -> Option<(i32, RandomTickMaskUpdate)>,
     ) {
         let speed = level.game_rules().random_tick_speed;
         if speed <= 0 {
@@ -2008,39 +2021,9 @@ impl Behaviours {
                 self.tick_precipitation(level, ticks, pos);
             }
         }
-        let mut from = level.min_y();
-        let mut mask = None;
-        while let Some((min_y, update)) = next_ticking(level, from) {
-            if min_y >= level.max_y() {
-                break;
-            }
-            if let RandomTickMaskUpdate::Replace(next) = update {
-                mask = next;
-            }
-            for _ in 0..speed {
-                let pos = ticks.block_random_pos(min_x, min_y, min_z, 15);
-                if mask.as_ref().is_none_or(|m| m.may_tick(pos)) {
-                    self.sim(level, ticks).random_tick_at(pos);
-                    // The same section as it is now; one that stopped
-                    // ticking still gets the rest of its draws, unfiltered.
-                    if let Some((y, update)) = next_ticking(level, min_y) {
-                        if y == min_y {
-                            if let RandomTickMaskUpdate::Replace(next) = update {
-                                mask = next;
-                            }
-                        } else {
-                            mask = None;
-                        }
-                    } else {
-                        mask = None;
-                    }
-                }
-            }
-            from = min_y + 16;
-        }
     }
-    /// Whether a random tick at a block of `state` can do anything: what
-    /// [`Self::tick_chunk_random_masked`]'s masks hold. `random_tick_at`
+    /// Whether a random tick at a block of `state` can do anything: what a
+    /// [`RandomTickMask`] holds. `random_tick_at`
     /// ticks a randomly ticking block, then lava's fluid.
     pub fn random_tick_candidate(&self, state: BlockStateId) -> bool {
         self.facts(state).random_tick_candidate()
@@ -2058,6 +2041,16 @@ impl Behaviours {
         pos: BlockPos,
     ) {
         self.sim(level, ticks).random_tick_at(pos);
+    }
+    /// [`Self::random_tick`] with the caller's already-read block state at `pos`.
+    pub fn random_tick_state<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        state: BlockStateId,
+    ) {
+        self.sim(level, ticks).random_tick_at_state(pos, state);
     }
     /// `LightningBolt.clearCopperOnLightningStrike` for the block at `struck`.
     pub fn lightning_clear_copper<L: LevelAccess + ?Sized>(
@@ -2101,15 +2094,6 @@ impl Behaviours {
     ) {
         self.sim(level, ticks).fluid_tick(pos);
     }
-}
-
-/// How [`Behaviours::tick_chunk_random_masked`] should update the current
-/// section mask. `Keep` reuses the mask already held by the tick loop, so a
-/// callback can answer repeated asks without cloning its `Rc`.
-#[derive(Debug)]
-pub enum RandomTickMaskUpdate {
-    Keep,
-    Replace(Option<Rc<RandomTickMask>>),
 }
 
 /// Which of a section's 4,096 blocks a random tick can do anything for

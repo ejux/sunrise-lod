@@ -11,7 +11,6 @@ static BUILT: [BuiltMod; 1] = [BuiltMod {
     id: bench::ID,
     version: bench::VERSION,
     side: Side::Client,
-    builtin: false,
 }];
 
 fn main() {

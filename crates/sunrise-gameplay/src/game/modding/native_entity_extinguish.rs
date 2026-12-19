@@ -34,7 +34,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter_mut()
-                    .find(|mob| mob.id == id)
+                    .find(|mob| mob.core.id == id)
                 else {
                     return false;
                 };
@@ -49,13 +49,17 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .position(|stand| stand.id == id)
+                    .position(|stand| stand.core.id == id)
                 else {
                     return false;
                 };
                 let stand = &self.common.entities.armor_stands[index];
                 let ticks = stand.fire_ticks;
-                let at = [stand.position.x, stand.position.y, stand.position.z];
+                let at = [
+                    stand.core.position.x,
+                    stand.core.position.y,
+                    stand.core.position.z,
+                ];
                 if stand.is_on_fire() {
                     let pitch = extinguish_pitch(&mut self.server.effect_rng);
                     self.server_play_sound_on(
@@ -75,7 +79,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .dropped
                     .iter()
-                    .position(|item| item.id == id)
+                    .position(|item| item.core.id == id)
                 else {
                     return false;
                 };
@@ -86,7 +90,11 @@ impl crate::game::ServerGame<'_> {
                 let sound = {
                     let item = &mut self.common.entities.dropped[index];
                     let play = (item.fire_ticks > 0 && !immune).then(|| {
-                        let at = [item.position.x, item.position.y, item.position.z];
+                        let at = [
+                            item.core.position.x,
+                            item.core.position.y,
+                            item.core.position.z,
+                        ];
                         let pitch = extinguish_pitch(&mut item.random);
                         (at, pitch)
                     });

@@ -139,24 +139,39 @@ first view in the End and any view after an End view in another dimension: End v
   compared. `run` compares the packs it ran and only those; `compare` on its own compares every run folder under
   `OUT`.
 - When a game stops answering, the run's note names each process and what it was doing before the tool's cleanup
-  (the `gamescope` wrapper: running, or exited with its status; the `sunrise-client` in it: running or gone) and
-  after it.
+  (the `gamescope` wrapper: running, or exited with its status; the `sunrise-client` in it: running or gone; on
+  Linux, the launch: running while any process it started is alive) and after it. A note that can't be read says
+  so; it never keeps the game from being stopped.
+- On Linux each game runs under `tools/shader_scenes_supervise.py`, a child subreaper: every process the launch
+  starts stays in its tree, one that detaches (`setsid`, a double fork) included. Stopping a game waits for the
+  reply to its quit, then for the launch to end, then the supervisor sends SIGTERM to every process of it and waits,
+  then SIGKILL and waits. Each wait is bounded (`QUIT_REPLY_WAIT`, `QUIT_WAIT`, `TERM_WAIT`, `KILL_WAIT` in
+  `tools/shader_scenes.py`), and a process is signalled through a pidfd, so a reused pid never names another
+  process. A game that ignores SIGTERM, a wrapper that forwards it and keeps waiting, or a game whose pid was never
+  found (its socket never opened) is still stopped. The launch counts as ended only once the supervisor has no child
+  left, never on a `/proc` scan alone. Without `/proc` or working pidfds (not Linux, an old kernel, a sandbox that
+  refuses them) there is no supervisor: the started process alone is stopped the same way, bounded. A stop whose
+  supervisor left no completion record is reported as not clean.
 - Exit status of `compare` and `run`: 0 when every view of every pack is valid and equal, 1 when the comparison
   completed with every view valid and some differ, 2 when any view is invalid or missing; `capture` exits 2 when a
   pack it ran has a view without a record. Every step exits 3 when it can't be set up or the command line is wrong
   (a missing pack or build, a protected `--env` key, a scene file error, an `--out` that is not a folder, a
-  published world that can't be read, a report folder it didn't make, a file it can't read or write); nothing is
+  published world that can't be read, a report folder it didn't make, a symbolic link inside `OUT` on the way to
+something it would write or remove, a file it can't read or write); nothing is
   compared then. Two packs whose names give the same folder name are refused before
   anything runs.
 
 ## Where it writes
 
 Everything a run makes goes under `OUT`: the world, each side's folder per pack (game folder, home, XDG folders,
-logs, pictures, `run.json`), the world's scratch folder (a fresh `OUT/build/world-run-*` each time), the world's
+logs, pictures, `run.json`, the launch supervisor's `launch-status.jsonl`), the world's scratch folder (a fresh `OUT/build/world-run-*` each time), the world's
 generations and their pointer (`OUT/world/generations/`, `OUT/world/current.json`) and the report. An inherited `PERF_BENCH_TRACE` is
 ignored: the readiness wait writes no trace.
 A side's folder for a pack, the world and the report are never overwritten unless this tool made them (they carry a
-mark), and the first two only with `--replace`. Outside `OUT`: Sunrise's control socket in a fresh `/tmp/ssc-*`
+mark), and the first two only with `--replace`. Nothing is written, truncated or removed through a symbolic link
+inside `OUT`, nor through a path with `..` in it: a linked `OUT/base`, `OUT/head`, pack folder, mark, `OUT/world` (or its `generations/` or
+`current.json`), `OUT/build` or `OUT/report` is refused before anything changes (`OUT` itself may be a link: the
+tool resolves it once). Outside `OUT`: Sunrise's control socket in a fresh `/tmp/ssc-*`
 folder (a socket path must stay short), removed after the run.
 
 Packs are zips or folders named with `--pack`. They are copied into each game's `shaderpacks/` and loaded; the tool

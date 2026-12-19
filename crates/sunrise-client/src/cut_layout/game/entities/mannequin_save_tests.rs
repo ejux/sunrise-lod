@@ -74,8 +74,9 @@ fn a_mannequin_saves_its_own_fields_and_no_mob_fields() {
         g.entities
             .mobs
             .iter()
-            .find(|m| g.persist.uuids.get(&m.id) == Some(&[321, 0, 0, n]))
+            .find(|m| g.persist.uuids.get(&m.core.id) == Some(&[321, 0, 0, n]))
             .unwrap()
+            .core
             .id
     };
     let (plain, mob_input) = (id(&game, 1), id(&game, 6));
@@ -125,7 +126,7 @@ fn a_mannequin_reads_and_saves_from_its_own_state() {
             g.entities
                 .mobs
                 .iter()
-                .position(|m| g.persist.uuids.get(&m.id) == Some(&[321, 0, 0, n]))
+                .position(|m| g.persist.uuids.get(&m.core.id) == Some(&[321, 0, 0, n]))
                 .unwrap()
         };
     let flags = "NoAI:1b,PersistenceRequired:1b,CanPickUpLoot:1b,LeftHanded:1b";
@@ -174,7 +175,7 @@ fn a_mannequin_reads_and_saves_from_its_own_state() {
         (true, true, true)
     );
     // The live state is what it saves: no loaded compound, then a stale one.
-    let id = game.entities.mobs[mannequin].id;
+    let id = game.entities.mobs[mannequin].core.id;
     {
         let m = &mut game.entities.mobs[mannequin];
         m.extra.avatar_pose = sunrise_sim::pose::Pose::Crouching;
@@ -213,13 +214,13 @@ fn a_mannequin_reads_and_saves_from_its_own_state() {
     assert!(game.run_command(
         "data merge entity 00000141-0000-0000-0000-000000000001 {hidden_layers:[\"right_sleeve\"],main_hand:\"right\"}"
     ));
-    let m = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+    let m = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
     assert_eq!(
         (m.extra.hidden_model_parts, m.extra.main_hand_left),
         (1 << 3, false)
     );
     // The pig's save keeps its Mob fields.
-    let pig_id = game.entities.mobs[pig].id;
+    let pig_id = game.entities.mobs[pig].core.id;
     let tag = game
         .command_target_nbt(sunrise_gameplay_common::game::commands_common::Target::Mob(
             pig_id,

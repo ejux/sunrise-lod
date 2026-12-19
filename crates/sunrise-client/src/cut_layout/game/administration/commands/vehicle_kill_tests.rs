@@ -60,12 +60,12 @@ fn kill_spills_explicit_vehicle_contents_after_menu_writeback() {
         let (id, mut slots) = if boat {
             game.load_boat(tag, Some(uuid), &format!("minecraft:{kind}"));
             let b = game.entities.boats.last().unwrap();
-            assert_eq!(b.position, Vec3::new(5.25, 200.0, 4.75));
-            (b.id, b.items.clone())
+            assert_eq!(b.core.position, Vec3::new(5.25, 200.0, 4.75));
+            (b.core.id, b.items.clone())
         } else {
             game.load_cart(tag, Some(uuid), &format!("minecraft:{kind}"));
             let c = game.entities.carts.last().unwrap();
-            (c.id, c.items.clone())
+            (c.core.id, c.items.clone())
         };
         let container = index < 4;
         assert_eq!(
@@ -100,8 +100,8 @@ fn kill_spills_explicit_vehicle_contents_after_menu_writeback() {
             game.run_command(&format!("kill {actor}")),
             "{kind}: actual command admitted"
         );
-        assert!(!game.entities.boats.iter().any(|b| b.id == id));
-        assert!(!game.entities.carts.iter().any(|c| c.id == id));
+        assert!(!game.entities.boats.iter().any(|b| b.core.id == id));
+        assert!(!game.entities.carts.iter().any(|c| c.core.id == id));
         assert!(!game.world.block_entities.contains_key(&key));
         assert_ne!(game.container, Some(key));
         let dropped = &game.entities.dropped[old_len..];

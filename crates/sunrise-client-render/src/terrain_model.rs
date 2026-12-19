@@ -112,25 +112,13 @@ pub fn multiply_draw_color(color: u32, draw: u32) -> u32 {
     crate::hud_layout::multiply(color, crate::hud_layout::abgr(draw))
 }
 
-/// Emit each valid quad of `faces` individually without a preflight rollback scan.
-/// Missing sprites fall back to `minecraft:missingno` when present in `sprite` (matching vanilla
-/// `TextureAtlas.getSprite`), an unmatched `uv_shift.source_sprite` is a no-op, and invalid
-/// primitives (unsupported render types, non-finite coordinates or UVs, or unrepresentable sprite
-/// layers above `u16::MAX`) are skipped individually. Returning `false` from `emit` stops further
-/// emission (for example at a buffer limit).
-pub fn draw_model(
-    faces: &[BakedFace],
-    pose: Mat4,
-    light: u32,
-    options: NativeModelRenderOptions<'_>,
-    sprite: impl Fn(&str) -> Option<u32>,
-    emit: impl FnMut([Vertex; 4]) -> bool,
-) {
-    draw_model_tinted(faces, pose, light, options, |_| None, sprite, emit);
-}
-
-/// [`draw_model`] over any face iterator, multiplying each tinted face's baked colour by
-/// `default_tint(quad.tint_index)` before applying `options.tint` and `options.color`.
+/// Emit each valid quad of `faces` individually without a preflight rollback scan, multiplying each
+/// tinted face's baked colour by `default_tint(quad.tint_index)` before applying `options.tint` and
+/// `options.color`. Missing sprites fall back to `minecraft:missingno` when present in `sprite`
+/// (matching vanilla `TextureAtlas.getSprite`), an unmatched `uv_shift.source_sprite` is a no-op,
+/// and invalid primitives (unsupported render types, non-finite coordinates or UVs, or
+/// unrepresentable sprite layers above `u16::MAX`) are skipped individually. Returning `false` from
+/// `emit` stops further emission (for example at a buffer limit).
 pub fn draw_model_tinted<'a>(
     faces: impl IntoIterator<Item = &'a BakedFace>,
     pose: Mat4,

@@ -21,10 +21,8 @@ permissions:
   contents: read
 jobs:
   exporters:
-    # Compiles our Java exporters against the pinned Minecraft jars; only our classes leave the runner. An untrusted
-    # build uses Dyna's runner (NIGHTLY_EXPORTERS_RUNNER), which keeps the prepared jars; a trusted one never shares
-    # a machine with pull requests' jobs, so it uses GitHub's, where vanilla-data.sh fetches the jars.
-    runs-on: ${{ fromJSON(!inputs.trusted && vars.DYNA_CI_SELF_HOSTED == 'true' && vars.NIGHTLY_EXPORTERS_RUNNER || '"ubuntu-latest"') }}
+    # Untrusted builds use NIGHTLY_EXPORTERS_RUNNER when set; trusted builds never share a self-hosted runner.
+    runs-on: ${{ fromJSON(!inputs.trusted && vars.NIGHTLY_EXPORTERS_RUNNER || '"ubuntu-latest"') }}
     # Three full preparations (two isolated, one batched) besides the compile.
     timeout-minutes: 60
     steps:

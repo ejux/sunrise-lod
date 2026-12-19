@@ -55,7 +55,7 @@ fn post_only_listener_is_subscribed_without_a_pre_listener() {
                     )
                     .unwrap();
                 let events = seen.lock().unwrap();
-                assert_eq!(events.last(), Some(&(from.id, converted)));
+                assert_eq!(events.last(), Some(&(from.core.id, converted)));
             }
             assert!(!mod_api::__private::listened(
                 mod_api::HookId::LivingConversionPre

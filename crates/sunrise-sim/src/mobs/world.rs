@@ -724,20 +724,24 @@ impl MobWorld<'_> {
                     passenger: s.passenger,
                 })
                 .or_else(|| {
-                    self.armor_stands.iter().find(|s| s.id == id).map(|s| {
+                    self.armor_stands.iter().find(|s| s.core.id == id).map(|s| {
                         let (width, height, eye) = s.probe_dimensions();
                         let half = width / 2.0;
                         let bounds = Aabb::new(
-                            Vec3::new(s.position.x - half, s.position.y, s.position.z - half),
                             Vec3::new(
-                                s.position.x + half,
-                                s.position.y + height,
-                                s.position.z + half,
+                                s.core.position.x - half,
+                                s.core.position.y,
+                                s.core.position.z - half,
+                            ),
+                            Vec3::new(
+                                s.core.position.x + half,
+                                s.core.position.y + height,
+                                s.core.position.z + half,
                             ),
                         );
                         TargetInfo {
-                            position: s.position,
-                            eye_y: s.position.y + eye,
+                            position: s.core.position,
+                            eye_y: s.core.position.y + eye,
                             bounds,
                             hitbox: bounds,
                             alive: s.health > 0.0,

@@ -53,7 +53,6 @@ jobs:
           - name: linux
             dyna: DEV_ON_DYNA_LINUX
             os: ubuntu-22.04
-            blacksmith: blacksmith-16vcpu-ubuntu-2204
             dir: sunrise-linux-x86_64
             asset: sunrise-linux-x86_64.tar.gz
             cross_target: x86_64-unknown-linux-gnu
@@ -63,7 +62,6 @@ jobs:
           - name: windows
             dyna: DEV_ON_DYNA_WINDOWS
             os: windows-latest
-            blacksmith: blacksmith-16vcpu-windows-2025
             dir: sunrise-windows-x64
             asset: sunrise-windows-x64.zip
             exe: .exe
@@ -75,26 +73,12 @@ jobs:
             dyna: DEV_ON_DYNA_MACOS
             mac: true
             os: macos-15
-            blacksmith: blacksmith-12vcpu-macos-15
             target: aarch64-apple-darwin
             dir: sunrise-macos-arm64
             asset: sunrise-macos-arm64.zip
             cross_target: aarch64-apple-darwin
-    # DEV_ON_DYNA_LINUX, DEV_ON_DYNA_WINDOWS and DEV_ON_DYNA_MACOS (the owner's switches, one per leg; unset or anything
-    # but `on` is off) build that leg of a Dev release on Dyna's Linux runners instead (docs/release-flow.md): Linux
-    # against glibc 2.35 with zig, Windows with cargo-xwin and macOS with zig and the Apple SDK kept in /keep
-    # (tools/ci/cross/). What must run a program of its own platform (`cross-check` below) runs on GitHub's hosted runner
-    # from the leg's artifact.
-    # Blacksmith's machines (owner, 2026-11-18), the same images as GitHub's with the Rust cache beside them: 16 vCPUs
-    # for Linux and Windows, the 12-vCPU M4 for macOS. The repository variable
-    # BLACKSMITH=off puts every leg back on GitHub's `os`. Every leg is a fresh machine: nothing of a pull
-    # request's earlier jobs is on it. BLACKSMITH_DEV=on (the owner's switch; unset or anything else is off) puts
-    # every leg of a Dev release back on Blacksmith while BLACKSMITH stays off; BLACKSMITH_DEV_MACOS=on does so for
-    # its macOS leg alone.
-    runs-on: >-
-      ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' ||
-      (vars.BLACKSMITH != 'off' || (inputs.dev && (vars.BLACKSMITH_DEV == 'on' || (matrix.mac && vars.BLACKSMITH_DEV_MACOS == 'on'))))
-      && matrix.blacksmith || matrix.os }}
+    # Build on GitHub-hosted runners (or dyna-large if a DEV_ON_DYNA_* switch is explicitly set on a Dev build).
+    runs-on: ${{ inputs.dev && vars[matrix.dyna] == 'on' && 'dyna-large' || matrix.os }}
     # The fork's cold client + headless builds need both feature variants; keep upstream's limits unchanged.
     # GitHub's macOS runner builds Sunrise's game cold: 60 minutes ran out mid-build (nightly dry run
     # 43813225420), and a timed-out job counts as cancelled, which continue-on-error does not cover, so the
@@ -518,8 +502,8 @@ jobs:
   linux-smoke:
     name: smoke hosted Linux artifact
     needs: legs
-    if: ${{ !cancelled() && needs.legs.result == 'success' && !inputs.trusted && vars.DYNA_CI_SELF_HOSTED == 'true' && vars.NIGHTLY_LINUX_RUNNER != '' }}
-    # Dyna supplies private resources, never the libc used to compile shipped binaries.
+    if: ${{ !cancelled() && needs.legs.result == 'success' && !inputs.trusted && vars.NIGHTLY_LINUX_RUNNER != '' && vars.NIGHTLY_LINUX_RUNNER != '"ubuntu-latest"' }}
+    # Private-data runner supplies resources, never the libc used to compile shipped binaries.
     runs-on: ${{ fromJSON(vars.NIGHTLY_LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 20
     defaults:

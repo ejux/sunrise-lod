@@ -14,8 +14,15 @@ use allocations::measured;
 const HOLDERS: u32 = 10_000;
 const ROUNDS: u32 = 1000;
 const VALUE_CODEC: AttachmentCodec<u32> = AttachmentCodec {
-    encode: |value| Ok([("n".into(), Tag::Int(*value as i32))].into()),
-    decode: |saved| match saved.get(&"n".into()) {
+    encode: |value, _| Ok(Some([("n".into(), Tag::Int(*value as i32))].into())),
+    decode: |saved, _| match saved.get(&"n".into()) {
+        Some(Tag::Int(value)) => Ok(*value as u32),
+        _ => Err(AttachmentError::Decode),
+    },
+};
+const VALUE_RAW_CODEC: runtime::AttachmentCodec<u32> = runtime::AttachmentCodec {
+    encode: |value, _| Ok(Some([("n".into(), Tag::Int(*value as i32))].into())),
+    decode: |saved, _| match saved.get(&"n".into()) {
         Some(Tag::Int(value)) => Ok(*value as u32),
         _ => Err(AttachmentError::Decode),
     },
@@ -24,7 +31,7 @@ static VALUE_RAW: runtime::AttachmentType<u32> = runtime::AttachmentType {
     namespace: "bench",
     name: "value",
     default: || panic!("no defaults"),
-    codec: Some(VALUE_CODEC),
+    codec: Some(VALUE_RAW_CODEC),
     copy_on_death: false,
     sync_codec: None,
 };

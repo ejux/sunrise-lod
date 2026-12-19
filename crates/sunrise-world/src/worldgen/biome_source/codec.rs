@@ -317,6 +317,9 @@ impl crate::holder_set::HolderLookup<DecodeError> for BiomeSourceCatalog {
     fn what(&self) -> &str {
         "biome"
     }
+    fn registry_key(&self) -> Option<&str> {
+        Some("minecraft:worldgen/biome")
+    }
     fn entry(&self, id: &str) -> Result<Vec<String>, DecodeError> {
         self.biome_id(id).map(|id| vec![id])
     }
@@ -325,5 +328,18 @@ impl crate::holder_set::HolderLookup<DecodeError> for BiomeSourceCatalog {
     }
     fn all(&self) -> Result<Vec<String>, DecodeError> {
         Ok(self.biomes.iter().cloned().collect())
+    }
+    fn entry_keys(&self) -> Option<Result<Vec<String>, DecodeError>> {
+        Some(Ok(self.biomes.iter().cloned().collect()))
+    }
+    fn defined_tag_keys(&self, tag: &str) -> Option<Result<Vec<String>, DecodeError>> {
+        let name = match super::super::tags::identifier(tag) {
+            Ok(name) => name,
+            Err(err) => return Some(Err(err)),
+        };
+        if !self.tags.contains_key(&name) {
+            return None;
+        }
+        Some(self.tag_members(&name).map(|(_, members)| members))
     }
 }

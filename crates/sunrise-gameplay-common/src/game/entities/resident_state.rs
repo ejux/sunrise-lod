@@ -33,7 +33,7 @@ macro_rules! bind_resident_list {
         $list.bind_residency_with_subtype(
             $journal,
             $owner,
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
             |entity| {
                 if matches!(
                     entity.species(),
@@ -67,7 +67,7 @@ macro_rules! bind_resident_list {
         $list.bind_residency_with_subtype(
             $journal,
             $owner,
-            |entity| (entity.id, entity.join_seq()),
+            |entity| (entity.core.id, entity.join_seq()),
             |entity| {
                 use sunrise_sim::join_seq::residency::EntitySubtype;
                 use $crate::game::minecarts::CartKind;
@@ -81,6 +81,38 @@ macro_rules! bind_resident_list {
                 }
             },
         )
+    };
+    (Item, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Orb, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Stand, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Boat, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Tnt, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Falling, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Rocket, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (General, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (Trident, $list:expr, $journal:expr, $owner:expr) => {
+        $crate::bind_resident_list!(@core, $list, $journal, $owner)
+    };
+    (@core, $list:expr, $journal:expr, $owner:expr) => {
+        $list.bind_residency($journal, $owner, |entity| {
+            (entity.core.id, entity.join_seq())
+        })
     };
     ($kind:ident, $list:expr, $journal:expr, $owner:expr) => {
         $list.bind_residency($journal, $owner, |entity| (entity.id, entity.join_seq()))

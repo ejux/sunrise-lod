@@ -65,6 +65,8 @@ there to store with the formed state.
 state and the host for air and the tag snapshot, the same reads the rest of the mod uses. There is
 no capability lookup inside the pattern: after a match, read each hatch's `ITEMS`, `FLUIDS` or
 `ENERGY` capability at the positions the roles give you, with the side that faces the machine.
+From a read-only level view, such as placement, `LevelHost::has_item_capability` and
+`LevelHost::has_energy_capability` ask whether a hatch answers without constructing a handler.
 
 `Pattern::matches` takes a `PatternWorld` instead, for a caller that has no `Host`: the same three
 reads, which a unit test answers over a map.

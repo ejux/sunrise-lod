@@ -73,4 +73,19 @@ pub trait ClientOptionsClientHost {
     /// Compare [`ShaderPackState::generation`] each frame to notice a pack loaded, switched or
     /// turned off.
     fn shader_pack_state(&self) -> Option<ShaderPackState>;
+    /// Side: client.
+    /// Read-only snapshot of the current effective user-adjustable renderer controls.
+    fn render_controls(&self) -> RenderControlsState;
+    /// Side: client.
+    /// Read-only snapshot of the active graphics device and display capabilities.
+    fn render_control_capabilities(&self) -> RenderControlCapabilities;
+    /// Side: client.
+    /// Apply a sparse update to user-adjustable renderer controls, persisting to
+    /// `sunrise-graphics.txt` and applying live renderer effects without touching `None` fields.
+    fn apply_render_controls(&mut self, change: &RenderControlsChange);
+    /// Side: client.
+    /// Apply a sparse update to persistent vanilla video options through vanilla validation,
+    /// live effects (including texture atlas reload when mipmap levels change), and `options.txt`
+    /// persistence without touching `None` fields. Session-only setters remain separate.
+    fn apply_vanilla_video_options(&mut self, change: &VanillaVideoOptionsChange);
 }

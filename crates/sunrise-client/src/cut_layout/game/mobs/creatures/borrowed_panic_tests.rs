@@ -459,16 +459,16 @@ pub(crate) fn prime_hook(mob: &mut Mob, family: Family) {
         }
         Family::Landing => {
             mob.no_ai = false;
-            mob.position = Vec3::new(2.0, 80.1, 0.5);
-            mob.velocity = Vec3::new(0.0, -1.0, 0.0);
+            mob.core.position = Vec3::new(2.0, 80.1, 0.5);
+            mob.core.velocity = Vec3::new(0.0, -1.0, 0.0);
             mob.fall_distance = 6.0;
             mob.ground.on_ground = false;
         }
         Family::Movement => {
             // NoAI skips aiStep's travel; let a moving, grounded mob read its speed.
             mob.no_ai = false;
-            mob.position = Vec3::new(2.0, 80.0, 0.5);
-            mob.velocity = Vec3::ZERO;
+            mob.core.position = Vec3::new(2.0, 80.0, 0.5);
+            mob.core.velocity = Vec3::ZERO;
             mob.ground.on_ground = true;
             mob.ai.speed = 0.2;
         }
@@ -500,13 +500,13 @@ pub(crate) fn fixture_mob(
     game.flush_unjoined_mob_parts(&mut mob);
     mob.no_ai = true;
     if output == Output::Push && id == 70 {
-        mob.position.x = 1.2;
+        mob.core.position.x = 1.2;
     }
     if family == Family::MountedGoal {
         mob.no_ai = false;
         mob.ground.on_ground = true;
         // Collision on the vehicle's first tick must keep it grounded.
-        mob.velocity.y = -0.08;
+        mob.core.velocity.y = -0.08;
         mob.ai.nav.speed_modifier = if id == 72 { 3.75 } else { 9.25 };
         if id == 72 {
             mob.extra.mount = Some(71);
@@ -645,7 +645,7 @@ impl ConsumerProbe {
             .dropped
             .iter()
             .filter(|d| d.stack.item.as_ref() == "minecraft:egg")
-            .map(|d| d.id)
+            .map(|d| d.core.id)
             .collect();
         assert_eq!(joined.len(), egg_count as usize);
         assert!(

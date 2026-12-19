@@ -555,7 +555,7 @@ pub(crate) mod custom_data_equipment_tests {
                     .find(|(_, value)| **value == uuid)
                     .expect("actual admitted UUID")
                     .0;
-                let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
                 assert!(mob.no_ai);
                 let stack = finalize::item_stack(mob, finalize::MAINHAND)
                     .expect("actual loaded equipment stack");
@@ -594,7 +594,7 @@ pub(crate) mod custom_data_equipment_tests {
                     assert!(stack.custom_data().is_none());
                     assert!(game.run_command(&format!("execute unless data entity {actor} equipment.mainhand.components.\"minecraft:custom_data\"")));
                 }
-                let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
+                let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
                 let view = game.mob_entity(mob);
                 assert_eq!(
                     (
@@ -651,7 +651,8 @@ pub(crate) mod movement_predicate_tests {
     #[ignore = "daily"]
     fn actual_registered_movement_predicate_uses_admitted_mob() {
         let mut resources = None;
-        let mut game = server_game(&mut resources);
+        let mut fixture = server_game(&mut resources);
+        let game = fixture.game_mut();
         game.build_registries();
         game.set_allow_commands(true);
         game.block_ticks
@@ -716,8 +717,8 @@ pub(crate) mod movement_predicate_tests {
             .find(|(_, u)| **u == [673, 0, 0, 1])
             .unwrap()
             .0;
-        let mob = game.entities.mobs.iter().find(|m| m.id == id).unwrap();
-        assert_eq!(mob.velocity, Vec3::ZERO);
+        let mob = game.entities.mobs.iter().find(|m| m.core.id == id).unwrap();
+        assert_eq!(mob.core.velocity, Vec3::ZERO);
         assert_eq!(mob.fall_distance, 0.0);
         assert!(mob.no_ai && mob.no_gravity);
         assert!(mob.extra.mount.is_none());

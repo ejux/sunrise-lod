@@ -170,9 +170,9 @@ pub fn set_patrol_target(m: &mut Mob, target: [i32; 3]) {
 /// `PatrollingMonster.findPatrolTarget`: somewhere within 500 blocks.
 pub fn find_patrol_target(m: &mut Mob) {
     let at = [
-        m.position.x.floor() as i32,
-        m.position.y.floor() as i32,
-        m.position.z.floor() as i32,
+        m.core.position.x.floor() as i32,
+        m.core.position.y.floor() as i32,
+        m.core.position.z.floor() as i32,
     ];
     find_patrol_target_from(m, at);
 }
@@ -282,16 +282,16 @@ fn reach_box(at: Vec3, rx: f64, ry: f64, rz: f64) -> Aabb {
 /// Patrol companions within 16 blocks that are not in a raid.
 fn companions(m: &Mob, w: &MobWorld) -> Vec<u32> {
     let (rx, ry) = (16.0 + f64::from(m.width()), 16.0 + f64::from(m.height()));
-    let area = reach_box(m.position, rx, ry, rx);
+    let area = reach_box(m.core.position, rx, ry, rx);
     w.others_near(area)
         .filter(|s| {
-            s.id != m.id
+            s.id != m.core.id
                 && s.alive
                 && is_raider(s.species)
                 && !s.active_raid
-                && (s.position.x - m.position.x).abs() <= 16.0 + f64::from(m.width())
-                && (s.position.y - m.position.y).abs() <= 16.0 + f64::from(m.height())
-                && (s.position.z - m.position.z).abs() <= 16.0 + f64::from(m.width())
+                && (s.position.x - m.core.position.x).abs() <= 16.0 + f64::from(m.width())
+                && (s.position.y - m.core.position.y).abs() <= 16.0 + f64::from(m.height())
+                && (s.position.z - m.core.position.z).abs() <= 16.0 + f64::from(m.width())
         })
         .map(|s| s.id)
         .collect()
@@ -323,7 +323,7 @@ impl Goal for LongDistancePatrol {
         };
         if state(m).is_some_and(|s| s.patrolling) && friends.is_empty() {
             state_mut(m).patrolling = false;
-        } else if leader && close_to_center(target, m.position, 10.0) {
+        } else if leader && close_to_center(target, m.core.position, 10.0) {
             find_patrol_target(m);
         } else {
             let to = Vec3::new(
@@ -331,7 +331,7 @@ impl Goal for LongDistancePatrol {
                 f64::from(target[1]),
                 f64::from(target[2]) + 0.5,
             );
-            let own = m.position;
+            let own = m.core.position;
             let distance = own.subtract(to);
             let to = y_rot(distance, 90.0).scale(0.4).add_vector(to);
             let hop = to.subtract(own).normalize().scale(10.0).add_vector(own);
@@ -359,8 +359,8 @@ impl Goal for LongDistancePatrol {
 impl LongDistancePatrol {
     fn move_randomly(&self, m: &mut Mob, cx: &mut Cx) -> bool {
         let (x, z) = (
-            m.position.x.floor() as i32 - 8 + m.random.next_int_bound(16).unwrap_or(0),
-            m.position.z.floor() as i32 - 8 + m.random.next_int_bound(16).unwrap_or(0),
+            m.core.position.x.floor() as i32 - 8 + m.random.next_int_bound(16).unwrap_or(0),
+            m.core.position.z.floor() as i32 - 8 + m.random.next_int_bound(16).unwrap_or(0),
         );
         let at = heightmap_pos(cx.w, x, z);
         m.nav_move_to(
@@ -527,7 +527,7 @@ impl Goal for MoveThroughVillage {
         let near: Vec<[i32; 3]> = homes
             .iter()
             .copied()
-            .filter(|p| !self.visited.contains(p) && close_to_center(*p, m.position, 48.0))
+            .filter(|p| !self.visited.contains(p) && close_to_center(*p, m.core.position, 48.0))
             .collect();
         if near.is_empty() {
             return false;
@@ -540,7 +540,7 @@ impl Goal for MoveThroughVillage {
         let Some(p) = self.poi else { return false };
         !m.ai.nav.is_done()
             && m.ai.target.is_none()
-            && !close_to_center(p, m.position, f64::from(m.width()) + self.distance)
+            && !close_to_center(p, m.core.position, f64::from(m.width()) + self.distance)
             && !self.stuck
     }
     #[inline]
@@ -558,7 +558,7 @@ impl Goal for MoveThroughVillage {
     #[inline]
     fn stop(&mut self, m: &mut Mob, _cx: &mut Cx) {
         if let Some(p) = self.poi
-            && close_to_center(p, m.position, self.distance)
+            && close_to_center(p, m.core.position, self.distance)
         {
             self.visited.push(p);
         }
@@ -654,16 +654,16 @@ impl HoldGroundAttack {
 /// Raiders within 8 blocks, nearest first (`shoutTargeting`).
 fn shout_range(m: &Mob, w: &MobWorld) -> Vec<u32> {
     let (rx, ry) = (8.0 + f64::from(m.width()), 8.0 + f64::from(m.height()));
-    let area = reach_box(m.position, rx, ry, rx);
+    let area = reach_box(m.core.position, rx, ry, rx);
     w.others_near(area)
         .filter(|s| {
-            s.id != m.id
+            s.id != m.core.id
                 && s.alive
                 && is_raider(s.species)
-                && (s.position.x - m.position.x).abs() <= 8.0 + f64::from(m.width())
-                && (s.position.y - m.position.y).abs() <= 8.0 + f64::from(m.height())
-                && (s.position.z - m.position.z).abs() <= 8.0 + f64::from(m.width())
-                && s.position.distance_squared(m.position) <= 64.0
+                && (s.position.x - m.core.position.x).abs() <= 8.0 + f64::from(m.width())
+                && (s.position.y - m.core.position.y).abs() <= 8.0 + f64::from(m.height())
+                && (s.position.z - m.core.position.z).abs() <= 8.0 + f64::from(m.width())
+                && s.position.distance_squared(m.core.position) <= 64.0
         })
         .map(|s| s.id)
         .collect()

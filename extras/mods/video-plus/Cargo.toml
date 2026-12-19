@@ -1,0 +1,13 @@
+[package]
+name = "sunrise-video-plus"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Built-in typed-API Video+ mod for Sunrise: extended graphics, performance, upscaling, culling, and HDR settings."
+
+[dependencies]
+mod-api = { package = "sunrise-mod-api", path = "../../../crates/sunrise-mod-api" }
+
+[lints]
+workspace = true

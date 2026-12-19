@@ -116,7 +116,7 @@ fn a_removed_vehicle_is_refused_as_no_entity() {
     with_resident_game(|game| {
         let rider = add_mob(game, 50, "minecraft:zombie");
         let vehicle = add_mob(game, 51, "minecraft:pig");
-        game.entities.mobs.retain(|m| m.id != 51);
+        game.entities.mobs.retain(|m| m.core.id != 51);
         game.detach_entity(51);
         assert_eq!(
             game.entity_start_riding(rider, vehicle, true),

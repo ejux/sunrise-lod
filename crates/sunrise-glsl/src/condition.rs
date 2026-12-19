@@ -385,8 +385,13 @@ impl<'a> Parser<'a> {
 }
 
 fn apply(op: &str, a: f64, b: f64, real: bool, quiet: bool) -> Result<f64, String> {
+    if !(a.is_finite() && b.is_finite()) {
+        return Err("a value is past what a number holds".into());
+    }
     let truth = |v: bool| f64::from(u8::from(v));
     let (i, j) = (a as i64, b as i64);
+    // Integer division divides by the converted divisor.
+    let by_zero = b == 0.0 || (!real && j == 0);
     Ok(match op {
         "||" => truth(a != 0.0 || b != 0.0),
         "&&" => truth(a != 0.0 && b != 0.0),
@@ -404,8 +409,8 @@ fn apply(op: &str, a: f64, b: f64, real: bool, quiet: bool) -> Result<f64, Strin
         "+" => a + b,
         "-" => a - b,
         "*" => a * b,
-        "/" | "%" if b == 0.0 && quiet => 0.0,
-        "/" | "%" if b == 0.0 => return Err("division by zero".into()),
+        "/" | "%" if by_zero && quiet => 0.0,
+        "/" | "%" if by_zero => return Err("division by zero".into()),
         "/" if real => a / b,
         "%" if real => a % b,
         "/" => i.wrapping_div(j) as f64,
@@ -447,6 +452,16 @@ mod tests {
         m.define("WAVES", "");
         m.define("QUALITY", "SHADOW_RES / 1024");
         eval_condition(expr, &m)
+    }
+
+    /// A value past what a number holds (the difference of two infinities, which converts to the
+    /// integer 0) is an error, not a division that panics.
+    #[test]
+    fn values_past_a_number_are_errors() {
+        let huge = ["9223372036854775807"; 18].join(" * ");
+        for op in ["/", "%"] {
+            assert!(eval(&format!("1 {op} ({huge} - {huge})")).is_err(), "{op}");
+        }
     }
 
     #[test]

@@ -411,7 +411,7 @@ fn assert_engineer_acquisition(game: &mut sunrise_gameplay::game::ServerGame<'_>
         .entities
         .mobs
         .iter()
-        .position(|mob| mob.id == 901)
+        .position(|mob| mob.core.id == 901)
         .unwrap();
     game.ensure_offers(index);
     let offers = &game.entities.mobs[index]
@@ -484,7 +484,7 @@ fn villager_game_load_resolves_saved_names_for_both_species_without_reroll() {
                     .entities
                     .mobs
                     .iter()
-                    .position(|mob| mob.id == id)
+                    .position(|mob| mob.core.id == id)
                     .unwrap();
                 let mob = &game.entities.mobs[index];
                 assert!(matches!(
@@ -537,7 +537,7 @@ fn villager_game_missing_mod_keeps_both_species_unresolved_and_offers_untouched(
                 .entities
                 .mobs
                 .iter()
-                .position(|mob| mob.id == id)
+                .position(|mob| mob.core.id == id)
                 .unwrap();
             assert!(matches!(
                 game.entities.mobs[index].extra.profession,

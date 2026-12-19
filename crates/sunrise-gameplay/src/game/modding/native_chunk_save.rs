@@ -27,6 +27,25 @@ impl crate::game::ServerGame<'_> {
             );
         }
     }
+
+    pub(in crate::game::server_side) fn install_save_codec_context(
+        &self,
+        save: &sunrise_sim::save::SaveDir,
+    ) {
+        save.install_codec_context(self.server_attachment_codec_context());
+    }
+
+    pub fn refresh_attachment_codec_context(&mut self) {
+        let codec = self.server_attachment_codec_context();
+        self.server.save.0.install_codec_context(codec.clone());
+        self.server
+            .levels
+            .0
+            .install_attachment_codec_context(codec.clone());
+        if let Some(host) = self.server.lan.as_mut() {
+            host.hub.attachment_codec_context = codec;
+        }
+    }
 }
 
 impl crate::game::ServerGame<'_> {

@@ -1,7 +1,7 @@
 //! Resident client world: streamed chunk columns plus the bookkeeping the game
 //! loop needs to relight and remesh after edits.
 use crate::{
-    chunk::{Chunk, ColumnLayout, LevelShape},
+    chunk::{CellEdit, Chunk, ColumnLayout, ConnectionCell, LevelShape},
     fast_hash::{FxHashMap, FxHashSet},
     section_mask::SectionMask,
 };
@@ -198,11 +198,11 @@ pub struct World {
     /// Writes of this tick's block events and block entities, held out of
     /// the log while it is sent: they go out with the next tick's.
     pub block_log_held: Vec<(i32, i32, i32)>,
-    /// Positions whose group changed or was cleared since publication. Kept only while
+    /// Positions whose connection cell changed or was cleared since publication. Kept only while
     /// the world is open to the network, alongside the vanilla block log.
     pub connection_group_log: Option<FxHashSet<(i32, i32, i32)>>,
-    /// Only an authoritative world expires groups on storage replacement. Client group data
-    /// comes with the verified block from the server.
+    /// Only an authoritative world expires connection cells on storage replacement. Client cells
+    /// come with the verified block from the server.
     group_lifetime: Option<Arc<sunrise_world::level::Behaviours>>,
     /// Every write since the mobs last ticked (position, old and new state),
     /// for `ServerLevel.sendBlockUpdated`'s path recomputing; kept only while
@@ -598,7 +598,10 @@ impl World {
         if chunk.section_index(y).is_none() {
             return false;
         }
-        Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
+        let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
+        if previous != state.0 {
+            self.capability_generations.invalidate_pos((x, y, z));
+        }
         true
     }
     /// Resident storage write; marks the touched sections (and neighbours on
@@ -652,25 +655,35 @@ impl World {
             );
         }
     }
+    /// Read the mod-published connection cell at `(x, y, z)`: the empty cell if unset, unloaded
+    /// or out of height.
+    #[inline]
+    pub fn connection_cell(&self, x: i32, y: i32, z: i32) -> ConnectionCell {
+        self.chunks
+            .get(&(x >> 4, z >> 4))
+            .map(|chunk| chunk.connection_cell(x & 15, y, z & 15))
+            .unwrap_or_default()
+    }
     /// Read the mod-published connection group at `(x, y, z)`, or `None` if unset / unloaded /
     /// out of height.
     #[inline]
     pub fn connection_group(&self, x: i32, y: i32, z: i32) -> Option<u64> {
-        self.chunks
-            .get(&(x >> 4, z >> 4))?
-            .connection_group(x & 15, y, z & 15)
+        self.connection_cell(x, y, z).group
     }
-    /// Write or clear the connection group in resident storage only: no log or remesh
-    /// for speculative writes. Returns `false` if the chunk is unloaded, `y` is out of
-    /// height, or the group was unchanged.
-    pub fn set_connection_group_stored(
+    /// Replace the whole connection cell in resident storage only, without logging or remeshing.
+    pub fn set_connection_cell_stored(
         &mut self,
         x: i32,
         y: i32,
         z: i32,
-        group: Option<u64>,
+        cell: ConnectionCell,
     ) -> bool {
-        self.write_connection_group((x, y, z), group, false)
+        self.write_connection_cell((x, y, z), CellEdit::Cell(cell), false)
+    }
+
+    /// Apply one edit of the cell in resident storage only, with no log or remesh.
+    pub fn edit_connection_cell_stored(&mut self, x: i32, y: i32, z: i32, edit: CellEdit) -> bool {
+        self.write_connection_cell((x, y, z), edit, false)
     }
 
     /// Publish a server-side group without changing save or lighting state.
@@ -682,7 +695,20 @@ impl World {
         group: Option<u64>,
         notify: bool,
     ) -> bool {
-        if !self.write_connection_group((x, y, z), group, true) {
+        self.edit_connection_cell(x, y, z, CellEdit::Group(group), notify)
+    }
+
+    /// Publish one edit of the cell (its group or its appearance, the other kept): remeshes the
+    /// cell's section and borders and, with `notify`, enters the cell in the sync log.
+    pub fn edit_connection_cell(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        edit: CellEdit,
+        notify: bool,
+    ) -> bool {
+        if !self.write_connection_cell((x, y, z), edit, true) {
             return false;
         }
         if notify && let Some(log) = &mut self.connection_group_log {
@@ -691,10 +717,10 @@ impl World {
         true
     }
 
-    fn write_connection_group(
+    fn write_connection_cell(
         &mut self,
         (x, y, z): (i32, i32, i32),
-        group: Option<u64>,
+        edit: CellEdit,
         publish: bool,
     ) -> bool {
         let Some(chunk) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
@@ -703,16 +729,21 @@ impl World {
         let Some(cell) = chunk.dynamic_cell(x & 15, y, z & 15) else {
             return false;
         };
-        let previous = chunk.connection_groups.get(&cell).copied();
-        if previous == group {
+        let previous = chunk
+            .connection_groups
+            .get(&cell)
+            .copied()
+            .unwrap_or_default();
+        let next = edit.apply(previous);
+        if previous == next {
             return false;
         }
         let chunk = Arc::make_mut(chunk);
-        chunk.write_group(cell, group);
+        chunk.write_connection_cell(cell, next);
         let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
-        if previous.is_some() != group.is_some() {
+        if previous.is_empty() != next.is_empty() {
             self.chunks
-                .connection_group_changed(previous.is_some(), group.is_some());
+                .connection_group_changed(!previous.is_empty(), !next.is_empty());
         }
         if publish {
             self.mark_remesh_at(x, y, z, min_y, sections, false);
@@ -727,7 +758,7 @@ impl World {
         self.group_lifetime = Some(behaviours);
     }
 
-    /// Whether this transition ends the lifetime of a group at that cell.
+    /// Whether this transition ends the lifetime of a connection cell.
     pub(crate) fn replaces_connection_group(&self, old: BlockStateId, new: BlockStateId) -> bool {
         self.group_lifetime
             .as_ref()
@@ -735,9 +766,10 @@ impl World {
     }
 
     /// A committed replacement (including a fresh block entity of the same state)
-    /// clears this cell and publishes the clear with the current block state.
+    /// clears this cell, group and appearance, and publishes the clear with the current
+    /// block state.
     pub fn invalidate_replaced_group(&mut self, (x, y, z): (i32, i32, i32)) -> bool {
-        self.set_connection_group(x, y, z, None, true)
+        self.edit_connection_cell(x, y, z, CellEdit::Cell(ConnectionCell::default()), true)
     }
 
     /// Attach a fresh instance, even over a block of the same state. Payload updates to an
@@ -753,8 +785,8 @@ impl World {
         self.block_entities.replace(pos, entity);
     }
 
-    /// A replacement column carries its complete group map. Compare by cell once, before
-    /// adopting it, so a bundle never removes and re-adds an unchanged group.
+    /// A replacement column carries its complete connection cell map. Compare by cell once,
+    /// before adopting it, so a bundle never removes and re-adds an unchanged cell.
     pub fn dirty_connection_group_diff(&mut self, old: &Chunk, next: &Chunk) {
         let removed_or_changed = old.connection_groups.iter().filter_map(|(&cell, &value)| {
             (next.connection_groups.get(&cell) != Some(&value)).then_some(cell)
@@ -794,6 +826,7 @@ impl World {
         }
         let previous = Arc::make_mut(chunk).set(x & 15, y, z & 15, state.0);
         if previous != state.0 {
+            self.capability_generations.invalidate_pos((x, y, z));
             if !chunk.connection_groups.is_empty()
                 && self.replaces_connection_group(BlockStateId(previous), state)
             {
@@ -869,6 +902,54 @@ impl World {
     #[inline]
     pub fn block_with_chunk(&self, x: i32, y: i32, z: i32, chunk: Option<&Chunk>) -> BlockStateId {
         chunk.map_or(self.air, |chunk| chunk.block(x & 15, y, z & 15))
+    }
+    /// Reads all six cardinal neighbours of `(x, y, z)` in `Direction::ALL`
+    /// order (`Down`, `Up`, `North`, `South`, `West`, `East`) using a single
+    /// chunk and section lookup whenever `(x, y, z)` is interior to its section.
+    #[inline]
+    pub fn cardinal_blocks(&self, x: i32, y: i32, z: i32) -> [BlockStateId; 6] {
+        let (lx, lz) = (x & 15, z & 15);
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let Some(chunk) = self.chunk_at(x >> 4, z >> 4) else {
+                return [self.air; 6];
+            };
+            let rel_y = y - chunk.min_y();
+            let ly = rel_y & 15;
+            if rel_y >= 1
+                && (1..=14).contains(&ly)
+                && let Some(section) = chunk.sections.get((rel_y >> 4) as usize)
+            {
+                let blocks = &section.blocks;
+                if blocks.palette_len() == 1 {
+                    return [BlockStateId(blocks.get(0)); 6];
+                }
+                let idx = (ly as usize) << 8 | (lz as usize) << 4 | (lx as usize);
+                return [
+                    BlockStateId(blocks.get(idx - 256)),
+                    BlockStateId(blocks.get(idx + 256)),
+                    BlockStateId(blocks.get(idx - 16)),
+                    BlockStateId(blocks.get(idx + 16)),
+                    BlockStateId(blocks.get(idx - 1)),
+                    BlockStateId(blocks.get(idx + 1)),
+                ];
+            }
+            return [
+                chunk.block(lx, y - 1, lz),
+                chunk.block(lx, y + 1, lz),
+                chunk.block(lx, y, lz - 1),
+                chunk.block(lx, y, lz + 1),
+                chunk.block(lx - 1, y, lz),
+                chunk.block(lx + 1, y, lz),
+            ];
+        }
+        [
+            self.block(x, y - 1, z),
+            self.block(x, y + 1, z),
+            self.block(x, y, z - 1),
+            self.block(x, y, z + 1),
+            self.block(x - 1, y, z),
+            self.block(x + 1, y, z),
+        ]
     }
     /// Whether a block of the box `lo..=hi` may match, from the palettes of
     /// the sections it reaches (a palette of the whole registry may hold
@@ -1600,6 +1681,58 @@ mod tests {
         assert!(world.dirty_sections.contains(&(0, sy, 1)));
         assert!(world.dirty_sections.contains(&(1, sy, 1)));
         assert!(!world.dirty_sections.contains(&(1, sy + 4, 0)));
+    }
+
+    #[test]
+    fn cardinal_blocks_matches_individual_reads_everywhere() {
+        let mut world = World::new(BlockStateId(0), 0);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                if (cx, cz) == (1, 1) {
+                    continue; // Leave one neighbour unloaded.
+                }
+                let mut chunk = Chunk::empty(cx, cz);
+                Arc::make_mut(&mut chunk.sections[4]).blocks =
+                    crate::chunk::Section::from_blocks(&[7; 4096]); // uniform section at y = 0..16
+                for y in 15..=33 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let v = ((cx + 2) * 1000 + (cz + 2) * 100 + y * 5 + x + z) as u32;
+                            chunk.set(x, y, z, v);
+                        }
+                    }
+                }
+                world.chunks.insert((cx, cz), Arc::new(chunk));
+            }
+        }
+        // Sample interior, uniform section, section boundary, chunk border, build limit, and unloaded.
+        let samples = [
+            (7, 8, 7),
+            (7, 16, 7),
+            (7, 15, 7),
+            (7, 24, 7),
+            (0, 24, 7),
+            (15, 24, 15),
+            (16, 24, 16),
+            (7, -64, 7),
+            (7, 319, 7),
+            (7, 320, 7),
+        ];
+        for (x, y, z) in samples {
+            let expected = [
+                world.block(x, y - 1, z),
+                world.block(x, y + 1, z),
+                world.block(x, y, z - 1),
+                world.block(x, y, z + 1),
+                world.block(x - 1, y, z),
+                world.block(x + 1, y, z),
+            ];
+            assert_eq!(
+                world.cardinal_blocks(x, y, z),
+                expected,
+                "mismatch at ({x}, {y}, {z})"
+            );
+        }
     }
 }
 

@@ -616,7 +616,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             self.emit(LevelEvent::DropResources { pos, state });
         }
     }
-    /// `Block.updateOrDestroy`.
+    /// `Block.updateOrDestroy`. A shape update that yields air destroys the block only on a server
+    /// (`!level.isClientSide()`): a client's level keeps it, so a predicted break or a piston
+    /// landing on the client never takes the neighbours that can't survive it; the server's
+    /// updates do.
     pub(crate) fn update_or_destroy(
         &mut self,
         old: BlockStateId,
@@ -627,7 +630,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     ) {
         if new != old {
             if self.b.is_air(new) {
-                self.destroy_block(pos, update_flags & flags::UPDATE_SUPPRESS_DROPS == 0, limit);
+                if !self.level.is_client_side() {
+                    self.destroy_block(
+                        pos,
+                        update_flags & flags::UPDATE_SUPPRESS_DROPS == 0,
+                        limit,
+                    );
+                }
             } else {
                 self.set_block_limit(
                     pos,

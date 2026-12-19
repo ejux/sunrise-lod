@@ -196,6 +196,34 @@ struct CloudInfo {
     @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>) -> Out {
     return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud.colors[light.x], light, normal);
 }
+// Minimal interpolant set for classic clouds and their HDR unmark pass: avoids
+// entity_vertex's unused dynamic light loop, lightmap vertex fetch, and
+// fs_entity's atlas fetch and uber-shader branches.
+struct CloudOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) fog_distance: f32,
+}
+@vertex fn vs_cloud_plain(@location(0) position: vec3<f32>, @location(4) light: vec4<u32>) -> CloudOut {
+    let world = position + cloud.offset.xyz;
+    var out: CloudOut;
+    out.clip = globals.view_proj * vec4(world, 1.0);
+    out.color = cloud.colors[light.x];
+    out.fog_distance = length(world);
+    return out;
+}
+@fragment fn fs_cloud_plain(in: CloudOut) -> @location(0) vec4<f32> {
+    let a = in.color.a * (1.0 - linear_fog(in.fog_distance, 0.0, globals.fog_ends.y));
+    if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 {
+        return vec4(hdr_written(in.color.rgb, 1.0, globals.hdr_settings, globals.hdr_gains), a);
+    }
+    return frame_stored(vec4(in.color.rgb, a));
+}
+@fragment fn fs_hdr_cloud_mark_plain(in: CloudOut) -> @location(0) vec4<f32> {
+    let a = in.color.a * (1.0 - linear_fog(in.fog_distance, 0.0, globals.fog_ends.y));
+    if a < 0.1 { discard; }
+    return vec4(0.0, 0.0, 0.0, 1.0);
+}
 // rendertype_end_portal.fsh: the layer colours.
 const PORTAL_COLORS = array<vec3<f32>, 16>(
     vec3(0.022087, 0.098399, 0.110818),
@@ -511,7 +539,9 @@ fn sky_celestial(in: Out) -> vec4<f32> {
     }
     // Premultiplied after the decode: the light the texel adds, at its coverage.
     if HDR_WRITE_LIGHT { return vec4(frame_stored(color).rgb * color.a, color.a); }
-    if !full { return vec4(added, 0.0); }
+    // Without HDR output (`hdr_light.z` 0) nothing reads the mark, and the frame is what is
+    // presented: its alpha stays 1, as terrain's solid pass leaves it.
+    if globals.hdr_light.z == 0.0 || !full { return vec4(added, 0.0); }
     return vec4(added, 1.0 - hdr_mark(tier, y));
 }
 

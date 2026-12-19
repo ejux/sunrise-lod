@@ -997,7 +997,7 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses, a: &Animations) -> bool {
             s,
             &Bee {
                 has_stinger: !super::bee::has_stung(m),
-                on_ground: m.ground.on_ground && m.velocity.length_squared() < 1.0e-7,
+                on_ground: m.ground.on_ground && m.core.velocity.length_squared() < 1.0e-7,
                 // The anger end time is cleared the tick after it passes.
                 angry: super::bee::get(m).is_some_and(|b| b.anger_end > 0),
                 // Bee.getRollAmount(partialTick).

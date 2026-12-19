@@ -11,7 +11,7 @@ where
     match hurting {
         Hurting::Player(entity, source) => (entity, "minecraft:player", source),
         Hurting::Mob(mob, damage) => (
-            mob.id as i32,
+            mob.core.id as i32,
             mob.kind.id.as_str(),
             mob_source(damage, attack),
         ),

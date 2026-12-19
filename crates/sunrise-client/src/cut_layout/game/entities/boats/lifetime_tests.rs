@@ -25,12 +25,12 @@ fn a_tick_clone_follows_its_join_but_cannot_replace_a_later_resident() {
     clone.age = 7;
     boats.remove(0);
     assert!(boats.store_back(1, clone));
-    assert_eq!(boats[0].id, 2);
+    assert_eq!(boats[0].core.id, 2);
     assert_eq!(boats[0].age, 7);
     let stale = boats.pop().unwrap().clone();
     boats.push(Boat::new(3, "oak".into(), Vec3::ZERO, 0.0));
     assert!(!boats.store_back(0, stale));
-    assert_eq!(boats[0].id, 3);
+    assert_eq!(boats[0].core.id, 3);
     assert_eq!(boats[0].age, 0);
 }
 
@@ -41,7 +41,7 @@ fn a_bound_boat_keeps_its_registration_through_ticks_until_discard() {
         game.tick_boats();
         assert_eq!(game.entities.boats[0].age, step);
         assert_eq!(game.entities.boats[0].hurt_time, 6 - step);
-        assert!(game.entities.boats[0].position.y < 70.0);
+        assert!(game.entities.boats[0].core.position.y < 70.0);
     });
 }
 
@@ -57,7 +57,7 @@ fn a_bound_boat_commits_the_driven_client_tick() {
         },));
         assert_eq!(game.entities.boats[0].hurt_time, 6 - step);
         assert!(game.entities.boats[0].input[2]);
-        assert!(game.entities.boats[0].position.y < 70.0);
+        assert!(game.entities.boats[0].core.position.y < 70.0);
     });
 }
 
@@ -69,7 +69,7 @@ fn a_bound_ridden_boat_commits_the_server_leash_tick() {
         game.tick_boats();
         assert_eq!(game.entities.boats[0].age, step);
         assert_eq!(game.entities.boats[0].hurt_time, 6);
-        assert_eq!(game.entities.boats[0].position.y, 70.0);
+        assert_eq!(game.entities.boats[0].core.position.y, 70.0);
     });
 }
 

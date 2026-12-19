@@ -443,6 +443,14 @@ Mount a single-line text field with `TextField::new(rect, max_length)` and confi
 `max_length` counts UTF-16 code units, following vanilla `EditBox.setMaxLength` and
 `EditBox.insertText`. An emoji represented by a surrogate pair needs two units.
 
+`.formatter(|run, offset| ...)` (`EditBox.addFormatter`) changes how the value is drawn
+without changing it: it gets each visible run and the character offset where the run starts and
+returns the text drawn in its place, such as one `*` per character for a password. The stored
+value, `on_change`, `on_submit` and copying the selection keep the real text.
+
+Narration is not formatted: as in vanilla's `EditBox.updateWidgetNarration`, it reads the raw
+value.
+
 The engine owns the `EditBox` layout, horizontal scroll, cursor, selection, and blink state
 locally—mods never round-trip layout records or forward screen input hooks manually. Focused
 mounted text fields support:
@@ -479,7 +487,9 @@ multiple of the step (its magnitude; zero means no snapping); while focused and 
 keys move by one step, Home and End jump to the bounds, and Enter or Space toggles keyboard editing.
 The label draws as `options.generic_value` of the label and value, sliding when too wide;
 `.label_format(|value| ...)` replaces it, and `.glyph_scale(scale)` on a `Button` scales its glyph
-label. Read `value()` or install `.on_change(|value, host| ...)`.
+label. Read `value()` or install `.on_change(|value, host| ...)`, which runs on every value step;
+`.on_release(|value, host| ...)` runs once with the final value when a mouse drag ends
+(at the moment vanilla's `AbstractSliderButton.onRelease` runs), the moment to commit a setting that is costly to apply.
 
 Mount [`ScrollPanel`] with `event.widgets.add_widget(Box::new(ScrollPanel::new(rect,
 content_height).content(|draw, viewport| { /* draw the content in viewport */ })))`. The panel owns
@@ -500,6 +510,17 @@ header and footer separators immediately above and below the panel.
 
 [`Slider`] and [`ScrollPanel`] own in-process callbacks (the change/content functions), so neither
 is a wire type; a mod mounts them rather than serialising them.
+
+For a scrollable list of rows that own interactive child widgets (vanilla
+`ContainerObjectSelectionList` / `OptionsList`), mount [`ContainerObjectSelectionList`] with
+`event.widgets.add_widget(Box::new(ContainerObjectSelectionList::new(rect, DEFAULT_OPTIONS_ROW_HEIGHT).entries(...)))`.
+Each [`ContainerListEntry`] owns child `ScreenWidget`s in row-local coordinates (`single`, `pair`,
+or `new`). The list shares the viewport, scrollbar, and thumb drag of [`ScrollPanel`] and
+[`SelectionList`] and scrolls half a row per wheel notch; it clips rendering and pointer
+hit-testing to the viewport; translates child drawing and mouse positions per row; forwards
+hovered/focused child tooltips; and steps Tab/arrow focus across active children, scrolling each
+focused row into view and returning focus to the screen past either end. A focused [`Slider`]
+edits with Up and Down, so Enter ends its keyboard editing before an arrow moves between rows.
 
 ### Vanilla controls
 
@@ -552,8 +573,23 @@ menus and clearing any overlay), switches to `Screen::Mod` owned by `mod_id`, an
 `screen_init_post`. It returns `false` when cancelled or redirected by `screen_opening`, while a
 world or connection is loading, or without a client window.
 
-The Mods screen's **Config** button opens your screen the same way when you register a config screen factory
-([settings](../mod-settings.md#your-own-config-screen)); closing it then returns to the Mods screen.
+The Mods screen's **Config** button opens your screen as a child screen when you register a config
+screen factory ([settings](../mod-settings.md#your-own-config-screen)); closing it returns to its
+parent screen.
+
+### Vanilla Options subscreen IDs and child screens
+
+Vanilla Options subscreens announce distinct `ScreenView.id` values through `screen_opening`,
+`screen_closing`, `screen_init_pre`, and `screen_init_post`: `options`, `video_settings`,
+`sound_options`, `controls`, `key_binds`, `mouse_settings`, `chat_options`,
+`accessibility_options`, `language_select`, `font_options`, `resource_packs`,
+`skin_customization`, `online_options`, `credits_and_attribution`, and `hdr_calibration`.
+
+To open a screen as a child of the currently open screen so Done/Escape returns to the actual
+parent screen (rather than replacing it), use `ClientHost::mod_screen_open_child(mod_id)` or
+`ClientHost::open_vanilla_screen_child(target)` (supporting `ScreenTarget::VideoSettings` and
+`ScreenTarget::HdrCalibration`). Refusal or `screen_opening` cancellation leaves the calling
+screen intact. See the rustdoc on `ScreensClientHost` for the full contract.
 
 Widget callbacks (`Button` `on_press`, `TextField` `on_change` / `on_submit`, and `ScreenWidget`
 input handlers) receive `&mut dyn ClientHost` and execute screen transitions synchronously: calling

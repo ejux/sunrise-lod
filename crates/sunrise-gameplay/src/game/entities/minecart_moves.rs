@@ -31,9 +31,9 @@ impl ServerGame<'_> {
         (
             0.0,
             (distance > 0.0).then(|| CartLanding {
-                id: c.id,
+                id: c.core.id,
                 kind: c.kind,
-                at: c.position,
+                at: c.core.position,
                 bounds: c.bounds(),
                 distance,
             }),

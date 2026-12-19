@@ -46,13 +46,13 @@ impl ClientGame<'_> {
                 .entities
                 .projectiles
                 .iter()
-                .any(|p| p.id == id && self.projectile_is_pickable(p)),
+                .any(|p| p.core.id == id && self.projectile_is_pickable(p)),
             Target::Trident(id) => self
                 .common
                 .entities
                 .tridents
                 .iter()
-                .any(|t| t.id == id && self.trident_is_pickable(t)),
+                .any(|t| t.core.id == id && self.trident_is_pickable(t)),
             _ => false,
         };
         if !attackable {

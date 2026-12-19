@@ -14,6 +14,8 @@ name: mod tool
 #   code of that commit runs; then refuses one not containing what `mod-tool` holds, finds whether the tool changed
 #   since, and needs the gate green on the commit (a cancelled gate is run again by hand, or the next push covers it).
 # - `build` compiles the tool on each host's hosted runner (the SDK's legs' runners); no secrets, `contents: read`.
+#   Before the upload its Linux leg builds a fresh native mod against the newest published Dev SDK (`tools/ci/mod_tool.py
+#   latest-dev-sdk`), so a tool whose generated glue that SDK does not match fails the run before anything is signed.
 # - `assemble` (no secrets) writes tool.json beside the three archives.
 # - `sign` is the only job with the release key, only for a publishing run on main (the `release` environment): it
 #   checks out nothing but tools/ci/sign_release.sh. Any other run signs with a throwaway key.
@@ -170,6 +172,23 @@ jobs:
             *"commit $COMMIT "*) ;;
             *) echo "::error::the tool does not say it is built from $COMMIT"; exit 1 ;;
           esac
+      - name: Sample native mod builds against the newest published Dev SDK
+        if: matrix.name == 'linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dev_tag=$(python3 tools/ci/mod_tool.py latest-dev-sdk)
+          echo "Checking cargo-sunrise-mod against published Dev SDK: $dev_tag"
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          tool="$PWD/unpacked/cargo-sunrise-mod"
+          export XDG_CACHE_HOME="$scratch/cache"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export XDG_DATA_HOME="$scratch/data"
+          "$tool" new "$scratch/smoke_mod" --template native --sunrise "$dev_tag"
+          (cd "$scratch/smoke_mod" && "$tool" build)
       - uses: actions/upload-artifact@v4
         with:
           name: mod-tool-leg-${{ matrix.name }}

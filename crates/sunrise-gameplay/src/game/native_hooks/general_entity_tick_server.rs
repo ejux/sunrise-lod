@@ -21,6 +21,7 @@ pub struct GeneralTickAccess<'g, 'w, 'k> {
     pub game: &'g mut crate::game::ServerGame<'w>,
     pub subject: EntityRef,
     pub kind: &'k str,
+    pub kind_key: Option<mod_api::EntityTypeKey>,
 }
 
 /// The authoritative tick of one general entity row of type `kind`
@@ -35,6 +36,10 @@ pub(in crate::game) fn native_general_entity_tick(
 }
 
 impl EntityServerAccess for GeneralTickAccess<'_, '_, '_> {
+    fn route_kind(&self) -> Option<mod_api::EntityTypeKey> {
+        self.kind_key
+    }
+
     fn with_view(&mut self, call: &mut dyn FnMut(EntitySubjectView<'_>)) {
         if !self.game.is_logical_server()
             || self.game.native_lifecycle.epoch() != Some(self.subject.epoch())
@@ -84,13 +89,14 @@ impl EntityServerAccess for GeneralTickAccess<'_, '_, '_> {
             &'loan mod_api::TransactionContext,
         ) -> bool,
     ) -> Result<bool, mod_api::TransactionScopeError> {
-        let (subject, kind) = (self.subject, self.kind);
+        let (subject, kind, kind_key) = (self.subject, self.kind, self.kind_key);
         self.game
             .scoped_storage(|game, tx| {
                 let mut child = GeneralTickAccess {
                     game,
                     subject,
                     kind,
+                    kind_key,
                 };
                 callback(&mut child, tx).then_some(())
             })
@@ -104,16 +110,16 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
     }
     fn position(&self) -> [f64; 3] {
         [
-            self.row.position.x,
-            self.row.position.y,
-            self.row.position.z,
+            self.row.core.position.x,
+            self.row.core.position.y,
+            self.row.core.position.z,
         ]
     }
-    fn velocity(&self) -> [f64; 3] {
+    fn delta_movement(&self) -> [f64; 3] {
         [
-            self.row.velocity.x,
-            self.row.velocity.y,
-            self.row.velocity.z,
+            self.row.core.velocity.x,
+            self.row.core.velocity.y,
+            self.row.core.velocity.z,
         ]
     }
     fn rotation(&self) -> [f32; 2] {
@@ -122,28 +128,28 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
     fn uuid(&self) -> u128 {
         ints_uuid(self.row.uuid)
     }
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
         if !velocity.iter().all(|v| v.is_finite()) {
             return false;
         }
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
-            kept.velocity.get_or_insert(self.row.velocity);
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
+            kept.velocity.get_or_insert(self.row.core.velocity);
         }
-        self.row.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        self.row.core.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
         true
     }
     fn set_rotation(&mut self, yaw: f32, pitch: f32) -> bool {
         if !yaw.is_finite() || !pitch.is_finite() {
             return false;
         }
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
             kept.rotation.get_or_insert(self.row.rotation);
         }
         self.row.rotation = [yaw, entity_pitch(pitch)];
         true
     }
     fn reset_fall_distance(&mut self) {
-        if let Some(kept) = self.journal.journal_general_entity(self.row.join) {
+        if let Some(kept) = self.journal.journal_general_entity(self.row.core.join) {
             kept.fall_distance.get_or_insert(self.row.fall_distance);
         }
         self.row.fall_distance = 0.0;
@@ -153,11 +159,17 @@ impl ResidentGeneralEntity for ResidentGeneralRow<'_> {
 impl crate::game::ServerGame<'_> {
     /// Dispatch the authoritative tick of one resident general entity row of type `kind`,
     /// lending its live row sequentially with `ServerHost`.
-    pub(crate) fn tick_general_row_scoped(&mut self, kind: &str, subject: mod_api::EntityRef) {
+    pub(crate) fn tick_general_row_scoped(
+        &mut self,
+        kind: &str,
+        kind_key: Option<mod_api::EntityTypeKey>,
+        subject: mod_api::EntityRef,
+    ) {
         let mut access = GeneralTickAccess {
             game: self,
             subject,
             kind,
+            kind_key,
         };
         native_general_entity_tick(mod_api::__private::GeneralEntityTickCall {
             kind,

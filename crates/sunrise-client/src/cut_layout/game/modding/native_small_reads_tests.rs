@@ -157,7 +157,11 @@ fn is_sitting_reads_each_mobs_own_test() {
         }
         assert_eq!(read(game, 44), None, "a cow has no sitting test");
         fn mob<'a>(game: &'a mut ServerGame<'_>, id: u32) -> &'a mut Mob {
-            game.entities.mobs.iter_mut().find(|m| m.id == id).unwrap()
+            game.entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == id)
+                .unwrap()
         }
         mob(game, 40).extra.sitting_pose = true;
         mob(game, 41).extra.ints[0] = fox::SITTING;
@@ -235,7 +239,7 @@ fn armor_stand_pose_and_flags_read_the_stand() {
             .entities
             .armor_stands
             .iter()
-            .any(|s| s.id == 21)
+            .any(|s| s.core.id == 21)
         {
             game.common_mut()
                 .entities
@@ -247,7 +251,7 @@ fn armor_stand_pose_and_flags_read_the_stand() {
             .entities
             .armor_stands
             .iter_mut()
-            .find(|s| s.id == 21)
+            .find(|s| s.core.id == 21)
             .unwrap();
         stand.pose = [
             [1.0, 2.0, 3.0],
@@ -786,7 +790,7 @@ fn client_tracked_entities_read_their_synced_pose() {
             // As SetEntityData's DATA_POSE leaves them: a player's in `synced_pose`, a mob's in
             // `pose` (crouching is 5, swimming 3).
             for mob in game.entities.mobs.iter_mut() {
-                match mob.id {
+                match mob.core.id {
                     301 => mob.extra.synced_pose = 5,
                     302 => mob.extra.pose = 3,
                     _ => {}
@@ -832,7 +836,7 @@ fn a_server_reads_a_mobs_jump_cooldown() {
             game.entities
                 .mobs
                 .iter_mut()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .ai
                 .no_jump_delay = delay;

@@ -536,8 +536,8 @@ impl crate::game::ClientGame<'_> {
 /// animations read): no tick moves it.
 fn pose(mob: &mut Mob, e: &mod_api::SceneEntity, clock: SceneClock) {
     let [x, y, z] = e.pos;
-    mob.position = Position::new(x, y, z);
-    mob.previous = mob.position;
+    mob.core.position = Position::new(x, y, z);
+    mob.previous = mob.core.position;
     (mob.yaw, mob.previous_yaw) = (e.yaw, e.yaw);
     (mob.body_yaw, mob.previous_body_yaw) = (e.yaw, e.yaw);
     (mob.head_yaw, mob.previous_head_yaw) = (e.head_yaw, e.head_yaw);

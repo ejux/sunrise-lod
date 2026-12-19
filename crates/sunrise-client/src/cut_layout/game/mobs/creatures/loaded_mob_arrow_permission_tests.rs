@@ -44,14 +44,15 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
             .entities
             .mobs
             .iter()
-            .find(|m| game.persist.uuid_of(m.id) == Some([197, 0, 0, 1]))
+            .find(|m| game.persist.uuid_of(m.core.id) == Some([197, 0, 0, 1]))
             .unwrap()
+            .core
             .id;
         assert_eq!(
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == owner)
+                .find(|m| m.core.id == owner)
                 .unwrap()
                 .health,
             10.0
@@ -94,7 +95,7 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
                 .entities
                 .projectiles
                 .iter()
-                .find(|p| game.persist.uuid_of(p.id) == Some([197, 0, n, 2]))
+                .find(|p| game.persist.uuid_of(p.core.id) == Some([197, 0, n, 2]))
                 .unwrap()
                 .clone();
             assert_eq!(p.owner_uuid, Some([197, 0, 0, 1]));
@@ -105,9 +106,9 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
             );
             assert!(matches!(p.kind, ProjectileKind::Arrow { .. }));
             assert!(p.no_gravity);
-            assert_eq!(p.velocity, Vec3::new(2.0, 0.0, 0.0));
+            assert_eq!(p.core.velocity, Vec3::new(2.0, 0.0, 0.0));
             assert!(!p.arrow.as_ref().unwrap().in_ground);
-            game.persist.raw.remove(&p.id);
+            game.persist.raw.remove(&p.core.id);
             for (route, raw) in [("no-raw", None), ("stale-raw", Some(&stale))] {
                 let saved = entity_nbt::arrow_to_nbt(
                     &p,
@@ -130,7 +131,7 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
                 }
             }
             if n == 1 {
-                assert_eq!(game.persist.uuid_of(p.id), Some([197, 0, n, 2]));
+                assert_eq!(game.persist.uuid_of(p.core.id), Some([197, 0, n, 2]));
                 // The expected value is the actual admitted input, never an injected model field.
                 assert_eq!(expected, parse("{blocks:\"minecraft:chorus_flower\"}"));
             }
@@ -140,7 +141,7 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
                 .entities
                 .projectiles
                 .iter()
-                .find(|a| a.id == p.id)
+                .find(|a| a.core.id == p.core.id)
                 .unwrap();
             assert!(
                 after.arrow.as_ref().unwrap().in_ground,
@@ -160,7 +161,14 @@ fn loaded_mob_arrow_predicate_survives_model_and_controls_actual_block_hit() {
                 .dropped
                 .iter()
                 .skip(drops_before)
-                .map(|e| (&*e.stack.item, e.stack.count, e.position, e.velocity))
+                .map(|e| {
+                    (
+                        &*e.stack.item,
+                        e.stack.count,
+                        e.core.position,
+                        e.core.velocity,
+                    )
+                })
                 .collect();
             println!("actual collision {n}: block={block}, unfiltered new drops={dropped:?}");
             if !breaks {

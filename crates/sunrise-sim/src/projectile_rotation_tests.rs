@@ -42,9 +42,9 @@ fn rotation_shot_consumes_six_doubles_in_axis_order_and_inherits_motion() {
             0.3103198363925326
         };
         for (actual, expected) in [
-            (shot.velocity.x, 0.19212421880232217),
-            (shot.velocity.y, expected_y),
-            (shot.velocity.z, 1.1034130508130342),
+            (shot.core.velocity.x, 0.19212421880232217),
+            (shot.core.velocity.y, expected_y),
+            (shot.core.velocity.z, 1.1034130508130342),
         ] {
             assert!((actual - expected).abs() < 1e-14, "{actual} != {expected}");
         }
@@ -61,7 +61,7 @@ fn rotation_shot_applies_vanilla_near_zero_normalization_without_skipping_draws(
     // are below Vec3.normalize's widened 1.0E-5F threshold. Spread is zero,
     // but Projectile.getMovementToShoot still takes all six double draws.
     shot.shoot_from_rotation(90.0, 0.0, -90.0, 1.5, 0.0, Vec3::new(0.2, 0.3, -0.4), false);
-    assert_eq!(shot.velocity, Vec3::new(0.2, 0.3, -0.4));
+    assert_eq!(shot.core.velocity, Vec3::new(0.2, 0.3, -0.4));
     assert_eq!(shot.entity_random().next_double(), 0.34690742873967684);
     assert!(shot.needs_sync);
 }
@@ -75,7 +75,7 @@ fn rotation_shot_applies_vanilla_near_zero_normalization_without_skipping_draws(
 fn a_wind_charge_turns_a_fifth_of_the_way_to_its_motion_each_tick() {
     for kind in [ProjectileKind::WindCharge, ProjectileKind::BreezeWindCharge] {
         let mut p = Projectile::new(kind.clone(), Vec3::new(0.5, 100.0, 0.5), None);
-        p.velocity = Vec3::new(0.6, 0.0, 0.0);
+        p.core.velocity = Vec3::new(0.6, 0.0, 0.0);
         let mut seen = Vec::new();
         for _ in 0..3 {
             p.tick(&Air);
@@ -91,7 +91,7 @@ fn a_wind_charge_turns_a_fifth_of_the_way_to_its_motion_each_tick() {
             "{kind:?}"
         );
         // The charge's motion is untouched by the turn (inertia 1.0, no power).
-        assert_eq!(p.velocity, Vec3::new(0.6, 0.0, 0.0), "{kind:?}");
+        assert_eq!(p.core.velocity, Vec3::new(0.6, 0.0, 0.0), "{kind:?}");
     }
 }
 
@@ -240,7 +240,7 @@ fn a_shot_faces_its_motion_with_the_folded_float_degree_constant() {
         ),
     ] {
         let mut p = Projectile::new(kind.clone(), Vec3::ZERO, None);
-        p.velocity = Vec3::new(motion[0], motion[1], motion[2]);
+        p.core.velocity = Vec3::new(motion[0], motion[1], motion[2]);
         p.update_rotation();
         assert_eq!([p.yaw, p.pitch], rotation, "{kind:?}");
         assert_eq!([p.previous_yaw, p.previous_pitch], rotation, "{kind:?}");
@@ -262,7 +262,7 @@ fn shoot_sets_the_vanilla_rotation_of_its_motion() {
         0.0,
     );
     assert_eq!(
-        p.velocity,
+        p.core.velocity,
         Vec3::new(
             1.0956736529323259,
             0.07934320144660496,
@@ -291,7 +291,7 @@ fn a_turn_towards_a_non_finite_angle_keeps_the_rotation() {
         Vec3::new(0.0, 1e200, 0.0),
     ] {
         let mut p = Projectile::new(ProjectileKind::WindCharge, Vec3::new(0.5, 100.0, 0.5), None);
-        p.velocity = v;
+        p.core.velocity = v;
         p.yaw = 30.0;
         p.pitch = -10.0;
         p.previous_yaw = 25.0;

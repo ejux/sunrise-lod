@@ -39,7 +39,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .mobs
             .iter()
-            .position(|mob| mob.id as i32 == id)
+            .position(|mob| mob.core.id as i32 == id)
         {
             let kind = format!(
                 "minecraft:{}",
@@ -55,7 +55,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .projectiles
             .iter()
-            .find(|p| p.id as i32 == id)
+            .find(|p| p.core.id as i32 == id)
         {
             if !self.projectile_redirectable(projectile) {
                 let bullet = matches!(

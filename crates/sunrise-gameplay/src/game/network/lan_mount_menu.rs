@@ -44,7 +44,13 @@ impl crate::game::ServerGame<'_> {
     /// `ServerPlayer.openHorseInventory` for mount `mob`: the open menu
     /// closes, the client gets the mount screen and the menu's slots.
     pub fn lan_open_mount(&mut self, conn: u32, mob: u32) {
-        let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == mob)
+        else {
             return;
         };
         let columns = mount_columns(&self.common.entities.mobs[index]);
@@ -97,7 +103,13 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let (mob, columns) = (gm.mob, gm.columns);
-        let Some(index) = self.common.entities.mobs.iter().position(|m| m.id == mob) else {
+        let Some(index) = self
+            .common
+            .entities
+            .mobs
+            .iter()
+            .position(|m| m.core.id == mob)
+        else {
             return;
         };
         let Some(gi) = host.hub.guests.connection_index(conn) else {
@@ -158,7 +170,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .position(|m| m.id == window.mob)
+                .position(|m| m.core.id == window.mob)
         {
             let columns = open.columns;
             let mut menu = self.mount_engine_menu(index, columns);
@@ -184,7 +196,7 @@ impl crate::game::ServerGame<'_> {
                         .entities
                         .mobs
                         .iter()
-                        .position(|m| m.id == window.mob && m.alive())
+                        .position(|m| m.core.id == window.mob && m.alive())
                     else {
                         return refuse();
                     };
@@ -371,8 +383,8 @@ impl crate::game::ServerGame<'_> {
                     .unwrap_or_else(|| "minecraft:item.armor.equip_generic".into())
             })
         };
-        let id = m.id;
-        let pos = m.position;
+        let id = m.core.id;
+        let pos = m.core.position;
         let saddle_off = m.extra.saddled() && saddle.is_none();
         let body_off = body
             .as_ref()

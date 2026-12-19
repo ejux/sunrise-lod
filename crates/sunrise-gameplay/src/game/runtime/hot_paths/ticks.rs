@@ -137,9 +137,9 @@ impl crate::game::ServerGame<'_> {
             .iter()
             .map(|mob| {
                 [
-                    mob.position.x.to_bits(),
-                    mob.position.y.to_bits(),
-                    mob.position.z.to_bits(),
+                    mob.core.position.x.to_bits(),
+                    mob.core.position.y.to_bits(),
+                    mob.core.position.z.to_bits(),
                 ]
             })
             .collect();

@@ -71,6 +71,7 @@ BOT = 'Upgrader'
 # Versions whose default world also gets every block state the server can save, on a grid beside the scene.
 STATE_GRID = {'1.13.2'}
 UUID_BASE = 0x6000
+SAVE_TIMEOUT = 600   # a cold save-all flush of the forceloaded scene can outlast the 60 s command wait (#4268)
 # The clientbound configuration packet id of select_known_packs, by protocol: 14 from 1.20.5 (766) to 26.2 (776); 26.3 (777)
 # puts post_effects before it, which makes it 15 (crates/sunrise-protocol/src/ids.rs). The older ids are those of the
 # per-version packet tables removed in 9dd33d4e1b2 (crates/sunrise-protocol/src/adapter/v*.rs, from the packets reports).
@@ -487,7 +488,7 @@ def build_scene(server, run, Bot, port, protocol, props, era, data_version, stat
     for command, wait in ([] if props else scene.world_commands(data_version)):
         run(command)
         time.sleep(wait)
-    run('save-all flush')
+    run('save-all flush', timeout=SAVE_TIMEOUT)
     time.sleep(2)
 
 
@@ -537,8 +538,8 @@ def build(name, force=False):
     bots = []   # every bot that joined, so that the finally below closes it whatever fails
     JoinedBot = tracked_bot(bots)
 
-    def run(command):
-        out = server.run(command)
+    def run(command, timeout=60):
+        out = server.run(command, timeout=timeout)
         bad = failed(out)
         if bad:
             problems.append((command[:160], bad[:2]))

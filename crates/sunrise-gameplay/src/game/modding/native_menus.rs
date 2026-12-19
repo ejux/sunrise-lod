@@ -221,6 +221,7 @@ impl crate::game::ServerGame<'_> {
                     items,
                     extra,
                     content.as_ref().map(|c| c.kind),
+                    None,
                 )?;
                 if let Some(content) = content {
                     lan.hub.guests.update(gi, |g| {
@@ -273,7 +274,6 @@ impl crate::game::ServerGame<'_> {
         request: ModMenuOpen,
     ) -> Result<Option<MenuRef>, mod_api::OpenMenuError> {
         use mod_api::OpenMenuError;
-        use sunrise_protocol::menu_extra;
 
         let ModMenuOpen {
             menu,
@@ -295,9 +295,6 @@ impl crate::game::ServerGame<'_> {
         if kind.player_equipment {
             return Err(OpenMenuError::PlayerEquipmentWithoutBlock);
         }
-        if extra.len() > menu_extra::MAX_DATA {
-            return Err(OpenMenuError::TooLarge);
-        }
         if data.len() != kind.data_slots {
             return Err(OpenMenuError::DataCountMismatch);
         }
@@ -309,6 +306,9 @@ impl crate::game::ServerGame<'_> {
             .online_player_record(player)
             .filter(|g| !g.dead && !g.disconnect_pending)
             .ok_or(OpenMenuError::PlayerUnavailable)?;
+        if extra.len() > sunrise_protocol::menu_extra::max_data(guest.sender.menu_extra_rev) {
+            return Err(OpenMenuError::TooLarge);
+        }
         let revision = required_menu_extra_revision(data.len(), kind.player_inventory, kind.slots);
         if !guest_may_open_mod_menu(&guest.brand, &id, guest.sender.menu_extra_rev, revision) {
             return Err(OpenMenuError::PlayerUnavailable);
@@ -364,6 +364,9 @@ impl crate::game::ServerGame<'_> {
             .online_player_record(player)
             .filter(|g| g.conn == conn && !g.dead && !g.disconnect_pending)
             .ok_or(OpenMenuError::PlayerUnavailable)?;
+        if extra.len() > sunrise_protocol::menu_extra::max_data(guest.sender.menu_extra_rev) {
+            return Err(OpenMenuError::TooLarge);
+        }
         let revision = required_menu_extra_revision(data.len(), kind.player_inventory, kind.slots);
         if !guest_may_open_mod_menu(&guest.brand, &id, guest.sender.menu_extra_rev, revision) {
             return Err(OpenMenuError::PlayerUnavailable);
@@ -502,7 +505,11 @@ impl GuestMenus {
             .as_ref()
             .zip(menu)
             .is_some_and(|(opened, live)| {
-                opened.window == live.window && opened.openers.contains(&Some((pos, generation)))
+                opened.window == live.window
+                    && opened
+                        .openers
+                        .as_ref()
+                        .is_some_and(|openers| openers.contains(&Some((pos, generation))))
             })
     }
 }
@@ -560,29 +567,15 @@ impl crate::game::ServerGame<'_> {
         let Some(guest) = host.hub.guest(conn) else {
             return;
         };
-        let openers = guest.menu.as_ref().map_or([None; 2], |m| {
-            let positions = match m.slots {
-                Slots::Block(at) => [Some(at), None],
-                Slots::Double(first, second) => [Some(first), Some(second)],
-                Slots::Ender => [m.pos, None],
-                Slots::Native => [None; 2],
-            };
-            positions.map(|pos| {
-                pos.and_then(|pos| {
-                    self.common
-                        .world
-                        .block_entities
-                        .generation(&pos)
-                        .map(|generation| (pos, generation))
-                })
-            })
-        });
         let menu = HeardMenu {
             window,
             generation: guest.menu_generation,
             menu: menu.to_owned(),
             pos,
-            openers,
+            openers: guest
+                .menu
+                .as_ref()
+                .and_then(|menu| menu.block_openers.clone()),
         };
         host.menus.entry(conn).or_default().menu_heard = Some(menu.clone());
         self.player_menu_changed(conn, menu, true);
@@ -616,6 +609,9 @@ impl crate::game::ServerGame<'_> {
         let heard = mod_api::__private::listened(hook);
         let openers = menu
             .openers
+            .as_deref()
+            .copied()
+            .unwrap_or_default()
             .map(|opener| opener.filter(|&(pos, _)| self.common.mod_menu_at(pos).is_some()));
         if !heard && openers == [None; 2] {
             return;

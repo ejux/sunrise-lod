@@ -106,7 +106,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .carts
                 .iter()
-                .any(|c| c.id == p.id as u32)
+                .any(|c| c.core.id == p.id as u32)
             && let Some(r) = self.client.remote.as_mut()
         {
             r.cart_lerps.insert(p.id, CartLerp::new());
@@ -229,7 +229,13 @@ impl crate::game::ClientGame<'_> {
                 Some(&block) => Some(Holder::Knot(block)),
                 // Not a known knot yet: kept by id until the knot
                 // arrives (game/network/remote_objects.rs).
-                None if self.common.entities.boats.iter().any(|b| b.id == d as u32) => {
+                None if self
+                    .common
+                    .entities
+                    .boats
+                    .iter()
+                    .any(|b| b.core.id == d as u32) =>
+                {
                     Some(Holder::Boat(d as u32))
                 }
                 None => Some(Holder::Mob(d as u32)),
@@ -246,7 +252,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .boats
             .iter()
-            .position(|b| b.id == p.source as u32)
+            .position(|b| b.core.id == p.source as u32)
         {
             self.common.entities.boats.update(i, |b| {
                 // A leashed boat or raft (AbstractBoat is Leashable).
@@ -320,31 +326,31 @@ impl crate::game::ClientGame<'_> {
             .entities
             .orbs
             .iter()
-            .find(|o| o.id == p.item as u32)
-            .map(|o| o.position);
+            .find(|o| o.core.id == p.item as u32)
+            .map(|o| o.core.position);
         let orb = orb_at.is_some();
         let item = self
             .common
             .entities
             .dropped
             .iter()
-            .find(|d| d.id == p.item as u32);
+            .find(|d| d.core.id == p.item as u32);
         let shot = self
             .common
             .entities
             .projectiles
             .iter()
-            .find(|s| s.id == p.item as u32);
-        let shot = shot.map(|s| s.position).or_else(|| {
+            .find(|s| s.core.id == p.item as u32);
+        let shot = shot.map(|s| s.core.position).or_else(|| {
             self.common
                 .entities
                 .tridents
                 .iter()
-                .find(|t| t.id == p.item as u32)
-                .map(|t| t.position)
+                .find(|t| t.core.id == p.item as u32)
+                .map(|t| t.core.position)
         });
         let at = match (item, shot) {
-            (Some(d), _) => Some([d.position.x, d.position.y, d.position.z]),
+            (Some(d), _) => Some([d.core.position.x, d.core.position.y, d.core.position.z]),
             (None, Some(s)) => Some([s.x, s.y, s.z]),
             (None, None)
                 if self
@@ -389,7 +395,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .dropped
             .iter()
-            .find(|d| d.id == p.item as u32)
+            .find(|d| d.core.id == p.item as u32)
             .cloned()
         {
             self.add_pickup(
@@ -401,7 +407,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .orbs
             .iter()
-            .find(|o| o.id == p.item as u32)
+            .find(|o| o.core.id == p.item as u32)
             .cloned()
         {
             self.add_pickup(super::super::pickups::Taken::Orb(Box::new(orb)), collector);
@@ -410,7 +416,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .projectiles
             .iter()
-            .find(|s| s.id == p.item as u32)
+            .find(|s| s.core.id == p.item as u32)
             .cloned()
         {
             // An arrow flies to its collector too, then goes.
@@ -423,7 +429,7 @@ impl crate::game::ClientGame<'_> {
             .entities
             .tridents
             .iter()
-            .position(|t| t.id == p.item as u32)
+            .position(|t| t.core.id == p.item as u32)
         {
             // So does a trident: a server's client keeps them apart.
             let trident = self.common.entities.tridents.remove(i);
@@ -440,7 +446,7 @@ impl crate::game::ClientGame<'_> {
                 .entities
                 .dropped
                 .iter_mut()
-                .find(|d| d.id == p.item as u32)
+                .find(|d| d.core.id == p.item as u32)
                 .map(|item| {
                     if item.stack.count > 0 {
                         item.stack.count = item.stack.count.saturating_sub(p.amount.max(0) as u32);
@@ -528,7 +534,7 @@ impl crate::game::ClientGame<'_> {
                 [m.previous.x, m.previous.y, m.previous.z],
                 m.previous_yaw,
                 m.previous_head_pitch,
-                [m.velocity.x, m.velocity.y, m.velocity.z],
+                [m.core.velocity.x, m.core.velocity.y, m.core.velocity.z],
             )
         } else if let Some(i) = self.client.interactions.get(&p.id) {
             (
@@ -545,10 +551,10 @@ impl crate::game::ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == p.id as u32)
+            .find(|a| a.core.id == p.id as u32)
         {
             let cur = PosRot {
-                position: [a.position.x, a.position.y, a.position.z],
+                position: [a.core.position.x, a.core.position.y, a.core.position.z],
                 yaw: a.yaw,
                 pitch: a.pitch,
             };
@@ -565,39 +571,39 @@ impl crate::game::ClientGame<'_> {
                 [a.previous.x, a.previous.y, a.previous.z],
                 a.previous_yaw,
                 a.previous_pitch,
-                [a.velocity.x, a.velocity.y, a.velocity.z],
+                [a.core.velocity.x, a.core.velocity.y, a.core.velocity.z],
             )
         } else if let Some(b) = self
             .common
             .entities
             .boats
             .iter()
-            .find(|b| b.id == p.id as u32)
+            .find(|b| b.core.id == p.id as u32)
         {
             (
-                [b.position.x, b.position.y, b.position.z],
+                [b.core.position.x, b.core.position.y, b.core.position.z],
                 b.yaw,
                 b.pitch,
                 [b.previous.x, b.previous.y, b.previous.z],
                 b.previous_yaw,
                 b.pitch,
-                [b.velocity.x, b.velocity.y, b.velocity.z],
+                [b.core.velocity.x, b.core.velocity.y, b.core.velocity.z],
             )
         } else if let Some(c) = self
             .common
             .entities
             .carts
             .iter()
-            .find(|c| c.id == p.id as u32)
+            .find(|c| c.core.id == p.id as u32)
         {
             (
-                [c.position.x, c.position.y, c.position.z],
+                [c.core.position.x, c.core.position.y, c.core.position.z],
                 c.yaw,
                 c.pitch,
                 [c.previous.x, c.previous.y, c.previous.z],
                 c.previous_yaw,
                 c.previous_pitch,
-                [c.velocity.x, c.velocity.y, c.velocity.z],
+                [c.core.velocity.x, c.core.velocity.y, c.core.velocity.z],
             )
         } else if let Some(t) = self
             .client

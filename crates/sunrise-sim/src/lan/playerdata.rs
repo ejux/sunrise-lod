@@ -3,7 +3,10 @@
 use super::guest::{Guest, SavedBody};
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, read_doubles, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, back_up_unreadable_player, put, read_dat, read_doubles, uuid_from_tag, uuid_tag,
+        write_dat,
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +15,9 @@ use std::{
 use sunrise_protocol::crypto::uuid_string;
 use {
     sunrise_core::nbt::Tag,
-    sunrise_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound},
+    sunrise_mod_runtime::attachments::{
+        ATTACHMENTS_KEY, CodecContext, Holder, attachment_compound,
+    },
 };
 
 /// `PlayerDataStorage`'s player directory (`players/data`), created on first use
@@ -119,12 +124,7 @@ pub fn load(guest: &mut Guest, world: &Path) -> bool {
     let Some(tag) = read_saved(world, guest.uuid) else {
         return false;
     };
-    let mut level = Level {
-        health: 20.0,
-        food: 20,
-        saturation: 5.0,
-        ..Level::default()
-    };
+    let mut level = Level::default();
     level.read_player(&tag);
     level.player_extra = Some(tag);
     apply_loaded(guest, &level);
@@ -162,14 +162,22 @@ pub fn save_owner(
     world: &Path,
     items: &crate::items::Items,
 ) -> bool {
+    save_owner_with_context(guest, level, world, items, CodecContext::empty())
+}
+
+/// [`save_owner`] supplying the server's read-only attachment encode context.
+pub fn save_owner_with_context(
+    guest: &Guest,
+    level: &mut Level,
+    world: &Path,
+    items: &crate::items::Items,
+    encode_context: CodecContext<'_>,
+) -> bool {
     // `MinecraftServer.saveAllChunks`: `saveDataTag(worldData, getSingleplayerProfile().id())`
     // — the server's own profile on every save, never the stale `singleplayer_uuid` a
     // world arrived with (a Realms download, a server world). The player file written is
     // then the owner's own, not another player's the world happened to name.
-    if let Err(error) = try_store(guest, level, None) {
-        log::error!("Sunrise: the owner's playerdata is not saved: {error}");
-        return false;
-    }
+    store_with_context(guest, level, None, encode_context);
     level.player_uuid = Some(uuid_ints(guest.uuid));
     match level.write_player(world, items) {
         Ok(()) => true,
@@ -240,6 +248,7 @@ pub fn migrate_owner(
         crate::save::adopt_horizon_player(&mut tag);
         // The player file is named after its `UUID` (`PlayerDataStorage.save`).
         put(&mut tag, "UUID", uuid_tag(new_ints));
+        back_up_unreadable_player(&new_file);
         if let Err(e) = write_dat(&new_file, tag.clone()) {
             log::warn!(
                 "Sunrise: cannot move the owner's playerdata to {}: {e}",
@@ -297,6 +306,32 @@ fn apply_loaded(guest: &mut Guest, level: &Level) {
     if let Some(data) = saved_attachments(level) {
         guest.attachments.read_saved_over(data.clone());
     }
+    if level.player_extra.is_some() {
+        draw_loaded_enchantment_seed(guest);
+    }
+}
+
+/// `Player.readAdditionalSaveData`: a saved `XpSeed` that is missing or 0 is drawn as the data
+/// loads, from the player's own random, before anything can read the loaded player (#6705). A
+/// player with no saved data (no `player_extra`, as `load_owner` applies a new world's level)
+/// is never read and keeps 0. Without a body yet, the draw comes from
+/// the stream the first body will own, which [`Guest::loaded_random`] hands to it.
+fn draw_loaded_enchantment_seed(guest: &mut Guest) {
+    use sunrise_core::random::{EntityRandom, RandomSource as _};
+    if guest.xp_seed != 0 {
+        return;
+    }
+    if let Some(body) = guest.motion.as_mut() {
+        guest.xp_seed = body.random.next_int();
+        return;
+    }
+    let [x, y, z] = guest.position;
+    let at = sunrise_core::geometry::Vec3::new(x, y, z);
+    let mut random = guest.loaded_random.take().unwrap_or_else(|| {
+        EntityRandom::own(crate::mobs::entity_random(guest.entity_id as u32, at))
+    });
+    guest.xp_seed = random.next_int();
+    guest.loaded_random = Some(random);
 }
 
 /// Apply an imported player record, replacing the held player's attachment contents.
@@ -413,33 +448,39 @@ fn apply_player_fields(guest: &mut Guest, level: &Level) {
 
 /// The shared player compound for logout and autosave snapshots, and for
 /// `player-export`'s record (`arrivals::export_record`).
-pub fn try_player_tag(
+pub fn player_tag_with_context(
     guest: &Guest,
     items: &crate::items::Items,
-) -> Result<Tag, sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+    encode_context: CodecContext<'_>,
+) -> Tag {
     let mut level = Level {
         player_uuid: Some(uuid_ints(guest.uuid)),
         ..Level::default()
     };
-    try_store(guest, &mut level, None)?;
-    Ok(level.player_tag(items))
+    store_with_context(guest, &mut level, None, encode_context);
+    level.player_tag(items)
 }
 
-/// The shared player compound for tests and callers whose attachments are known to encode.
+/// The shared player compound for tests and callers without dynamic registry lookups.
 pub fn player_tag(guest: &Guest, items: &crate::items::Items) -> Tag {
-    try_player_tag(guest, items).expect("player attachments encode cleanly")
+    player_tag_with_context(guest, items, CodecContext::empty())
 }
 
 /// Save a leaving guest, including its saved vehicle tree. Returns whether the file was replaced.
 pub fn save(guest: &Guest, world: &Path, items: &crate::items::Items) -> bool {
+    save_with_context(guest, world, items, CodecContext::empty())
+}
+
+/// [`save`] supplying the server's read-only attachment encode context.
+pub fn save_with_context(
+    guest: &Guest,
+    world: &Path,
+    items: &crate::items::Items,
+    encode_context: CodecContext<'_>,
+) -> bool {
     let file = path(world, guest.uuid);
-    let tag = match try_player_tag(guest, items) {
-        Ok(tag) => tag,
-        Err(error) => {
-            log::error!("Sunrise: {} is not saved: {error}", file.display());
-            return false;
-        }
-    };
+    let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     match write_dat(&file, tag) {
         Ok(()) => true,
         Err(e) => {
@@ -452,9 +493,19 @@ pub fn save(guest: &Guest, world: &Path, items: &crate::items::Items) -> bool {
 /// [`save`], synced to the disk and saying whether the file was written: a hand-over's commit
 /// point (`player-confirm`) answers only once it is.
 pub fn save_now(guest: &Guest, world: &Path, items: &crate::items::Items) -> Result<(), String> {
+    save_now_with_context(guest, world, items, CodecContext::empty())
+}
+
+/// [`save_now`] supplying the server's read-only attachment encode context.
+pub fn save_now_with_context(
+    guest: &Guest,
+    world: &Path,
+    items: &crate::items::Items,
+    encode_context: CodecContext<'_>,
+) -> Result<(), String> {
     let file = path(world, guest.uuid);
-    let tag = try_player_tag(guest, items)
-        .map_err(|error| format!("{} is not saved: {error}", file.display()))?;
+    let tag = player_tag_with_context(guest, items, encode_context);
+    back_up_unreadable_player(&file);
     crate::save::write_dat_durable(&file, tag)
         .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
@@ -474,6 +525,7 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
+    back_up_unreadable_player(&snapshot.file);
     write_dat(&snapshot.file, snapshot.tag)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
@@ -500,14 +552,18 @@ pub struct Autosaves {
 
 impl Autosaves {
     pub fn enqueue(&mut self, guest: &Guest, world: &Path, items: &crate::items::Items) {
+        self.enqueue_with_context(guest, world, items, CodecContext::empty());
+    }
+
+    pub fn enqueue_with_context(
+        &mut self,
+        guest: &Guest,
+        world: &Path,
+        items: &crate::items::Items,
+        encode_context: CodecContext<'_>,
+    ) {
         let file = path(world, guest.uuid);
-        let tag = match try_player_tag(guest, items) {
-            Ok(tag) => tag,
-            Err(error) => {
-                log::error!("Sunrise: {} is not saved: {error}", file.display());
-                return;
-            }
-        };
+        let tag = player_tag_with_context(guest, items, encode_context);
         let snapshot = Snapshot {
             uuid: guest.uuid,
             name: guest.name.clone(),
@@ -539,10 +595,7 @@ impl Autosaves {
                 Err(error) => {
                     let completed = self.completed(true);
                     self.ready.extend(completed);
-                    if let Some(writer) = self.writer.take() {
-                        drop(writer.send);
-                        let _ = writer.thread.join();
-                    }
+                    self.retire_writer();
                     error.0
                 }
             }
@@ -586,10 +639,7 @@ impl Autosaves {
                     self.error = Some("the player writer stopped".into());
                     log::warn!("Sunrise: the player writer stopped");
                     self.pending = 0;
-                    if let Some(writer) = self.writer.take() {
-                        drop(writer.send);
-                        let _ = writer.thread.join();
-                    }
+                    self.retire_writer();
                 }
             }
         }
@@ -602,10 +652,7 @@ impl Autosaves {
             None => Ok(self.pending == 0),
         }
     }
-}
-
-impl Drop for Autosaves {
-    fn drop(&mut self) {
+    fn retire_writer(&mut self) {
         if let Some(writer) = self.writer.take() {
             drop(writer.send);
             let _ = writer.thread.join();
@@ -613,14 +660,21 @@ impl Drop for Autosaves {
     }
 }
 
+impl Drop for Autosaves {
+    fn drop(&mut self) {
+        self.retire_writer();
+    }
+}
+
 /// Put a guest's state in `level`'s player fields; `vehicle` is the
 /// RootVehicle compound of the ride (`ServerPlayer.saveParentVehicle`).
-/// Refuses the update without modifying `level` if any persistent attachment fails to encode.
-pub fn try_store(
+/// Failing attachment encoders are logged at `error` level and skipped without failing the save.
+pub fn store_with_context(
     guest: &Guest,
     level: &mut Level,
     vehicle: Option<Tag>,
-) -> Result<(), sunrise_mod_runtime::attachments::AttachmentEncodeError> {
+    encode_context: CodecContext<'_>,
+) {
     let encoded_attachments = if attachment_compound(
         guest
             .saved
@@ -629,7 +683,19 @@ pub fn try_store(
     )
     .is_ok()
     {
-        Some(guest.attachments.try_to_nbt()?)
+        Some(
+            guest
+                .attachments
+                .to_nbt_for_save(encode_context, |owner, namespace, name, error| {
+                    mod_api::__private::report_attachment_save_error(
+                        Holder::Player(guest.uuid),
+                        owner,
+                        namespace,
+                        name,
+                        error,
+                    );
+                }),
+        )
     } else {
         None
     };
@@ -791,12 +857,11 @@ pub fn try_store(
             put(saved, &guest.equipment[slot]);
         }
     }
-    Ok(())
 }
 
-/// Put a guest's state in `level`'s player fields for tests whose attachments are known to encode.
+/// Put a guest's state in `level`'s player fields without dynamic registry lookups.
 pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
-    try_store(guest, level, vehicle).expect("player attachments encode cleanly");
+    store_with_context(guest, level, vehicle, CodecContext::empty());
 }
 
 #[cfg(test)]
@@ -805,6 +870,38 @@ mod tests {
     use crate::lan::{Joined, PlayerSender};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
     use sunrise_protocol::packets::configuration::ClientInformation;
+
+    mod departure_order_tests {
+        use super::*;
+        use std::{
+            sync::atomic::{AtomicBool, Ordering},
+            time::Duration,
+        };
+
+        #[test]
+        fn autosaves_closes_writer_before_joining() {
+            let (send, receive) = mpsc::channel();
+            let (_complete, done) = mpsc::channel();
+            let closed = Arc::new(AtomicBool::new(false));
+            let observed = closed.clone();
+            let mut saves = Autosaves::default();
+            saves.writer = Some(PlayerWriter {
+                send,
+                done,
+                thread: std::thread::spawn(move || {
+                    observed.store(
+                        matches!(
+                            receive.recv_timeout(Duration::from_secs(5)),
+                            Err(mpsc::RecvTimeoutError::Disconnected)
+                        ),
+                        Ordering::Release,
+                    );
+                }),
+            });
+            drop(saves);
+            assert!(closed.load(Ordering::Acquire));
+        }
+    }
 
     fn guest() -> Guest {
         let (tx, _rx) = mpsc::channel();
@@ -825,6 +922,98 @@ mod tests {
             [0.0, 64.0, 0.0],
             8,
         )
+    }
+
+    /// The saved player record `tag`, read as a load from the player's file reads it.
+    fn loaded(tag: Tag) -> Guest {
+        let mut g = guest();
+        let mut level = Level::default();
+        level.read_player(&tag);
+        level.player_extra = Some(tag);
+        apply_loaded(&mut g, &level);
+        g
+    }
+
+    /// `EnchantmentHelper.getEnchantmentCost` for the three rows from `seed`, with no bookcases,
+    /// worked out from vanilla's formula, not through the station code: what the table offers.
+    fn vanilla_costs(seed: i32) -> [i32; 3] {
+        let mut random = sunrise_core::random::LegacyRandom::new(i64::from(seed));
+        std::array::from_fn(|slot| {
+            use sunrise_core::random::RandomSource as _;
+            let selected =
+                random.next_int_bound(8).unwrap() + 1 + random.next_int_bound(1).unwrap();
+            let cost = match slot {
+                0 => (selected / 3).max(1),
+                1 => selected * 2 / 3 + 1,
+                _ => selected,
+            };
+            if cost < slot as i32 + 1 { 0 } else { cost }
+        })
+    }
+
+    /// #6705: `Player.readAdditionalSaveData` draws a missing or zero `XpSeed` from the player's
+    /// own random as the data loads, before anything reads the loaded player, and keeps a saved
+    /// one; the table then offers what that seed gives. The first body continues the stream the
+    /// draw came from. An import is no load: it draws nothing.
+    #[test]
+    fn a_loaded_player_draws_a_missing_enchanting_seed_from_its_own_random() {
+        use sunrise_core::random::RandomSource as _;
+        let body_stream =
+            || crate::mobs::entity_random(2, sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5));
+        let pos = || {
+            Tag::List(vec![
+                Tag::Double(0.5f64.to_bits()),
+                Tag::Double(64.0f64.to_bits()),
+                Tag::Double(0.5f64.to_bits()),
+            ])
+        };
+        for saved in [
+            Tag::compound([("Pos", pos()), ("XpSeed", Tag::Int(0))]),
+            Tag::compound([("Pos", pos()), ("XpLevel", Tag::Int(3))]),
+        ] {
+            let mut g = loaded(saved);
+            let mut stream = body_stream();
+            assert_eq!(g.xp_seed, stream.next_int(), "drawn as the data loads");
+            let mut handed = g.loaded_random.take().expect("the first body's stream");
+            assert_eq!(
+                handed.next_int(),
+                stream.next_int(),
+                "the stream moved on by one"
+            );
+        }
+        let kept = loaded(Tag::compound([
+            ("Pos", pos()),
+            ("XpSeed", Tag::Int(-123_456_789)),
+        ]));
+        assert_eq!(kept.xp_seed, -123_456_789);
+        assert!(kept.loaded_random.is_none(), "a saved seed draws nothing");
+
+        // The table's three rows are vanilla's for the loaded seed.
+        let (e, items) = (
+            crate::enchant::tests::sample(),
+            crate::enchant::tests::sample_items(),
+        );
+        let sword = crate::items::ItemStack::new("minecraft:diamond_sword", 1);
+        let drawn = loaded(Tag::compound([("Pos", pos())])).xp_seed;
+        for seed in [kept.xp_seed, drawn] {
+            let offers = crate::stations::enchant_offers(&e, &items, seed, 0, Some(&sword));
+            assert_eq!(offers.costs, vanilla_costs(seed), "seed {seed}");
+        }
+
+        // A level without a player record (a new world's owner) is applied but loads nothing.
+        let mut fresh = guest();
+        apply_loaded(&mut fresh, &Level::default());
+        assert_eq!((fresh.xp_seed, fresh.loaded_random.is_none()), (0, true));
+
+        // An import (an inventory or experience restore) applies a record but loads nothing.
+        let mut imported = guest();
+        let mut level = Level::default();
+        level.read_player(&Tag::compound([("XpSeed", Tag::Int(0))]));
+        apply(&mut imported, &level);
+        assert_eq!(
+            (imported.xp_seed, imported.loaded_random.is_none()),
+            (0, true)
+        );
     }
 
     /// #9965: the owner's warden warning level and cooldown reach the file on
@@ -1178,8 +1367,8 @@ mod tests {
             name: "keep",
             default: || 0,
             codec: Some(AttachmentCodec {
-                encode: |n: &i32| Ok([("count".into(), Tag::Int(*n))].into()),
-                decode: |c| match c.get(&"count".into()) {
+                encode: |n: &i32, _| Ok(Some([("count".into(), Tag::Int(*n))].into())),
+                decode: |c, _| match c.get(&"count".into()) {
                     Some(Tag::Int(n)) => Ok(*n),
                     _ => Err(AttachmentError::Decode),
                 },
@@ -1203,7 +1392,10 @@ mod tests {
         ));
         let binding = loaded.attachments.bind_index(&index, loaded.uuid);
         assert!(load(&mut loaded, &dir));
-        let copy = loaded.attachments.copy_on_death(|_, _| None);
+        let copy =
+            loaded
+                .attachments
+                .copy_on_death(CodecContext::empty(), |_, _| None, |_, _, _, _| {});
         loaded.attachments.replace_contents(copy);
         assert_eq!(
             keep.get(
@@ -1219,6 +1411,36 @@ mod tests {
         assert_eq!(rows[0].entry.read(&keep), Ok(&31));
         assert!(binding.unregister(), "load and respawn preserve authority");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_deep_guest_save_falls_back_and_is_backed_up() {
+        let dir = world("deep-guest");
+        let uuid = sunrise_protocol::crypto::offline_uuid("DeepGuest");
+        let good = holding(uuid, "minecraft:diamond", 5);
+        assert!(save(&good, &dir, &Default::default()));
+        let mut deep = holding(uuid, "minecraft:gold_ingot", 7);
+        deep.saved = Some(Tag::compound([(
+            "deep",
+            (0..600).fold(Tag::Int(0), |n, _| Tag::List(vec![n])),
+        )]));
+        assert!(save(&deep, &dir, &Default::default()));
+        let mut loaded = guest();
+        loaded.uuid = uuid;
+        assert!(load(&mut loaded, &dir));
+        assert_eq!(first_item(&loaded), Some(("minecraft:diamond", 5)));
+        assert!(save(&loaded, &dir, &Default::default()));
+        let prefix = format!("{}_corrupted_", uuid_string(uuid));
+        let backups = std::fs::read_dir(directory_path(&dir))
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&prefix) && name.ends_with(".dat")
+            })
+            .count();
+        assert_eq!(backups, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

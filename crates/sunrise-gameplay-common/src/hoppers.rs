@@ -125,7 +125,7 @@ impl ItemColumns {
         if items.is_empty() {
             return false;
         }
-        let (len, last) = (items.len(), items.last().map(|i| i.id));
+        let (len, last) = (items.len(), items.last().map(|i| i.core.id));
         let stale = self
             .seen
             .is_none_or(|(seen_len, seen_last)| len > seen_len || last != seen_last);

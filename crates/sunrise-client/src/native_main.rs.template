@@ -15,6 +15,6 @@ fn main() {
         sunrise_official::BUILTINS
     };
     #[cfg(not(feature = "official"))]
-    let builtins = &[];
+    let builtins: &[sunrise_mod_host::BuiltInMod] = &[];
     sunrise_mod_host::main(builtins);
 }

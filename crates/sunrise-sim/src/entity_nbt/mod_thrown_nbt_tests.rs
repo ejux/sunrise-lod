@@ -9,14 +9,14 @@ fn a_mod_thrown_type_saves_its_id_and_item_and_loads_back() {
         Vec3::new(1.0, 80.0, 2.0),
         None,
     );
-    p.velocity = Vec3::new(0.0, 0.5, 1.0);
+    p.core.velocity = Vec3::new(0.0, 0.5, 1.0);
     assert!(saved_with_chunk(&p));
     let tag = throwable_to_nbt(&p, [1; 4], None, None, &Default::default()).unwrap();
     assert_eq!(super::kind(&tag).as_deref(), Some("ruby:bolt"));
     let item = tag.get("Item").and_then(item_from_nbt).unwrap();
     assert_eq!(&*item.item, "ruby:gem");
     let back = throwable_from_nbt(&tag, None).unwrap();
-    assert_eq!((&back.kind, back.velocity), (&p.kind, p.velocity));
+    assert_eq!((&back.kind, back.core.velocity), (&p.kind, p.core.velocity));
     // NoGravity comes back too, as for vanilla's (a summoned bolt that floats).
     p.no_gravity = true;
     let tag = throwable_to_nbt(&p, [1; 4], None, None, &Default::default()).unwrap();
@@ -64,7 +64,7 @@ fn summoned_projectiles_of_every_kind_load_and_honour_no_gravity() {
     for id in ["minecraft:llama_spit", "minecraft:shulker_bullet"] {
         let p = spit_or_bullet_from_nbt(&summoned(id, &[]), None, None).unwrap();
         assert_eq!(p.kind.id(), id);
-        assert!(!p.no_gravity && p.position == Vec3::new(0.5, 110.0, 0.5));
+        assert!(!p.no_gravity && p.core.position == Vec3::new(0.5, 110.0, 0.5));
         let held = spit_or_bullet_from_nbt(&summoned(id, std::slice::from_ref(&flag)), None, None)
             .unwrap();
         assert!(held.no_gravity);

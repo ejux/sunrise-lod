@@ -651,6 +651,14 @@ impl ServerHost for FakeHost {
     fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
         self.journal.matches(tx)
     }
+    fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: crate::__private::SnapshotJournalId,
+        capture: &mut dyn FnMut() -> crate::__private::SnapshotEntry,
+    ) -> Result<(), crate::InvalidTransactionContext> {
+        self.journal.enlist_snapshot_journal(tx, id, capture)
+    }
 }
 impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
@@ -722,6 +730,24 @@ impl crate::LevelHost for FakeHost {
             at,
             &mut |view, site| {
                 answer = Some(crate::__private::item_capability_present(view, site));
+            },
+        )
+        .ok()?;
+        answer
+    }
+    fn has_energy_capability(&self, pos: [i32; 3], side: Option<crate::Direction>) -> Option<bool> {
+        let at = BlockSide {
+            level: self.level.level(),
+            pos,
+            side,
+        };
+        let mut answer = None;
+        crate::prelude::LevelBlocksBackend::level_with_capability_site(
+            self,
+            at,
+            &mut |view, site| {
+                let game = crate::prelude::FluidsEnergyBackend::energy_amount(self, at).is_some();
+                answer = crate::__private::energy_capability_present(view, site, Some(game));
             },
         )
         .ok()?;

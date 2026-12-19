@@ -191,7 +191,7 @@ fn first_chicken_breed_matches_without_mods_and_with_an_empty_mod() {
             let level = &mut test_level.level();
             for _ in 0..200 {
                 // The fixture has no floor; keep the pair within breeding range.
-                parent.position = Vec3::new(0.0, 64.0, 0.0);
+                parent.core.position = Vec3::new(0.0, 64.0, 0.0);
                 parent.tick(&world, level, &mut events);
                 if let Some(xp) = events.iter().find_map(|event| match event {
                     MobEvent::Breed {

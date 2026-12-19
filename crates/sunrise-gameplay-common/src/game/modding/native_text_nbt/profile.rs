@@ -1,7 +1,9 @@
 use super::{Error, id, optional, s, string, uuid, uuid_tag};
 use mod_api::text::{TextProfile, TextProfileProperty};
 use sunrise_core::nbt::{Compound, Tag};
-use sunrise_sim::api_text::{valid_profile_name, valid_profile_property};
+// `valid_player_name` is `ExtraCodecs.PLAYER_NAME`.
+use sunrise_level::profile_lookup::{property_map_nbt, valid_player_name as valid_profile_name};
+use sunrise_sim::api_text::valid_profile_property;
 
 // ResolvableProfile also reads the PlayerSkin.Patch fields, which have no
 // dedicated API member. Only those known fields cross in profile metadata.
@@ -29,43 +31,20 @@ pub(super) fn decode(tag: &Tag) -> Option<TextProfile> {
             profile.name = optional(tag, "name", name)?;
             profile.id = optional(tag, "id", uuid)?;
             profile.metadata = Tag::Compound(skin_patch(tag)?);
-            match tag.get("properties") {
-                // ExtraCodecs.PROPERTY_MAP decodes the old unsigned map first.
-                Some(Tag::Compound(map)) if map.len() <= 16 => {
-                    for (key, values) in map {
-                        let name = key.to_string().ok()?;
-                        let Tag::List(values) = values else {
-                            return None;
-                        };
-                        for value in values {
-                            let mut property = TextProfileProperty::default();
-                            property.name = name.clone();
-                            property.value = string(value)?;
-                            profile.properties.push(property);
-                        }
-                    }
+            // ExtraCodecs.PROPERTY_MAP, the old unsigned map or the property
+            // list. This decode keeps only a profile the codec accepts whole.
+            if let Some(properties) = tag.get("properties") {
+                let decoded = property_map_nbt(properties).filter(|p| p.complete)?;
+                for p in decoded.properties {
+                    let mut property = TextProfileProperty::default();
+                    property.name = p.name.to_string().ok()?;
+                    property.value = p.value.to_string().ok()?;
+                    property.signature = match p.signature {
+                        Some(signature) => Some(signature.to_string().ok()?),
+                        None => None,
+                    };
+                    profile.properties.push(property);
                 }
-                Some(Tag::List(values)) if values.len() <= 16 => {
-                    for value in values {
-                        let mut property = TextProfileProperty::default();
-                        property.name = string(value.get("name")?)?;
-                        property.value = string(value.get("value")?)?;
-                        property.signature = optional(value, "signature", string)?;
-                        if !valid_profile_property(
-                            &property.name,
-                            &property.value,
-                            property.signature.as_deref(),
-                        ) {
-                            return None;
-                        }
-                        profile.properties.push(property);
-                    }
-                }
-                Some(Tag::ByteArray(a)) if a.is_empty() => {}
-                Some(Tag::IntArray(a)) if a.is_empty() => {}
-                Some(Tag::LongArray(a)) if a.is_empty() => {}
-                None => {}
-                _ => return None,
             }
         }
         _ => return None,

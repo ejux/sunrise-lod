@@ -44,8 +44,8 @@ impl<'a> InsideEntityView<'a> {
     }
 
     /// The swept entity's current velocity (`Entity.getDeltaMovement`).
-    pub fn velocity(&self) -> [f64; 3] {
-        self.access.velocity()
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.access.delta_movement()
     }
 
     /// Remaining fire ticks (`Entity.getRemainingFireTicks`); positive values mean burning.
@@ -77,8 +77,8 @@ impl<'a> InsideEntityView<'a> {
 
     /// Replace the swept entity's velocity (`Entity.setDeltaMovement`). Returns `false` if
     /// any component is non-finite.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
-        self.access.set_velocity(velocity)
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
+        self.access.set_delta_movement(velocity)
     }
 
     /// Apply `Entity.makeStuckInBlock` with `speed_multiplier`, resetting fall distance as
@@ -147,13 +147,13 @@ pub trait InsideEntityAccess {
     fn kind(&self) -> &str;
     fn is_alive(&self) -> bool;
     fn position(&self) -> [f64; 3];
-    fn velocity(&self) -> [f64; 3];
+    fn delta_movement(&self) -> [f64; 3];
     fn fire_ticks(&self) -> i32;
     fn is_on_fire(&self) -> bool;
     fn fall_distance(&self) -> f64;
     fn block_state(&self, pos: [i32; 3]) -> Option<BlockState>;
     fn push(&mut self, delta: [f64; 3]) -> bool;
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool;
     fn make_stuck_in_block(&mut self, speed_multiplier: [f64; 3]) -> bool;
     fn reset_fall_distance(&mut self);
     fn set_remaining_fire_ticks(&mut self, ticks: i32);
@@ -639,7 +639,7 @@ mod tests {
         fn position(&self) -> [f64; 3] {
             [0.0, 64.0, 0.0]
         }
-        fn velocity(&self) -> [f64; 3] {
+        fn delta_movement(&self) -> [f64; 3] {
             [0.0, 0.0, 0.0]
         }
         fn fire_ticks(&self) -> i32 {
@@ -658,7 +658,7 @@ mod tests {
             self.log.push(format!("push:{}", delta[0]));
             true
         }
-        fn set_velocity(&mut self, _: [f64; 3]) -> bool {
+        fn set_delta_movement(&mut self, _: [f64; 3]) -> bool {
             true
         }
         fn make_stuck_in_block(&mut self, _: [f64; 3]) -> bool {

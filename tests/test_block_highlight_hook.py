@@ -70,11 +70,12 @@ impl Extra {
     }
 }
 
-struct Mob { id: u32, extra: Extra }
+struct Core { id: u32 }
+struct Mob { core: Core, extra: Extra }
 struct MobIndex;
 impl MobIndex {
     fn find_ref(&self, mobs: &[Mob], id: u32) -> Option<usize> {
-        mobs.iter().position(|m| m.id == id)
+        mobs.iter().position(|m| m.core.id == id)
     }
 }
 

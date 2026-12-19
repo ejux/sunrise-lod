@@ -176,10 +176,7 @@ class Reader:
         return point
 
     def parse(self):
-        schema = HEADER
-        if self.next_kind() == 'H' and self.lines[self.index].count('\t') == len(HEADER) + len(DISTANCES):
-            schema = {**HEADER, **DISTANCES}
-        header = self.read('H', schema)
+        header = self.read('H', {**HEADER, **DISTANCES})
         points = []
         while self.next_kind() == 'P':
             points.append(self.point(points[-1] if points else None))
@@ -290,8 +287,8 @@ def point_differences(left, right):
 
 def compare(left, right, ignored=()):
     for name in ('script_sha256', 'fixture_sha256', *DISTANCES):
-        a, b = left.header.fields.get(name), right.header.fields.get(name)
-        if a is not None and b is not None and a != b:
+        a, b = left.header.fields[name], right.header.fields[name]
+        if a != b:
             raise InvalidTranscript(f'{right.path}:1: {name} {b} does not match {left.path}:1 ({a})')
 
     groups = {name: {'ignored': name in ignored, 'differing_points': 0, 'unknown_values': 0,

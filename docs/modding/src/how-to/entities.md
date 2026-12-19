@@ -27,13 +27,13 @@ the normal save rules; neither call alters an existing snapshot, and both keep t
 would save with. To omit a vehicle and all its passengers, set the flag on the root vehicle, not on a rider.
 The flag follows the live entity across dimensions but is never saved. The setter returns `Ok(false)` for players, dragon parts and handles that do not resolve in the current level.
 
-`EntityRef::set_on_ground(host, grounded)` is a server write to a live body's ground flag. Passing `true`
+`EntityRef::set_on_ground(host, grounded)` writes a live body's ground flag on either logical side (`HostSideMut`). Passing `true`
 checks for a supporting block under the current footprint, without moving the entity. The first miss
 keeps its prior support; another miss clears it. Passing `false` clears support immediately. Use
 `entity.on_ground(host)` to read the flag and `entity.on_block(host)` to read the block position vanilla
-uses for contact. If the support check cannot finish, the call returns `Unavailable`: the new flag takes
+uses for contact. If the support check cannot finish, the call returns `Err(MoveWriteError::Unavailable)`: the new flag takes
 effect, but the previous supporting block stays recorded. This write does not apply landing effects or
-change velocity or fall distance.
+change velocity or fall distance, and sends no packet.
 
 Use `entity.visit_parts(host, &mut visitor)` to visit the entities of a multipart body, not the mod API's
 behaviour Parts. It visits the ender dragon's children in `EnderDragon.getSubEntities` order. The visitor

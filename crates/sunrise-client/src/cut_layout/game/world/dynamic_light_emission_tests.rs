@@ -152,7 +152,10 @@ fn prepare_lights_root() -> (std::path::PathBuf, Depth, Arc<AtomicU8>) {
     .into();
     mod_platform::__private::install(mods.clone());
     sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
-    let base = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
+    let base = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::STREAMING_INPUTS,
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+    ]);
     let root = sunrise_gameplay_common::game::mods::content_root(&base, &Default::default())
         .unwrap()
         .prepared()
@@ -562,7 +565,7 @@ fn a_full_read_prepares_a_saved_columns_dynamic_light() {
 }
 
 /// `check_light` asks a declared block's part again once at the next update however often it
-/// is called, and asks nothing of an undeclared block; it is refused on a client and for another
+/// is called, and asks nothing of an undeclared block; on a server it is refused for another
 /// dimension's handle. A server's light update asks a client's part again, for the changed
 /// sections only.
 #[test]
@@ -652,6 +655,242 @@ fn a_light_update_asks_the_part_again_on_the_client() {
             assert_eq!(answer(game, 70), Some(3));
         },
     );
+}
+
+/// On a client, arriving chunk data installs block entities before asking `light_emission`,
+/// and `LevelRef::check_light` re-asks the client's part from synced block-entity data and
+/// relights locally without sending anything to the server.
+#[test]
+#[ignore = "daily"]
+fn client_chunk_arrival_and_check_light_relight_from_synced_block_entity_data() {
+    use std::time::Duration;
+    use sunrise_core::nbt::Tag;
+    use sunrise_protocol::{
+        chunk::{BlockEntityInfo, ChunkData, LightData},
+        connection::Connection,
+        packets::play::LevelChunkWithLight,
+        registry::Ids,
+    };
+
+    const COPYCAT: &str = "synced_lights:copycat";
+
+    if run_fresh_cases(
+        "cut_layout::game::dynamic_light_emission_tests::client_chunk_arrival_and_check_light_relight_from_synced_block_entity_data",
+        "SUNRISE_DYNAMIC_LIGHT_CHILD",
+        &["client"],
+    ) {
+        return;
+    }
+
+    #[derive(Clone, Default)]
+    struct CopycatPart(Arc<Mutex<Vec<LightAsk>>>);
+
+    impl CopycatPart {
+        fn take(&self) -> Vec<[i32; 3]> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+                .into_iter()
+                .map(|(_, pos)| pos)
+                .collect()
+        }
+    }
+
+    #[mod_api::sunrise_part]
+    impl BlockPart for CopycatPart {
+        fn light_emission(&self, host: &dyn Host, event: &mut LightEmissionEvent) -> Option<u8> {
+            let pos = [event.pos.x, event.pos.y, event.pos.z];
+            self.0.lock().unwrap().push((event.dimension, pos));
+            let level = host.level(event.dimension.key().id())?;
+            let entity = host.block_entity(level, pos)?;
+            let data = entity.data(host)?;
+            match data.get(&"emission".into()) {
+                Some(Tag::Int(value)) => u8::try_from(*value).ok(),
+                _ => None,
+            }
+        }
+    }
+
+    struct SyncedLights(CopycatPart);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for SyncedLights {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let key = r.block_key(COPYCAT);
+            r.block_part(key, self.0.clone());
+            r.block_entity_type("copycat").blocks(&[COPYCAT]).build();
+        }
+
+        fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+            let mut block = mod_api::Block::new(COPYCAT, "minecraft:glass");
+            block.properties.light = Some(0);
+            block.properties.dynamic_light = Some(true);
+            event.register(block).unwrap();
+        }
+    }
+
+    let part = CopycatPart::default();
+    let mods: Mods = vec![ModEntry::new(
+        "synced_lights",
+        Box::new(SyncedLights(part.clone())),
+    )]
+    .into();
+    mod_platform::__private::install(mods.clone());
+    sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+    let base = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::STREAMING_INPUTS,
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+    ]);
+    let root = sunrise_gameplay_common::game::mods::content_root(&base, &Default::default())
+        .unwrap()
+        .prepared()
+        .to_path_buf();
+
+    let emission_tag = |value: i32| Tag::Compound([("emission".into(), Tag::Int(value))].into());
+
+    with_game_role_client(root, ExecutionRole::Client, |game| {
+        let server_pipe = logged_client(game);
+        let (mut server_reader, _server_writer) = Connection::local(server_pipe).split();
+        server_reader
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        // Drain the login handshake packets connect_local wrote before play.
+        while server_reader.recv().is_ok() {}
+        assert!(!server_reader.peer_closed());
+
+        game.client.title.0 = None;
+        game.client.streaming.paused = false;
+        game.client.streaming.remote = true;
+        game.native_lifecycle.begin_open(None);
+        let remote = game.client.remote.as_mut().unwrap();
+        remote.level = "synced_lights:remote".into();
+        remote.level_key = mod_api::__private::dimension_key(&remote.level);
+        Arc::make_mut(&mut remote.builtin).registries.insert(
+            "minecraft:block_entity_type".into(),
+            Ids::from_names(vec![COPYCAT.into()]),
+        );
+        let format = remote.chunk_format.clone();
+        let level = game.level("synced_lights:remote").unwrap();
+
+        let copycat = game.pack.assets.registry.default_state(COPYCAT).unwrap();
+        assert!(game.pack.chunk_context.light.is_dynamic(copycat.0));
+
+        // 1. Chunk arrival installs the block entity and its update tag before asking light_emission.
+        let pos = [1, 64, 2];
+        let mut column = Chunk::empty(0, 0);
+        column.set(1, 64, 2, copycat.0);
+        column.lit = true;
+        column.light_loaded = true;
+        let packet = LevelChunkWithLight {
+            x: 0,
+            z: 0,
+            chunk: ChunkData {
+                heightmaps: Vec::new(),
+                buffer: Vec::new(),
+                block_entities: vec![BlockEntityInfo {
+                    packed_xz: (1 << 4) | 2,
+                    y: 64,
+                    kind: 0,
+                    tag: emission_tag(12),
+                }],
+            },
+            light: LightData {
+                sky_mask: Vec::new(),
+                block_mask: Vec::new(),
+                empty_sky_mask: Vec::new(),
+                empty_block_mask: Vec::new(),
+                sky: Vec::new(),
+                block: Vec::new(),
+            },
+        };
+        game.remote_chunk(&packet, Some((&format, Ok(column))));
+        assert_eq!(
+            part.take(),
+            [pos],
+            "chunk arrival asks after block entity loads"
+        );
+        assert_eq!(answer(game, 64), Some(12));
+        let host: &dyn Host = game;
+        let entity = host.block_entity(level, pos).expect("synced block entity");
+        assert_eq!(
+            entity
+                .data(host)
+                .and_then(|d| d.get(&"emission".into()).cloned()),
+            Some(Tag::Int(12))
+        );
+
+        // 2. Synced block-entity data changes; check_light re-asks and relights locally on update.
+        game.remote_block_entity_data(
+            pos,
+            0,
+            BlockEntityDataSource::UpdatePacket,
+            &emission_tag(15),
+        );
+        assert!(part.take().is_empty());
+        assert_eq!(answer(game, 64), Some(12));
+
+        // Both &mut dyn ClientHost and &mut HostSide::Client work and deduplicate before update.
+        {
+            let client: &mut dyn ClientHost = game;
+            assert!(level.check_light(client, pos));
+
+            let stale =
+                LevelRef::with_generation(level.epoch(), level.dimension(), level.generation() + 1);
+            assert!(!stale.check_light(client, pos), "stale handle");
+            let foreign = LevelRef::new(level.epoch(), DimensionKey::NETHER);
+            assert!(!foreign.check_light(client, pos), "foreign level");
+            assert!(!level.check_light(client, [32, 64, 32]), "unloaded chunk");
+            assert!(
+                !level.check_light(client, [1, 320, 2]),
+                "outside build height"
+            );
+
+            let mut side = HostSide::Client(client);
+            assert!(level.check_light(&mut side, pos));
+        }
+        assert_eq!(
+            game.world.light_edits,
+            [((1, 64, 2), copycat.0, copycat.0)],
+            "repeated checks queue one local edit"
+        );
+        assert!(part.take().is_empty(), "asked on the next update");
+
+        game.client_update_world();
+        assert_eq!(part.take(), [pos]);
+        assert_eq!(answer(game, 64), Some(15));
+        assert_eq!(level.brightness(game, LightLayer::Block, pos), Some(15));
+        assert_eq!(
+            level.brightness(game, LightLayer::Block, [2, 64, 2]),
+            Some(14),
+            "relight propagates to neighbouring air"
+        );
+        assert!(
+            server_reader.recv().is_err() && !server_reader.peer_closed(),
+            "client check_light sends nothing to the server"
+        );
+
+        // 3. Darkening synced data and calling check_light darkens stored light back to 0.
+        game.remote_block_entity_data(
+            pos,
+            0,
+            BlockEntityDataSource::UpdatePacket,
+            &emission_tag(0),
+        );
+        {
+            let mut side = HostSide::Client(game);
+            assert!(level.check_light(&mut side, pos));
+        }
+        game.client_update_world();
+        assert_eq!(part.take(), [pos]);
+        assert_eq!(answer(game, 64), Some(0));
+        assert_eq!(level.brightness(game, LightLayer::Block, pos), Some(0));
+        assert_eq!(
+            level.brightness(game, LightLayer::Block, [2, 64, 2]),
+            Some(0)
+        );
+        assert!(
+            server_reader.recv().is_err() && !server_reader.peer_closed(),
+            "client check_light still sends nothing to the server"
+        );
+    });
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;

@@ -217,7 +217,7 @@ fn a_break_effect_follows_only_an_applied_break() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .ai
                 .jumping
@@ -231,7 +231,7 @@ fn a_break_effect_follows_only_an_applied_break() {
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .ai
             .jumping = false;
@@ -241,7 +241,7 @@ fn a_break_effect_follows_only_an_applied_break() {
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .ai
             .jumping = false;
@@ -293,7 +293,7 @@ fn an_enderman_does_not_take_a_changed_block() {
         game.entities
             .mobs
             .iter_mut()
-            .find(|m| m.id == id)
+            .find(|m| m.core.id == id)
             .unwrap()
             .extra
             .carried = Some(stone);
@@ -308,7 +308,7 @@ fn an_enderman_does_not_take_a_changed_block() {
             game.entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .unwrap()
                 .extra
                 .carried

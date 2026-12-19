@@ -241,12 +241,12 @@ pub fn link(mobs: &mut JoinList<Mob>, rider: u32, vehicle: u32) {
     if rider == vehicle {
         return;
     }
-    if let Some(m) = mobs.iter_mut().find(|m| m.id == rider) {
+    if let Some(m) = mobs.iter_mut().find(|m| m.core.id == rider) {
         super::shulker::on_start_riding(m);
         m.extra.mount = Some(vehicle);
         m.extra.passenger = true;
     }
-    if let Some(m) = mobs.iter_mut().find(|m| m.id == vehicle)
+    if let Some(m) = mobs.iter_mut().find(|m| m.core.id == vehicle)
         && m.extra.rider.is_none()
     {
         m.extra.rider = Some(rider);
@@ -267,7 +267,7 @@ pub fn can_add_passenger(v: &Mob, aboard: usize) -> bool {
 fn top_passenger(mobs: &[Mob], vehicle: u32, counter: i32) -> u32 {
     let first = mobs
         .iter()
-        .find(|m| m.id == vehicle)
+        .find(|m| m.core.id == vehicle)
         .and_then(|m| m.extra.rider);
     match first {
         Some(passenger) if counter != 1 => top_passenger(mobs, passenger, counter - 1),
@@ -282,15 +282,15 @@ fn top_passenger(mobs: &[Mob], vehicle: u32, counter: i32) -> u32 {
 pub fn start_riding(mobs: &mut JoinList<Mob>, rider: u32, vehicle: u32) -> bool {
     // `Shulker.startRiding` puts its attach face back before the ride is
     // decided, so a shulker that is refused still ends up lid up.
-    if let Some(m) = mobs.iter_mut().find(|m| m.id == rider) {
+    if let Some(m) = mobs.iter_mut().find(|m| m.core.id == rider) {
         super::shulker::on_start_riding(m);
     }
-    let Some(r) = mobs.iter().find(|m| m.id == rider) else {
+    let Some(r) = mobs.iter().find(|m| m.core.id == rider) else {
         return false;
     };
     let on_hoglin = mobs
         .iter()
-        .any(|m| m.id == vehicle && m.species() == Species::Hoglin);
+        .any(|m| m.core.id == vehicle && m.species() == Species::Hoglin);
     let vehicle = if r.species() == Species::Piglin && r.is_baby() && on_hoglin {
         top_passenger(mobs, vehicle, MAX_PASSENGERS_ON_ONE_HOGLIN)
     } else {
@@ -303,12 +303,15 @@ pub fn start_riding(mobs: &mut JoinList<Mob>, rider: u32, vehicle: u32) -> bool 
     // its vehicle.
     let mut up = Some(vehicle);
     while let Some(v) = up {
-        up = mobs.iter().find(|m| m.id == v).and_then(|m| m.extra.mount);
+        up = mobs
+            .iter()
+            .find(|m| m.core.id == v)
+            .and_then(|m| m.extra.mount);
         if up == Some(rider) {
             return false;
         }
     }
-    let Some(v) = mobs.iter().find(|m| m.id == vehicle) else {
+    let Some(v) = mobs.iter().find(|m| m.core.id == vehicle) else {
         return false;
     };
     let count = usize::from(v.rider.is_some())
@@ -461,7 +464,7 @@ pub fn drive(m: &mut Mob, w: &MobWorld) {
         ranged(seen.species) && m.distance_sqr(t.position) < RANGED_DISTANCE * RANGED_DISTANCE;
     if close {
         m.nav_stop();
-    } else if m.ai.nav.is_done() || (m.age + m.id).is_multiple_of(10) {
+    } else if m.ai.nav.is_done() || (m.age + m.core.id).is_multiple_of(10) {
         m.nav_move_to_entity(w, [t.position.x, t.position.y, t.position.z], 0, 1.0);
     }
 }
@@ -479,7 +482,10 @@ pub fn controls_vehicle(
     player_aboard: bool,
     non_controlling: bool,
 ) -> bool {
-    !vehicle.no_ai && !player_aboard && !non_controlling && vehicle.extra.rider == Some(rider.id)
+    !vehicle.no_ai
+        && !player_aboard
+        && !non_controlling
+        && vehicle.extra.rider == Some(rider.core.id)
 }
 /// Whether a mob rider takes its mob vehicle's `yBodyRot` each tick, as
 /// 26.3 does in `AbstractHorse.positionRider` and `Chicken.positionRider`
@@ -569,7 +575,7 @@ impl super::LiveMobs for LiveOthers<'_> {
             .chain(self.between)
             .chain(self.after)
             .chain(self.vehicle)
-            .find(|mob| mob.id == id)
+            .find(|mob| mob.core.id == id)
     }
 
     fn for_each(&self, visitor: &mut dyn FnMut(&Mob)) {
@@ -829,12 +835,12 @@ fn tick_with<R>(
             let Some(vehicle) = mobs[owner]
                 .extra
                 .mount
-                .and_then(|id| mobs.iter().position(|m| m.id == id))
+                .and_then(|id| mobs.iter().position(|m| m.core.id == id))
             else {
                 break;
             };
             if vehicle == index
-                || controller(&mobs[vehicle], w).is_none_or(|r| r.id != mobs[owner].id)
+                || controller(&mobs[vehicle], w).is_none_or(|r| r.id != mobs[owner].core.id)
             {
                 break;
             }
@@ -1027,8 +1033,8 @@ mod tests {
     fn retained_controller_disables_goals_without_becoming_a_target() {
         let mut vehicle = of(71, Species::Spider);
         let mut rider = of(72, Species::Skeleton);
-        rider.extra.mount = Some(vehicle.id);
-        vehicle.extra.rider = Some(rider.id);
+        rider.extra.mount = Some(vehicle.core.id);
+        vehicle.extra.rider = Some(rider.core.id);
         let custom = std::sync::Arc::make_mut(&mut rider.kind);
         custom.id = "test:custom_rider".into();
         // Its place in the one-type registry the tags below bind, as a content type's is set
@@ -1051,8 +1057,11 @@ mod tests {
                 };
                 drive(&mut vehicle, &w);
                 assert_eq!(vehicle.ai.goals.disabled & CONTROLLED, CONTROLLED);
-                assert!(w.seen(rider.id).is_none());
-                assert!(w.target_info(super::super::Who::Mob(rider.id)).is_none());
+                assert!(w.seen(rider.core.id).is_none());
+                assert!(
+                    w.target_info(super::super::Who::Mob(rider.core.id))
+                        .is_none()
+                );
                 assert_eq!(w.others_near(vehicle.bounds()).count(), 0);
 
                 let mut items = crate::items::Items::empty();
@@ -1076,7 +1085,7 @@ mod tests {
                 vehicle.extra.rider = None;
                 drive(&mut vehicle, &w);
                 assert_eq!(vehicle.ai.goals.disabled & CONTROLLED, 0);
-                vehicle.extra.rider = Some(rider.id);
+                vehicle.extra.rider = Some(rider.core.id);
                 vehicle.no_ai = true;
                 drive(&mut vehicle, &w);
                 assert_eq!(vehicle.ai.goals.disabled & CONTROLLED, 0);
@@ -1099,7 +1108,7 @@ mod tests {
             .zip(["minecraft:pillager", "minecraft:zombie"])
             .enumerate()
         {
-            rider.extra.mount = Some(ravager.id);
+            rider.extra.mount = Some(ravager.core.id);
             let kind = std::sync::Arc::make_mut(&mut rider.kind);
             kind.id = id.into();
             kind.flags.entity_tag_slot = Some(slot);
@@ -1145,7 +1154,7 @@ mod tests {
                         items: Some(&items),
                         ..w.clone()
                     };
-                    ravager.extra.rider = Some(riders[rider].id);
+                    ravager.extra.rider = Some(riders[rider].core.id);
                     drive(&mut ravager, &w);
                     let off = ravager.ai.goals.disabled & CONTROLLED == CONTROLLED;
                     assert_eq!(!off, steers, "{members:?}, rider {}", ids[rider]);
@@ -1370,7 +1379,7 @@ mod tests {
                 let offset = vehicle_attachment(&rider, vehicle.width());
                 assert_eq!(offset, 0.0);
                 assert_eq!(
-                    seat(attachment, offset, vehicle.position, vehicle.yaw),
+                    seat(attachment, offset, vehicle.core.position, vehicle.yaw),
                     Vec3::new(4.5, 200.0 + expected, 4.5)
                 );
             }

@@ -195,7 +195,7 @@ def main():
     template = (sdk / sdk_tools.TEMPLATE).read_text()
     (shipped / "main.rs").write_text(template.replace("/* MOD_ENTRIES */", '        "probe" => mod_0::hooks,\n').replace(
         "/* BUILT_MODS */",
-        '    mod_api::__private::native::BuiltMod { id: "probe", version: "0.1.0", side: mod_api::Side::Both, builtin: false },\n'))
+        '    mod_api::__private::native::BuiltMod { id: "probe", version: "0.1.0", side: mod_api::Side::Both },\n'))
     shipped_exe = shipped / ("sunrise-client.exe" if windows else "sunrise-client")
     subprocess.run([*route, "--crate-type", "bin", "--crate-name", "sunrise_native_game",
                     *extern("sunrise_client"), *extern("sunrise_mod_host"), *extern("mod_api"), *extern("sunrise_mod_package"),

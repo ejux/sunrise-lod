@@ -19,11 +19,12 @@ where
 pub type EntityProvider<T, C = ()> = dyn EntityCapabilityProvider<T, C>;
 
 impl HookParts {
-    pub(crate) fn entity<'k>(
+    pub(crate) fn entity_key(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        key: Option<crate::EntityTypeKey>,
     ) -> &[Attached<dyn EntityPart>] {
-        attached(&self.entities, id)
+        key.and_then(|key| self.entity_keys.get(key.0 as usize))
+            .map_or(&[], Vec::as_slice)
     }
 }
 

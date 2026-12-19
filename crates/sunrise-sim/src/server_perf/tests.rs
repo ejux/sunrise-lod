@@ -1248,6 +1248,7 @@ fn live_capture_retries_deferred_strings_in_order() {
     use std::io::{self, Write};
     use std::sync::mpsc;
     use std::time::Duration;
+    use sunrise_perf::follow::{Entry, Follower};
 
     struct NotifyingDisk(Vec<u8>, mpsc::Sender<()>);
     impl Write for NotifyingDisk {
@@ -1285,17 +1286,37 @@ fn live_capture_retries_deferred_strings_in_order() {
     let second = session.strings.intern("deferred second");
     session.entries();
     assert_eq!(session.pending_strings.len(), 2);
+    let before = tx.dropped(S::Server);
+    assert!(perf.memory_snapshot(0.05, "deferred first", &[("deferred second".into(), 1.0)]));
+    assert_eq!(tx.dropped(S::Server), before + 1);
 
     begin.send(()).unwrap();
-    for _ in 0..3 {
+    for _ in 0..8 {
         writes.recv_timeout(Duration::from_secs(1)).unwrap();
     }
     perf.tick(0.1, 1.0, None, WorldCounts::default, Vec::new);
     assert!(perf.session.as_ref().unwrap().pending_strings.is_empty());
+    assert!(perf.memory_snapshot(0.15, "deferred first", &[("deferred second".into(), 2.0)]));
     stop(&mut perf, 0.2, R::Normal).unwrap().unwrap();
     drop(perf);
     drop(tx);
-    let capture = sunrise_perf::read_capture(&writer.finish().unwrap().0).unwrap();
+    let bytes = writer.finish().unwrap().0;
+    let capture = sunrise_perf::read_capture(&bytes).unwrap();
+    assert!(capture.stop[0].overhead.as_ref().unwrap().dropped_messages > before);
+    assert_eq!(capture.memory.len(), 1);
+    assert_eq!(capture.memory[0].value_mb, [2.0]);
+    let mut definitions = Vec::new();
+    for entry in Follower::new().push(&bytes).unwrap() {
+        match entry {
+            Entry::Field(Field::String(entry)) => definitions.push(entry.id),
+            Entry::Field(Field::Memory(snapshot)) => {
+                assert_eq!(snapshot.label, first);
+                assert_eq!(snapshot.path, [second]);
+                assert!(definitions.contains(&first) && definitions.contains(&second));
+            }
+            _ => {}
+        }
+    }
     assert_eq!(text(&capture, first), "deferred first");
     assert_eq!(text(&capture, second), "deferred second");
     let ids: Vec<_> = capture.strings.iter().map(|entry| entry.id).collect();
@@ -1359,4 +1380,38 @@ fn integrated_capture_separates_waited_and_unmeasured_cpu_time() {
             .iter()
             .any(|span| span.cpu_unmeasured)
     );
+}
+
+/// #7287: a capture that asks for stack samples on a platform with no sampler backend (every one
+/// but Linux) records why in the file, instead of leaving the side silently without samples. One
+/// that asks for none says nothing. Not on Linux: there a test thread is one the sampler takes, so
+/// the capture would start a real process-wide sampler instead of reaching the warning.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn samples_no_sampler_can_take_are_named_in_the_capture() {
+    use sunrise_perf_format::v1::WarningCode;
+    let scratch = Scratch::new("sampler-unavailable");
+    let warned = |samples: bool| {
+        let mut perf = ServerPerf::new(0.0, 250.0);
+        run(&mut perf, 0, 1, 20, &[]);
+        let mut asked = options(1.0);
+        asked.samples = samples;
+        asked.sampler.all_threads = true;
+        perf.start_capture(1.0, &scratch.0, asked).unwrap();
+        run(&mut perf, 1, 2, 20, &[]);
+        let saved = stop(&mut perf, 2.0, R::Normal).unwrap().unwrap();
+        let c = read(&saved.path);
+        assert!(c.samples.is_empty(), "no sampler took samples here");
+        c.warnings
+            .iter()
+            .filter(|w| w.code() == WarningCode::SamplerUnavailable)
+            .map(|w| (w.side(), w.t))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warned(true),
+        [(S::Server, 0.0)],
+        "asked for, none could start"
+    );
+    assert!(warned(false).is_empty(), "not asked for");
 }

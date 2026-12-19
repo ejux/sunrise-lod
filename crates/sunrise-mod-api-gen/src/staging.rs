@@ -128,6 +128,32 @@ pub fn stage_with_layout(
         }
     }
     functions.trait_slots = replace.trait_slots.clone();
+    let lower_trait_crates: std::collections::BTreeSet<&str> = functions
+        .trait_slots
+        .values()
+        .filter_map(|slot| slot.installer_module.split("::").next())
+        .filter(|krate| layout.domain(krate).is_none())
+        .collect();
+    functions.staged_declarations = internals
+        .entries
+        .iter()
+        .filter(|entry| {
+            !entry.shape_only
+                && matches!(
+                    entry.kind,
+                    "fn" | "struct" | "enum" | "const" | "static" | "type" | "trait" | "mod"
+                )
+        })
+        .filter(|entry| {
+            let Some((module, _)) = entry.path.rsplit_once("::") else {
+                return false;
+            };
+            let krate = module.split("::").next().unwrap_or_default();
+            lower_trait_crates.contains(krate)
+                && functions.crates[krate].modules.contains_key(module)
+        })
+        .map(|entry| entry.path.clone())
+        .collect();
     let refused_by_reason = functions.refusal_counts();
     eprintln!(
         "function index: installers={}, selectable={}, refused={}",

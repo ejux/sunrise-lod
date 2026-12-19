@@ -12,7 +12,10 @@
 //! still refuses it.
 use sunrise_protocol::{
     attachment_sync, collider_sync, connection_groups, general_entity,
-    packets::custom_payload::{CAULDRON_ENTRIES_CHANNEL, CAULDRON_USE_CHANNEL},
+    packets::custom_payload::{
+        CAULDRON_ENTRIES_CHANNEL, CAULDRON_USE_CHANNEL, DATA_MAP_KNOWN_CHANNEL,
+        DATA_MAP_KNOWN_REPLY_CHANNEL, DATA_MAP_SYNC_CHANNEL,
+    },
     payload_negotiation::{Error, Flow, ManifestBuilder, Phase, RegistrationPhase},
 };
 
@@ -60,6 +63,24 @@ pub(super) const DECLARATIONS: &[Declaration] = &[
         phase: Phase::Play,
         id: CAULDRON_USE_CHANNEL,
         flow: Flow::Bidirectional,
+        version: "1",
+    },
+    Declaration {
+        phase: Phase::Configuration,
+        id: DATA_MAP_KNOWN_CHANNEL,
+        flow: Flow::ToClient,
+        version: "1",
+    },
+    Declaration {
+        phase: Phase::Configuration,
+        id: DATA_MAP_KNOWN_REPLY_CHANNEL,
+        flow: Flow::ToServer,
+        version: "1",
+    },
+    Declaration {
+        phase: Phase::Play,
+        id: DATA_MAP_SYNC_CHANNEL,
+        flow: Flow::ToClient,
         version: "1",
     },
 ];

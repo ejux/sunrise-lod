@@ -64,6 +64,39 @@ vehicle, forced or not, as vanilla's `startRiding` callers and `/ride` do.
 - A player's save keeps no passengers. A mob riding a player gets off before a save, so it is saved standing where it
   is, and it doesn't ride the player after a reload.
 
+## Placing the passengers of your own vehicle
+
+Vanilla's `Entity.positionRider(Entity, MoveFunction)` is where a vehicle class decides where each of its
+passengers stands; Create's seats and contraptions override it. A mod does the same for a general entity type it
+declares, with an entity part's `rider_position`:
+
+```rust,ignore
+#[mod_api::sunrise_part]
+impl EntityPart for Seat {
+    fn rider_position(
+        &self,
+        host: &dyn Host,
+        event: &mut RiderPositionEvent,
+    ) -> Option<[f64; 3]> {
+        // `event.vehicle` and `event.passenger` are handles; read the rest through `host`.
+        let at = event.vehicle.position(host)?;
+        Some([at[0] + 0.6, at[1] + 0.4, at[2]])
+    }
+}
+```
+
+- **Where it is asked.** Where Sunrise seats a passenger of that vehicle (a mob, a general entity or a player),
+  on the server's tick and on a client's own simulation, once per tick as vanilla's `positionRider` is; a renderer
+  interpolates between ticks. Both sides compute the answer, so a part that places a player needs its mod
+  on both sides and answers from what both know that tick; the server keeps vanilla's movement checks and its
+  position wins.
+- **What it answers.** The passenger's world position (its feet), used as it is. `None` keeps vanilla's
+  placement (the vehicle's passenger attachment turned by its yaw, less the rider's own vehicle attachment). A
+  component that is not finite is refused, and vanilla's placement stands for that call.
+- **Who may attach it.** Only the mod that declares the vehicle type. A `rider_position` part another mod attaches
+  to that type, or any mod attaches to a vanilla type, refuses the load. A type with no part, and every vanilla
+  vehicle, keeps vanilla's placement.
+
 ## Mounting other vehicles and refusal causes
 
 `EntityRef::start_riding(host, vehicle, force)` seats a player, mob or declared general entity on

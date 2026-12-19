@@ -113,12 +113,7 @@ impl crate::game::ServerGame<'_> {
             let at = [pos.0, pos.1, pos.2];
             let mut tag = saved_entity(&self.common.world, at)?;
             let mut item = tag.get("item").and_then(save::item_from_nbt)?;
-            let taken = count.min(item.count);
-            let out = ItemStack {
-                count: taken,
-                ..item.clone()
-            };
-            item.count -= taken;
+            let out = item.split_off(count);
             Self::set_pot_slot(
                 self.common.res.items(),
                 &mut tag,
@@ -130,12 +125,7 @@ impl crate::game::ServerGame<'_> {
         self.containers().get(view, slot)?;
         let target = self.slot_mut_at(view, slot)?;
         let current = target.as_mut()?;
-        let taken = count.min(current.count);
-        let out = ItemStack {
-            count: taken,
-            ..current.clone()
-        };
-        current.count -= taken;
+        let out = current.split_off(count);
         if current.count == 0 {
             *target = None;
         }

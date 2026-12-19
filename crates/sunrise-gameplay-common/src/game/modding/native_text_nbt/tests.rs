@@ -205,3 +205,59 @@ fn compact_output_uses_the_persistent_field_defaults() {
         ))
     );
 }
+
+/// A text player object's `properties` go through `ExtraCodecs.PROPERTY_MAP`
+/// (`profile_lookup::property_map_nbt`), and this decode keeps only a profile
+/// the codec accepts whole. Literal cases from the 26.3 codec: the old map
+/// form, an empty typed array as a map value (`NbtOps.getList` reads it as an
+/// empty list), and each refusal.
+#[test]
+fn player_object_properties_decode_as_the_profile_codec_reads_them() {
+    let reg = Registries::default();
+    let codec = codec(&reg);
+    let read = |properties: &str| {
+        let input = snbt(&format!(
+            "{{type:'object',object:'player',player:{{name:'Alex',properties:{properties}}}}}"
+        ));
+        let text = codec.read(&input).unwrap()?;
+        let TextContent::Object(TextObject::Player { profile, .. }) = &text.content else {
+            panic!("not a player object: {properties}");
+        };
+        Some(
+            profile
+                .properties
+                .iter()
+                .map(|p| (p.name.clone(), p.value.clone(), p.signature.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let property = |name: &str, value: &str, signature: Option<&str>| {
+        (
+            name.to_owned(),
+            value.to_owned(),
+            signature.map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        read("{textures:['v']}"),
+        Some(vec![property("textures", "v", None)])
+    );
+    assert_eq!(read("{textures:[B;]}"), Some(vec![]));
+    assert_eq!(read("{textures:[B;1b]}"), None);
+    let seventeen: Vec<String> = (0..17)
+        .map(|i| format!("{{name:'p{i}',value:'x'}}"))
+        .collect();
+    assert_eq!(read(&format!("[{}]", seventeen.join(","))), None);
+    assert_eq!(
+        read(&format!(
+            "[{{name:'textures',value:'{}'}}]",
+            "a".repeat(32768)
+        )),
+        None
+    );
+    assert_eq!(read("[{name:'textures',value:'v',signature:1}]"), None);
+    assert_eq!(
+        read("[{name:'textures',value:'v',signature:'s'}]"),
+        Some(vec![property("textures", "v", Some("s"))])
+    );
+}

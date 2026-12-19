@@ -16,6 +16,8 @@ mod tests {
         LevelWriteError, ServerHost, WorldEpoch,
     };
     use std::sync::Arc;
+    use sunrise_client::mesher::{MeshScratch, MeshTables, Mesher, SectionMesh};
+    use sunrise_client_gameplay::game::ClientGame;
     use sunrise_gameplay_common::game::GameGameExt1;
     use sunrise_level::chunk::{Chunk, MIN_Y};
     use sunrise_protocol::{
@@ -32,6 +34,7 @@ mod tests {
         crate::game::client_side::viewed_worlds::tests::client_with_pipe,
         crate::game::client_side::viewed_worlds::tests::close as viewed_close,
         crate::game::client_side::viewed_worlds::tests::column as viewed_column,
+        crate::game::client_side::viewed_worlds::tests::layered,
         crate::game::client_side::viewed_worlds::tests::open as viewed_open,
         crate::game::client_side::viewed_worlds::tests::run as viewed_run,
         sunrise_gameplay::game::native_entity_refs::tests::with_game,
@@ -938,7 +941,269 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn an_appearance_shares_the_group_cell_and_follows_its_lifetime() {
+        if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+            "cut_layout::game::client_side::native_connection_groups::tests::an_appearance_shares_the_group_cell_and_follows_its_lifetime",
+            "SUNRISE_APPEARANCE_LIFETIME_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.world.connection_group_log = Some(Default::default());
+
+            let level = game.level("minecraft:overworld").unwrap();
+            let log_y = state(game, "minecraft:oak_log[axis=y]");
+            let log_x = state(game, "minecraft:oak_log[axis=x]");
+            let stone = state(game, "minecraft:stone");
+            let pos = [2, 64, 3];
+            let presented = mod_api::Appearance {
+                state: stone,
+                faces: 0b00_0100,
+            };
+
+            assert_eq!(
+                level.set_block(game, pos, log_y, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(None));
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(false));
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(2, 64, 3)].into_iter().collect()
+            );
+
+            // The group lives in the same cell: neither write disturbs the other, and the
+            // per-client budget counts one cell.
+            assert_eq!(level.set_connection_group(game, pos, Some(4)), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(game.world.chunks[&(0, 0)].connection_groups.len(), 1);
+            assert_eq!(level.set_connection_group(game, pos, None), Ok(true));
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.set_connection_group(game, pos, Some(4)), Ok(true));
+
+            // Unloaded and out-of-height positions refuse as groups do; a stale handle errors.
+            assert_eq!(
+                level.set_appearance(game, [32, 64, 0], Some(presented)),
+                Ok(false)
+            );
+            assert_eq!(
+                level.set_appearance(game, [2, 9999, 3], Some(presented)),
+                Ok(false)
+            );
+            assert_eq!(level.appearance(game, [32, 64, 0]), Ok(None));
+            let stale = LevelRef::new(WorldEpoch::new(0), level.dimension());
+            assert_eq!(stale.appearance(game, pos), Err(LevelReadError::Stale));
+            assert_eq!(
+                stale.set_appearance(game, pos, Some(presented)),
+                Err(LevelWriteError::Stale)
+            );
+
+            // A same-block state change keeps the cell; another block clears all of it.
+            game.world.connection_group_log.as_mut().unwrap().clear();
+            assert_eq!(
+                level.set_block(game, pos, log_x, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.connection_group(game, pos), Ok(Some(4)));
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+            assert_eq!(
+                level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.appearance(game, pos), Ok(None));
+            assert_eq!(level.connection_group(game, pos), Ok(None));
+            assert!(game.world.chunks[&(0, 0)].connection_groups.is_empty());
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(2, 64, 3)].into_iter().collect()
+            );
+
+            // Clearing an appearance with `None` empties a cell that had only it.
+            assert_eq!(level.set_appearance(game, pos, Some(presented)), Ok(true));
+            assert_eq!(level.set_appearance(game, pos, None), Ok(true));
+            assert!(game.world.chunks[&(0, 0)].connection_groups.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn appearance_transactions_abort_silently_and_commit_with_block_writes() {
+        // The fixture's resource load replaces the process's block namespace table.
+        if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+            "cut_layout::game::client_side::native_connection_groups::tests::appearance_transactions_abort_silently_and_commit_with_block_writes",
+            "SUNRISE_APPEARANCE_TRANSACTIONS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.native_lifecycle.world_open_ready().unwrap();
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.world.connection_group_log = Some(Default::default());
+            let level = game.level("minecraft:overworld").unwrap();
+            let stone = state(game, "minecraft:stone");
+            let glass = state(game, "minecraft:glass");
+            let pos = [4, 64, 4];
+            let first = mod_api::Appearance {
+                state: glass,
+                faces: 0b11_1111,
+            };
+            let second = mod_api::Appearance {
+                state: stone,
+                faces: 0b00_0001,
+            };
+            assert_eq!(
+                level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                Ok(true)
+            );
+            assert_eq!(level.set_appearance(game, pos, Some(first)), Ok(true));
+            game.world.dirty_sections.clear();
+            game.world.connection_group_log.as_mut().unwrap().clear();
+
+            // An aborted write is visible inside and restored silently.
+            game.storage_scope(|game, _| {
+                assert_eq!(level.set_appearance(game, pos, Some(second)), Ok(true));
+                assert_eq!(level.appearance(game, pos), Ok(Some(second)));
+                ((), false)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            assert!(game.world.dirty_sections.is_empty());
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+
+            // An aborted replacement restores the cleared cell silently.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, glass, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                assert_eq!(level.appearance(game, pos), Ok(None));
+                ((), false)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            assert!(game.world.dirty_sections.is_empty());
+            assert!(game.world.connection_group_log.as_ref().unwrap().is_empty());
+
+            // A committed write syncs and remeshes the cell's section.
+            game.storage_scope(|game, _| {
+                assert_eq!(level.set_appearance(game, pos, Some(second)), Ok(true));
+                ((), true)
+            });
+            let sy = (64 - MIN_Y) >> 4;
+            assert_eq!(level.appearance(game, pos), Ok(Some(second)));
+            assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
+            assert_eq!(
+                game.world.connection_group_log.as_ref().unwrap(),
+                &[(4, 64, 4)].into_iter().collect()
+            );
+
+            // A committed replacement followed by a new appearance keeps only the new one.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, glass, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                assert_eq!(level.appearance(game, pos), Ok(None));
+                assert_eq!(level.set_appearance(game, pos, Some(first)), Ok(true));
+                ((), true)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(Some(first)));
+            // A committed replacement alone clears it.
+            game.storage_scope(|game, _| {
+                assert_eq!(
+                    level.set_block(game, pos, stone, BlockUpdateFlags::NONE),
+                    Ok(true)
+                );
+                ((), true)
+            });
+            assert_eq!(level.appearance(game, pos), Ok(None));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn client_applies_appearance_payloads_in_blocks_and_columns() {
+        if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+            "cut_layout::game::client_side::native_connection_groups::tests::client_applies_appearance_payloads_in_blocks_and_columns",
+            "SUNRISE_APPEARANCE_PAYLOADS_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        crate::game::server_side::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "AppearanceClient").unwrap();
+            game.client.remote.as_mut().unwrap().logged_in = true;
+            game.native_lifecycle.world_open_ready().unwrap();
+            negotiate(game, true);
+            let level = game.level("minecraft:overworld").unwrap();
+            let id = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap()
+                .0;
+            let presented = mod_api::Appearance::new(
+                <dyn mod_api::Host>::block_state_id(game, "minecraft:stone").unwrap(),
+                0b10_0010,
+            );
+            let pos = [1, 64, 2];
+            let packet = connection_cell_packet(
+                pos,
+                Some(9),
+                Some(connection_groups::Appearance {
+                    state: id,
+                    faces: presented.faces,
+                }),
+            );
+            let sy = (64 - MIN_Y) >> 4;
+            game.world.dirty_sections.clear();
+            deliver_group_bundle(game, vec![viewed_column(0, 0), packet]);
+            assert_eq!(level.appearance(game, pos), Ok(Some(presented)));
+            assert_eq!(level.connection_group(game, pos), Ok(Some(9)));
+            assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
+
+            // A block update clears the cell with an empty entry.
+            let clear = group_packet(pos, None);
+            let block = game.world.block(1, 64, 2);
+            deliver_group_bundle(
+                game,
+                vec![
+                    C::BlockUpdate(play::BlockUpdate {
+                        pos: [1, 64, 2],
+                        state: block.0 as i32,
+                    }),
+                    clear,
+                ],
+            );
+            assert_eq!(level.appearance(game, [1, 64, 2]), Ok(None));
+            assert_eq!(level.connection_group(game, [1, 64, 2]), Ok(None));
+        });
+    }
+
     fn group_packet(pos: [i32; 3], group: Option<u64>) -> C {
+        connection_cell_packet(pos, group, None)
+    }
+
+    fn connection_cell_packet(
+        pos: [i32; 3],
+        group: Option<u64>,
+        appearance: Option<connection_groups::Appearance>,
+    ) -> C {
         C::CustomPayload(CustomPayload {
             channel: connection_groups::CHANNEL.into(),
             data: Section {
@@ -946,6 +1211,7 @@ mod tests {
                 entries: vec![Entry {
                     cell: Cell::of(pos),
                     group,
+                    appearance,
                 }],
             }
             .encode()
@@ -1137,14 +1403,12 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn received_groups_join_and_unjoin_a_real_mesh_across_the_column_border() {
+    fn with_border_mesher(
+        connect_group: bool,
+        check: impl FnOnce(&mut ClientGame<'_>, &mut Mesher<'_>, &mut MeshScratch),
+    ) {
         use sunrise_assets::resource_source::{Resource, ResourceRoot};
-        use sunrise_client::{
-            graphics::LeafCullingMode,
-            mesher::{MeshScratch, MeshTables, Mesher, SectionMesh},
-        };
+        use sunrise_client::graphics::LeafCullingMode;
         use sunrise_core::biome::BiomeZoom;
 
         let mut resources = None;
@@ -1160,11 +1424,14 @@ mod tests {
                 .write_image_data(&[200, 0, 0, 0, 0, 200])
                 .unwrap();
         }
-        let rule = br#"{
-            "method": "table", "blocks": ["minecraft:stone"], "faces": ["up"],
-            "connect_group": true, "sheet": "test:block/group",
-            "table": {"tests": ["left", "right"], "grid": [2, 1], "tiles": [0, 1, 1, 1]}
-        }"#;
+        // Only the east neighbour (across the column border) can change this tile.
+        let rule = format!(
+            r#"{{
+                "method": "table", "blocks": ["minecraft:stone"], "faces": ["up"],
+                "connect_group": {connect_group}, "sheet": "test:block/group",
+                "table": {{"tests": ["right"], "grid": [2, 1], "tiles": [0, 1]}}
+            }}"#
+        );
         let root = root.with_runtime_textures(
             [
                 (
@@ -1173,7 +1440,7 @@ mod tests {
                 ),
                 (
                     "assets/test/sunrise/connected/group.json".into(),
-                    Resource::bytes(rule.to_vec()),
+                    Resource::bytes(rule.into_bytes()),
                 ),
             ]
             .into_iter()
@@ -1181,7 +1448,8 @@ mod tests {
         );
         let assets = game.pack.assets.clone();
         let render = sunrise_client::assets::RenderAssets::load(&root, &assets).unwrap();
-        assert!(render.connected.has_group_rules());
+        assert!(!render.connected.is_empty());
+        assert_eq!(render.connected.has_group_rules(), connect_group);
         let visibility =
             sunrise_client::models::load_visibility(root.prepared(), assets.registry).unwrap();
         let tables =
@@ -1208,47 +1476,122 @@ mod tests {
             hidden_states: &[],
             part_tables: Default::default(),
         };
-        let mut scratch = MeshScratch::default();
-        let sy = (79 - MIN_Y) >> 4;
-        let top_layer = |game: &sunrise_client_gameplay::game::ClientGame<'_>,
-                         mesher: &mut Mesher<'_>,
-                         scratch: &mut MeshScratch| {
-            let mut region = [[None; 3]; 3];
-            region[1][1] = game.world.chunks.get(&(0, 0)).map(Arc::as_ref);
-            region[1][2] = game.world.chunks.get(&(1, 0)).map(Arc::as_ref);
-            let mesh = mesher.mesh_reusing(&region, sy, SectionMesh::default(), scratch);
-            mesh.solid
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .find(|quad| {
-                    quad.iter().all(|v| v.pos[1] == 16.0)
-                        && quad.iter().any(|v| v.pos[0] == 15.0 && v.pos[2] == 2.0)
-                        && quad.iter().any(|v| v.pos[0] == 16.0 && v.pos[2] == 3.0)
-                })
-                .expect("stone top face at the column edge")[0]
-                .layer
-        };
-        let send_column =
-            |game: &mut sunrise_client_gameplay::game::ClientGame<'_>, cx, local_x| {
+        check(&mut game, &mut mesher, &mut MeshScratch::default());
+    }
+
+    const BORDER_SECTION: i32 = (79 - MIN_Y) >> 4;
+
+    fn border_top_layer(
+        game: &ClientGame<'_>,
+        mesher: &mut Mesher<'_>,
+        scratch: &mut MeshScratch,
+    ) -> u16 {
+        let mut region = [[None; 3]; 3];
+        region[1][1] = game.world.chunks.get(&(0, 0)).map(Arc::as_ref);
+        region[1][2] = game.world.chunks.get(&(1, 0)).map(Arc::as_ref);
+        let mesh = mesher.mesh_reusing(&region, BORDER_SECTION, SectionMesh::default(), scratch);
+        mesh.solid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|quad| {
+                quad.iter().all(|v| v.pos[1] == 16.0)
+                    && quad.iter().any(|v| v.pos[0] == 15.0 && v.pos[2] == 2.0)
+                    && quad.iter().any(|v| v.pos[0] == 16.0 && v.pos[2] == 3.0)
+            })
+            .expect("stone top face at the column edge")[0]
+            .layer
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn received_groups_join_and_unjoin_a_real_mesh_across_the_column_border() {
+        with_border_mesher(true, |game, mesher, scratch| {
+            let send_column = |game: &mut ClientGame<'_>, cx, local_x| {
                 deliver_group_bundle(
                     game,
                     vec![
-                        crate::game::client_side::viewed_worlds::tests::layered(cx, 0, 9),
+                        layered(cx, 0, 9),
                         group_packet([(cx << 4) + local_x, 79, 2], Some(7)),
                     ],
                 );
             };
-        send_column(&mut game, 0, 15);
-        let alone = top_layer(&game, &mut mesher, &mut scratch);
-        send_column(&mut game, 1, 0);
-        let joined = top_layer(&game, &mut mesher, &mut scratch);
-        assert_ne!(alone, joined);
-        game.world.dirty_sections.clear();
-        game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
-            .unwrap();
-        assert!(game.world.dirty_sections.contains(&(0, sy, 0)));
-        assert_eq!(top_layer(&game, &mut mesher, &mut scratch), alone);
+            send_column(game, 0, 15);
+            let alone = border_top_layer(game, mesher, scratch);
+            send_column(game, 1, 0);
+            let joined = border_top_layer(game, mesher, scratch);
+            assert_ne!(alone, joined);
+            game.world.dirty_sections.clear();
+            game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [1, 0] }))
+                .unwrap();
+            assert!(game.world.dirty_sections.contains(&(0, BORDER_SECTION, 0)));
+            assert_eq!(border_top_layer(game, mesher, scratch), alone);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn received_appearance_joins_a_real_mesh_across_the_column_border() {
+        if sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases(
+            "cut_layout::game::client_side::native_connection_groups::tests::received_appearance_joins_a_real_mesh_across_the_column_border",
+            "SUNRISE_APPEARANCE_BORDER_CHILD",
+            &["run"],
+        ) {
+            return;
+        }
+        use mod_api::Direction;
+
+        with_border_mesher(false, |game, mesher, scratch| {
+            game.handle_packet(layered(0, 0, 9)).unwrap();
+            game.handle_packet(layered(1, 0, 9)).unwrap();
+            let stone = game.world.block(15, 79, 2);
+            let registry = game.pack.assets.registry;
+            let dirt = registry.default_state("minecraft:dirt").unwrap();
+            assert_ne!(dirt, stone);
+            let pos = [16, 79, 2];
+            let [x, y, z] = pos;
+            let update = || {
+                C::BlockUpdate(play::BlockUpdate {
+                    pos,
+                    state: dirt.0 as i32,
+                })
+            };
+            game.handle_packet(update()).unwrap();
+            assert_eq!(game.world.block(x, y, z), dirt);
+            let unjoined = border_top_layer(game, mesher, scratch);
+
+            let present = |game: &mut ClientGame<'_>, side: Direction| {
+                deliver_group_bundle(
+                    game,
+                    vec![
+                        update(),
+                        connection_cell_packet(
+                            pos,
+                            None,
+                            Some(connection_groups::Appearance {
+                                state: stone.0,
+                                faces: 1 << side as u8,
+                            }),
+                        ),
+                    ],
+                );
+                assert_eq!(game.world.block(x, y, z), dirt);
+                assert_eq!(game.world.connection_group(x, y, z), None);
+            };
+            // Dirt is east of the drawn stone, so only dirt's west side faces it.
+            present(game, Direction::West);
+            assert_ne!(
+                border_top_layer(game, mesher, scratch),
+                unjoined,
+                "the west-facing appearance joins the stone across the border"
+            );
+            present(game, Direction::East);
+            assert_eq!(
+                border_top_layer(game, mesher, scratch),
+                unjoined,
+                "the east-facing appearance does not face the stone"
+            );
+        });
     }
 
     #[test]

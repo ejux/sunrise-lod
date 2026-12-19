@@ -186,8 +186,8 @@ impl Goal for NearestTarget {
                 }
             }
             prey => {
-                let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
-                let id = m.id;
+                let pos = Vec3::new(m.core.position.x, m.eye_y(), m.core.position.z);
+                let id = m.core.id;
                 let attacker = m.species();
                 for candidate in cx.w.nearby(pos, range, |s| {
                     s.id != id
@@ -361,8 +361,8 @@ impl Goal for HurtByTarget {
         {
             let range = m.attrs.follow_range;
             let species = m.species();
-            let id = m.id;
-            let pos = m.position;
+            let id = m.core.id;
+            let pos = m.core.position;
             // TamableAnimal: its owner (`getOwner`, none for a wild one) and
             // whether it is a pet at all.
             let tamable = m.is_tamable_animal();
@@ -481,7 +481,7 @@ impl AvoidEntity {
         if matches!(self.what, Avoid::Player) {
             let wanted = cx.w.selected_player().is_none_or(|p| {
                 self.player_when.is_none_or(|f| f(m, p))
-                    && (p.position.y - m.position.y).abs() <= max + 3.0
+                    && (p.position.y - m.core.position.y).abs() <= max + 3.0
             });
             // `can_target_player` refuses a player in Peaceful (`spares_players`).
             if !wanted || !m.can_target_player(cx.w, max, true) {
@@ -492,11 +492,11 @@ impl AvoidEntity {
         let Avoid::Species(list) = &self.what else {
             return None;
         };
-        let id = m.id;
-        let y = m.position.y;
+        let id = m.core.id;
+        let y = m.core.position.y;
         let seen_when = self.seen_when;
         let mut hit = None;
-        for s in cx.w.nearby(m.position, max, move |s| {
+        for s in cx.w.nearby(m.core.position, max, move |s| {
             s.id != id
                 && list.contains(&s.species)
                 && seen_when.is_none_or(|f| f(s))

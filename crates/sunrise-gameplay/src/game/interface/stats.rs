@@ -297,7 +297,7 @@ impl crate::game::ServerGame<'_> {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.core.id == id)
                 .map(|m| m.species())
                 .ok_or(())
         });
@@ -325,7 +325,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .boats
                     .iter()
-                    .any(|b| Some(b.id) == self.common.riding)
+                    .any(|b| Some(b.core.id) == self.common.riding)
                 {
                     self.award_custom_stat("boat_one_cm", total)
                 } else if self
@@ -333,7 +333,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .any(|c| Some(c.id) == self.common.riding)
+                    .any(|c| Some(c.core.id) == self.common.riding)
                 {
                     self.award_custom_stat("minecart_one_cm", total)
                 }

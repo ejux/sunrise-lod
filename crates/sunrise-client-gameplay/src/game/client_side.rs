@@ -56,6 +56,10 @@ pub(in crate::game) mod bundles;
 #[path = "interface/camera_hud.rs"]
 pub(in crate::game) mod camera_hud;
 #[cfg(feature = "client")]
+#[cfg(test)]
+#[path = "native_hooks/camera_read_tests.rs"]
+mod camera_read_tests;
+#[cfg(feature = "client")]
 #[path = "network/cauldron_prediction_client.rs"]
 pub(in crate::game) mod cauldron_prediction_client;
 #[cfg(feature = "client")]
@@ -549,6 +553,9 @@ pub(in crate::game) mod native_spectator_shader_tests;
 #[path = "modding/native_terrain_model.rs"]
 pub(in crate::game) mod native_terrain_model;
 #[cfg(feature = "client")]
+#[path = "modding/native_text_meshes.rs"]
+pub(in crate::game) mod native_text_meshes;
+#[cfg(feature = "client")]
 #[path = "modding/native_viewed_levels.rs"]
 pub(in crate::game) mod native_viewed_levels;
 #[cfg(feature = "client")]
@@ -790,6 +797,9 @@ pub mod text_displays;
 #[cfg(test)]
 #[path = "interface/text_expression_tests.rs"]
 pub(in crate::game) mod text_expression_tests;
+#[cfg(all(test, feature = "client"))]
+#[path = "modding/text_mesh_tests.rs"]
+mod text_mesh_tests;
 #[cfg(feature = "client")]
 #[path = "mobs/thrown_item_draw.rs"]
 pub(in crate::game) mod thrown_item_draw;
@@ -1170,6 +1180,17 @@ pub(in crate::game) mod world_entry_client;
 pub(in crate::game) mod world_ops_client;
 
 #[cfg(feature = "client")]
+/// Actual parent screen pushed by child-screen navigation (`mod_screen_open_child`,
+/// `open_vanilla_screen_child`, `IConfigScreenFactory`), popped on Done/Escape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::game) enum ParentScreen {
+    /// Return to `Screen::Options`, preserving `OptionsUi`'s live page stack.
+    Options,
+    /// Return to a mod's own screen (`Screen::Mod`).
+    Mod(String),
+}
+
+#[cfg(feature = "client")]
 pub struct ClientState {
     /// Single player's server while it loads its world (`Minecraft.doWorldLoad`).
     pub integrated_starting: Option<integrated_client::Starting>,
@@ -1247,6 +1268,8 @@ pub struct ClientState {
         std::cell::RefCell<native_instance_groups::InstanceGroupStorage>,
     pub(in crate::game) prepared_items:
         std::cell::RefCell<native_instance_groups::PreparedItemStorage>,
+    /// Mods' retained text (`ClientTextClientHost::prepare_text`).
+    pub(in crate::game) text_meshes: std::cell::RefCell<native_text_meshes::TextMeshStorage>,
     pub(in crate::game::client_side) standalone_geometry:
         native_block_entity_draw::StandaloneGeometry,
     /// `FogRenderer`'s evolving state.
@@ -1276,8 +1299,6 @@ pub struct ClientState {
     pub physical_presses: u64,
     /// `AbstractContainerScreen`'s quick craft and skip-release state.
     pub(in crate::game::client_side) inv_clicks: sunrise_client::container_screen::Clicks,
-    /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    pub tweaks: extras::mouse_tweaks::Tweaks,
     /// The wheel and hovered slot of `BundleMouseActions`.
     pub(in crate::game::client_side) bundle_mouse: bundles::BundleMouse,
     /// The last inventory click, for the double click that gathers a stack.
@@ -1843,12 +1864,16 @@ pub struct ClientState {
         ClientOnly<Option<(Instant, std::sync::mpsc::Sender<String>, bool)>>,
     /// Main-hand input captured by a client mod, independent of living-item use.
     pub client_item_use: ClientShared<Option<native_claimed_items::ActiveClientItemUse>>,
-    /// The open mod screen came from the Mods screen's Config (`IConfigScreenFactory`'s `parent`): closing it returns to Options > Mods.
-    pub(in crate::game) native_mod_screen_parent: bool,
     /// The server menu (its window id and `ClientMenu` generation) the open mod screen was
     /// opened over with `mod_screen_open_over_menu`: the menu stays open under it, and closing
     /// it returns to that menu's container screen (`Minecraft.setScreen(parent)`).
     pub(in crate::game) native_mod_screen_menu: Option<(i32, u64)>,
+    /// Stack of actual parent screens for ordinary child-screen navigation (`OptionsSubScreen` /
+    /// `IConfigScreenFactory` / `mod_screen_open_child` / `open_vanilla_screen_child`).
+    pub(in crate::game) screen_parent_stack: Vec<ParentScreen>,
+    /// Deferred settings write from a mod screen (matches vanilla `OptionsSubScreen.removed`,
+    /// which saves on screen removal rather than on every slider drag step).
+    pub(in crate::game) mod_settings_dirty: bool,
     /// Meshed sections waiting for an upload budget (Sunrise settings).
     pub(in crate::game::client_side) pending_uploads:
         ClientOnly<Vec<sunrise_client::streaming::MeshUpload>>,
@@ -2023,6 +2048,7 @@ impl ClientState {
             world_renderer_ready: false,
             instance_groups: Default::default(),
             prepared_items: Default::default(),
+            text_meshes: Default::default(),
             standalone_geometry,
             fog: effects.fog,
             screen_fx: Default::default(),
@@ -2037,7 +2063,6 @@ impl ClientState {
             container_buttons: HashSet::new(),
             container_owned_up: false,
             physical_presses: 0,
-            tweaks: Default::default(),
             bundle_mouse: Default::default(),
             inv_clicks: Default::default(),
             last_inv_click: None,
@@ -2331,8 +2356,9 @@ impl ClientState {
             repro: wc.repro,
             occlusion: wc.occlusion,
             async_particle_culler: wc.async_particle_culler,
-            native_mod_screen_parent: false,
             native_mod_screen_menu: None,
+            screen_parent_stack: Vec::new(),
+            mod_settings_dirty: false,
             pending_uploads: wc.pending_uploads,
             pending_uploads_merge: wc.pending_uploads_merge,
             client_item_use: wc.client_item_use,

@@ -21,18 +21,18 @@ pub(in crate::game) fn record(
     keep: bool,
 ) -> bool {
     if let Some(p) = projectile
-        && p.position != from
+        && p.core.position != from
         && keep
     {
         let (from, to) = (
             [from.x, from.y, from.z],
-            [p.position.x, p.position.y, p.position.z],
+            [p.core.position.x, p.core.position.y, p.core.position.z],
         );
         if steps.enabled {
-            steps.seen.push(p.id);
-            return game.entity_section_step_visible(p.id, from, to);
+            steps.seen.push(p.core.id);
+            return game.entity_section_step_visible(p.core.id, from, to);
         }
-        game.entity_section_entered(p.id, from, to);
+        game.entity_section_entered(p.core.id, from, to);
     }
     true
 }
@@ -47,7 +47,7 @@ pub(in crate::game) fn finish(game: &mut crate::game::ServerGame<'_>, mut steps:
                     .entities
                     .projectiles
                     .iter()
-                    .map(|projectile| projectile.id),
+                    .map(|projectile| projectile.core.id),
             );
         }
         for id in steps.seen.drain(..) {

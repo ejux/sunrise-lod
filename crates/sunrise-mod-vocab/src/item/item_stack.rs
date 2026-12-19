@@ -75,6 +75,11 @@ pub struct ItemStack {
     components: Option<Arc<Components>>,
 }
 
+/// Borrow the copy-on-write component patch `Arc` for engine-side crossing memoization.
+pub fn item_stack_components_arc(stack: &ItemStack) -> Option<&Arc<Components>> {
+    stack.components.as_ref()
+}
+
 type StackMetadata = (ItemKey, NonZeroU32, Option<u32>);
 type StackProjector<'a> = dyn Fn(StackMetadata) -> Option<ItemStack> + 'a;
 type StackComponentReader<'a> = dyn Fn(&str) -> Option<Tag> + 'a;
@@ -732,6 +737,70 @@ pub struct StackSplit {
     pub remainder: Option<ItemStack>,
 }
 
+static INSTANCE_IDENTITY_COMPONENTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_INSTANCE_IDENTITY: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn install_instance_identity_components(mut ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    ids.sort();
+    ids.dedup();
+    let _ = INSTANCE_IDENTITY_COMPONENTS.set(ids);
+}
+
+pub(crate) fn has_instance_identity_components() -> bool {
+    #[cfg(test)]
+    if TEST_INSTANCE_IDENTITY.with(|slot| slot.borrow().as_ref().is_some_and(|v| !v.is_empty())) {
+        return true;
+    }
+    INSTANCE_IDENTITY_COMPONENTS.get().is_some()
+}
+
+pub(crate) fn is_instance_identity_component(id: &str) -> bool {
+    let key = id.strip_prefix('!').unwrap_or(id);
+    #[cfg(test)]
+    if let Some(found) = TEST_INSTANCE_IDENTITY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
+    }) {
+        return found;
+    }
+    INSTANCE_IDENTITY_COMPONENTS
+        .get()
+        .is_some_and(|ids| ids.binary_search_by(|s| s.as_str().cmp(key)).is_ok())
+}
+
+fn for_each_instance_identity_component(mut f: impl FnMut(&str)) {
+    #[cfg(test)]
+    {
+        let ran = TEST_INSTANCE_IDENTITY.with(|slot| {
+            if let Some(ids) = slot.borrow().as_ref() {
+                for id in ids {
+                    f(id);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        if ran {
+            return;
+        }
+    }
+    if let Some(ids) = INSTANCE_IDENTITY_COMPONENTS.get() {
+        for id in ids {
+            f(id);
+        }
+    }
+}
+
 impl ItemStack {
     /// Construct a nonempty stack. Registry maxima are validated by the game on writes.
     pub fn new(item: ItemKey, count: u32) -> Option<Self> {
@@ -806,7 +875,9 @@ impl ItemStack {
         self.count = NonZeroU32::new(self.count().saturating_sub(count))?;
         Some(self)
     }
-    /// Take up to `count` items. A full split moves the patch without cloning it.
+    /// Take up to `count` items. A full split moves the patch without cloning it; a partial split
+    /// strips any `per_stack_instance_identity` components from the newly created stack (matching
+    /// vanilla `ItemStack.split`).
     pub fn split(mut self, count: u32) -> StackSplit {
         if count == 0 {
             return StackSplit {
@@ -822,6 +893,9 @@ impl ItemStack {
         }
         let mut taken = self.clone();
         taken.count = NonZeroU32::new(count).expect("partial split is nonzero");
+        for_each_instance_identity_component(|id| {
+            taken.remove_component_value(id, false);
+        });
         self.count = NonZeroU32::new(self.count() - count).expect("partial split leaves items");
         StackSplit {
             taken: Some(taken),
@@ -1345,6 +1419,31 @@ mod tests {
             }
         }
         assert!(ItemStack::of(ItemKey(0)).shrink(1).is_none());
+    }
+
+    #[test]
+    fn split_strips_instance_identity_only_on_partial_split() {
+        let mut stack = ItemStack::new(ItemKey(0), 4).unwrap();
+        stack.set(&Number, 42).unwrap();
+        let prev = TEST_INSTANCE_IDENTITY
+            .with(|slot| slot.borrow_mut().replace(vec![Number.id().to_owned()]));
+        struct Restore(Option<Vec<String>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TEST_INSTANCE_IDENTITY.with(|slot| *slot.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(prev);
+
+        // Partial split: newly created `taken` strips the instance identity; `remainder` keeps it.
+        let partial = stack.clone().split(1);
+        assert_eq!(partial.taken.as_ref().unwrap().get(&Number), None);
+        assert_eq!(partial.remainder.as_ref().unwrap().get(&Number), Some(42));
+
+        // Full split: moves the whole stack without stripping.
+        let full = stack.split(4);
+        assert_eq!(full.taken.as_ref().unwrap().get(&Number), Some(42));
+        assert!(full.remainder.is_none());
     }
 
     #[test]

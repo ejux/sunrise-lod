@@ -679,6 +679,14 @@ impl sunrise_world::holder_set::HolderLookup for Registry<'_> {
     fn what(&self) -> &str {
         self.what
     }
+    fn registry_key(&self) -> Option<&str> {
+        Some(match self.what {
+            "biome" => "minecraft:worldgen/biome",
+            "placed feature" => "minecraft:worldgen/placed_feature",
+            "carver" => "minecraft:worldgen/configured_carver",
+            other => other,
+        })
+    }
     fn entry(&self, id: &str) -> std::result::Result<Vec<String>, String> {
         let id = full(id);
         match self.ids.contains(&id) {
@@ -693,6 +701,20 @@ impl sunrise_world::holder_set::HolderLookup for Registry<'_> {
     }
     fn all(&self) -> std::result::Result<Vec<String>, String> {
         Ok(self.ids.iter().cloned().collect())
+    }
+    fn entry_keys(&self) -> Option<std::result::Result<Vec<String>, String>> {
+        Some(Ok(self.ids.iter().cloned().collect()))
+    }
+    fn defined_tag_keys(&self, tag: &str) -> Option<std::result::Result<Vec<String>, String>> {
+        let canonical = full(tag);
+        if !self.tags.contains_key(&canonical) {
+            return None;
+        }
+        let mut out = Vec::new();
+        Some(
+            self.expand(&canonical, &mut out, &mut BTreeSet::new())
+                .map(|()| out),
+        )
     }
 }
 

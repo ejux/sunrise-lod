@@ -40,7 +40,10 @@ fn a_merged_age_reaches_the_same_live_orb() {
         assert_eq!(game.entities.orbs.len(), 1);
         // The live state a reload would lose: its id, join and tick count.
         game.entities.orbs[0].ticks = 17;
-        let (id, join) = (game.entities.orbs[0].id, game.entities.orbs[0].join);
+        let (id, join) = (
+            game.entities.orbs[0].core.id,
+            game.entities.orbs[0].core.join,
+        );
         let modified = Some("Modified entity data of Experience Orb".to_owned());
         assert_eq!(
             run(game, &format!("data merge entity {ORB} {{Age:42s}}")),
@@ -48,7 +51,11 @@ fn a_merged_age_reaches_the_same_live_orb() {
         );
         assert_eq!(game.entities.orbs.len(), 1, "the same orb, no second one");
         let o = &game.entities.orbs[0];
-        assert_eq!((o.id, o.join, o.ticks), (id, join, 17), "the same live orb");
+        assert_eq!(
+            (o.core.id, o.core.join, o.ticks),
+            (id, join, 17),
+            "the same live orb"
+        );
         assert_eq!((o.age, o.value, o.count, o.health), (42, 3, 1, 5));
         assert_eq!(game.persist.uuids.get(&id), Some(&[9, 0, 0, 1]));
         assert!(
@@ -84,20 +91,20 @@ fn a_merged_age_reaches_the_same_live_orb() {
             ))
             .unwrap();
         assert_eq!(tag.get("UUID"), Some(&Tag::IntArray(vec![9, 0, 0, 1])));
-        assert_eq!(game.entities.orbs[0].id, id);
+        assert_eq!(game.entities.orbs[0].core.id, id);
     });
 }
 
 /// Loads an orb from `snbt` with the UUID `[9, 0, 0, n]`; returns its id.
 fn load(game: &mut sunrise_gameplay::game::ServerGame<'_>, snbt: &str, n: i32) -> u32 {
     game.load_orb(parse_snbt(snbt).unwrap().0, Some([9, 0, 0, n]));
-    game.entities.orbs.last().unwrap().id
+    game.entities.orbs.last().unwrap().core.id
 }
 fn orb<'a>(
     game: &'a sunrise_gameplay::game::ServerGame<'_>,
     id: u32,
 ) -> &'a sunrise_sim::entities::ExperienceOrb {
-    game.entities.orbs.iter().find(|o| o.id == id).unwrap()
+    game.entities.orbs.iter().find(|o| o.core.id == id).unwrap()
 }
 
 /// Added controls (after the baseline): the merge changes only what the
@@ -120,18 +127,18 @@ fn the_merge_keeps_the_live_orb_and_its_portal_process() {
         game.entities
             .orbs
             .iter_mut()
-            .find(|o| o.id == id)
+            .find(|o| o.core.id == id)
             .unwrap()
             .ticks = 17;
-        let join = orb(game, id).join;
+        let join = orb(game, id).core.join;
         assert!(run(game, &format!("data merge entity {ORB} {{Age:42s}}")).0);
         let o = orb(game, id);
         assert_eq!(
-            (o.id, o.join, o.ticks, o.count, o.age),
+            (o.core.id, o.core.join, o.ticks, o.count, o.age),
             (id, join, 17, 2, 42)
         );
         assert_eq!(
-            (o.velocity.x, o.rotation, o.no_gravity),
+            (o.core.velocity.x, o.rotation, o.no_gravity),
             (0.1, [30.0, 10.0], false)
         );
         assert_eq!(game.entities.orbs.len(), 1);
@@ -145,7 +152,13 @@ fn the_merge_keeps_the_live_orb_and_its_portal_process() {
         );
         let o = orb(game, id);
         assert_eq!(
-            (o.id, o.velocity.y, o.velocity.x, o.no_gravity, o.age),
+            (
+                o.core.id,
+                o.core.velocity.y,
+                o.core.velocity.x,
+                o.no_gravity,
+                o.age
+            ),
             (id, 0.2, 0.0, true, 42)
         );
         // A stale raw compound gives way to the edited one.

@@ -253,7 +253,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(kind) = self.entity_kind_for_who(Who::Mob(id)) {
             return (id, kind);
         }
-        if let Some(mob) = self.common.entities.mobs.iter().find(|m| m.id == id) {
+        if let Some(mob) = self.common.entities.mobs.iter().find(|m| m.core.id == id) {
             return (id, mob_kind(mob));
         }
         (id, String::new())
@@ -342,7 +342,7 @@ impl crate::game::ServerGame<'_> {
         let mut canceled = false;
         self.native_projectile_impact(mod_api::__private::ProjectileImpactCall {
             dimension: self.common.dim.id(),
-            projectile: p.id,
+            projectile: p.core.id,
             kind: projectile_type(p),
             owner: self.native_impact_owner(p),
             entity,
@@ -367,24 +367,26 @@ impl crate::game::ServerGame<'_> {
         shoots: &mut Vec<ProjectileShot>,
     ) -> FxHashMap<JoinSeq, PendingImpact> {
         // Close the already-lifted pass, not a new one over the spawn buffer.
-        self.common.entities.projectiles.restore(
-            projectiles.take_owned_pass(),
+        let canceled = self.hand_back_projectile_pass(
+            projectiles,
             sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game| {
+                let mut canceled = Vec::with_capacity(impacts.len());
+                for impact in &impacts {
+                    canceled.push(
+                        !impact.wind_vehicle
+                            && impact.index.is_some()
+                            && game.entity(impact.before.core.id).is_some()
+                            && game.native_projectile_impact_canceled(&impact.before, impact.hit),
+                    );
+                }
+                canceled
+            },
         );
-        let mut canceled = Vec::with_capacity(impacts.len());
-        for impact in &impacts {
-            canceled.push(
-                !impact.wind_vehicle
-                    && impact.index.is_some()
-                    && self.entity(impact.before.id).is_some()
-                    && self.native_projectile_impact_canceled(&impact.before, impact.hit),
-            );
-        }
-        *projectiles = self.common.entities.projectiles.lift();
         let places: FxHashMap<_, _> = projectiles
             .iter()
             .enumerate()
-            .map(|(index, p)| (p.join, index))
+            .map(|(index, p)| (p.core.join, index))
             .collect();
         let mut drop_hits = vec![false; hits.len()];
         let mut drop_events = vec![false; arrow_events.len()];
@@ -396,8 +398,8 @@ impl crate::game::ServerGame<'_> {
             let mut before = impact.before;
             let snapshot = &hits[impact.hit_slot].projectile;
             if canceled
-                && !self.projectile_removal_pending(before.id)
-                && let Some(&index) = places.get(&before.join)
+                && !self.projectile_removal_pending(before.core.id)
+                && let Some(&index) = places.get(&before.core.join)
                 && &projectiles[index] == snapshot
                 && impact.target.is_some()
                 && impact.target == self.native_impact_target(impact.hit)
@@ -416,10 +418,10 @@ impl crate::game::ServerGame<'_> {
                     if event == ArrowEvent::ShootEvent && matches!(impact.hit, Hit::Block { .. }) {
                         shoots.push((p.owner, p.guest, at.components()));
                     } else {
-                        flown.push((p.id, at, event));
+                        flown.push((p.core.id, at, event));
                     }
                 }
-                let join = p.join;
+                let join = p.core.join;
                 if keep {
                     projectiles.store_back(index, p);
                     if !impact.keep {
@@ -430,7 +432,7 @@ impl crate::game::ServerGame<'_> {
                 }
             } else {
                 pending.insert(
-                    before.join,
+                    before.core.join,
                     PendingImpact {
                         keep: impact.keep,
                         canceled,
@@ -439,11 +441,11 @@ impl crate::game::ServerGame<'_> {
                 );
             }
         }
-        projectiles.retain(|p| !retired.contains(&p.join));
+        projectiles.retain(|p| !retired.contains(&p.core.join));
         if !append.is_empty() {
             // A terminal projectile which continues keeps its join, but goes at the tail,
             // as in the existing canceled-hit replay. Never retire/recreate its attachment.
-            let replayed = projectiles.extract_if(|p| append.contains(&p.join));
+            let replayed = projectiles.extract_if(|p| append.contains(&p.core.join));
             projectiles.extend(replayed);
         }
         let mut n = 0;
@@ -462,10 +464,10 @@ impl crate::game::ServerGame<'_> {
 
     /// The contact still belongs to the same projectile with the same motion.
     fn captured_projectile_index(&self, p: &Projectile) -> Option<usize> {
-        let i = self.common.entities.projectiles.locate(p.join)?;
+        let i = self.common.entities.projectiles.locate(p.core.join)?;
         let live = &self.common.entities.projectiles[i];
-        (live.position == p.position
-            && live.velocity == p.velocity
+        (live.core.position == p.core.position
+            && live.core.velocity == p.core.velocity
             && live.owner == p.owner
             && live.guest == p.guest
             && live.owner_uuid == p.owner_uuid
@@ -486,15 +488,15 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<(Projectile, Hit)> {
         let index = self.captured_projectile_index(&p)?;
         if pending.target.is_some() && self.wind_vehicle_broken(hit) {
-            let from = p.position;
+            let from = p.core.position;
             (p, pending.keep, hit) = self.broken_vehicle_retick(before.clone());
             pending.target = self.native_impact_target(hit);
             self.common
                 .entities
                 .projectiles
                 .store_back(index, p.clone());
-            self.entity_section_step(p.id, from.components(), p.position.components());
-            if self.projectile_removal_pending(p.id) {
+            self.entity_section_step(p.core.id, from.components(), p.core.position.components());
+            if self.projectile_removal_pending(p.core.id) {
                 return None;
             }
             let index = self.captured_projectile_index(&p)?;
@@ -514,7 +516,7 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let canceled = self.native_projectile_impact_canceled(&p, hit);
-        if self.projectile_removal_pending(p.id) {
+        if self.projectile_removal_pending(p.core.id) {
             return None;
         }
         if canceled {
@@ -526,15 +528,15 @@ impl crate::game::ServerGame<'_> {
             before.has_been_shot = p.has_been_shot;
             let (through, keep, _) = self.native_projectile_through(before);
             if keep {
-                let to = through.position;
+                let to = through.core.position;
                 self.common.entities.projectiles.store_back(index, through);
-                if !pending.keep
-                    && let Some(owner) = self.common.entities.projectiles.extract(p.join)
-                {
-                    let end = self.common.entities.projectiles.len();
-                    self.common.entities.projectiles.put_back(end, owner);
+                if !pending.keep {
+                    self.common
+                        .entities
+                        .projectiles
+                        .reposition_to_end(p.core.join);
                 }
-                self.entity_section_step(p.id, p.position.components(), to.components());
+                self.entity_section_step(p.core.id, p.core.position.components(), to.components());
             } else {
                 self.common.entities.projectiles.remove(index);
             }
@@ -560,7 +562,7 @@ impl crate::game::ServerGame<'_> {
         }
         let mut p = self.common.entities.projectiles[i].clone();
         if let (Some(_), Hit::Block { pos, .. }) = (&p.arrow, hit) {
-            let from = p.position;
+            let from = p.core.position;
             {
                 let rain = self.arrow_rain();
                 sunrise_sim::entities::arrows::apply_block_contact(
@@ -576,12 +578,16 @@ impl crate::game::ServerGame<'_> {
                 .unwrap_or_default();
             if pending.keep {
                 self.common.entities.projectiles.store_back(i, p.clone());
-                self.entity_section_step(p.id, from.components(), p.position.components());
+                self.entity_section_step(
+                    p.core.id,
+                    from.components(),
+                    p.core.position.components(),
+                );
             } else {
                 self.common.entities.projectiles.remove(i);
             }
             for event in events {
-                self.server_arrow_event(p.position, event);
+                self.server_arrow_event(p.core.position, event);
             }
         } else if !pending.keep {
             self.common.entities.projectiles.remove(i);
@@ -608,7 +614,7 @@ impl crate::game::ServerGame<'_> {
             .as_mut()
             .map(|a| std::mem::take(&mut a.events))
             .unwrap_or_default();
-        let (owner, guest, at) = (p.owner, p.guest, p.position);
+        let (owner, guest, at) = (p.owner, p.guest, p.core.position);
         if keep {
             self.common.entities.projectiles.store_back(i, p);
         } else {
@@ -655,7 +661,7 @@ impl crate::game::ServerGame<'_> {
         if shooter.is_some() {
             p.owner = Some(Who::Player);
         }
-        let at = p.position;
+        let at = p.core.position;
         let events = p
             .arrow
             .as_mut()

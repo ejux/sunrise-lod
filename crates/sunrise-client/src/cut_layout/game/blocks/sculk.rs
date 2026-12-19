@@ -219,4 +219,8 @@ pub(crate) mod shriek_capture_tests {
 #[cfg(test)]
 #[path = "tests/farm_animal_interaction_tests.rs"]
 pub(crate) mod farm_animal_interaction_tests;
+#[cfg(feature = "client")]
+#[cfg(test)]
+#[path = "tests/redstone_ore_use_tests.rs"]
+pub(crate) mod redstone_ore_use_tests;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

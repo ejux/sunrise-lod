@@ -15,6 +15,7 @@ use sunrise_level::{block_entities::Ticking, containers::BlockEntity};
 pub(in crate::game) struct ClientBlockEntityAccess<'g, 'w> {
     pub game: &'g mut crate::game::ClientGame<'w>,
     pub subject: BlockEntityRef,
+    pub kind: Option<mod_api::BlockEntityTypeKey>,
 }
 
 #[cfg(feature = "client")]
@@ -32,6 +33,10 @@ impl BlockEntityClientAccess for ClientBlockEntityAccess<'_, '_> {
             Some(BlockEntity::Mod(entity)) => Some(entity.id()),
             _ => None,
         }
+    }
+
+    fn route_kind_key(&self) -> Option<mod_api::BlockEntityTypeKey> {
+        self.kind
     }
 
     fn with_view(&mut self, call: &mut dyn FnMut(BlockEntityReadView<'_>)) {
@@ -93,43 +98,85 @@ impl crate::game::ClientGame<'_> {
             .flatten();
         let tickers = self.common.world.block_entity_tickers();
         let mut anim = self.begin_block_entity_anims();
+        #[derive(Clone, Copy)]
+        enum ClientTickAction {
+            Anim(sunrise_level::block_entity_ticks::Ticker),
+            Beacon,
+            Campfire,
+            PotentSulfur,
+            Spawner,
+            TrialSpawner,
+            Vault,
+            Mod {
+                generation: u64,
+                numeric_id: Option<u32>,
+                kind: Option<mod_api::BlockEntityTypeKey>,
+            },
+        }
         for &ticker in tickers.iter() {
             let key @ (x, y, z) = ticker.0;
-            // Ticks before this one can remove it (`TickingBlockEntity.isRemoved`).
-            if !self.common.world.block_entities.is_live(ticker) {
-                continue;
-            }
-            // A mod's block entity ticks by its own type, whatever its block is named
-            // (`BlockEntityTicker` of the registered type): never a vanilla animation.
-            let animated = match self.common.world.block_entities.get(&key) {
-                Some(BlockEntity::Mod(_)) => None,
-                _ => self
-                    .client
-                    .be_anims
-                    .ticker(self.common.world.block(x, y, z).0),
-            };
             // One outside the border waits (`LevelChunk.isTicking`).
             if !self.common.border.contains(f64::from(x), f64::from(z)) {
                 continue;
             }
-            if let Some(kind) = animated {
-                self.tick_block_entity_anim([x, y, z], kind, &mut anim);
+            // Ticks before this one can remove it (`TickingBlockEntity.isRemoved`).
+            let Some((entity, generation)) = self.common.world.block_entities.live_entity(ticker)
+            else {
                 continue;
-            }
-            match self.common.world.block_entities.get(&key) {
-                Some(BlockEntity::Beacon(_)) => self.client_tick_beacon(key),
-                Some(BlockEntity::Campfire(_)) => self.client_tick_campfire(key),
-                Some(BlockEntity::PotentSulfur(_)) => self.client_tick_potent_sulfur(key),
-                Some(BlockEntity::Spawner(_)) => self.client_tick_spawner(key),
-                Some(BlockEntity::TrialSpawner(_)) => self.client_tick_trial_spawner(key),
-                // VaultBlock.getTicker on the client: VaultBlockEntity.Client.tick.
-                Some(BlockEntity::Vault(_)) => self.client_tick_vault(key),
-                Some(BlockEntity::Mod(_)) => {
-                    if let Some(level) = level {
-                        self.client_tick_mod_block_entity(level, key);
+            };
+            // A mod's block entity ticks by its own type, whatever its block is named
+            // (`BlockEntityTicker` of the registered type): never a vanilla animation.
+            let action = match entity {
+                BlockEntity::Mod(mod_be) => {
+                    if level.is_none() {
+                        continue;
+                    }
+                    ClientTickAction::Mod {
+                        generation,
+                        numeric_id: mod_be.numeric_id(),
+                        kind: mod_be.kind(),
                     }
                 }
-                _ => {}
+                other => {
+                    if let Some(kind) = self
+                        .client
+                        .be_anims
+                        .ticker(self.common.world.block(x, y, z).0)
+                    {
+                        ClientTickAction::Anim(kind)
+                    } else {
+                        match other {
+                            BlockEntity::Beacon(_) => ClientTickAction::Beacon,
+                            BlockEntity::Campfire(_) => ClientTickAction::Campfire,
+                            BlockEntity::PotentSulfur(_) => ClientTickAction::PotentSulfur,
+                            BlockEntity::Spawner(_) => ClientTickAction::Spawner,
+                            BlockEntity::TrialSpawner(_) => ClientTickAction::TrialSpawner,
+                            // VaultBlock.getTicker on the client: VaultBlockEntity.Client.tick.
+                            BlockEntity::Vault(_) => ClientTickAction::Vault,
+                            _ => continue,
+                        }
+                    }
+                }
+            };
+            match action {
+                ClientTickAction::Anim(kind) => {
+                    self.tick_block_entity_anim([x, y, z], kind, &mut anim);
+                }
+                ClientTickAction::Beacon => self.client_tick_beacon(key),
+                ClientTickAction::Campfire => self.client_tick_campfire(key),
+                ClientTickAction::PotentSulfur => self.client_tick_potent_sulfur(key),
+                ClientTickAction::Spawner => self.client_tick_spawner(key),
+                ClientTickAction::TrialSpawner => self.client_tick_trial_spawner(key),
+                ClientTickAction::Vault => self.client_tick_vault(key),
+                ClientTickAction::Mod {
+                    generation,
+                    numeric_id,
+                    kind,
+                } => {
+                    if let Some(level) = level {
+                        self.client_tick_mod_block_entity(level, key, generation, numeric_id, kind);
+                    }
+                }
             }
         }
         self.finish_block_entity_anims();
@@ -141,25 +188,22 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         level: mod_api::LevelRef,
         pos: (i32, i32, i32),
+        generation: u64,
+        numeric_id: Option<u32>,
+        kind: Option<mod_api::BlockEntityTypeKey>,
     ) {
         let (x, y, z) = pos;
-        let block_entities = &self.common.world.block_entities;
-        let (Some(BlockEntity::Mod(entity)), Some(generation)) =
-            (block_entities.get(&pos), block_entities.generation(&pos))
-        else {
-            return;
-        };
         let state = self.common.world.block(x, y, z);
-        if !entity
-            .numeric_id()
-            .is_some_and(|kind| block_entities.mod_ticking(state.0, kind) == Ticking::Yes)
-        {
+        if !numeric_id.is_some_and(|id| {
+            self.common.world.block_entities.mod_ticking(state.0, id) == Ticking::Yes
+        }) {
             return;
         }
         let subject = mod_api::__private::game::block_entity_ref(level, [x, y, z], generation);
         let mut access = ClientBlockEntityAccess {
             game: self,
             subject,
+            kind,
         };
         native_block_entity_client_tick(BlockEntityClientScope::new(&mut access));
     }

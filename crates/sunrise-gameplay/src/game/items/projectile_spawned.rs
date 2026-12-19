@@ -193,7 +193,7 @@ impl crate::game::ServerGame<'_> {
                     return;
                 };
                 let kind = projectile.entity_type();
-                let position = projectile.position.components();
+                let position = projectile.core.position.components();
                 let holder = match projectile.owner {
                     Some(Who::Mob(id)) => Some(id),
                     Some(Who::Player) => self
@@ -232,7 +232,11 @@ impl crate::game::ServerGame<'_> {
     }
 
     pub(in crate::game::server_side) fn spawned_projectile(&self, id: u32) -> Option<&Projectile> {
-        self.common.entities.projectiles.iter().find(|p| p.id == id)
+        self.common
+            .entities
+            .projectiles
+            .iter()
+            .find(|p| p.core.id == id)
     }
 
     /// `EnchantmentEntityEffect.apply` on the new projectile `id`, at its
@@ -257,7 +261,7 @@ impl crate::game::ServerGame<'_> {
             .entities
             .projectiles
             .iter()
-            .position(|p| p.id == id)
+            .position(|p| p.core.id == id)
         else {
             return;
         };
@@ -275,7 +279,7 @@ impl crate::game::ServerGame<'_> {
                 SpawnedEffect::Impulse => {
                     let impulse = look_impulse(effect, level, p.yaw, p.pitch);
                     if impulse.is_finite() {
-                        p.velocity = p.velocity.add_vector(impulse);
+                        p.core.velocity = p.core.velocity.add_vector(impulse);
                     }
                     p.needs_sync = true;
                     None
@@ -290,7 +294,7 @@ impl crate::game::ServerGame<'_> {
                     let pitch = pitch.sample(&mut p.random.0);
                     Some((
                         sound,
-                        [p.position.x, p.position.y, p.position.z],
+                        [p.core.position.x, p.core.position.y, p.core.position.z],
                         volume,
                         pitch,
                     ))

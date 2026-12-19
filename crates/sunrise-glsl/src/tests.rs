@@ -1534,7 +1534,7 @@ fn set1_extra_bindings_and_push_constants_bind_into_group_1() {
     assert!(describe(&err).contains("push_constant"), "got: {err:?}");
 }
 
-fn compute_uses_subgroup(source: &str) -> bool {
+fn compute_translated(source: &str) -> ComputeTranslated {
     let read = |_: &str| -> Result<Option<String>, String> { Ok(None) };
     let includes = includes(&read);
     let inputs = Inputs {
@@ -1551,9 +1551,11 @@ fn compute_uses_subgroup(source: &str) -> bool {
         defines: &[],
         includes: &includes,
     };
-    translate_compute(source, "t:test.csh", "", &inputs, LIMITS)
-        .unwrap_or_else(|e| panic!("{e:?}"))
-        .uses_subgroup
+    translate_compute(source, "t:test.csh", "", &inputs, LIMITS).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+fn compute_uses_subgroup(source: &str) -> bool {
+    compute_translated(source).uses_subgroup
 }
 
 /// Subgroup use is read from the translated module, not the source text: an identifier that
@@ -1779,6 +1781,47 @@ fn fragment_conventions_detect_ir_and_rewrite_frag_coord_dfdy_and_depth() {
         glsl_main(&depth_rewritten.fragment),
         "hz_main"
     ));
+}
+
+/// A subgroup barrier alone makes a subgroup shader (#7202), wherever it is: at the top of
+/// `main`, or nested in an `if`, a loop or a switch.
+#[test]
+fn a_subgroup_barrier_alone_sets_uses_subgroup() {
+    let head = "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n\
+                layout(local_size_x = 8) in;\nlayout(std430) buffer Out { uint values[]; };\n";
+    for body in [
+        "subgroupBarrier(); values[gl_GlobalInvocationID.x] = 1u;",
+        "if (gl_GlobalInvocationID.x > 3u) { subgroupBarrier(); } values[0] = 1u;",
+        "for (uint i = 0u; i < 2u; i++) { { subgroupBarrier(); } } values[0] = 1u;",
+        "switch (gl_GlobalInvocationID.x) { case 1u: subgroupBarrier(); break; default: break; } values[0] = 1u;",
+    ] {
+        let source = format!("{head}void main() {{ {body} }}\n");
+        assert!(compute_uses_subgroup(&source), "{body}");
+    }
+    // A workgroup barrier is not a subgroup one.
+    let plain = format!("{head}void main() {{ barrier(); values[0] = 1u; }}\n");
+    assert!(!compute_uses_subgroup(&plain));
+}
+
+#[test]
+fn a_subgroup_barrier_sets_uses_subgroup_barrier_and_uses_subgroup() {
+    let body = "layout(local_size_x = 8) in;\nlayout(std430) buffer Out { uint values[]; };\n";
+    let barrier = format!(
+        "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n{body}void main() {{ values[gl_GlobalInvocationID.x] = 1u; if (gl_GlobalInvocationID.x > 3u) {{ subgroupBarrier(); }} values[gl_GlobalInvocationID.x] = 2u; }}\n"
+    );
+    let t = compute_translated(&barrier);
+    assert!(t.uses_subgroup_barrier); // the barrier is nested in an `if`, so this also proves the recursive walk
+    assert!(t.uses_subgroup);
+    let built_in = format!(
+        "#version 450\n#extension GL_KHR_shader_subgroup_basic : enable\n{body}void main() {{ values[gl_GlobalInvocationID.x] = gl_SubgroupSize; }}\n"
+    );
+    assert!(!compute_translated(&built_in).uses_subgroup_barrier);
+    let workgroup = format!(
+        "#version 450\n{body}void main() {{ values[gl_GlobalInvocationID.x] = 1u; barrier(); }}\n"
+    );
+    let w = compute_translated(&workgroup);
+    assert!(!w.uses_subgroup_barrier); // barrier() drops SUB_GROUP (builtins.rs MacroCall::Barrier)
+    assert!(!w.uses_subgroup);
 }
 
 /// [`translate_compute_expanded`] translates an already-expanded compute shader without reading

@@ -23,7 +23,8 @@ The upstream README follows.
   <a href="#contributing"><b>Contributing</b></a> ·
   <a href="https://x.com/sunriserust"><b>X</b></a> ·
   <a href="https://www.instagram.com/sunrise.rust/"><b>Instagram</b></a> ·
-  <a href="https://www.youtube.com/@playsunrise"><b>YouTube</b></a>
+  <a href="https://www.youtube.com/@playsunrise"><b>YouTube</b></a> ·
+  <a href="https://www.tiktok.com/@sunrise.rust"><b>TikTok</b></a>
 </p>
 
 <p align="center">

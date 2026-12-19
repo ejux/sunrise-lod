@@ -68,6 +68,7 @@ fn tables(overlay: bool) -> MeshTables {
         full_faces: vec![],
         visibility: sunrise_world::block_render::FaceVisibility::empty(),
         water_still: 11,
+        connect_masks: Default::default(),
         water_flow: WATER_FLOW,
         water_overlay: WATER_OVERLAY,
         lava_still: 21,

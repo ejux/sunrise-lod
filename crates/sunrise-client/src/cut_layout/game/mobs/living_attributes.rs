@@ -66,7 +66,7 @@ pub(crate) mod tests {
             let zombie = living(game, 12);
             let attack = |game: &sunrise_gameplay::game::ServerGame<'_>| {
                 gear::attack_damage(
-                    game.entities.mobs.iter().find(|m| m.id == 12).unwrap(),
+                    game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap(),
                     Some(game.res.items()),
                 )
             };
@@ -207,7 +207,7 @@ pub(crate) mod tests {
                 .entities
                 .mobs
                 .iter()
-                .find(|m| m.id == loaded_id)
+                .find(|m| m.core.id == loaded_id)
                 .unwrap();
             assert_eq!(sunrise_sim::mobs::armor::values(loaded), (20.0, 0.0));
             game.apply_entity_nbt(Target::Mob(12), saved).unwrap();
@@ -259,7 +259,7 @@ pub(crate) mod tests {
         with_game(|game| {
             spawn(game);
             let values = |game: &sunrise_gameplay::game::ServerGame<'_>| {
-                armor::values(game.entities.mobs.iter().find(|m| m.id == 12).unwrap())
+                armor::values(game.entities.mobs.iter().find(|m| m.core.id == 12).unwrap())
             };
             let zombie = living(game, 12);
             // The zombie's own armor is 2, the diamond chestplate's 8 and 2
@@ -304,7 +304,12 @@ pub(crate) mod tests {
                 no_push,
                 None
             );
-            let m = game.entities.mobs.iter_mut().find(|m| m.id == 12).unwrap();
+            let m = game
+                .entities
+                .mobs
+                .iter_mut()
+                .find(|m| m.core.id == 12)
+                .unwrap();
             m.health = 20.0;
             assert!(m.damage(level, 4.0, Damage::of(DamageKind::Cactus)));
             // CombatRules.getDamageAfterAbsorb: (8 - 4/2) of 25 absorbs.
@@ -332,7 +337,8 @@ pub(crate) mod tests {
                 EquipmentSlot::Body,
                 stack("minecraft:diamond_horse_armor")
             ));
-            let armored = armor::values(game.entities.mobs.iter().find(|m| m.id == 40).unwrap());
+            let armored =
+                armor::values(game.entities.mobs.iter().find(|m| m.core.id == 40).unwrap());
             assert!(
                 armored.0 >= 1.0,
                 "the body piece armors the horse: {armored:?}"

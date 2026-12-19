@@ -530,7 +530,7 @@ mod tests {
                 event: &mut ComponentTypesEvent<'_>,
             ) {
                 for answer in probe(cx, &self.expected_dir) {
-                    event.register(answer);
+                    event.register(answer.into());
                 }
             }
         }
@@ -627,7 +627,7 @@ mod tests {
                 assert_eq!(
                     types
                         .iter()
-                        .map(|entry| (entry.mod_id, entry.answer.as_str()))
+                        .map(|entry| (entry.mod_id, entry.answer.id.as_str()))
                         .collect::<Vec<_>>(),
                     expected
                         .iter()

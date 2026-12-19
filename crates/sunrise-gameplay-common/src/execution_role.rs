@@ -54,4 +54,32 @@ impl ExecutionRole {
     pub fn is_logical_server(self) -> bool {
         self != Self::Client
     }
+
+    /// The authority a world opened by this role reports to native mods; a client opens none.
+    pub fn native_authority(self) -> Option<mod_api::Authority> {
+        match self {
+            Self::Client => None,
+            Self::IntegratedServer => Some(mod_api::Authority::IntegratedServer),
+            Self::DedicatedServer => Some(mod_api::Authority::DedicatedServer),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExecutionRole;
+    use mod_api::Authority;
+
+    #[test]
+    fn native_authority_follows_the_role() {
+        assert_eq!(ExecutionRole::Client.native_authority(), None);
+        assert_eq!(
+            ExecutionRole::IntegratedServer.native_authority(),
+            Some(Authority::IntegratedServer)
+        );
+        assert_eq!(
+            ExecutionRole::DedicatedServer.native_authority(),
+            Some(Authority::DedicatedServer)
+        );
+    }
 }

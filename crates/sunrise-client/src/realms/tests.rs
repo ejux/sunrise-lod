@@ -937,9 +937,6 @@ fn a_generated_upload_world_carries_only_what_the_realm_needs() {
         name: "New World".into(),
         seed: 4242,
         day_time: 0,
-        health: 20.0,
-        food: 20,
-        saturation: 5.0,
         ..Default::default()
     };
     level.difficulty = "normal".into();

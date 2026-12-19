@@ -526,3 +526,35 @@ fn a_capture_and_a_report_cannot_be_compared_and_a_non_report_json_is_refused() 
         Err(CliError::Failed(m)) if m.contains("needs a capture")
     ));
 }
+
+#[test]
+fn diff_leaves_frame_cpu_absent_on_the_unmeasured_side() {
+    use common::CLIENT;
+    let fields = |cpu| {
+        vec![
+            common::start(CLIENT, Kind::Client),
+            Field::Health(HealthSample {
+                side: CLIENT,
+                t: 1.0,
+                frame_ms_p50: Some(8.0),
+                frame_cpu_ms_p50: cpu,
+                ..Default::default()
+            }),
+            common::stop(CLIENT, 2.0),
+        ]
+    };
+    let d = diff(
+        &capture(&fields(Some(3.0))),
+        &capture(&fields(None)),
+        &DiffOptions {
+            side: Some(Side::Client),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let row = d.row("h:frame_cpu_ms_p50").unwrap();
+    assert_eq!(
+        (row.a, row.b, row.effect, row.verdict),
+        (Some(3.0), None, None, Verdict::Gone)
+    );
+}

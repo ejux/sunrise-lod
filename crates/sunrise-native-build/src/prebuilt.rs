@@ -122,6 +122,10 @@ pub struct Identity {
     pub registry_lock: String,
     pub registry_patches: toml::Table,
     pub native_links: Vec<super::registry_inventory::NativeLink>,
+    /// Built-in library crates exported by this SDK (`builtin = true`, `library = true`),
+    /// discovered from `builtin/*/sunrise-mod.toml` at SDK build time.
+    #[serde(default)]
+    pub builtin_libraries: Vec<BuiltinLibrary>,
     /// The prebuilt API exports the native log sink and the entry template must install it.
     /// Added within format 6; earlier packages do not export this sink.
     #[serde(default)]
@@ -138,6 +142,91 @@ pub struct Identity {
     /// whose tool could build a lower mirror without these records.
     lower_crate_cfg: Option<BTreeMap<String, Vec<String>>>,
     slices: Slices,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct BuiltinLibrary {
+    pub id: String,
+    pub package: String,
+    #[serde(rename = "crate")]
+    pub krate: String,
+    pub version: String,
+    pub side: String,
+    pub dir: String,
+}
+
+/// Validate that every built-in library linked in `Cargo.toml` is exported by `sdk`, declared by
+/// its **mod ID** in `sunrise-mod.toml` `[dependencies]`, and seed each SDK built-in library's
+/// canonical build identity into `identities`.
+pub(crate) fn validate_and_seed_builtins(
+    sdk: &Identity,
+    projects: &[api::Project<'_>],
+    order: &[usize],
+    libraries: &std::collections::HashMap<String, PathBuf>,
+    identities: &mut super::library_record::Identities,
+) -> Result<(), String> {
+    let by_crate: std::collections::HashMap<&str, &BuiltinLibrary> = sdk
+        .builtin_libraries
+        .iter()
+        .map(|b| (b.krate.as_str(), b))
+        .collect();
+    for &index in order {
+        let project = &projects[index];
+        for (_, krate) in project.builtin_library_dependencies() {
+            let Some(builtin) = by_crate.get(krate.as_str()) else {
+                return Err(format!(
+                    "{}: built-in library `{krate}` is not exported by this SDK build",
+                    project.bundle.manifest.id
+                ));
+            };
+            if !libraries.contains_key(&krate) {
+                return Err(format!(
+                    "{}: built-in library `{krate}` is not exported by this SDK build",
+                    project.bundle.manifest.id
+                ));
+            }
+            if !project
+                .bundle
+                .manifest
+                .dependencies
+                .contains_key(&builtin.id)
+            {
+                return Err(format!(
+                    "E_BUILTIN_DEP_UNDECLARED: {}: Cargo.toml links built-in library `{}` (mod id `{}`), which must also be declared in sunrise-mod.toml [dependencies]",
+                    project.bundle.manifest.id, builtin.package, builtin.id
+                ));
+            }
+        }
+    }
+    for builtin in &sdk.builtin_libraries {
+        identities.seed(
+            &builtin.id,
+            sunrise_mod_package::library_identity::builtin_identity(
+                sdk.commit(),
+                &builtin.id,
+                &builtin.version,
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// All dependency mod IDs whose build identities must be mixed into `project`'s stamped identity:
+/// declared native-mod dependencies (from `build_dependencies`) plus every built-in library mod ID
+/// linked from `Cargo.toml` (whether required or optional).
+pub(crate) fn linked_dependency_ids<'a>(
+    declared: &'a [dependencies::Dependency],
+    project: &api::Project<'_>,
+    sdk: &'a Identity,
+) -> Vec<&'a str> {
+    let mut ids: std::collections::BTreeSet<&'a str> =
+        declared.iter().map(|d| d.id.as_str()).collect();
+    for (_, krate) in project.builtin_library_dependencies() {
+        if let Some(builtin) = sdk.builtin_libraries.iter().find(|b| b.krate == krate) {
+            ids.insert(builtin.id.as_str());
+        }
+    }
+    ids.into_iter().collect()
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -913,18 +1002,29 @@ pub fn compile(
     own_folder(out, &out.join("staged"))?;
     crate::host::mark_used(out)?;
     let deps = game.join("deps");
-    let mut libraries = std::collections::HashMap::new();
+    let mut libraries: std::collections::HashMap<String, PathBuf> =
+        std::collections::HashMap::new();
     for (package, name) in native_route::PACKAGES {
         if package != native_route::INTERNALS_PACKAGE {
-            libraries.insert(name, library(&deps, name)?);
+            libraries.insert(name.to_owned(), library(&deps, name)?);
         }
     }
     let game_library = library(&deps, "sunrise_client")?;
     let mut facades = std::collections::HashMap::new();
-    libraries.insert("mod_vocab", library(&deps, "mod_vocab")?);
+    libraries.insert("mod_vocab".to_owned(), library(&deps, "mod_vocab")?);
+    for builtin in &sdk.builtin_libraries {
+        libraries.insert(builtin.krate.clone(), library(&deps, &builtin.krate)?);
+    }
     let mut rlibs: std::collections::HashMap<&str, PathBuf> = std::collections::HashMap::new();
     let mut crate_names: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     let mut identities = super::library_record::Identities::default();
+    validate_and_seed_builtins(
+        &sdk,
+        projects,
+        &resolution.order,
+        &libraries,
+        &mut identities,
+    )?;
     for (n, &index) in resolution.order.iter().enumerate() {
         let project = &projects[index];
         let id = project.bundle.manifest.id.as_str();
@@ -966,14 +1066,13 @@ pub fn compile(
         }
         let source =
             super::source_digest(project.bundle).ok_or(tr("Could not hash native mod inputs"))?;
+        let linked = linked_dependency_ids(&declared[index], project, &sdk);
         let identity = identities.next(
             sdk.commit(),
             id,
             &project.bundle.manifest.version.to_string(),
             &source,
-            declared[index]
-                .iter()
-                .map(|dependency| dependency.id.as_str()),
+            linked.iter().copied(),
         );
         let (rlib, krate) = compile_mod(
             project,
@@ -1224,6 +1323,12 @@ pub fn compile_mod<'a>(
     for (name, package) in project.api_dependencies() {
         cmd.arg("--extern")
             .arg(format!("{name}={}", library(package).display()));
+    }
+    for (alias, krate) in project.builtin_library_dependencies() {
+        let path = library(&krate);
+        refuse_closure_rlib(id, &krate, path)?;
+        cmd.arg("--extern")
+            .arg(format!("{alias}={}", path.display()));
     }
     for dependency in declared {
         let Some(rlib) = rlibs.get(dependency.id.as_str()) else {

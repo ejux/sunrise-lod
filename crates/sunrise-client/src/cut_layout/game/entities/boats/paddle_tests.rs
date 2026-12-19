@@ -17,8 +17,8 @@ fn a_paddled_boat_accelerates_by_the_sine_table_at_its_turned_yaw() {
         boat.input = [false, true, true, false];
         let boat = game.tick_boat(boat, true);
         assert_eq!(boat.yaw, 31.0);
-        assert_eq!(boat.velocity.x, f64::from_bits(0xbf95_183d_6000_0000));
-        assert_eq!(boat.velocity.z, f64::from_bits(0x3fa1_8e1f_8000_0000));
+        assert_eq!(boat.core.velocity.x, f64::from_bits(0xbf95_183d_6000_0000));
+        assert_eq!(boat.core.velocity.z, f64::from_bits(0x3fa1_8e1f_8000_0000));
     });
 }
 

@@ -1142,10 +1142,11 @@ impl<'a> Plan<'a> {
 
     /// `BlockStateBase.calculateSolid` of every state that declares a collision shape, over the
     /// template's flag: the legacy solid bit (bit 0 of a state row's flags) follows the declared
-    /// shape unless the template forces it.
-    fn declared_solid(&self, doc: &mut J) {
+    /// shape unless the template forces it. The conductor bit (bit 2) follows it too: a state
+    /// conducts exactly when its declared collision shape is the full cube (#7154).
+    fn declared_solid(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(rows)) = doc.at("states") else {
-            return;
+            return Ok(());
         };
         for b in &self.blocks {
             let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) else {
@@ -1156,11 +1157,12 @@ impl<'a> Plan<'a> {
                     continue;
                 };
                 if let Some(J::Num(flags)) = row.get_mut(1) {
-                    *flags =
-                        with_solid_bit(flags.as_i64().unwrap_or(0), b.force_solid, shape).into();
+                    let solid = with_solid_bit(flags.as_i64().unwrap_or(0), b.force_solid, shape);
+                    *flags = with_conductor_bit(solid, shape)?.into();
                 }
             }
         }
+        Ok(())
     }
 
     /// One JSON table, rewritten.
@@ -1202,7 +1204,7 @@ impl<'a> Plan<'a> {
                         }
                     }
                 }
-                self.declared_solid(doc);
+                self.declared_solid(doc)?;
                 let Some(J::Arr(blocks)) = doc.at("blocks") else {
                     return Err("no blocks".into());
                 };

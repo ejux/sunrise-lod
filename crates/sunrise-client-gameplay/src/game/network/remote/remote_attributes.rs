@@ -125,7 +125,7 @@ impl ClientGame<'_> {
                 .entities
                 .armor_stands
                 .iter_mut()
-                .find(|a| a.id == id as u32)
+                .find(|a| a.core.id == id as u32)
             {
                 if let Some(value) = nameplate.name_tag {
                     a.nameplate.name_tag = Some(value);

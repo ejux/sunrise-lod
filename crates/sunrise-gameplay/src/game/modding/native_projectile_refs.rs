@@ -27,13 +27,13 @@ impl crate::game::ServerGame<'_> {
     fn native_projectile_backing(&self, projectile: ProjectileRef) -> Option<Backing> {
         match self.native_entity_target(projectile.entity())? {
             Target::Projectile(id) => (self.common.entities.projectiles.iter())
-                .position(|p| p.id == id)
+                .position(|p| p.core.id == id)
                 .map(Backing::List),
             Target::Trident(id) => (self.common.entities.tridents.iter())
-                .position(|t| t.id == id)
+                .position(|t| t.core.id == id)
                 .map(Backing::Trident),
             Target::Rocket(id) => (self.common.entities.rockets.iter())
-                .position(|r| r.id == id)
+                .position(|r| r.core.id == id)
                 .map(Backing::Rocket),
             _ => None,
         }
@@ -91,7 +91,7 @@ impl crate::game::ServerGame<'_> {
                 return None;
             };
             let rows = &self.common.entities.general.rows;
-            let owner = rows.iter().find(|row| row.id == id)?.owner?;
+            let owner = rows.iter().find(|row| row.core.id == id)?.owner?;
             return self.native_owner_entity(self.target_by_uuid(ints_uuid(owner))?);
         };
         let target = match backing {
@@ -251,8 +251,10 @@ impl crate::game::ServerGame<'_> {
                     return false;
                 }
                 let t = &mut self.common.entities.tridents[i];
-                if let Some((velocity, rotation)) = turn.apply(t.velocity, power, &mut t.random) {
-                    t.velocity = velocity;
+                if let Some((velocity, rotation)) =
+                    turn.apply(t.core.velocity, power, &mut t.random)
+                {
+                    t.core.velocity = velocity;
                     t.yaw += rotation;
                 }
                 t.guest = owner.2;
@@ -260,8 +262,8 @@ impl crate::game::ServerGame<'_> {
             }
             Backing::Rocket(i) => {
                 let r = &mut self.common.entities.rockets[i];
-                if let Some((velocity, _)) = turn.apply(r.velocity, power, &mut r.random) {
-                    r.velocity = velocity;
+                if let Some((velocity, _)) = turn.apply(r.core.velocity, power, &mut r.random) {
+                    r.core.velocity = velocity;
                 }
                 r.set_owner(owner.0, owner.1, owner.2);
                 true

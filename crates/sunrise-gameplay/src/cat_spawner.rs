@@ -70,7 +70,7 @@ pub fn spawn_cat(l: &mut dyn CustomSpawnerLevel, pos: [i32; 3], persistent: bool
     let black = l.structure_tag("minecraft:cats_spawn_as_black");
     let at_origin = l.structures_at([0, 0, 0]);
     if at_origin.iter().any(|s| black.contains(s))
-        && let Some(m) = l.parts().mobs.iter_mut().find(|m| m.id == id)
+        && let Some(m) = l.parts().mobs.iter_mut().find(|m| m.core.id == id)
     {
         m.extra.variant = 10;
     }

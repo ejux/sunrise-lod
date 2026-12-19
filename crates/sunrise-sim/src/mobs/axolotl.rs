@@ -70,7 +70,7 @@ pub fn on_stop_attacking(m: &Mob, w: &MobWorld, target: Who, events: &mut Vec<Mo
                 .intersects(p.bounds)
         })
     {
-        events.push(w.route_player_event(MobEvent::AxolotlSupportPlayer { mob: m.id }));
+        events.push(w.route_player_event(MobEvent::AxolotlSupportPlayer { mob: m.core.id }));
     }
 }
 /// BinaryAnimator(10, IN_OUT_SINE), plus the seven exclusive baby animation states.

@@ -88,7 +88,7 @@ mod tests {
                 game.native_level_tick_pre(home);
                 game.entities.mobs.put_back(0, taken);
                 game.native_level_tick_pre(home);
-                game.entities.mobs.retain(|mob| mob.id != 91);
+                game.entities.mobs.retain(|mob| mob.core.id != 91);
                 let uuids_before = game.persist.uuids.clone();
                 game.native_level_tick_pre(home);
                 assert_eq!(*game.persist.uuids, uuids_before);

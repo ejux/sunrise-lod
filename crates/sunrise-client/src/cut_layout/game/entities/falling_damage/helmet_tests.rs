@@ -51,7 +51,6 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
     let position = Vec3::new(4.5, 100.0, 4.5);
     game.common.entities.falling.push(FallingBlock {
         size_answer: None,
-        id: 71,
         state: game
             .common
             .pack
@@ -61,15 +60,13 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
             .unwrap(),
         blocks_building: true,
         start_pos: BlockPos::new(4, 100, 4),
-        position,
+        core: sunrise_sim::entity_core::EntityCore::new(71, position, Vec3::ZERO),
         previous: position,
-        velocity: Vec3::ZERO,
         ground: Default::default(),
         fire_ticks: 0,
         sync_velocity: false,
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
-        join: Default::default(),
         age: 0,
         no_gravity: false,
         portal: Default::default(),
@@ -79,7 +76,7 @@ pub(crate) fn run_falling_impacts_wear_the_helmet_before_normal_armor_and_reduct
         damage: Default::default(),
         saved: None,
     });
-    let entity = game.entities.falling[0].id;
+    let entity = game.entities.falling[0].core.id;
     let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/helmet_damage.json"

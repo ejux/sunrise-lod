@@ -32,7 +32,6 @@ pub mod native {
         pub id: &'static str,
         pub version: &'static str,
         pub side: crate::Side,
-        pub builtin: bool,
     }
 }
 
@@ -176,6 +175,27 @@ pub fn poisoned_listeners(hook: HookId) -> usize {
     crate::runtime::poisoned_count(hook)
 }
 
+/// Whether `dispatch_block_entity_tick` for `kind` calls a ticker: a Part ticks the type, its mod
+/// is on, and a panic has not switched that ticker off for the session. The same parts the
+/// dispatch visits, without entering them (#7314).
+pub fn block_entity_ticker_runs(kind: crate::BlockEntityTypeKey) -> bool {
+    if !crate::has_part_hook(HookId::BlockEntityTick) {
+        return false;
+    }
+    let table = crate::parts(HookId::BlockEntityTick, "block_entity_tick");
+    table
+        .for_hook(HookId::BlockEntityTick)
+        .is_some_and(|table| {
+            table
+                .block_entity_kind_key(Some(kind))
+                .iter()
+                .any(|attached| {
+                    crate::runtime::mod_index_on(attached.mod_index)
+                        && !crate::runtime::poisoned(HookId::BlockEntityTick, attached.mod_id)
+                })
+        })
+}
+
 /// Whether at least one enabled mod subscribes to `hook`, visiting only its subscribers.
 pub fn enabled_listened(hook: HookId) -> bool {
     crate::runtime::enabled_listened(hook)
@@ -209,7 +229,13 @@ pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool 
     crate::parts::has_part_hook(hook)
         && crate::parts::parts(hook, name)
             .for_hook(hook)
-            .is_some_and(|table| !table.entity(|| Some(kind)).is_empty())
+            .is_some_and(|table| {
+                !table
+                    .entity_key(crate::content::registry_keys::resolved_entity_type_key(
+                        kind,
+                    ))
+                    .is_empty()
+            })
 }
 
 /// A read backend wrapper for a host the game builds narrowed: the mob tick's
@@ -370,6 +396,10 @@ pub mod built {
     pub fn prepared_item_ref(generation: u64, slot: u32) -> crate::PreparedItemRef {
         crate::PreparedItemRef::from_parts(generation, slot)
             .expect("published prepared item generation")
+    }
+    /// Wrap a slot in the text mesh store.
+    pub fn text_mesh_ref(generation: u64, slot: u32) -> crate::TextMeshRef {
+        crate::TextMeshRef::from_parts(generation, slot).expect("published text mesh generation")
     }
     /// Wrap a slot in the model store's published generation.
     pub fn model_ref(generation: u64, slot: u32) -> crate::ModelRef {
@@ -583,6 +613,9 @@ pub mod game {
             window,
             generation,
         }
+    }
+    pub fn menu_opening(window: i32, opening: u64) -> MenuOpening {
+        MenuOpening { window, opening }
     }
     /// A player handle the game names.
     pub fn player_ref(entity: EntityRef, uuid: u128) -> PlayerRef {
@@ -1005,6 +1038,22 @@ pub mod game {
             }
         }
     }
+}
+
+/// Install the frozen per-stack instance identity component IDs (single source of truth shared
+/// with `sunrise-items` and `mod_api::ItemStack::split`).
+pub fn install_instance_identity_components(ids: Vec<String>) {
+    crate::item::item_stack::install_instance_identity_components(ids);
+}
+
+/// Whether any custom component is registered with `per_stack_instance_identity`.
+pub fn has_instance_identity_components() -> bool {
+    crate::item::item_stack::has_instance_identity_components()
+}
+
+/// Whether `id` (or a `!id` removal entry) is registered with `per_stack_instance_identity`.
+pub fn is_instance_identity_component(id: &str) -> bool {
+    crate::item::item_stack::is_instance_identity_component(id)
 }
 
 /// Construct a fluid state from load-resolved data supplied by the engine boundary.

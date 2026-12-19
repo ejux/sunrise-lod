@@ -47,9 +47,9 @@ impl<'a> EntitySubjectView<'a> {
         let [x, y, z] = self.data.position();
         [x.floor() as i32, y.floor() as i32, z.floor() as i32]
     }
-    /// The entity's current velocity in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.data.velocity()
+    /// The entity's current velocity in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.data.delta_movement()
     }
     /// The entity's yaw and pitch in degrees (`Entity.getYRot`, `getXRot`).
     pub fn rotation(&self) -> [f32; 2] {
@@ -60,9 +60,9 @@ impl<'a> EntitySubjectView<'a> {
         self.data.uuid()
     }
 
-    /// Set the entity's velocity in blocks per tick. Returns `false` if any component is non-finite.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
-        self.data.set_velocity(velocity)
+    /// Set the entity's velocity in blocks per tick (`Entity.setDeltaMovement`). Returns `false` if any component is non-finite.
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
+        self.data.set_delta_movement(velocity)
     }
     /// Turn the entity to `yaw` and `pitch` in degrees; `pitch` wraps and clamps to `-90..=90`.
     /// Returns `false` if either angle is non-finite.
@@ -95,6 +95,12 @@ impl<'a> EntityServerScope<'a> {
     #[doc(hidden)]
     pub fn new(access: &'a mut dyn EntityServerAccess) -> Self {
         Self(access)
+    }
+
+    // hidden: dispatch routes entity parts by registry slot when already resolved.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<EntityTypeKey> {
+        self.0.route_kind()
     }
 
     /// Borrows an already-open innermost transaction without opening or closing a frame.
@@ -155,6 +161,19 @@ impl<'a> EntityServerScope<'a> {
             commit
         });
         crate::item::transaction::finish_scope(settled, result)
+    }
+}
+
+impl crate::GeneralEntityHurtEvent<'_> {
+    /// `Entity.markHurt`: the row's velocity is sent to clients with the next tracking pass,
+    /// as a vanilla entity class does after it moves itself in `hurtServer`.
+    pub fn mark_hurt(&mut self) {
+        self.mark_requested = true;
+    }
+    /// `Entity.gameEvent(GameEvent.ENTITY_DAMAGE)`: the row's position tells the vibration
+    /// listeners (sculk sensors and wardens) that an entity was damaged there.
+    pub fn damage_event(&mut self) {
+        self.damage_event_requested = true;
     }
 }
 
@@ -239,6 +258,12 @@ impl<'a> EntityClientScope<'a> {
             .and_then(crate::content::registry_keys::entity_type_name)
     }
 
+    // hidden: dispatch routes entity parts by registry slot without converting to a string.
+    #[doc(hidden)]
+    pub fn route_kind_key(&self) -> Option<EntityTypeKey> {
+        self.0.route_kind()
+    }
+
     /// Lend the client entity view for `f`. Returns `None` if the entity is no longer resident.
     pub fn with_view<R>(&mut self, f: impl FnOnce(EntityClientView<'_>) -> R) -> Option<R> {
         let mut f = Some(f);
@@ -291,9 +316,9 @@ impl<'a> ItemEntitySubjectView<'a> {
         let [x, y, z] = self.data.position();
         [x.floor() as i32, y.floor() as i32, z.floor() as i32]
     }
-    /// The dropped item's velocity in blocks per tick.
-    pub fn velocity(&self) -> [f64; 3] {
-        self.data.velocity()
+    /// The dropped item's velocity in blocks per tick (`Entity.getDeltaMovement`).
+    pub fn delta_movement(&self) -> [f64; 3] {
+        self.data.delta_movement()
     }
     /// Lend the live item stack without copying components unless projected (`ItemEntity.getItem`).
     pub fn with_stack<R>(&self, f: impl FnOnce(ItemStackView<'_>) -> R) -> Option<R> {
@@ -350,9 +375,9 @@ impl<'a> ItemEntitySubjectView<'a> {
     pub fn set_target(&mut self, target: Option<u128>) -> bool {
         self.data.set_target(target)
     }
-    /// Set the dropped item's velocity in blocks per tick. Returns `false` if non-finite.
-    pub fn set_velocity(&mut self, velocity: [f64; 3]) -> bool {
-        self.data.set_velocity(velocity)
+    /// Set the dropped item's velocity in blocks per tick (`Entity.setDeltaMovement`). Returns `false` if non-finite.
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool {
+        self.data.set_delta_movement(velocity)
     }
 }
 
@@ -372,17 +397,36 @@ impl<'a> ItemEntitySubjectView<'a> {
 pub struct ItemEntityServerScope<'a> {
     access: &'a mut dyn ItemEntityServerAccess,
     item_id: &'a str,
+    item_key: Option<crate::ItemKey>,
 }
 
 impl<'a> ItemEntityServerScope<'a> {
     // hidden: the engine supplies the loan backend and the item ID at dispatch entry.
     #[doc(hidden)]
     pub fn new(access: &'a mut dyn ItemEntityServerAccess, item_id: &'a str) -> Self {
-        Self { access, item_id }
+        Self {
+            access,
+            item_id,
+            item_key: crate::content::registry_keys::item_key(item_id),
+        }
     }
 
-    pub(crate) fn route_item(&self) -> &str {
-        self.item_id
+    // hidden: the engine supplies the loan backend with an already-resolved ItemKey.
+    #[doc(hidden)]
+    pub fn with_key(
+        access: &'a mut dyn ItemEntityServerAccess,
+        item_id: &'a str,
+        item_key: Option<crate::ItemKey>,
+    ) -> Self {
+        Self {
+            access,
+            item_id,
+            item_key,
+        }
+    }
+
+    pub(crate) fn route_item_key(&self) -> Option<crate::ItemKey> {
+        self.item_key
     }
 
     /// Borrows an already-open innermost transaction without opening or closing a frame.
@@ -391,13 +435,16 @@ impl<'a> ItemEntityServerScope<'a> {
         &mut self,
         f: impl for<'loan> FnOnce(&'loan mut ItemEntityServerScope<'_>, &'loan TransactionContext) -> T,
     ) -> Option<T> {
-        let item_id = self.item_id;
+        let (item_id, item_key) = (self.item_id, self.item_key);
         let mut f = Some(f);
         let mut value = None;
         self.access
             .with_current_transaction_scope(&mut |access, tx| {
                 if let Some(f) = f.take() {
-                    value = Some(f(&mut ItemEntityServerScope::new(access, item_id), tx));
+                    value = Some(f(
+                        &mut ItemEntityServerScope::with_key(access, item_id, item_key),
+                        tx,
+                    ));
                 }
             })
             .ok()?;
@@ -434,12 +481,15 @@ impl<'a> ItemEntityServerScope<'a> {
             &'loan TransactionContext,
         ) -> Result<T, E>,
     ) -> Result<T, TransactionError<E>> {
-        let item_id = self.item_id;
+        let (item_id, item_key) = (self.item_id, self.item_key);
         let mut f = Some(f);
         let mut result = None;
         let settled = self.access.with_transaction_scope(&mut |access, tx| {
             let Some(f) = f.take() else { return false };
-            let outcome = f(&mut ItemEntityServerScope::new(access, item_id), tx);
+            let outcome = f(
+                &mut ItemEntityServerScope::with_key(access, item_id, item_key),
+                tx,
+            );
             let commit = outcome.is_ok();
             result = Some(outcome);
             commit
@@ -454,10 +504,10 @@ impl<'a> ItemEntityServerScope<'a> {
 pub trait ResidentGeneralEntity {
     fn kind(&self) -> &str;
     fn position(&self) -> [f64; 3];
-    fn velocity(&self) -> [f64; 3];
+    fn delta_movement(&self) -> [f64; 3];
     fn rotation(&self) -> [f32; 2];
     fn uuid(&self) -> u128;
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool;
     fn set_rotation(&mut self, yaw: f32, pitch: f32) -> bool;
     fn reset_fall_distance(&mut self);
 }
@@ -466,6 +516,9 @@ pub trait ResidentGeneralEntity {
 // hidden: the engine owns alternating view and Host loans; listeners receive EntityServerScope.
 #[doc(hidden)]
 pub trait EntityServerAccess {
+    fn route_kind(&self) -> Option<EntityTypeKey> {
+        None
+    }
     fn with_view(&mut self, f: &mut dyn FnMut(EntitySubjectView<'_>));
     fn host(&mut self) -> &mut dyn ServerHost;
     /// Lends the current scope without opening or settling a transaction.
@@ -514,7 +567,7 @@ pub trait EntityClientAccess {
 #[doc(hidden)]
 pub trait ResidentItemEntity {
     fn position(&self) -> [f64; 3];
-    fn velocity(&self) -> [f64; 3];
+    fn delta_movement(&self) -> [f64; 3];
     fn with_stack(&self, f: &mut dyn for<'a> FnMut(ItemStackView<'a>));
     fn pickup_delay(&self) -> i32;
     fn age(&self) -> i32;
@@ -523,7 +576,7 @@ pub trait ResidentItemEntity {
     fn set_stack(&mut self, stack: Option<ItemStack>) -> Result<bool, StackWriteError>;
     fn set_pickup_delay(&mut self, ticks: i32) -> bool;
     fn set_target(&mut self, target: Option<u128>) -> bool;
-    fn set_velocity(&mut self, velocity: [f64; 3]) -> bool;
+    fn set_delta_movement(&mut self, velocity: [f64; 3]) -> bool;
 }
 
 /// Engine backing for sequential dropped-item view and server Host loans.

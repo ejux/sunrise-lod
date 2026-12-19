@@ -435,34 +435,12 @@ fn number_text(tag: &Tag) -> Option<String> {
     })
 }
 
+/// `UUIDUtil.CODEC`, which this decode accepts only whole.
 fn uuid(tag: &Tag) -> Option<[u64; 2]> {
-    let words: [i32; 4] = match tag {
-        Tag::IntArray(values) => values.as_slice().try_into().ok()?,
-        Tag::List(values) => {
-            let [a, b, c, d] = values.as_slice() else {
-                return None;
-            };
-            [
-                nbt::numeric_int(a)?,
-                nbt::numeric_int(b)?,
-                nbt::numeric_int(c)?,
-                nbt::numeric_int(d)?,
-            ]
-        }
-        Tag::ByteArray(values) => <[u8; 4]>::try_from(values.as_slice())
-            .ok()?
-            .map(|n| i32::from(n as i8)),
-        Tag::LongArray(values) => <[i64; 4]>::try_from(values.as_slice())
-            .ok()?
-            .map(|n| n as i32),
-        _ => return None,
+    let (id, true) = sunrise_level::profile_lookup::uuid_codec_nbt(tag)? else {
+        return None;
     };
-    Some(uuid_halves(words))
-}
-
-fn uuid_halves([a, b, c, d]: [i32; 4]) -> [u64; 2] {
-    let pair = |a, b| (u64::from(a as u32) << 32) | u64::from(b as u32);
-    [pair(a, b), pair(c, d)]
+    Some([(id >> 64) as u64, id as u64])
 }
 
 fn uuid_tag([high, low]: [u64; 2]) -> Tag {

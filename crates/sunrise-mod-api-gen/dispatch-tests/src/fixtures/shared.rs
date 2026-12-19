@@ -36,13 +36,18 @@ mod content {
                 _ => None,
             }
         }
-        pub(in crate::tests) fn block_entity_type_name(
-            _: super::super::BlockEntityTypeKey,
-        ) -> Option<&'static str> {
-            Some("test:counter")
+        pub(in crate::tests) fn block_entity_type_key(
+            _: &str,
+        ) -> Option<super::super::BlockEntityTypeKey> {
+            Some(super::super::BlockEntityTypeKey(0))
         }
-        pub(in crate::tests) fn item_id(key: super::super::ItemKey) -> Option<&'static str> {
-            Some(key.0)
+        pub(in crate::tests) fn item_key(id: &str) -> Option<super::super::ItemKey> {
+            Some(super::super::ItemKey(Box::leak(
+                id.to_owned().into_boxed_str(),
+            )))
+        }
+        pub(in crate::tests) fn resolved_entity_type_key(_: &str) -> Option<u32> {
+            Some(0)
         }
         pub(in crate::tests) fn effect_id(key: super::super::EffectKey) -> Option<&'static str> {
             match key.0 {
@@ -503,13 +508,13 @@ impl Parts {
     ) -> &[&'static dyn BlockEntityPart] {
         &self.block_entities
     }
-    fn block_entity_kind<'k>(
+    fn block_entity_kind_key(
         &self,
-        _: impl FnOnce() -> Option<&'k str>,
+        _: Option<BlockEntityTypeKey>,
     ) -> &[&'static dyn BlockEntityPart] {
         &self.block_entities
     }
-    fn item<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn ItemPart] {
+    fn item_key(&self, _: Option<ItemKey>) -> &[&'static dyn ItemPart] {
         &self.items
     }
     fn effect<'k>(&self, id: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn MobEffectPart] {
@@ -517,6 +522,9 @@ impl Parts {
             Some("test:effect") => &self.effects,
             _ => &[],
         }
+    }
+    fn effect_key(&self, key: EffectKey) -> &[&'static dyn MobEffectPart] {
+        self.effect(|| content::registry_keys::effect_id(key))
     }
     fn menu<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn MenuPart] {
         &self.menus
@@ -527,7 +535,7 @@ impl Parts {
     fn fluid<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn FluidPart] {
         &self.fluids
     }
-    fn entity<'k>(&self, _: impl FnOnce() -> Option<&'k str>) -> &[&'static dyn EntityPart] {
+    fn entity_key(&self, _: Option<u32>) -> &[&'static dyn EntityPart] {
         &self.entities
     }
 }
@@ -836,6 +844,21 @@ impl EntityPart for Mod {
     fn general_entity_tick(&self, event: &mut GeneralEntityTickEvent<'_>) {
         assert_eq!(event.kind, "mymod:robot");
         self.calls.lock().unwrap().push(self.id);
+    }
+    fn general_entity_hurt(&self, event: &mut GeneralEntityHurtEvent<'_>) {
+        assert_eq!(event.kind, "mymod:robot");
+        assert_eq!(
+            (event.source.damage_type, event.amount),
+            ("minecraft:arrow", 2.5)
+        );
+        self.calls.lock().unwrap().push(self.id);
+        // The first part answers and the second only asks for the game event.
+        if self.id == 1 {
+            event.accepted = true;
+            event.mark_requested = true;
+        } else {
+            event.damage_event_requested = true;
+        }
     }
 }
 impl ItemPart for Mod {

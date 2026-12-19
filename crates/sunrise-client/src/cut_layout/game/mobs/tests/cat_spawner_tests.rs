@@ -9,7 +9,8 @@ use sunrise_sim::mobs::Species;
 #[ignore = "daily"]
 fn a_cat_spawner_cat_faces_south_without_a_level_draw() {
     let mut resources = None;
-    let mut game = server_game(&mut resources);
+    let mut fixture = server_game(&mut resources);
+    let game = fixture.game_mut();
     // Day zero is a full moon (brightness 1.0): all_black plus the ten
     // unconditional coats. There is no black-cat structure in this fixture.
     game.world.day_time = 0;
@@ -45,7 +46,7 @@ fn a_cat_spawner_cat_faces_south_without_a_level_draw() {
         let coat = level.next_int_bound(coats.len() as i32).unwrap() as usize;
         let sound = level.next_int_bound(sound_count).unwrap() as usize;
         let before = game.entities.mobs.len();
-        sunrise_gameplay::cat_spawner::spawn_cat(&mut game, [4, 100, 8], false);
+        sunrise_gameplay::cat_spawner::spawn_cat(game, [4, 100, 8], false);
         assert_eq!(game.entities.mobs.len(), before + 1, "one cat");
         let variants = game.world_variants();
         let cat = game.entities.mobs.last().expect("cat");
@@ -65,7 +66,11 @@ fn a_cat_spawner_cat_faces_south_without_a_level_draw() {
         assert_eq!(cat.head_yaw, 0.0);
         // `snapTo(BlockPos, ..)` is `Vec3.atBottomCenterOf`: x + 0.5, y, z + 0.5.
         assert_eq!(
-            [cat.position.x, cat.position.y, cat.position.z],
+            [
+                cat.core.position.x,
+                cat.core.position.y,
+                cat.core.position.z
+            ],
             [4.5, 100.0, 8.5]
         );
     }

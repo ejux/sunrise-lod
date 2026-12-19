@@ -89,7 +89,7 @@ impl crate::game::ClientGame<'_> {
                 &mut self.client.skin_downloads.0.borrow_mut(),
                 |location| self.client.gui.atlas.sprites.contains_key(location),
             );
-            let id = skins::parse_profile(profile).id;
+            let id = skins::partial_profile_id(profile);
             let name = profile
                 .as_str()
                 .or_else(|| profile.get("name").and_then(serde_json::Value::as_str));

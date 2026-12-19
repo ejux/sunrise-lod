@@ -301,9 +301,7 @@ fn tab_arrows_enter_slider_keys_and_outline_work_across_menus_with_controllers_o
             (Page::Language, "options/language"),
             (Page::Packs, "options/packs"),
             (Page::Sunrise, "options/sunrise_settings"),
-            (Page::Graphics, "options/graphics"),
-            (Page::GraphicsAdvanced, "options/graphics_advanced"),
-            (Page::GraphicsHdr, "options/graphics_hdr"),
+            (Page::Video, "options/video"),
             (Page::Extras, "options/extras"),
             (Page::Credits, "options/credits"),
         ];
@@ -561,20 +559,22 @@ fn client_host_input_injection_and_screen_reads_work_end_to_end() {
         );
 
         // 4. Pointer move, button, scroll (without disturbing cursor), OS cursor hide,
-        // and screen_targets scroll_areas on Sunrise Settings at GUI scale 3.
+        // and screen_targets scroll_areas on Sunrise Settings at GUI scale 3. `Page::Extras`
+        // opens it on its Gameplay page, whose rows are taller than the list at this height,
+        // so the list registers a scroll area.
         game.client.settings.gui_scale = 3;
-        game.client.chat_ui.options.open_at(false, Page::Sunrise);
+        game.client.chat_ui.options.open_at(false, Page::Extras);
         let _ = game.hud([1280, 720]);
         generation += 1;
         widgets::end_frame(generation);
         let targets = ScreensClientHost::screen_targets(&*game);
-        let sidebar = targets
+        let list = targets
             .scroll_areas
             .iter()
             .find(|a| a.can_scroll_down())
             .copied()
-            .expect("Sunrise Settings at scale 3 exposes a scrollable area");
-        assert!(!sidebar.can_scroll_up());
+            .expect("Sunrise Settings' Gameplay list at scale 3 exposes a scrollable area");
+        assert!(!list.can_scroll_up());
         assert!(!ClientInputClientHost::inject_pointer_move(
             game,
             f32::NAN,
@@ -589,8 +589,8 @@ fn client_host_input_injection_and_screen_reads_work_end_to_end() {
             0.0,
             -1.0
         ));
-        let mid_x = sidebar.rect[0] + sidebar.rect[2] / 2.0;
-        let mid_y = sidebar.rect[1] + sidebar.rect[3] / 2.0;
+        let mid_x = list.rect[0] + list.rect[2] / 2.0;
+        let mid_y = list.rect[1] + list.rect[3] / 2.0;
         assert!(ClientInputClientHost::inject_scroll(
             game, mid_x, mid_y, 0.0, -1.0
         ));

@@ -83,6 +83,7 @@ pub(crate) mod guest_hit_tests {
                         attacker: Some(Who::Mob(5)),
                         from: Some(from),
                         direct: None,
+                        direct_on_fire: false,
                         attacker_species: Some(sunrise_sim::mobs::species::vanilla_id(
                             Species::Bee,
                         )),

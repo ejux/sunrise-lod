@@ -294,7 +294,7 @@ fn a_player_hit_expires_on_a_living_mob_after_the_last_memory_tick() {
 /// Primed TNT lit by `owner` beside the zombie.
 fn tnt(game: &mut sunrise_gameplay::game::ServerGame<'_>, owner: Option<Who>) -> u32 {
     game.add_primed_tnt(BlockPos::new(4, 80, 4), 0.0, 80, owner, None);
-    game.entities.tnts.last().unwrap().id
+    game.entities.tnts.last().unwrap().core.id
 }
 
 /// A summoned entity's id.
@@ -743,9 +743,9 @@ fn a_knockback_multiplier_of_zero_leaves_velocity_unchanged() {
             let zombie = &game.entities.mobs[0];
             assert!(zombie.health < 20.0, "hurt either way");
             if knockback_multiplier.is_some() {
-                assert_eq!(zombie.velocity, Vec3::new(0.0, 0.0, 0.0));
+                assert_eq!(zombie.core.velocity, Vec3::new(0.0, 0.0, 0.0));
             } else {
-                assert!(zombie.velocity.x > 0.0, "{:?}", zombie.velocity);
+                assert!(zombie.core.velocity.x > 0.0, "{:?}", zombie.core.velocity);
             }
         });
     }
@@ -1059,7 +1059,7 @@ fn unhurt() -> Option<ExplosionCalculator> {
 /// The zombie's and the player's velocity, both stilled again.
 fn pushes(game: &mut sunrise_gameplay::game::ServerGame<'_>) -> (Vec3, Vec3) {
     let still = Vec3::new(0.0, 0.0, 0.0);
-    let zombie = std::mem::replace(&mut game.entities.mobs[0].velocity, still);
+    let zombie = std::mem::replace(&mut game.entities.mobs[0].core.velocity, still);
     let player = &mut game.player.as_mut().unwrap().velocity;
     (zombie, std::mem::replace(player, still))
 }

@@ -138,7 +138,7 @@ impl crate::game::ServerGame<'_> {
         {
             log::warn!(
                 "Unknown villager profession {id} at {:?}; preserving its saved identity",
-                mob.position
+                mob.core.position
             );
         }
     }

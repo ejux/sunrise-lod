@@ -46,6 +46,9 @@ pub(crate) struct Installed {
     pub(crate) custom_registries: crate::world::custom_registries::FrozenCustomRegistries,
     pub(crate) data_maps: Vec<Arc<crate::world::data_maps::RegisteredDataMap>>,
     pub(crate) load_conditions: Vec<crate::content::load_conditions::RegisteredLoadCondition>,
+    pub(crate) holder_set_types: Vec<crate::world::holder_set_types::RegisteredHolderSetKind>,
+    pub(crate) holder_set_type_directory:
+        Option<Arc<dyn crate::world::custom_registries::RegistryDirectory>>,
     pub(crate) registry_keys: sunrise_mod_runtime::registry_keys::Requests,
     pub(crate) effects: OnceLock<sunrise_mod_runtime::registry_keys::Effects>,
     pub(crate) resolved_block_entity_types: OnceLock<sunrise_mod_runtime::registry_keys::Names>,

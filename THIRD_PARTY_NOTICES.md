@@ -126,6 +126,9 @@ The GLSL frontend also bounds live parser recursion, the nesting depth of array 
 (arrays of arrays, and structs whose members are earlier structs), and HIR expression tree height (longest operand dependency path, checked before recursive lowering) to
 `MAX_RECURSION_DEPTH` (200, matching the vendored WGSL parser's stack-safety precedent), returning
 a source-located `ErrorKind::RecursionLimitExceeded` instead of overflowing the stack.
+`&&` and `||` evaluate a right operand that has side effects (a function call, an assignment, an
+atomic) only when the left operand does not decide the result (GLSL 4.60 §5.9); a side-effect-free
+right operand stays one expression.
 
 ## DirectX Shader Compiler
 

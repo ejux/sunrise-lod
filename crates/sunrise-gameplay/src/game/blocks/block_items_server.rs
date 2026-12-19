@@ -124,14 +124,22 @@ impl ServerGame<'_> {
         self.common.pending.clear(pos);
         let state = self.common.world.block(pos[0], pos[1], pos[2]);
         self.sculk_place_entity(state);
+        let was_auto = self.command_block_auto(key);
         if let Some(custom_data_loaded) = self.apply_placed_item_common(pos, stack, game_master) {
             if custom_data_loaded {
                 self.notify_block_entity_load_additional(key);
+                // `CommandBlockEntity.loadAdditional` ends in `setAutomatic`: data that
+                // turns the block automatic schedules its first tick, as `/setblock` does.
+                self.command_block_loaded(key, was_auto);
             }
             self.side_update_spawner_display(key);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_block_placement_tests.rs"]
+mod command_block_placement_tests;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 

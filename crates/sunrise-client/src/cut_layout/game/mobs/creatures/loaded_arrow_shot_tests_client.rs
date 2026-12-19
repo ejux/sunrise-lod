@@ -69,7 +69,7 @@ fn a_rocket_posts_its_shot_once_and_a_silent_one_launches_quietly() {
             game.entities
                 .rockets
                 .iter()
-                .all(|r| r.has_been_shot == (r.position.x == 9.5))
+                .all(|r| r.has_been_shot == (r.core.position.x == 9.5))
         );
         game.start_audio_capture();
         start_events();

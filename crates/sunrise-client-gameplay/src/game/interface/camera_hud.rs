@@ -73,7 +73,7 @@ impl ClientGame<'_> {
             CameraPlayer::Absent | CameraPlayer::Detached => return None,
             CameraPlayer::Own => self.common.riding?,
             CameraPlayer::Other(i) => {
-                let rider = self.common.entities.mobs[i].id as i32;
+                let rider = self.common.entities.mobs[i].core.id as i32;
                 self.client
                     .remote
                     .as_ref()
@@ -107,7 +107,7 @@ impl ClientGame<'_> {
                     .entities
                     .armor_stands
                     .iter()
-                    .find(|s| s.id == id)?;
+                    .find(|s| s.core.id == id)?;
                 (20.0, stand.health)
             };
         let max_health = self
@@ -169,7 +169,7 @@ impl ClientGame<'_> {
                     let m = &self.common.entities.mobs[i];
                     let fx = &m.extra.client_effects;
                     (
-                        m.id as i32,
+                        m.core.id as i32,
                         m.health,
                         m.attrs.max_health,
                         m.absorption,
@@ -279,7 +279,7 @@ impl ClientGame<'_> {
             CameraPlayer::Other(i) => {
                 let (mob_id, fallback) = {
                     let m = &self.common.entities.mobs[i];
-                    (m.id as i32, finalize::value(m, Attr::Armor) as i32)
+                    (m.core.id as i32, finalize::value(m, Attr::Armor) as i32)
                 };
                 Some(
                     self.common

@@ -654,7 +654,7 @@ fn cauldron_register_to_all_and_admission_errors() {
             );
         }
         let mut items = game.items().clone();
-        items.items.remove("test:syrup_bottle");
+        std::sync::Arc::make_mut(&mut items.items).remove("test:syrup_bottle");
         let mut registrar = Registrar::new(&items, game.pack.assets.registry);
         assert_eq!(
             registrar.register_to_all(item, handler.clone()),

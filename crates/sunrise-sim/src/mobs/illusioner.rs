@@ -196,7 +196,11 @@ pub fn tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
     if step(m) {
         events.push(MobEvent::Particles {
             kind: "minecraft:cloud",
-            at: [m.position.x, m.position.y + 0.9, m.position.z],
+            at: [
+                m.core.position.x,
+                m.core.position.y + 0.9,
+                m.core.position.z,
+            ],
             count: 16,
         });
         events.push(MobEvent::Sound(
@@ -218,11 +222,11 @@ pub fn client_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
     let (w, h) = (f64::from(m.width()), f64::from(m.height()));
     for _ in 0..16 {
         // getRandomX(0.5), getRandomY() and getZ(0.5), which is not random.
-        let x = m.position.x + w * (2.0 * m.random.next_double() - 1.0) * 0.5;
-        let y = m.position.y + h * m.random.next_double();
+        let x = m.core.position.x + w * (2.0 * m.random.next_double() - 1.0) * 0.5;
+        let y = m.core.position.y + h * m.random.next_double();
         events.push(MobEvent::ParticleAt {
             kind: "cloud",
-            at: [x, y, m.position.z + w * 0.5],
+            at: [x, y, m.core.position.z + w * 0.5],
             velocity: [0.0; 3],
         });
     }

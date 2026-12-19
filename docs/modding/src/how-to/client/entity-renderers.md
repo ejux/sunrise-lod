@@ -72,7 +72,8 @@ row's identity, age, pose and a frozen snapshot of its synced attachments
 the server simulation, but its rows are not sent to clients for rendering.
 
 ```rust,ignore
-// Registered in Hooks::register with AttachmentDescriptor::new("example:fuel", || 0i32).sync(FUEL_CODEC)
+// Registered in Hooks::register with AttachmentDescriptor::new("example:fuel", || 0i32).sync(FUEL_SYNC_CODEC)
+// where `FUEL_SYNC_CODEC` is an `AttachmentSyncCodec<i32>`.
 struct Missile {
     fuel: AttachmentKey<i32>,
 }

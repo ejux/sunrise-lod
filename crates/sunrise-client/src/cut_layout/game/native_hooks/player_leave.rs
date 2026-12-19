@@ -3,12 +3,13 @@
 #[cfg(test)]
 pub(crate) mod player_leave_tests {
     use mod_api::{
-        AttachmentKey, Hooks, PlayerBedLeaveEvent, PlayerLoggedOutEvent, Registrar, ServerHost,
+        AttachmentCodec, AttachmentKey, Hooks, PlayerBedLeaveEvent, PlayerLoggedOutEvent,
+        Registrar, ServerHost,
     };
     use std::sync::{Arc, Mutex};
     use sunrise_core::nbt::{Compound, Tag};
     use sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases;
-    use sunrise_mod_runtime::attachments::{AttachmentCodec, AttachmentError, Holder};
+    use sunrise_mod_runtime::attachments::{AttachmentError, Holder};
 
     /// Each case runs in a fresh child process: the fixture loads the prepared resources into
     /// the process-wide tables (languages, POIs, cauldron interactions).
@@ -43,8 +44,8 @@ pub(crate) mod player_leave_tests {
                 .register_attachment_type(
                     mod_api::AttachmentDescriptor::new("leave_test:value", || 0i32).serialize(
                         AttachmentCodec {
-                            encode: |n| Ok(Compound::from([("n".into(), Tag::Int(*n))])),
-                            decode: |data| match data.get(&"n".into()) {
+                            encode: |n, _| Ok(Some(Compound::from([("n".into(), Tag::Int(*n))]))),
+                            decode: |data, _| match data.get(&"n".into()) {
                                 Some(Tag::Int(n)) => Ok(*n),
                                 _ => Err(AttachmentError::Decode),
                             },

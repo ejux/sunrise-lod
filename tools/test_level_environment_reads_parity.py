@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import sys
 
@@ -63,7 +62,7 @@ def main():
         if expected is not None:
             assert values == expected, 'Vanilla client/server outcomes differ'
         expected = values
-    executable = lab.parity_fixtures(default_features=False)
+    executable = lab.parity_fixtures()
     with tempfile.TemporaryDirectory(prefix='sunrise-level-reads-') as scratch:
         env = integration_env.game_environment(os.environ, scratch)
         for key in ('XDG_CACHE_HOME', 'SUNRISE_LAUNCHER_TRASH', 'SUNRISE_LAUNCHER_CLIPBOARD',
@@ -74,12 +73,9 @@ def main():
         env.update(SUNRISE_TEST_RESOURCES=str(lab.RESOURCES),
                    SUNRISE_LEVEL_READ_CASES=str(inputs),
                    SUNRISE_LEVEL_READ_EXPECTED=str(build / 'server-expected.jsonl'))
-        with (build / 'rust.log').open('w') as output:
-            subprocess.run([executable, 'environment_read_tests',
-                            '--ignored', '--test-threads=1'],
-                           cwd=scratch, env=env, stdout=output, stderr=subprocess.STDOUT,
-                           check=True, timeout=900)
-        resource_tests = passed_resource_tests((build / 'rust.log').read_text())
+        text = harness.run_tests([executable, 'environment_read_tests', '--ignored', '--test-threads=1'],
+                                 build, 'rust', cwd=scratch, env=env)
+        resource_tests = passed_resource_tests(text)
     base.ensure_sources_unchanged(source_paths, hashes)
     assert lab.digest(inputs, 'sha256') == input_hash, 'Inputs changed during validation'
     lab.write_json(report, dict(schema=1, minecraft=lock['minecraft']['version'],

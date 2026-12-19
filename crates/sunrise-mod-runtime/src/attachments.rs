@@ -205,6 +205,71 @@ pub enum AttachmentAccess {
     Store,
 }
 
+/// Read-only registry lookup context carried opaquely through attachment codecs.
+///
+/// The engine wraps `mod_vocab::CodecContext` inside this
+/// carrier so `sunrise-mod-runtime` stays independent of game registries.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+// no wire: host-local borrowed registry lookup context.
+pub struct CodecContext<'a>(Option<&'a (dyn Any + Send + Sync)>);
+
+impl<'a> CodecContext<'a> {
+    /// An empty context carrying no registry lookup backend.
+    pub const fn empty() -> Self {
+        Self(None)
+    }
+
+    /// Borrow an opaque context object.
+    pub fn new(inner: &'a (dyn Any + Send + Sync)) -> Self {
+        Self(Some(inner))
+    }
+
+    /// Downcast to the concrete context type installed by the engine.
+    pub fn downcast_ref<C: 'static>(&self) -> Option<&'a C> {
+        self.0.and_then(|inner| inner.downcast_ref::<C>())
+    }
+}
+
+impl fmt::Debug for CodecContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodecContext")
+            .field("present", &self.0.is_some())
+            .finish()
+    }
+}
+
+/// Owned, cheaply clonable carrier for an opaque read-only codec context.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+// no wire: host-local shared registry lookup context.
+pub struct SharedCodecContext(Option<Arc<dyn Any + Send + Sync>>);
+
+impl SharedCodecContext {
+    /// An empty context carrying no registry lookup backend.
+    pub const fn empty() -> Self {
+        Self(None)
+    }
+
+    /// Wrap an opaque context object.
+    pub fn new(inner: Arc<dyn Any + Send + Sync>) -> Self {
+        Self(Some(inner))
+    }
+
+    /// Borrow as a [`CodecContext`].
+    pub fn as_ref(&self) -> CodecContext<'_> {
+        CodecContext(self.0.as_deref())
+    }
+}
+
+impl fmt::Debug for SharedCodecContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedCodecContext")
+            .field("present", &self.0.is_some())
+            .finish()
+    }
+}
+
 /// The game's access to each holder's map: every [`AttachmentStore`] answers through it.
 pub trait AttachmentHost {
     /// Validate the load-owned declaration before accessing storage.
@@ -218,6 +283,10 @@ pub trait AttachmentHost {
     fn validate_attachment_key(&self, key: &AttachmentStoreKey<'_>) -> Result<(), AttachmentError> {
         let (namespace, name) = key.id();
         self.validate_attachment(namespace, name, key.policy.sync)
+    }
+    /// Read-only registry lookup context for decoding saved or synced attachments on this host.
+    fn attachment_decode_context(&self) -> SharedCodecContext {
+        SharedCodecContext::empty()
     }
     /// Inspect an existing holder without materializing attachment storage.
     fn read_attachments(
@@ -251,21 +320,36 @@ pub trait AttachmentHost {
 // no wire: host-local erased Arc value; attachment values cross through their registered codec.
 type AttachmentValue = Arc<dyn Any + Send + Sync>;
 
-type PersistenceEncoder =
-    Arc<dyn Fn(&(dyn Any + Send + Sync)) -> Result<Compound, AttachmentError> + Send + Sync>;
+/// Type-erased persistence encoder invoked at save snapshot time.
+#[doc(hidden)]
+pub type PersistenceEncoder = Arc<
+    dyn Fn(&(dyn Any + Send + Sync), CodecContext<'_>) -> Result<Option<Compound>, AttachmentError>
+        + Send
+        + Sync,
+>;
 
-fn persistence_encoder<T: 'static>(
-    codec: AttachmentCodec<T>,
-    invoke: impl Fn(&dyn Fn() -> Result<Compound, AttachmentError>) -> Result<Compound, AttachmentError>
-    + Send
-    + Sync
-    + 'static,
-) -> PersistenceEncoder {
-    Arc::new(move |value| {
+/// Typed saved-data decoder stored inside [`CheckedAttachmentType`].
+#[doc(hidden)]
+pub type SavedDecoder<T> =
+    Arc<dyn Fn(&Compound, CodecContext<'_>) -> Result<T, AttachmentError> + Send + Sync>;
+
+/// Typed network-sync encoder stored inside [`CheckedAttachmentType`].
+#[doc(hidden)]
+pub type SyncEncoder<T> = Arc<
+    dyn Fn(&T, CodecContext<'_>, bool) -> Result<Option<Compound>, AttachmentError> + Send + Sync,
+>;
+
+/// Typed network-sync decoder stored inside [`CheckedAttachmentType`].
+#[doc(hidden)]
+pub type SyncDecoder<T> =
+    Arc<dyn Fn(&Compound, CodecContext<'_>) -> Result<T, AttachmentError> + Send + Sync>;
+
+fn persistence_encoder<T: 'static>(codec: AttachmentCodec<T>) -> PersistenceEncoder {
+    Arc::new(move |value, ctx| {
         let value = value
             .downcast_ref::<T>()
             .ok_or(AttachmentError::TypeMismatch)?;
-        invoke(&|| (codec.encode)(value))
+        (codec.encode)(value, ctx)
     })
 }
 
@@ -285,12 +369,11 @@ pub enum CloneAttachmentPolicy {
     Persistent { copy_on_death: bool },
 }
 
-/// What comes with a stored value: its optional persistence encoding, any original sync
-/// bytes retained when a client replica is decoded, its type's policy, and why it is stored.
+/// What comes with a stored value: any original sync bytes retained when a client replica is
+/// decoded, its type's policy, and why it is stored.
 #[derive(Clone, Debug, PartialEq)]
-// no wire: describes a local store operation; the encoded compound is the saved value.
+// no wire: describes a local store operation.
 struct AttachmentForm {
-    pub encoded: Option<Compound>,
     pub synced: Option<Compound>,
     pub policy: AttachmentPolicy,
     pub write: AttachmentWrite,
@@ -328,6 +411,7 @@ impl Eq for AttachmentBinding {}
 // no wire: borrows the in-process descriptor behind a typed attachment operation.
 pub struct AttachmentStoreKey<'a> {
     id: (&'static str, &'static str),
+    owner: &'static str,
     descriptor: &'a (dyn Any + Send + Sync),
     engine_owned: bool,
     policy: AttachmentPolicy,
@@ -341,6 +425,10 @@ impl AttachmentStoreKey<'_> {
         self.id
     }
 
+    pub fn owner(&self) -> &'static str {
+        self.owner
+    }
+
     pub fn engine_owned(&self) -> bool {
         self.engine_owned
     }
@@ -351,6 +439,15 @@ impl AttachmentStoreKey<'_> {
     ) -> bool {
         self.descriptor
             .downcast_ref::<AttachmentType<T>>()
+            .is_some_and(|actual| std::ptr::eq(actual, descriptor))
+    }
+
+    pub fn matches_checked<T: Send + Sync + 'static>(
+        &self,
+        descriptor: &CheckedAttachmentType<T>,
+    ) -> bool {
+        self.descriptor
+            .downcast_ref::<CheckedAttachmentType<T>>()
             .is_some_and(|actual| std::ptr::eq(actual, descriptor))
     }
 }
@@ -383,6 +480,10 @@ pub trait AttachmentStore {
     /// type's callbacks run. False, the default, for a store that lends none.
     fn read_only(&mut self, _holder: Holder) -> Result<bool, AttachmentError> {
         Ok(false)
+    }
+    /// Read-only registry lookup context for decoding saved or synced attachments in this store.
+    fn decode_context(&mut self) -> SharedCodecContext {
+        SharedCodecContext::empty()
     }
     fn holds(
         &mut self,
@@ -425,6 +526,9 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             Some(map) => map.map(|_| true),
             None => Ok(false),
         }
+    }
+    fn decode_context(&mut self) -> SharedCodecContext {
+        self.attachment_decode_context()
     }
     fn holds(
         &mut self,
@@ -506,8 +610,8 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             &key,
             Decoded {
                 value,
+                owner: key.owner,
                 persistence,
-                encoded: form.encoded,
                 synced: form.synced,
                 policy: form.policy,
             },
@@ -568,11 +672,11 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
     }
 }
 
-/// The optional on-disk or network representation of an attachment.
+/// The optional on-disk representation of an attachment.
 // no wire: host-local encoder/decoder function pointers, not cross-target values.
 pub struct AttachmentCodec<T> {
-    pub encode: fn(&T) -> Result<Compound, AttachmentError>,
-    pub decode: fn(&Compound) -> Result<T, AttachmentError>,
+    pub encode: fn(&T, CodecContext<'_>) -> Result<Option<Compound>, AttachmentError>,
+    pub decode: fn(&Compound, CodecContext<'_>) -> Result<T, AttachmentError>,
 }
 
 impl<T> Clone for AttachmentCodec<T> {
@@ -582,6 +686,21 @@ impl<T> Clone for AttachmentCodec<T> {
 }
 
 impl<T> Copy for AttachmentCodec<T> {}
+
+/// The optional network synchronization representation of an attachment.
+// no wire: host-local encoder/decoder function pointers, not cross-target values.
+pub struct AttachmentSyncCodec<T> {
+    pub encode: fn(&T, CodecContext<'_>, bool) -> Result<Option<Compound>, AttachmentError>,
+    pub decode: fn(&Compound, CodecContext<'_>) -> Result<T, AttachmentError>,
+}
+
+impl<T> Clone for AttachmentSyncCodec<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for AttachmentSyncCodec<T> {}
 
 /// A mod-defined attachment key and its value's behavior.
 // no wire: host-local key with callback pointers; attachment calls cross by namespace/name and codec.
@@ -612,7 +731,7 @@ pub struct AttachmentType<T: 'static> {
     /// message past the frame limits is not sent; the refusal is logged with the holder and error
     /// (not necessarily each attachment name) while the player stays joined. A full outgoing queue
     /// closes that player's connection.
-    pub sync_codec: Option<AttachmentCodec<T>>,
+    pub sync_codec: Option<AttachmentSyncCodec<T>>,
 }
 
 impl<T> AttachmentType<T> {
@@ -622,15 +741,19 @@ impl<T> AttachmentType<T> {
             sync: self.sync_codec.is_some(),
         }
     }
-    fn decode_saved(&self, saved: &Compound) -> Result<T, AttachmentError> {
-        (self.codec.as_ref().ok_or(AttachmentError::Decode)?.decode)(saved)
+    fn decode_saved(&self, saved: &Compound, ctx: CodecContext<'_>) -> Result<T, AttachmentError> {
+        (self.codec.as_ref().ok_or(AttachmentError::Decode)?.decode)(saved, ctx)
     }
-    fn decode_synced(&self, synced: &Compound) -> Result<T, AttachmentError> {
+    fn decode_synced(
+        &self,
+        synced: &Compound,
+        ctx: CodecContext<'_>,
+    ) -> Result<T, AttachmentError> {
         (self
             .sync_codec
             .as_ref()
             .ok_or(AttachmentError::Decode)?
-            .decode)(synced)
+            .decode)(synced, ctx)
     }
     fn validate_policy(&self) -> Result<(), AttachmentError> {
         if self.copy_on_death && self.codec.is_none() {
@@ -646,36 +769,89 @@ impl<T> AttachmentType<T> {
 /// with no persistence codec is valid.
 // no wire: host-local checked descriptor with callback pointers; attachment calls cross by id and codec.
 pub struct CheckedAttachmentType<T: 'static> {
-    raw: AttachmentType<T>,
+    namespace: &'static str,
+    name: &'static str,
+    owner: &'static str,
+    default: fn() -> T,
+    has_codec: bool,
+    policy: AttachmentPolicy,
     persistence: Option<PersistenceEncoder>,
+    decode_saved: Option<SavedDecoder<T>>,
+    encode_sync: Option<SyncEncoder<T>>,
+    decode_sync: Option<SyncDecoder<T>>,
     sync_release: Option<SyncSnapshotRelease>,
 }
 
 impl<T: 'static> CheckedAttachmentType<T> {
     /// Validate `raw`'s copy policy once.
     pub fn new(raw: AttachmentType<T>) -> Result<Self, AttachmentError> {
-        Self::with_persistence_boundary(raw, |encode| encode())
-    }
-
-    /// Install the owner's fence for save-time serializer calls on canonical values.
-    #[doc(hidden)]
-    pub fn with_persistence_boundary(
-        raw: AttachmentType<T>,
-        invoke: impl Fn(
-            &dyn Fn() -> Result<Compound, AttachmentError>,
-        ) -> Result<Compound, AttachmentError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Result<Self, AttachmentError> {
         raw.validate_policy()?;
-        let persistence = raw.codec.map(|codec| persistence_encoder(codec, invoke));
+        let persistence = raw.codec.map(persistence_encoder);
+        let decode_saved = raw.codec.map(|codec| {
+            Arc::new(move |saved: &Compound, ctx: CodecContext<'_>| (codec.decode)(saved, ctx))
+                as SavedDecoder<T>
+        });
+        let encode_sync = raw.sync_codec.map(|codec| {
+            Arc::new(move |value: &T, ctx: CodecContext<'_>, initial: bool| {
+                (codec.encode)(value, ctx, initial)
+            }) as SyncEncoder<T>
+        });
+        let decode_sync = raw.sync_codec.map(|codec| {
+            Arc::new(move |synced: &Compound, ctx: CodecContext<'_>| (codec.decode)(synced, ctx))
+                as SyncDecoder<T>
+        });
         Ok(Self {
-            raw,
+            namespace: raw.namespace,
+            name: raw.name,
+            owner: "engine",
+            default: raw.default,
+            has_codec: raw.codec.is_some(),
+            policy: raw.policy(),
             persistence,
+            decode_saved,
+            encode_sync,
+            decode_sync,
             sync_release: None,
         })
     }
+
+    /// Build a validated descriptor from engine-adapted persistence and sync codec closures.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_codecs(
+        namespace: &'static str,
+        name: &'static str,
+        owner: &'static str,
+        default: fn() -> T,
+        copy_on_death: bool,
+        persistence: Option<PersistenceEncoder>,
+        decode_saved: Option<SavedDecoder<T>>,
+        encode_sync: Option<SyncEncoder<T>>,
+        decode_sync: Option<SyncDecoder<T>>,
+    ) -> Result<Self, AttachmentError> {
+        let has_codec = persistence.is_some();
+        if copy_on_death && !has_codec {
+            return Err(AttachmentError::InvalidCopyPolicy);
+        }
+        let sync = encode_sync.is_some() || decode_sync.is_some();
+        Ok(Self {
+            namespace,
+            name,
+            owner,
+            default,
+            has_codec,
+            policy: AttachmentPolicy {
+                copy_on_death,
+                sync,
+            },
+            persistence,
+            decode_saved,
+            encode_sync,
+            decode_sync,
+            sync_release: None,
+        })
+    }
+
     /// Install the owning mod's callback fence for values retired after sync.
     #[doc(hidden)]
     pub fn with_sync_release(
@@ -687,44 +863,87 @@ impl<T: 'static> CheckedAttachmentType<T> {
         }
         self
     }
-    /// Borrow the underlying unchecked descriptor.
-    pub fn as_type(&self) -> &AttachmentType<T> {
-        &self.raw
-    }
     pub fn namespace(&self) -> &'static str {
-        self.raw.namespace
+        self.namespace
     }
     pub fn name(&self) -> &'static str {
-        self.raw.name
+        self.name
+    }
+    pub fn owner(&self) -> &'static str {
+        self.owner
     }
     pub fn default_value(&self) -> T {
-        (self.raw.default)()
+        (self.default)()
     }
     pub fn has_codec(&self) -> bool {
-        self.raw.codec.is_some()
+        self.has_codec
     }
     pub fn is_persistent(&self) -> bool {
-        self.raw.codec.is_some()
+        self.has_codec
     }
     pub fn is_synced(&self) -> bool {
-        self.raw.sync_codec.is_some()
+        self.policy.sync
     }
     pub fn policy(&self) -> AttachmentPolicy {
-        self.raw.policy()
+        self.policy
+    }
+    fn decode_saved(&self, saved: &Compound, ctx: CodecContext<'_>) -> Result<T, AttachmentError> {
+        (self.decode_saved.as_ref().ok_or(AttachmentError::Decode)?)(saved, ctx)
+    }
+    fn decode_synced(
+        &self,
+        synced: &Compound,
+        ctx: CodecContext<'_>,
+    ) -> Result<T, AttachmentError> {
+        (self.decode_sync.as_ref().ok_or(AttachmentError::Decode)?)(synced, ctx)
+    }
+    /// Project an entry's current state into its sync payload using this type's codecs.
+    /// Returns `Ok(None)` if this type does not sync or its sync codec omitted the payload.
+    #[doc(hidden)]
+    pub fn project_sync(
+        &self,
+        input: AttachmentSyncInput<'_>,
+        codec_ctx: CodecContext<'_>,
+        initial: bool,
+        decoded_owner: &mut Option<T>,
+    ) -> Result<Option<Compound>, AttachmentError> {
+        let Some(encode_sync) = &self.encode_sync else {
+            return Ok(None);
+        };
+        match input {
+            AttachmentSyncInput::Saved(saved) => {
+                let value = decoded_owner
+                    .insert(self.decode_saved(saved.ok_or(AttachmentError::Decode)?, codec_ctx)?);
+                encode_sync(value, codec_ctx, initial)
+            }
+            AttachmentSyncInput::Synced(synced) => {
+                synced.cloned().map(Some).ok_or(AttachmentError::Decode)
+            }
+            AttachmentSyncInput::Decoded(value) => {
+                let typed = value
+                    .downcast_ref::<T>()
+                    .ok_or(AttachmentError::TypeMismatch)?;
+                encode_sync(typed, codec_ctx, initial)
+            }
+        }
     }
     /// A persistence-only view of this descriptor that never invokes `sync_codec`.
     #[doc(hidden)]
     pub fn disk_only(&self) -> Self {
         Self {
-            raw: AttachmentType {
-                namespace: self.raw.namespace,
-                name: self.raw.name,
-                default: self.raw.default,
-                codec: self.raw.codec,
-                copy_on_death: self.raw.copy_on_death,
-                sync_codec: None,
+            namespace: self.namespace,
+            name: self.name,
+            owner: self.owner,
+            default: self.default,
+            has_codec: self.has_codec,
+            policy: AttachmentPolicy {
+                copy_on_death: self.policy.copy_on_death,
+                sync: false,
             },
             persistence: self.persistence.clone(),
+            decode_saved: self.decode_saved.clone(),
+            encode_sync: None,
+            decode_sync: None,
             sync_release: None,
         }
     }
@@ -733,7 +952,18 @@ impl<T: 'static> CheckedAttachmentType<T> {
     where
         T: Send + Sync,
     {
-        entry.read_validated(&self.raw)
+        self.read_with_context(entry, CodecContext::empty())
+    }
+    /// Borrow a value from an immutable attachment entry with a read-only decode context.
+    pub fn read_with_context<'a>(
+        &self,
+        entry: &'a AttachmentEntry,
+        ctx: CodecContext<'_>,
+    ) -> Result<&'a T, AttachmentError>
+    where
+        T: Send + Sync,
+    {
+        entry.read_in_installation(AttachmentDescriptorRef::Checked(self), None, ctx)
     }
 }
 
@@ -818,17 +1048,49 @@ enum AttachmentOps<'a, T: 'static> {
 }
 
 impl<T: 'static> AttachmentOps<'_, T> {
-    fn raw(&self) -> &AttachmentType<T> {
+    fn id(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Raw(raw) => raw,
-            Self::Checked(checked) => &checked.raw,
+            Self::Raw(raw) => (raw.namespace, raw.name),
+            Self::Checked(checked) => (checked.namespace, checked.name),
+        }
+    }
+    fn owner(&self) -> &'static str {
+        match self {
+            Self::Raw(_) => "engine",
+            Self::Checked(checked) => checked.owner,
+        }
+    }
+    fn default_value(&self) -> T {
+        match self {
+            Self::Raw(raw) => (raw.default)(),
+            Self::Checked(checked) => checked.default_value(),
+        }
+    }
+    fn policy(&self) -> AttachmentPolicy {
+        match self {
+            Self::Raw(raw) => raw.policy(),
+            Self::Checked(checked) => checked.policy,
+        }
+    }
+    fn decode_saved(&self, saved: &Compound, ctx: CodecContext<'_>) -> Result<T, AttachmentError> {
+        match self {
+            Self::Raw(raw) => raw.decode_saved(saved, ctx),
+            Self::Checked(checked) => checked.decode_saved(saved, ctx),
+        }
+    }
+    fn decode_synced(
+        &self,
+        synced: &Compound,
+        ctx: CodecContext<'_>,
+    ) -> Result<T, AttachmentError> {
+        match self {
+            Self::Raw(raw) => raw.decode_synced(synced, ctx),
+            Self::Checked(checked) => checked.decode_synced(synced, ctx),
         }
     }
     fn persistence(&self) -> Option<PersistenceEncoder> {
         match self {
-            Self::Raw(raw) => raw
-                .codec
-                .map(|codec| persistence_encoder(codec, |encode| encode())),
+            Self::Raw(raw) => raw.codec.map(persistence_encoder),
             Self::Checked(checked) => checked.persistence.clone(),
         }
     }
@@ -842,12 +1104,16 @@ impl<T: 'static> AttachmentOps<'_, T> {
 
 impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
     fn key(&self) -> AttachmentStoreKey<'_> {
-        let raw = self.raw();
+        let descriptor: &(dyn Any + Send + Sync) = match self {
+            Self::Raw(raw) => *raw,
+            Self::Checked(checked) => *checked,
+        };
         AttachmentStoreKey {
-            id: (raw.namespace, raw.name),
-            descriptor: raw,
+            id: self.id(),
+            owner: self.owner(),
+            descriptor,
             engine_owned: matches!(self, Self::Raw(_)),
-            policy: raw.policy(),
+            policy: self.policy(),
             sync_release: match self {
                 Self::Raw(_) => None,
                 Self::Checked(checked) => checked.sync_release.as_ref(),
@@ -885,7 +1151,7 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
         if store.read_only(holder)? {
             return Err(AttachmentError::ReadOnlyHolder);
         }
-        let value = Arc::new((self.raw().default)());
+        let value = Arc::new(self.default_value());
         self.keep(store, holder, Arc::clone(&value), AttachmentWrite::Default)?;
         Ok(read.unwrap()(&value))
     }
@@ -925,15 +1191,17 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
         let Entry::Raw { saved, kind, .. } = &binding.0.state else {
             return Err(AttachmentError::Decode);
         };
-        let raw = self.raw();
         let payload = raw_value(saved).ok_or(AttachmentError::Decode)?;
-        let (value, encoded, synced) = match kind {
-            AttachmentRawKind::Saved => (raw.decode_saved(payload)?, Some(payload.clone()), None),
-            AttachmentRawKind::Synced => (raw.decode_synced(payload)?, None, Some(payload.clone())),
+        let decode_ctx = store.decode_context();
+        let (value, synced) = match kind {
+            AttachmentRawKind::Saved => (self.decode_saved(payload, decode_ctx.as_ref())?, None),
+            AttachmentRawKind::Synced => (
+                self.decode_synced(payload, decode_ctx.as_ref())?,
+                Some(payload.clone()),
+            ),
         };
         let key = self.key();
         let form = AttachmentForm {
-            encoded,
             synced,
             policy: key.policy,
             write: AttachmentWrite::Decoded,
@@ -1035,16 +1303,9 @@ impl<T: Send + Sync + 'static> AttachmentOps<'_, T> {
         value: Arc<T>,
         write: AttachmentWrite,
     ) -> Result<(), AttachmentError> {
-        let raw = self.raw();
-        let encoded = raw
-            .codec
-            .as_ref()
-            .map(|codec| (codec.encode)(&value))
-            .transpose()?;
         let form = AttachmentForm {
-            encoded,
             synced: None,
-            policy: raw.policy(),
+            policy: self.policy(),
             write,
         };
         store.store(
@@ -1083,12 +1344,15 @@ pub enum AttachmentSyncInput<'a> {
 
 impl<T: 'static> AttachmentType<T> {
     /// Project an entry's current state into its sync payload using this type's codecs.
-    /// Returns `Ok(None)` if this type is not configured to sync. Keep `decoded_owner` outside
-    /// the encoder’s panic fence; temporary disk-decoded values must be dropped separately.
+    /// Returns `Ok(None)` if this type is not configured to sync or its sync codec omitted the
+    /// payload. Keep `decoded_owner` outside the encoder’s panic fence; temporary disk-decoded
+    /// values must be dropped separately.
     #[doc(hidden)]
     pub fn project_sync(
         &self,
         input: AttachmentSyncInput<'_>,
+        codec_ctx: CodecContext<'_>,
+        initial: bool,
         decoded_owner: &mut Option<T>,
     ) -> Result<Option<Compound>, AttachmentError> {
         let Some(sync_codec) = &self.sync_codec else {
@@ -1096,9 +1360,9 @@ impl<T: 'static> AttachmentType<T> {
         };
         match input {
             AttachmentSyncInput::Saved(saved) => {
-                let value =
-                    decoded_owner.insert(self.decode_saved(saved.ok_or(AttachmentError::Decode)?)?);
-                (sync_codec.encode)(value).map(Some)
+                let value = decoded_owner
+                    .insert(self.decode_saved(saved.ok_or(AttachmentError::Decode)?, codec_ctx)?);
+                (sync_codec.encode)(value, codec_ctx, initial)
             }
             AttachmentSyncInput::Synced(synced) => {
                 synced.cloned().map(Some).ok_or(AttachmentError::Decode)
@@ -1107,7 +1371,7 @@ impl<T: 'static> AttachmentType<T> {
                 let typed = value
                     .downcast_ref::<T>()
                     .ok_or(AttachmentError::TypeMismatch)?;
-                (sync_codec.encode)(typed).map(Some)
+                (sync_codec.encode)(typed, codec_ctx, initial)
             }
         }
     }
@@ -1188,22 +1452,81 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
     }
 }
 
-/// A canonical value and its registered persistence encoder, separate from the
-/// prepared encoding for a disk proposal and from original client-replica bytes.
+/// A canonical value and its registered persistence encoder, separate from any original
+/// client-replica bytes.
 struct Decoded {
     value: AttachmentValue,
+    owner: &'static str,
     persistence: Option<PersistenceEncoder>,
-    encoded: Option<Compound>,
     synced: Option<Compound>,
     policy: AttachmentPolicy,
 }
 
 impl Decoded {
-    fn encode_current(&self) -> Result<Option<Compound>, AttachmentError> {
-        self.persistence
-            .as_ref()
-            .map(|encode| encode(self.value.as_ref()))
-            .transpose()
+    fn encode_current(&self, ctx: CodecContext<'_>) -> Result<Option<Compound>, AttachmentError> {
+        match &self.persistence {
+            Some(encode) => encode(self.value.as_ref(), ctx),
+            None => Ok(None),
+        }
+    }
+}
+
+pub(super) enum AttachmentDescriptorRef<'a, T: 'static> {
+    Raw(&'a AttachmentType<T>),
+    Checked(&'a CheckedAttachmentType<T>),
+}
+
+impl<T: 'static> Clone for AttachmentDescriptorRef<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: 'static> Copy for AttachmentDescriptorRef<'_, T> {}
+
+impl<T: 'static> AttachmentDescriptorRef<'_, T> {
+    fn decode_saved(&self, saved: &Compound, ctx: CodecContext<'_>) -> Result<T, AttachmentError> {
+        match self {
+            Self::Raw(raw) => raw.decode_saved(saved, ctx),
+            Self::Checked(checked) => checked.decode_saved(saved, ctx),
+        }
+    }
+    fn decode_synced(
+        &self,
+        synced: &Compound,
+        ctx: CodecContext<'_>,
+    ) -> Result<T, AttachmentError> {
+        match self {
+            Self::Raw(raw) => raw.decode_synced(synced, ctx),
+            Self::Checked(checked) => checked.decode_synced(synced, ctx),
+        }
+    }
+}
+
+fn write_or_prune_raw(
+    raw: &mut Compound,
+    namespace: &JavaString,
+    name: &JavaString,
+    value: Option<Compound>,
+) {
+    if let Some(value) = value {
+        let tag = raw
+            .entry(namespace.clone())
+            .or_insert_with(|| Tag::Compound(Compound::new()));
+        let Tag::Compound(names) = tag else {
+            unreachable!("attachment namespace checked before mutation");
+        };
+        names.insert(name.clone(), Tag::Compound(value));
+    } else {
+        let empty = if let Some(Tag::Compound(names)) = raw.get_mut(namespace) {
+            names.remove(name);
+            names.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            raw.remove(namespace);
+        }
     }
 }
 
@@ -1285,8 +1608,17 @@ impl AttachmentEntry {
         &self,
         key: &AttachmentType<T>,
     ) -> Result<&T, AttachmentError> {
+        self.read_with_context(key, CodecContext::empty())
+    }
+
+    /// Borrow a value for a query with a read-only decode context.
+    pub fn read_with_context<T: Send + Sync + 'static>(
+        &self,
+        key: &AttachmentType<T>,
+        ctx: CodecContext<'_>,
+    ) -> Result<&T, AttachmentError> {
         key.validate_policy()?;
-        self.read_validated(key)
+        self.read_in_installation(AttachmentDescriptorRef::Raw(key), None, ctx)
     }
 
     /// Borrow a value for a query using a pre-validated attachment type.
@@ -1294,20 +1626,23 @@ impl AttachmentEntry {
         &self,
         key: &CheckedAttachmentType<T>,
     ) -> Result<&T, AttachmentError> {
-        self.read_validated(key.as_type())
+        self.read_checked_with_context(key, CodecContext::empty())
     }
 
-    fn read_validated<T: Send + Sync + 'static>(
+    /// Borrow a value for a query using a pre-validated attachment type and decode context.
+    pub fn read_checked_with_context<T: Send + Sync + 'static>(
         &self,
-        key: &AttachmentType<T>,
+        key: &CheckedAttachmentType<T>,
+        ctx: CodecContext<'_>,
     ) -> Result<&T, AttachmentError> {
-        self.read_in_installation(key, None)
+        self.read_in_installation(AttachmentDescriptorRef::Checked(key), None, ctx)
     }
 
-    fn read_in_installation<T: Send + Sync + 'static>(
+    pub(super) fn read_in_installation<T: Send + Sync + 'static>(
         &self,
-        key: &AttachmentType<T>,
+        key: AttachmentDescriptorRef<'_, T>,
         epoch: Option<u64>,
+        ctx: CodecContext<'_>,
     ) -> Result<&T, AttachmentError> {
         match &self.state {
             Entry::Decoded(value) => value
@@ -1322,8 +1657,8 @@ impl AttachmentEntry {
                         None => {
                             let payload = raw_value(saved).ok_or(AttachmentError::Decode)?;
                             let decoded = match kind {
-                                AttachmentRawKind::Saved => key.decode_saved(payload)?,
-                                AttachmentRawKind::Synced => key.decode_synced(payload)?,
+                                AttachmentRawKind::Saved => key.decode_saved(payload, ctx)?,
+                                AttachmentRawKind::Synced => key.decode_synced(payload, ctx)?,
                             };
                             let value = Arc::new(decoded);
                             // Another reader may have initialized this slot with its type.
@@ -1715,25 +2050,12 @@ impl Attachments {
         )
     }
 
-    /// Save canonical objects with their persistence codec. Unread entries and
-    /// unrecognized tags stay as received; replica-only values are not saved.
-    /// Returns an error naming the failing attachment if any persistence codec fails.
-    pub fn try_to_nbt(&self) -> Result<Compound, AttachmentEncodeError> {
-        self.saved_nbt(Decoded::encode_current)
-    }
-
-    /// The staged disk edit already ran its codec; publish that validated proposal
-    /// rather than invoking the codec a second time.
-    #[doc(hidden)]
-    pub fn to_staged_nbt(&self) -> Compound {
-        self.saved_nbt(|value| Ok(value.encoded.clone()))
-            .expect("staged attachment encoding is infallible")
-    }
-
-    fn saved_nbt(
-        &self,
-        encode: impl Fn(&Decoded) -> Result<Option<Compound>, AttachmentError>,
-    ) -> Result<Compound, AttachmentEncodeError> {
+    /// Save canonical objects with their persistence codec, returning the first failure.
+    ///
+    /// Used by job-local disk edits (`ChunkDiskData`) and tests. Holder save paths use
+    /// [`Self::to_nbt_for_save`], which reports and skips each failing key instead of refusing
+    /// the whole record.
+    pub fn try_to_nbt(&self, ctx: CodecContext<'_>) -> Result<Compound, AttachmentEncodeError> {
         let mut raw = self.raw.as_deref().cloned().unwrap_or_default();
         for ((namespace, name), entry) in &self.entries {
             let value = match &entry.state {
@@ -1746,7 +2068,8 @@ impl Attachments {
                     kind: AttachmentRawKind::Synced,
                     ..
                 } => continue,
-                Entry::Decoded(decoded) => encode(decoded)
+                Entry::Decoded(decoded) => decoded
+                    .encode_current(ctx)
                     .map_err(|error| AttachmentEncodeError {
                         namespace: String::from_utf16_lossy(&namespace.0),
                         name: String::from_utf16_lossy(&name.0),
@@ -1754,19 +2077,53 @@ impl Attachments {
                     })?
                     .map(|value| envelope(value, decoded.policy.copy_on_death)),
             };
-            if let Some(value) = value {
-                let tag = raw
-                    .entry(namespace.clone())
-                    .or_insert_with(|| Tag::Compound(Compound::new()));
-                let Tag::Compound(names) = tag else {
-                    unreachable!("attachment namespace checked before mutation");
-                };
-                names.insert(name.clone(), Tag::Compound(value));
-            } else if let Some(Tag::Compound(names)) = raw.get_mut(namespace) {
-                names.remove(name);
-            }
+            write_or_prune_raw(&mut raw, namespace, name, value);
         }
         Ok(raw)
+    }
+
+    /// Encode canonical objects for a holder save snapshot on the server thread
+    /// (NeoForge's `AttachmentHolder.serializeAttachments`).
+    ///
+    /// Unread entries and unrecognized tags stay as received; replica-only values are not saved.
+    /// Returning `Ok(None)` omits the key. A failing codec invokes `on_error(owner, namespace, name,
+    /// error)` and skips that key (removing any prior raw entry for it without keeping a stale
+    /// value) so sibling attachments and the holder itself still save.
+    pub fn to_nbt_for_save(
+        &self,
+        ctx: CodecContext<'_>,
+        mut on_error: impl FnMut(&str, &str, &str, AttachmentError),
+    ) -> Compound {
+        let mut raw = self.raw.as_deref().cloned().unwrap_or_default();
+        for ((namespace, name), entry) in &self.entries {
+            let value = match &entry.state {
+                Entry::Raw {
+                    kind: AttachmentRawKind::Saved,
+                    saved,
+                    ..
+                } => Some(saved.clone()),
+                Entry::Raw {
+                    kind: AttachmentRawKind::Synced,
+                    ..
+                } => continue,
+                Entry::Decoded(decoded) => match decoded.encode_current(ctx) {
+                    Ok(encoded) => {
+                        encoded.map(|value| envelope(value, decoded.policy.copy_on_death))
+                    }
+                    Err(error) => {
+                        on_error(
+                            decoded.owner,
+                            &String::from_utf16_lossy(&namespace.0),
+                            &String::from_utf16_lossy(&name.0),
+                            error,
+                        );
+                        None
+                    }
+                },
+            };
+            write_or_prune_raw(&mut raw, namespace, name, value);
+        }
+        raw
     }
     /// Copy serializable entries through their disk encoding for a player clone
     /// (NeoForge's `AttachmentInternals.copyEntityAttachments`).
@@ -1777,10 +2134,12 @@ impl Attachments {
     pub fn copy_for_clone(
         &self,
         is_death: bool,
+        ctx: CodecContext<'_>,
         policy: impl Fn(&str, &str) -> Option<CloneAttachmentPolicy>,
+        on_error: impl FnMut(&str, &str, &str, AttachmentError),
     ) -> Self {
         let mut copy = Self::default();
-        copy.copy_clone_attachments_from(self, is_death, policy);
+        copy.copy_clone_attachments_from(self, is_death, ctx, policy, on_error);
         copy
     }
 
@@ -1790,7 +2149,9 @@ impl Attachments {
         &mut self,
         original: &Self,
         is_death: bool,
+        ctx: CodecContext<'_>,
         policy: impl Fn(&str, &str) -> Option<CloneAttachmentPolicy>,
+        mut on_error: impl FnMut(&str, &str, &str, AttachmentError),
     ) {
         let flag = JavaString::from("copy_on_death");
         for (key, entry) in &original.entries {
@@ -1818,9 +2179,20 @@ impl Attachments {
                 Entry::Decoded(value)
                     if !is_death || current.unwrap_or(value.policy.copy_on_death) =>
                 {
-                    value.encode_current().ok().flatten().map(|encoded| {
-                        envelope(encoded, current.unwrap_or(value.policy.copy_on_death))
-                    })
+                    match value.encode_current(ctx) {
+                        Ok(encoded) => encoded.map(|encoded| {
+                            envelope(encoded, current.unwrap_or(value.policy.copy_on_death))
+                        }),
+                        Err(error) => {
+                            on_error(
+                                value.owner,
+                                &String::from_utf16_lossy(&key.0.0),
+                                &String::from_utf16_lossy(&key.1.0),
+                                error,
+                            );
+                            None
+                        }
+                    }
                 }
                 _ => None,
             };
@@ -1833,9 +2205,11 @@ impl Attachments {
     /// Copy opted-in values through their disk encoding for a player respawn.
     pub fn copy_on_death(
         &self,
+        ctx: CodecContext<'_>,
         policy: impl Fn(&str, &str) -> Option<CloneAttachmentPolicy>,
+        on_error: impl FnMut(&str, &str, &str, AttachmentError),
     ) -> Self {
-        self.copy_for_clone(true, policy)
+        self.copy_for_clone(true, ctx, policy, on_error)
     }
     /// The shared immutable binding, without decoding or inserting a value.
     #[doc(hidden)]
@@ -1929,10 +2303,17 @@ impl Attachments {
         self.remove_saved(namespace, name);
     }
     fn remove_saved(&mut self, namespace: &str, name: &str) {
-        if let Some(raw) = &mut self.raw
-            && let Some(Tag::Compound(names)) = Arc::make_mut(raw).get_mut(&namespace.into())
+        let ns = JavaString::from(namespace);
+        let empty = if let Some(raw) = &mut self.raw
+            && let Some(Tag::Compound(names)) = Arc::make_mut(raw).get_mut(&ns)
         {
             names.remove(&name.into());
+            names.is_empty()
+        } else {
+            false
+        };
+        if empty && let Some(raw) = &mut self.raw {
+            Arc::make_mut(raw).remove(&ns);
         }
     }
     fn record_sync(
@@ -2028,10 +2409,17 @@ impl Attachments {
 mod tests {
     use super::*;
 
-    fn encode(n: &i32) -> Result<Compound, AttachmentError> {
-        Ok([(JavaString::from("value"), Tag::Int(*n))].into())
+    fn encode(n: &i32, _: CodecContext<'_>) -> Result<Option<Compound>, AttachmentError> {
+        Ok(Some([(JavaString::from("value"), Tag::Int(*n))].into()))
     }
-    fn decode(c: &Compound) -> Result<i32, AttachmentError> {
+    fn encode_sync(
+        n: &i32,
+        ctx: CodecContext<'_>,
+        _: bool,
+    ) -> Result<Option<Compound>, AttachmentError> {
+        encode(n, ctx)
+    }
+    fn decode(c: &Compound, _: CodecContext<'_>) -> Result<i32, AttachmentError> {
         match c.get(&"value".into()) {
             Some(Tag::Int(n)) => Ok(*n),
             _ => Err(AttachmentError::Decode),
@@ -2051,13 +2439,16 @@ mod tests {
         default: || 7,
         codec: Some(AttachmentCodec { encode, decode }),
         copy_on_death: false,
-        sync_codec: Some(AttachmentCodec { encode, decode }),
+        sync_codec: Some(AttachmentSyncCodec {
+            encode: encode_sync,
+            decode,
+        }),
     };
     fn change(name: &str, value: Option<i32>) -> AttachmentSync {
         AttachmentSync {
             namespace: "test".into(),
             name: name.into(),
-            value: value.map(|n| encode(&n).unwrap()),
+            value: value.map(|n| encode(&n, CodecContext::empty()).unwrap().unwrap()),
         }
     }
     static MEMORY: AttachmentType<i32> = AttachmentType {
@@ -2077,7 +2468,25 @@ mod tests {
     {
         move |namespace, name, input| {
             (same_component(namespace, ty.namespace) && same_component(name, ty.name))
-                .then(|| ty.project_sync(input, &mut None).ok().flatten())
+                .then(|| {
+                    ty.project_sync(input, CodecContext::empty(), false, &mut None)
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+        }
+    }
+    fn project_checked<'a, T: 'static>(
+        ty: &'a CheckedAttachmentType<T>,
+    ) -> impl FnMut(&JavaString, &JavaString, AttachmentSyncInput<'_>) -> Option<Compound> + 'a
+    {
+        move |namespace, name, input| {
+            (same_component(namespace, ty.namespace()) && same_component(name, ty.name()))
+                .then(|| {
+                    ty.project_sync(input, CodecContext::empty(), false, &mut None)
+                        .ok()
+                        .flatten()
+                })
                 .flatten()
         }
     }
@@ -2089,7 +2498,7 @@ mod tests {
         [&SYNCED, &COUNTER, &MEMORY]
             .into_iter()
             .find(|ty| same_component(namespace, ty.namespace) && same_component(name, ty.name))?
-            .project_sync(input, &mut None)
+            .project_sync(input, CodecContext::empty(), false, &mut None)
             .ok()
             .flatten()
     }
@@ -2150,9 +2559,9 @@ mod tests {
             -1
         },
         codec: Some(AttachmentCodec {
-            encode: |n| {
+            encode: |n, ctx| {
                 COUNTED_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                encode(n)
+                encode(n, ctx)
             },
             decode,
         }),
@@ -2166,7 +2575,7 @@ mod tests {
         let mut source = Attachments::default();
         COUNTER.set(&mut source, Holder::Level, 5).unwrap();
         COUNTED.set(&mut source, Holder::Level, 6).unwrap();
-        let mut map = Attachments::from_nbt(source.try_to_nbt().unwrap());
+        let mut map = Attachments::from_nbt(source.try_to_nbt(CodecContext::empty()).unwrap());
         MEMORY.set(&mut map, Holder::Level, 8).unwrap();
         let mut host = ReadOnlyHost { map };
         let (one, two) = (Holder::Entity(1), Holder::Entity(2));
@@ -2224,7 +2633,7 @@ mod tests {
         let mut source = Attachments::default();
         COUNTER.set(&mut source, Holder::Level, 42).unwrap();
         SYNCED.set(&mut source, Holder::Level, 8).unwrap();
-        let saved = source.try_to_nbt().unwrap();
+        let saved = source.try_to_nbt(CodecContext::empty()).unwrap();
         let mut map = Attachments::from_nbt(saved.clone());
         let index = Arc::new(Mutex::new(index::AttachmentIndex::default()));
         map.bind_index(&index, 1);
@@ -2235,7 +2644,7 @@ mod tests {
         ));
         assert_eq!(indexed_values(&index, &COUNTER), [(1, 42)]);
         assert_eq!(indexed_values(&index, &SYNCED), [(1, 8)]);
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.take_sync_changes(project_standard).is_empty());
         assert_eq!(COUNTER.get_existing(&mut map, Holder::Level), Ok(Some(42)));
         let decoded = rows(&index, &COUNTER);
@@ -2245,7 +2654,7 @@ mod tests {
             map.entry("test", "counter").unwrap().unwrap()
         ));
         assert_eq!(before[0].entry.read(&COUNTER), Ok(&42));
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.take_sync_changes(project_standard).is_empty());
     }
 
@@ -2342,13 +2751,13 @@ mod tests {
         MEMORY.set(&mut map, Holder::Level, 20).unwrap();
         map.bind_index(&index, 1);
         let kept = map.clone();
-        let saved = kept.try_to_nbt().unwrap();
+        let saved = kept.try_to_nbt(CodecContext::empty()).unwrap();
         SYNCED.set(&mut map, Holder::Level, 11).unwrap();
         MEMORY.remove(&mut map, Holder::Level).unwrap();
         COUNTER.set(&mut map, Holder::Level, 30).unwrap();
         let aborted = rows(&index, &SYNCED);
         map.replace_contents(kept);
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert_eq!(
             map.take_sync_changes(project_standard),
             [change("synced", Some(10))]
@@ -2502,13 +2911,13 @@ mod tests {
                 5
             },
             codec: Some(AttachmentCodec {
-                encode: |n| {
+                encode: |n, ctx| {
                     probe();
-                    encode(n)
+                    encode(n, ctx)
                 },
-                decode: |form| {
+                decode: |form, ctx| {
                     probe();
-                    decode(form)
+                    decode(form, ctx)
                 },
             }),
             copy_on_death: false,
@@ -2519,7 +2928,7 @@ mod tests {
         map.bind_index(index, 1);
         assert_eq!(key.get(&mut map, Holder::Level), Ok(5));
         key.set(&mut map, Holder::Level, 6).unwrap();
-        let mut loaded = Attachments::from_nbt(map.try_to_nbt().unwrap());
+        let mut loaded = Attachments::from_nbt(map.try_to_nbt(CodecContext::empty()).unwrap());
         loaded.bind_index(index, 1);
         assert_eq!(indexed_values(index, &key), [(1, 6)]);
         assert_eq!(key.get_existing(&mut loaded, Holder::Level), Ok(Some(6)));
@@ -2529,7 +2938,7 @@ mod tests {
     fn saved_values_read_over_a_map_replace_only_their_own_keys() {
         let mut source = Attachments::from_nbt([("unknown".into(), Tag::Int(5))].into());
         COUNTER.set(&mut source, Holder::Level, 42).unwrap();
-        let saved = source.try_to_nbt().unwrap();
+        let saved = source.try_to_nbt(CodecContext::empty()).unwrap();
         // What the constructing listeners set before the load.
         let mut map = Attachments::default();
         COUNTER.set(&mut map, Holder::Level, 1).unwrap();
@@ -2537,18 +2946,21 @@ mod tests {
         map.read_saved_over(saved);
         assert_eq!(COUNTER.get(&mut map, Holder::Level), Ok(42));
         assert_eq!(SYNCED.get(&mut map, Holder::Level), Ok(9));
-        let mut reloaded = Attachments::from_nbt(map.try_to_nbt().unwrap());
+        let mut reloaded = Attachments::from_nbt(map.try_to_nbt(CodecContext::empty()).unwrap());
         assert_eq!(COUNTER.get(&mut reloaded, Holder::Level), Ok(42));
         assert_eq!(SYNCED.get(&mut reloaded, Holder::Level), Ok(9));
         assert_eq!(
-            reloaded.try_to_nbt().unwrap().get(&"unknown".into()),
+            reloaded
+                .try_to_nbt(CodecContext::empty())
+                .unwrap()
+                .get(&"unknown".into()),
             Some(&Tag::Int(5))
         );
 
         // A map with saved data of its own keeps it beside what is read over it.
         let mut own = Attachments::from_nbt([("kept".into(), Tag::Int(1))].into());
         own.read_saved_over([("unknown".into(), Tag::Int(5))].into());
-        let nbt = own.try_to_nbt().unwrap();
+        let nbt = own.try_to_nbt(CodecContext::empty()).unwrap();
         assert_eq!(nbt.get(&"kept".into()), Some(&Tag::Int(1)));
         assert_eq!(nbt.get(&"unknown".into()), Some(&Tag::Int(5)));
     }
@@ -2568,7 +2980,7 @@ mod tests {
         let mut map = Attachments::default();
         SYNCED.set(&mut map, Holder::Level, 1).unwrap();
         map.take_sync_changes(project_standard);
-        let loaded = Attachments::from_nbt(map.try_to_nbt().unwrap());
+        let loaded = Attachments::from_nbt(map.try_to_nbt(CodecContext::empty()).unwrap());
         for mut map in [map, loaded] {
             let mut snapshot = map.clone();
             let entry = map.entry("test", "synced").unwrap().unwrap().clone();
@@ -2576,7 +2988,7 @@ mod tests {
                 &entry,
                 snapshot.entry("test", "synced").unwrap().unwrap()
             ));
-            let saved = snapshot.try_to_nbt().unwrap();
+            let saved = snapshot.try_to_nbt(CodecContext::empty()).unwrap();
 
             SYNCED.set(&mut map, Holder::Level, 2).unwrap();
             assert_eq!(entry.read(&SYNCED), Ok(&1));
@@ -2588,7 +3000,7 @@ mod tests {
                 SYNCED.get_existing(&mut snapshot, Holder::Level),
                 Ok(Some(1))
             );
-            assert_eq!(snapshot.try_to_nbt().unwrap(), saved);
+            assert_eq!(snapshot.try_to_nbt(CodecContext::empty()).unwrap(), saved);
             assert!(snapshot.take_sync_changes(project_standard).is_empty());
             assert_eq!(
                 map.take_sync_changes(project_standard),
@@ -2606,21 +3018,21 @@ mod tests {
             name: "counter",
             default: || panic!("a query must not create a default"),
             codec: Some(AttachmentCodec {
-                encode: |_: &NonClone| panic!("a query must not encode"),
-                decode: |saved| {
+                encode: |_: &NonClone, _| panic!("a query must not encode"),
+                decode: |saved, ctx| {
                     DECODES.fetch_add(1, Ordering::Relaxed);
-                    decode(saved).map(NonClone)
+                    decode(saved, ctx).map(NonClone)
                 },
             }),
             copy_on_death: true,
-            sync_codec: Some(AttachmentCodec {
-                encode: |_: &NonClone| panic!("a query must not encode"),
-                decode: |_: &Compound| panic!("a disk read must use persistence codec"),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |_: &NonClone, _, _| panic!("a query must not encode"),
+                decode: |_: &Compound, _| panic!("a disk read must use persistence codec"),
             }),
         };
         let mut original = Attachments::default();
         COUNTER.set(&mut original, Holder::Level, 42).unwrap();
-        let saved = original.try_to_nbt().unwrap();
+        let saved = original.try_to_nbt(CodecContext::empty()).unwrap();
         let mut map = Attachments::from_nbt(saved.clone());
         let snapshot = map.clone();
         assert!(Arc::ptr_eq(
@@ -2642,11 +3054,11 @@ mod tests {
         ));
         assert_eq!(DECODES.load(Ordering::Relaxed), 1);
         assert!(map.decoded("test", "counter").unwrap().is_none());
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.synced(project_standard).is_empty());
         assert!(map.take_sync_changes(project_standard).is_empty());
         assert!(
-            map.copy_on_death(|_, _| None)
+            map.copy_on_death(CodecContext::empty(), |_, _| None, |_, _, _, _| {})
                 .entry("test", "counter")
                 .unwrap()
                 .is_none()
@@ -2661,7 +3073,7 @@ mod tests {
             decoded.read(&key),
             Err(AttachmentError::TypeMismatch)
         ));
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.take_sync_changes(project_standard).is_empty());
         assert_eq!(entry.read(&key).unwrap().0, 42);
     }
@@ -2687,13 +3099,13 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
         let key = AttachmentType {
-            sync_codec: Some(AttachmentCodec {
-                encode,
-                decode: |saved| {
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: encode_sync,
+                decode: |saved, ctx| {
                     if ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 0 {
                         Err(AttachmentError::Decode)
                     } else {
-                        decode(saved)
+                        decode(saved, ctx)
                     }
                 },
             }),
@@ -2701,14 +3113,14 @@ mod tests {
         };
         let mut map = Attachments::default();
         map.apply_sync(change("synced", Some(9)));
-        let saved = map.try_to_nbt().unwrap();
+        let saved = map.try_to_nbt(CodecContext::empty()).unwrap();
         let entry = map.entry("test", "synced").unwrap().unwrap();
         assert_eq!(entry.read(&key), Err(AttachmentError::Decode));
         assert_eq!(entry.read(&key), Ok(&9));
         assert_eq!(entry.read(&key), Ok(&9));
         assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 2);
         assert!(map.decoded("test", "synced").unwrap().is_none());
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(map.take_sync_changes(project_standard).is_empty());
     }
     #[test]
@@ -2728,11 +3140,11 @@ mod tests {
         let mut map = Attachments::default();
         COUNTER.set(&mut map, Holder::Level, 42).unwrap();
         MEMORY.set(&mut map, Holder::Level, 8).unwrap();
-        let mut loaded = Attachments::from_nbt(map.try_to_nbt().unwrap());
+        let mut loaded = Attachments::from_nbt(map.try_to_nbt(CodecContext::empty()).unwrap());
         assert_eq!(COUNTER.get(&mut loaded, Holder::Level), Ok(42));
         assert_eq!(MEMORY.get(&mut loaded, Holder::Level), Ok(3));
         assert_eq!(COUNTER.remove(&mut loaded, Holder::Level), Ok(Some(42)));
-        let mut reopened = Attachments::from_nbt(loaded.try_to_nbt().unwrap());
+        let mut reopened = Attachments::from_nbt(loaded.try_to_nbt(CodecContext::empty()).unwrap());
         assert_eq!(COUNTER.get(&mut reopened, Holder::Level), Ok(0));
     }
     #[test]
@@ -2748,26 +3160,27 @@ mod tests {
         let mut original = Attachments::default();
         keep.set(&mut original, Holder::Level, 42).unwrap();
         COUNTER.set(&mut original, Holder::Level, 5).unwrap();
-        let loaded = Attachments::from_nbt(original.try_to_nbt().unwrap());
-        let mut respawned = loaded.copy_on_death(|_, _| None);
+        let loaded = Attachments::from_nbt(original.try_to_nbt(CodecContext::empty()).unwrap());
+        let mut respawned =
+            loaded.copy_on_death(CodecContext::empty(), |_, _| None, |_, _, _, _| {});
         assert_eq!(keep.get(&mut respawned, Holder::Level), Ok(42));
         assert_eq!(COUNTER.get(&mut respawned, Holder::Level), Ok(0));
     }
     #[test]
     fn saved_reads_and_removal_do_not_depend_on_the_sync_encoder() {
         let key = AttachmentType {
-            sync_codec: Some(AttachmentCodec {
-                encode: |_| Err(AttachmentError::Encode),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |_, _, _| Err(AttachmentError::Encode),
                 decode,
             }),
             ..SYNCED
         };
         let mut original = Attachments::default();
         key.set(&mut original, Holder::Level, 31).unwrap();
-        let saved = original.try_to_nbt().unwrap();
+        let saved = original.try_to_nbt(CodecContext::empty()).unwrap();
         let mut loaded = Attachments::from_nbt(saved.clone());
         assert_eq!(key.get_existing(&mut loaded, Holder::Level), Ok(Some(31)));
-        assert_eq!(loaded.try_to_nbt().unwrap(), saved);
+        assert_eq!(loaded.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(loaded.take_sync_changes(project_standard).is_empty());
         let mut unread = Attachments::from_nbt(saved);
         assert_eq!(key.remove(&mut unread, Holder::Level), Ok(Some(31)));
@@ -2779,10 +3192,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let key = AttachmentType {
-            sync_codec: Some(AttachmentCodec {
-                encode: |n| {
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |n, ctx, _| {
                     CALLS.fetch_add(1, Ordering::Relaxed);
-                    encode(n)
+                    encode(n, ctx)
                 },
                 decode,
             }),
@@ -2806,9 +3219,9 @@ mod tests {
             default: || Arc::new(AtomicI32::new(0)),
             codec: None,
             copy_on_death: false,
-            sync_codec: Some(AttachmentCodec {
-                encode: |value| encode(&value.load(Ordering::Relaxed)),
-                decode: |bytes| decode(bytes).map(|n| Arc::new(AtomicI32::new(n))),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |value, ctx, _| encode(&value.load(Ordering::Relaxed), ctx),
+                decode: |bytes, ctx| decode(bytes, ctx).map(|n| Arc::new(AtomicI32::new(n))),
             }),
         };
         let value = Arc::new(AtomicI32::new(7));
@@ -2834,10 +3247,12 @@ mod tests {
             name: "atomic",
             default: || AtomicU32::new(7),
             codec: Some(AttachmentCodec {
-                encode: |value| {
-                    Ok([("n".into(), Tag::Int(value.load(Ordering::Relaxed) as i32))].into())
+                encode: |value, _| {
+                    Ok(Some(
+                        [("n".into(), Tag::Int(value.load(Ordering::Relaxed) as i32))].into(),
+                    ))
                 },
-                decode: |tag| match tag.get(&"n".into()) {
+                decode: |tag, _| match tag.get(&"n".into()) {
                     Some(Tag::Int(value)) => Ok(AtomicU32::new(*value as u32)),
                     _ => Err(AttachmentError::Decode),
                 },
@@ -2852,8 +3267,8 @@ mod tests {
                 .swap(42, Ordering::Relaxed)),
             Ok(7)
         );
-        let mut saved = Attachments::from_nbt(holder.try_to_nbt().unwrap());
-        let mut copied = holder.copy_on_death(|_, _| None);
+        let mut saved = Attachments::from_nbt(holder.try_to_nbt(CodecContext::empty()).unwrap());
+        let mut copied = holder.copy_on_death(CodecContext::empty(), |_, _| None, |_, _, _, _| {});
         for replacement in [&mut saved, &mut copied] {
             assert_eq!(
                 key.get_existing(replacement, Holder::Level, |value| value
@@ -2869,10 +3284,16 @@ mod tests {
         assert!(!COUNTER.has(&mut map, Holder::Level).unwrap());
         assert_eq!(COUNTER.get_existing(&mut map, Holder::Level), Ok(None));
         assert!(!COUNTER.has(&mut map, Holder::Level).unwrap());
-        assert_eq!(map.try_to_nbt().unwrap(), Compound::new());
+        assert_eq!(
+            map.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
         assert_eq!(COUNTER.get(&mut map, Holder::Level), Ok(0));
         assert!(COUNTER.has(&mut map, Holder::Level).unwrap());
-        assert_ne!(map.try_to_nbt().unwrap(), Compound::new());
+        assert_ne!(
+            map.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
         COUNTER.set(&mut map, Holder::Level, 5).unwrap();
         assert_eq!(COUNTER.get_existing(&mut map, Holder::Level), Ok(Some(5)));
     }
@@ -2881,14 +3302,14 @@ mod tests {
         let mut map = Attachments::default();
         COUNTER.set(&mut map, Holder::Level, 42).unwrap();
         MEMORY.set(&mut map, Holder::Level, 8).unwrap();
-        let saved = map.try_to_nbt().unwrap();
+        let saved = map.try_to_nbt(CodecContext::empty()).unwrap();
         let mut loaded = Attachments::from_nbt(saved.clone());
         assert!(COUNTER.has(&mut loaded, Holder::Level).unwrap());
         assert_eq!(
             COUNTER.get_existing(&mut loaded, Holder::Level),
             Ok(Some(42))
         );
-        assert_eq!(loaded.try_to_nbt().unwrap(), saved);
+        assert_eq!(loaded.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert!(!MEMORY.has(&mut loaded, Holder::Level).unwrap());
         assert_eq!(MEMORY.get_existing(&mut loaded, Holder::Level), Ok(None));
     }
@@ -2922,7 +3343,7 @@ mod tests {
             COUNTER.get(&mut map, Holder::Level),
             Err(AttachmentError::Decode)
         );
-        assert_eq!(map.try_to_nbt().unwrap(), saved);
+        assert_eq!(map.try_to_nbt(CodecContext::empty()).unwrap(), saved);
         assert_eq!(
             COUNTER.remove(&mut map, Holder::Level),
             Err(AttachmentError::Decode)
@@ -3036,7 +3457,10 @@ mod tests {
             default: || 5,
             codec: None,
             copy_on_death: false,
-            sync_codec: Some(AttachmentCodec { encode, decode }),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: encode_sync,
+                decode,
+            }),
         };
         let mut server = Attachments::default();
         assert_eq!(sync_only.get(&mut server, Holder::Level), Ok(5));
@@ -3045,7 +3469,10 @@ mod tests {
             [change("ephemeral", Some(5))]
         );
         sync_only.set(&mut server, Holder::Level, 11).unwrap();
-        assert_eq!(server.try_to_nbt().unwrap(), Compound::new());
+        assert_eq!(
+            server.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
         assert_eq!(
             server.synced(project_type(&sync_only)),
             [change("ephemeral", Some(11))]
@@ -3057,7 +3484,10 @@ mod tests {
         for update in updates {
             client.apply_sync(update);
         }
-        assert_eq!(client.try_to_nbt().unwrap(), Compound::new());
+        assert_eq!(
+            client.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
         assert_eq!(
             client
                 .entry("test", "ephemeral")
@@ -3070,7 +3500,10 @@ mod tests {
             sync_only.get_existing(&mut client, Holder::Level),
             Ok(Some(11))
         );
-        assert_eq!(client.try_to_nbt().unwrap(), Compound::new());
+        assert_eq!(
+            client.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
 
         // copy_on_death still requires a persistence codec even when sync_codec is present.
         let bad_copy = AttachmentType {
@@ -3084,26 +3517,36 @@ mod tests {
     }
     #[test]
     fn distinct_persistence_and_sync_codecs_project_from_active_descriptor_on_both_routes() {
-        fn encode_disk(n: &i32) -> Result<Compound, AttachmentError> {
-            Ok([(JavaString::from("disk"), Tag::Int(*n))].into())
+        fn encode_disk(n: &i32, _: CodecContext<'_>) -> Result<Option<Compound>, AttachmentError> {
+            Ok(Some([(JavaString::from("disk"), Tag::Int(*n))].into()))
         }
-        fn decode_disk(c: &Compound) -> Result<i32, AttachmentError> {
+        fn decode_disk(c: &Compound, _: CodecContext<'_>) -> Result<i32, AttachmentError> {
             match c.get(&"disk".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             }
         }
-        fn encode_net(n: &i32) -> Result<Compound, AttachmentError> {
-            Ok([(JavaString::from("net"), Tag::Int(*n + 100))].into())
+        fn encode_net(
+            n: &i32,
+            _: CodecContext<'_>,
+            _: bool,
+        ) -> Result<Option<Compound>, AttachmentError> {
+            Ok(Some([(JavaString::from("net"), Tag::Int(*n + 100))].into()))
         }
-        fn decode_net(c: &Compound) -> Result<i32, AttachmentError> {
+        fn decode_net(c: &Compound, _: CodecContext<'_>) -> Result<i32, AttachmentError> {
             match c.get(&"net".into()) {
                 Some(Tag::Int(n)) => Ok(*n - 100),
                 _ => Err(AttachmentError::Decode),
             }
         }
-        fn encode_net_v2(n: &i32) -> Result<Compound, AttachmentError> {
-            Ok([(JavaString::from("net_v2"), Tag::Int(*n * 10))].into())
+        fn encode_net_v2(
+            n: &i32,
+            _: CodecContext<'_>,
+            _: bool,
+        ) -> Result<Option<Compound>, AttachmentError> {
+            Ok(Some(
+                [(JavaString::from("net_v2"), Tag::Int(*n * 10))].into(),
+            ))
         }
         let dual = AttachmentType {
             namespace: "test",
@@ -3114,7 +3557,7 @@ mod tests {
                 decode: decode_disk,
             }),
             copy_on_death: false,
-            sync_codec: Some(AttachmentCodec {
+            sync_codec: Some(AttachmentSyncCodec {
                 encode: encode_net,
                 decode: decode_net,
             }),
@@ -3124,7 +3567,11 @@ mod tests {
         let expected_sync = AttachmentSync {
             namespace: "test".into(),
             name: "dual".into(),
-            value: Some(encode_net(&7).unwrap()),
+            value: Some(
+                encode_net(&7, CodecContext::empty(), false)
+                    .unwrap()
+                    .unwrap(),
+            ),
         };
         assert_eq!(
             server.take_sync_changes(project_type(&dual)),
@@ -3136,7 +3583,7 @@ mod tests {
         );
 
         // Saved disk envelope carries only persistence data (no sync flag or sync_value).
-        let saved = server.try_to_nbt().unwrap();
+        let saved = server.try_to_nbt(CodecContext::empty()).unwrap();
         let Some(Tag::Compound(names)) = saved.get(&"test".into()) else {
             panic!("namespace saved");
         };
@@ -3145,7 +3592,9 @@ mod tests {
         };
         assert_eq!(
             envelope.get(&"value".into()),
-            Some(&Tag::Compound(encode_disk(&7).unwrap()))
+            Some(&Tag::Compound(
+                encode_disk(&7, CodecContext::empty()).unwrap().unwrap()
+            ))
         );
         assert!(!envelope.contains_key(&"sync".into()));
         assert!(!envelope.contains_key(&"sync_value".into()));
@@ -3165,16 +3614,20 @@ mod tests {
 
         // Changing the active descriptor's sync codec re-projects from disk without stale NBT.
         let dual_v2 = AttachmentType {
-            sync_codec: Some(AttachmentCodec {
+            sync_codec: Some(AttachmentSyncCodec {
                 encode: encode_net_v2,
-                decode: |_| Err(AttachmentError::Decode),
+                decode: |_, _| Err(AttachmentError::Decode),
             }),
             ..dual
         };
         let expected_v2 = AttachmentSync {
             namespace: "test".into(),
             name: "dual".into(),
-            value: Some(encode_net_v2(&7).unwrap()),
+            value: Some(
+                encode_net_v2(&7, CodecContext::empty(), false)
+                    .unwrap()
+                    .unwrap(),
+            ),
         };
         assert_eq!(
             reloaded.synced(project_type(&dual_v2)),
@@ -3193,20 +3646,20 @@ mod tests {
         };
         assert!(reloaded.synced(project_type(&no_sync)).is_empty());
         assert!(reloaded.synced(|_, _, _| None).is_empty());
-        assert_eq!(reloaded.try_to_nbt().unwrap(), saved);
+        assert_eq!(reloaded.try_to_nbt(CodecContext::empty()).unwrap(), saved);
 
         assert_eq!(
             reloaded.entry("test", "dual").unwrap().unwrap().read(&dual),
             Ok(&7)
         );
         assert_eq!(dual.get_existing(&mut reloaded, Holder::Level), Ok(Some(7)));
-        assert_eq!(reloaded.try_to_nbt().unwrap(), saved);
+        assert_eq!(reloaded.try_to_nbt(CodecContext::empty()).unwrap(), saved);
 
         // Client decodes synced packets with sync_codec without touching the persistence codec.
         let client_view = AttachmentType {
             codec: Some(AttachmentCodec {
-                encode: |_| panic!("client sync read must not invoke persistence encode"),
-                decode: |_| panic!("client sync read must not invoke persistence decode"),
+                encode: |_, _| panic!("client sync read must not invoke persistence encode"),
+                decode: |_, _| panic!("client sync read must not invoke persistence decode"),
             }),
             ..dual
         };
@@ -3224,14 +3677,17 @@ mod tests {
             client_view.get_existing(&mut client, Holder::Level),
             Ok(Some(7))
         );
-        assert_eq!(client.try_to_nbt().unwrap(), Compound::new());
+        assert_eq!(
+            client.try_to_nbt(CodecContext::empty()).unwrap(),
+            Compound::new()
+        );
     }
     #[test]
     fn saved_entries_sync_only_through_active_descriptors_and_preserve_unknown_entries() {
         let mut map = Attachments::default();
         SYNCED.set(&mut map, Holder::Level, 5).unwrap();
         COUNTER.set(&mut map, Holder::Level, 6).unwrap();
-        let mut saved = map.try_to_nbt().unwrap();
+        let mut saved = map.try_to_nbt(CodecContext::empty()).unwrap();
         let Some(Tag::Compound(names)) = saved.get(&"test".into()) else {
             panic!("namespace saved");
         };
@@ -3245,7 +3701,13 @@ mod tests {
             Tag::Compound(
                 [(
                     "opaque".into(),
-                    Tag::Compound([("value".into(), Tag::Compound(encode(&99).unwrap()))].into()),
+                    Tag::Compound(
+                        [(
+                            "value".into(),
+                            Tag::Compound(encode(&99, CodecContext::empty()).unwrap().unwrap()),
+                        )]
+                        .into(),
+                    ),
                 )]
                 .into(),
             ),
@@ -3255,14 +3717,17 @@ mod tests {
         assert_eq!(loaded.synced(project_standard), [change("synced", Some(5))]);
         // A saved attachment that gains a sync codec on load syncs without a prior typed read.
         let counter_now_synced = AttachmentType {
-            sync_codec: Some(AttachmentCodec { encode, decode }),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: encode_sync,
+                decode,
+            }),
             ..COUNTER
         };
         assert_eq!(
             loaded.synced(project_type(&counter_now_synced)),
             [change("counter", Some(6))]
         );
-        assert_eq!(loaded.try_to_nbt().unwrap(), saved);
+        assert_eq!(loaded.try_to_nbt(CodecContext::empty()).unwrap(), saved);
     }
     #[test]
     fn applied_changes_decode_through_the_codec_and_removals_clear() {
@@ -3295,7 +3760,8 @@ mod tests {
         KEEP_ON_DEATH.set(&mut source, Holder::Level, 22).unwrap();
         UNSERIALIZED.set(&mut source, Holder::Level, 33).unwrap();
 
-        let mut end_copy = source.copy_for_clone(false, |_, _| None);
+        let mut end_copy =
+            source.copy_for_clone(false, CodecContext::empty(), |_, _| None, |_, _, _, _| {});
         assert_eq!(UNSERIALIZED.has(&mut end_copy, Holder::Level), Ok(false));
         assert!(end_copy.decoded("test", "counter").unwrap().is_none());
         assert!(end_copy.decoded("test", "keep_on_death").unwrap().is_none());
@@ -3312,7 +3778,8 @@ mod tests {
         let copy_arc = end_copy.decoded("test", "counter").unwrap().unwrap();
         assert!(!Arc::ptr_eq(src_arc, copy_arc));
 
-        let mut death_copy = source.copy_for_clone(true, |_, _| None);
+        let mut death_copy =
+            source.copy_for_clone(true, CodecContext::empty(), |_, _| None, |_, _, _, _| {});
         assert_eq!(UNSERIALIZED.has(&mut death_copy, Holder::Level), Ok(false));
         assert_eq!(COUNTER.has(&mut death_copy, Holder::Level), Ok(false));
         assert!(
@@ -3377,7 +3844,10 @@ mod tests {
             default: || 7i32,
             codec: None,
             copy_on_death: false,
-            sync_codec: Some(AttachmentCodec { encode, decode }),
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: encode_sync,
+                decode,
+            }),
         })
         .expect("sync_codec without persistence codec is valid");
         assert!(!sync_only.has_codec());
@@ -3403,10 +3873,10 @@ mod tests {
             Ok(Some(11))
         );
         assert_eq!(
-            store.take_sync_changes(project_type(sync_only.as_type())),
+            store.take_sync_changes(project_checked(&sync_only)),
             [change("sync_only", Some(7)), change("sync_only", Some(11))]
         );
-        assert!(store.try_to_nbt().unwrap().is_empty());
+        assert!(store.try_to_nbt(CodecContext::empty()).unwrap().is_empty());
     }
 
     #[test]
@@ -3419,13 +3889,16 @@ mod tests {
             fail: Arc<AtomicBool>,
         }
 
-        fn encode_toggle(t: &Toggle) -> Result<Compound, AttachmentError> {
+        fn encode_toggle(
+            t: &Toggle,
+            _: CodecContext<'_>,
+        ) -> Result<Option<Compound>, AttachmentError> {
             if t.fail.load(Ordering::Relaxed) {
                 return Err(AttachmentError::Encode);
             }
-            Ok([(JavaString::from("v"), Tag::Int(t.value))].into())
+            Ok(Some([(JavaString::from("v"), Tag::Int(t.value))].into()))
         }
-        fn decode_toggle(c: &Compound) -> Result<Toggle, AttachmentError> {
+        fn decode_toggle(c: &Compound, _: CodecContext<'_>) -> Result<Toggle, AttachmentError> {
             match c.get(&"v".into()) {
                 Some(Tag::Int(value)) => Ok(Toggle {
                     value: *value,
@@ -3461,13 +3934,43 @@ mod tests {
                 },
             )
             .unwrap();
-        let saved = store.try_to_nbt().unwrap();
+        let saved = store.try_to_nbt(CodecContext::empty()).unwrap();
         fail.store(true, Ordering::Relaxed);
-        let error = store.try_to_nbt().unwrap_err();
+        let error = store.try_to_nbt(CodecContext::empty()).unwrap_err();
         assert_eq!(error.namespace, "example_mod");
         assert_eq!(error.name, "counter");
         assert_eq!(error.error, AttachmentError::Encode);
-        // The previously saved NBT still decodes the original value.
+
+        // Save-time encoding skips only the failing key without a last-good fallback and keeps siblings.
+        COUNTER.set(&mut store, Holder::Level, 99).unwrap();
+        let mut reported = Vec::new();
+        let save_nbt = store.to_nbt_for_save(CodecContext::empty(), |owner, ns, name, err| {
+            reported.push((owner.to_owned(), ns.to_owned(), name.to_owned(), err));
+        });
+        assert_eq!(
+            reported,
+            vec![(
+                "engine".to_owned(),
+                "example_mod".to_owned(),
+                "counter".to_owned(),
+                AttachmentError::Encode
+            )]
+        );
+        assert!(!save_nbt.contains_key(&"example_mod".into()));
+        let mut reloaded_after_skip = Attachments::from_nbt(save_nbt);
+        assert_eq!(
+            TOGGLE
+                .get_existing(&mut reloaded_after_skip, Holder::Level)
+                .unwrap()
+                .map(|t| t.value),
+            None
+        );
+        assert_eq!(
+            COUNTER.get_existing(&mut reloaded_after_skip, Holder::Level),
+            Ok(Some(99))
+        );
+
+        // The earlier snapshot still decodes the original value.
         let mut reloaded = Attachments::from_nbt(saved);
         assert_eq!(
             TOGGLE
@@ -3475,6 +3978,162 @@ mod tests {
                 .unwrap()
                 .map(|t| t.value),
             Some(17)
+        );
+    }
+
+    #[test]
+    fn set_never_invokes_encode_and_ok_none_omits_key_from_save_and_sync() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static ENCODES: AtomicUsize = AtomicUsize::new(0);
+        static OPTIONAL: AttachmentType<i32> = AttachmentType {
+            namespace: "opt",
+            name: "flag",
+            default: || 0,
+            codec: Some(AttachmentCodec {
+                encode: |n, _| {
+                    ENCODES.fetch_add(1, Ordering::SeqCst);
+                    if *n == 0 {
+                        Ok(None)
+                    } else {
+                        Ok(Some([(JavaString::from("v"), Tag::Int(*n))].into()))
+                    }
+                },
+                decode: |c, _| match c.get(&"v".into()) {
+                    Some(Tag::Int(n)) => Ok(*n),
+                    _ => Err(AttachmentError::Decode),
+                },
+            }),
+            copy_on_death: false,
+            sync_codec: Some(AttachmentSyncCodec {
+                encode: |n, _, initial| {
+                    if !initial && *n == 0 {
+                        Ok(None)
+                    } else {
+                        Ok(Some([(JavaString::from("v"), Tag::Int(*n))].into()))
+                    }
+                },
+                decode: |c, _| match c.get(&"v".into()) {
+                    Some(Tag::Int(n)) => Ok(*n),
+                    _ => Err(AttachmentError::Decode),
+                },
+            }),
+        };
+
+        ENCODES.store(0, Ordering::SeqCst);
+        let mut map = Attachments::default();
+        assert_eq!(OPTIONAL.get(&mut map, Holder::Level), Ok(0));
+        OPTIONAL.set(&mut map, Holder::Level, 5).unwrap();
+        assert_eq!(ENCODES.load(Ordering::SeqCst), 0, "get/set must not encode");
+
+        let saved = map.try_to_nbt(CodecContext::empty()).unwrap();
+        assert_eq!(ENCODES.load(Ordering::SeqCst), 1);
+        assert!(saved.contains_key(&"opt".into()));
+
+        // Reloading then setting 0 omits and prunes the previously saved key on save.
+        let mut loaded = Attachments::from_nbt(saved);
+        OPTIONAL.set(&mut loaded, Holder::Level, 0).unwrap();
+        assert_eq!(ENCODES.load(Ordering::SeqCst), 1);
+        let pruned = loaded.to_nbt_for_save(CodecContext::empty(), |_, _, _, _| {
+            panic!("Ok(None) is not an error")
+        });
+        assert!(pruned.is_empty());
+
+        // Incremental sync returns Ok(None) for 0 -> skipped; initial sync sends it.
+        assert!(loaded.take_sync_changes(project_type(&OPTIONAL)).is_empty());
+        let initial = loaded.synced(|ns, name, input| {
+            (same_component(ns, OPTIONAL.namespace) && same_component(name, OPTIONAL.name))
+                .then(|| {
+                    OPTIONAL
+                        .project_sync(input, CodecContext::empty(), true, &mut None)
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+        });
+        assert_eq!(
+            initial,
+            [AttachmentSync {
+                namespace: "opt".into(),
+                name: "flag".into(),
+                value: Some([(JavaString::from("v"), Tag::Int(0))].into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn loads_legacy_pre_5085_attachment_envelope_and_preserves_disk_format() {
+        static LEGACY_PLAIN: AttachmentType<i32> = AttachmentType {
+            namespace: "legacy_mod",
+            name: "plain",
+            default: || 0,
+            codec: Some(AttachmentCodec {
+                encode: |n, _| Ok(Some([(JavaString::from("n"), Tag::Int(*n))].into())),
+                decode: |c, _| match c.get(&"n".into()) {
+                    Some(Tag::Int(n)) => Ok(*n),
+                    _ => Err(AttachmentError::Decode),
+                },
+            }),
+            copy_on_death: false,
+            sync_codec: None,
+        };
+        static LEGACY_COPIED: AttachmentType<i32> = AttachmentType {
+            name: "copied",
+            copy_on_death: true,
+            ..LEGACY_PLAIN
+        };
+
+        // Exact compound shape written by the pre-#5085 build:
+        // `{ legacy_mod: { plain: { value: { n: 42 } }, copied: { value: { n: 99 }, copy_on_death: 1b } } }`.
+        let pre_change = Compound::from([(
+            JavaString::from("legacy_mod"),
+            Tag::Compound(Compound::from([
+                (
+                    JavaString::from("plain"),
+                    Tag::Compound(Compound::from([(
+                        JavaString::from("value"),
+                        Tag::Compound(Compound::from([(JavaString::from("n"), Tag::Int(42))])),
+                    )])),
+                ),
+                (
+                    JavaString::from("copied"),
+                    Tag::Compound(Compound::from([
+                        (
+                            JavaString::from("value"),
+                            Tag::Compound(Compound::from([(JavaString::from("n"), Tag::Int(99))])),
+                        ),
+                        (JavaString::from("copy_on_death"), Tag::Byte(1)),
+                    ])),
+                ),
+            ])),
+        )]);
+
+        let mut loaded = Attachments::from_nbt(pre_change.clone());
+        let mut death_copy =
+            loaded.copy_on_death(CodecContext::empty(), |_, _| None, |_, _, _, _| {});
+        assert_eq!(
+            LEGACY_PLAIN.get_existing(&mut death_copy, Holder::Level),
+            Ok(None)
+        );
+        assert_eq!(
+            LEGACY_COPIED.get_existing(&mut death_copy, Holder::Level),
+            Ok(Some(99))
+        );
+
+        assert_eq!(
+            LEGACY_PLAIN.get_existing(&mut loaded, Holder::Level),
+            Ok(Some(42))
+        );
+        assert_eq!(
+            LEGACY_COPIED.get_existing(&mut loaded, Holder::Level),
+            Ok(Some(99))
+        );
+        assert_eq!(
+            loaded.to_nbt_for_save(CodecContext::empty(), |_, _, _, _| {
+                panic!("pre-change compound must re-save without errors")
+            }),
+            pre_change,
+            "the engine's on-disk attachment envelope is unchanged"
         );
     }
 }

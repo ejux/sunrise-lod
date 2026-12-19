@@ -40,7 +40,7 @@ def main():
         SUNRISE_TEST_RESOURCES=os.environ.get("SUNRISE_TEST_RESOURCES", lab.RESOURCES),
         CARGO_TARGET_DIR=lab.LOCAL / "parity-target",
     )
-    oracle_harness.run_logged(
+    oracle_harness.run_tests(
         [lab.parity_fixtures(),
          "entity_draw_order_after_client_packets", "--ignored", "--nocapture"],
         build, "rust", env=env, timeout=2400)

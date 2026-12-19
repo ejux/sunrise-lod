@@ -376,6 +376,12 @@ impl<G: FnMut() -> i32> LiveAttributes<G> {
     pub fn key(&self, name: &str) -> Option<Key> {
         self.data.catalog.id(name).map(|id| self.key_by_id(id))
     }
+    pub fn key_ref(&self, name: &str) -> Option<&Key> {
+        self.data
+            .catalog
+            .id(name)
+            .map(|id| &self.data.keys[id.index()])
+    }
     pub fn key_by_id(&self, id: AttributeId) -> Key {
         self.data.keys[id.index()].clone()
     }

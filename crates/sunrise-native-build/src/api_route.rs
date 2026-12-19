@@ -38,29 +38,44 @@ pub(super) fn compile(
     let runtime_deps = runtime.join("deps");
     let search =
         |edition: &str| prebuilt::rustc_with(rust, &[&deps, &host, &runtime_deps, out], edition);
-    let mut libraries = HashMap::new();
+    let mut libraries: HashMap<String, PathBuf> = HashMap::new();
     for (package, name) in PACKAGES {
         if package != INTERNALS_PACKAGE {
-            libraries.insert(name, prebuilt::library(&runtime_deps, name)?);
+            libraries.insert(name.to_owned(), prebuilt::library(&runtime_deps, name)?);
         }
     }
-    libraries.insert("mod_vocab", prebuilt::library(&runtime_deps, "mod_vocab")?);
+    libraries.insert(
+        "mod_vocab".to_owned(),
+        prebuilt::library(&runtime_deps, "mod_vocab")?,
+    );
+    for builtin in &sdk.builtin_libraries {
+        libraries.insert(
+            builtin.krate.clone(),
+            prebuilt::library(&runtime_deps, &builtin.krate)?,
+        );
+    }
     let mut rlibs: HashMap<&str, PathBuf> = HashMap::new();
     let mut identities = crate::library_record::Identities::default();
+    prebuilt::validate_and_seed_builtins(
+        sdk,
+        projects,
+        &resolution.order,
+        &libraries,
+        &mut identities,
+    )?;
     for (n, &index) in resolution.order.iter().enumerate() {
         let project = &projects[index];
         let manifest = &project.bundle.manifest;
         (options.on_mod)(&manifest.id, n + 1, resolution.order.len());
         let source = crate::source_digest(project.bundle)
             .ok_or(crate::host::tr("Could not hash native mod inputs"))?;
+        let linked = prebuilt::linked_dependency_ids(&declared[index], project, sdk);
         let identity = identities.next(
             sdk.commit(),
             &manifest.id,
             &manifest.version.to_string(),
             &source,
-            declared[index]
-                .iter()
-                .map(|dependency| dependency.id.as_str()),
+            linked.iter().copied(),
         );
         let (rlib, _) = prebuilt::compile_mod(
             project,

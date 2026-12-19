@@ -25,7 +25,7 @@ pub fn main() -> Result<()> {
         );
         let mut mob = Mob::new(1, kind, Vec3::ZERO, 0.0);
         mob.fluids.in_water = row["water"].as_bool().unwrap();
-        mob.velocity = Vec3::new(
+        mob.core.velocity = Vec3::new(
             row["x"].as_f64().unwrap(),
             row["y"].as_f64().unwrap(),
             row["z"].as_f64().unwrap(),
@@ -37,10 +37,10 @@ pub fn main() -> Result<()> {
         if row["reset"].as_bool().unwrap() {
             aquatic::squid_cycle_event(&mut mob);
         }
-        let velocity = mob.velocity;
+        let velocity = mob.core.velocity;
         aquatic::squid_client_step(&mut mob, &mut Vec::new());
         assert_eq!(
-            velocity, mob.velocity,
+            velocity, mob.core.velocity,
             "a remote animation must preserve packet velocity"
         );
         write!(out, "{:08x}", mob.body_yaw.to_bits())?;

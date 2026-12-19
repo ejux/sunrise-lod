@@ -436,6 +436,8 @@ impl crate::game::ClientGame<'_> {
                     remote.client_data_maps = Default::default();
                     remote.client_data_maps_received = false;
                     remote.biome_keys = None;
+                    remote.client_base_transformers = None;
+                    remote.client_effective_transformers = None;
                     remote.datapack_vanilla_values = None;
                     remote.has_logical_player = false;
                     remote.viewed.clear();
@@ -445,6 +447,8 @@ impl crate::game::ClientGame<'_> {
                     remote.pending_cauldrons.get_mut().clear();
                 }
                 self.remove_local_player_body();
+                // The cleared level's camera goes with it: frames without a level extract none.
+                self.client.native_camera_frame = None;
                 self.client.post_effects.clear();
                 // clearClientLevel drops the LocalPlayer: the next login's new one has
                 // sent no input and no sprint yet (`Input.EMPTY`, `wasSprinting` false).
@@ -493,6 +497,8 @@ impl crate::game::ClientGame<'_> {
                     r.datapacks = Default::default();
                     r.client_data_maps = Default::default();
                     r.client_data_maps_received = false;
+                    r.client_base_transformers = None;
+                    r.client_effective_transformers = None;
                     r.datapack_vanilla_values = None;
                     r.clear_attachments();
                     r.players.clear();

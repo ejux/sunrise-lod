@@ -4,7 +4,7 @@ static FIXTURES: std::sync::LazyLock<Vec<(&'static str, fn())>> = std::sync::Laz
     let mut rows = Vec::new();
     rows.extend_from_slice(sunrise_gameplay_common::parity_fixtures());
     rows.extend_from_slice(sunrise_gameplay::parity_fixtures());
-    #[cfg(feature = "client-defaults")]
+    #[cfg(feature = "client")]
     {
         rows.extend_from_slice(sunrise_client_gameplay::parity_fixtures());
         rows.extend_from_slice(sunrise_client::parity_fixtures());

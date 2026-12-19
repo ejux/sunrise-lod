@@ -3,15 +3,17 @@
 //! teleport, collided moves, rotation, head and body yaw, facing, size and pushes. Writes move the
 //! entity as `/tp` and `/rotate` do, so clients see it as they see those.
 //! Reads return `None`, writes false, for a stale handle or on a client.
-use super::entity::{Entity as _, EntityHandle, with_entity_mut};
+use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{
     Dim,
     commands::{Target, entity_pitch},
     vehicle_teleport::TeleportMotion,
 };
-use mod_api::{EntityRef, MoveCause};
+use mod_api::{EntityRef, MoveCause, MoveWriteError};
 use sunrise_core::geometry::Vec3;
-use sunrise_gameplay_common::game::{collision_source::Mover, move_gate::MoveWho};
+use sunrise_gameplay_common::game::{
+    collision_source::Mover, entity_sections::EntitySectionsGameExt1 as _, move_gate::MoveWho,
+};
 use sunrise_world::entity_move::MoverType;
 
 /// `Level.isInSpawnableBounds` and `/tp`'s limits: 30,000,000 blocks out,
@@ -123,37 +125,234 @@ impl crate::game::ServerGame<'_> {
         }
         Some(t)
     }
+    /// Resolves `entity` for a server-side movement write, distinguishing an unavailable host
+    /// from a stale handle.
+    pub(in crate::game::server_side) fn server_entity_target_for_move_write(
+        &self,
+        entity: EntityRef,
+    ) -> Result<Target, MoveWriteError> {
+        if !self.common.is_logical_server() || self.common.native_lifecycle.epoch().is_none() {
+            return Err(MoveWriteError::Unavailable);
+        }
+        self.native_entity_target(entity)
+            .ok_or(MoveWriteError::Stale)
+    }
+
+    /// Vanilla `Entity.canSimulateMovement` on the server: false only for a vehicle controlled
+    /// by a player (`!isLocalInstanceAuthoritative()`); a server player itself is simulated
+    /// on the server (`AUTHORITATIVE_SIDE_AND_SERVER`).
+    fn server_can_simulate_movement(&self, target: Target, entity: EntityRef) -> bool {
+        if matches!(target, Target::Boat(_) | Target::Mob(_))
+            && let Some(driver) = self.entity_controlling_passenger(entity)
+            && matches!(
+                self.native_entity_target(driver.entity()),
+                Some(Target::Player | Target::Guest(_))
+            )
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Places the entity at `pos` in place (`Entity.setPos`), without collision, teleport
+    /// packets, dismounting, rotation changes or velocity changes.
+    pub fn entity_set_pos(
+        &mut self,
+        entity: EntityRef,
+        pos: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
+        }
+        let t = self.server_entity_target_for_move_write(entity)?;
+        let v = Vec3::new(pos[0], pos[1], pos[2]);
+        match t {
+            Target::Player => {
+                let conn = self.server.lan_acting.ok_or(MoveWriteError::Unavailable)?;
+                self.common
+                    .player
+                    .as_mut()
+                    .ok_or(MoveWriteError::Unavailable)?
+                    .position = v;
+                self.server
+                    .lan
+                    .as_mut()
+                    .ok_or(MoveWriteError::Unavailable)?
+                    .hub
+                    .update_guest(conn, |g| g.position = pos)
+                    .ok_or(MoveWriteError::Unavailable)?;
+                self.entity_section_moved_id(entity.id());
+                self.tell_entity_sections();
+                return Ok(());
+            }
+            Target::Guest(conn) => {
+                self.server
+                    .lan
+                    .as_mut()
+                    .ok_or(MoveWriteError::Unavailable)?
+                    .hub
+                    .update_guest(conn, |g| {
+                        g.position = pos;
+                        if let Some(m) = g.motion.as_deref_mut() {
+                            m.position = v;
+                        }
+                    })
+                    .ok_or(MoveWriteError::Unavailable)?;
+                if self.target_level(t) == self.common.dim {
+                    self.entity_section_moved_id(entity.id());
+                    self.tell_entity_sections();
+                } else {
+                    let _ = self.in_target_level(t, |game| {
+                        game.entity_section_moved_id(entity.id());
+                        game.tell_entity_sections();
+                    });
+                }
+                return Ok(());
+            }
+            Target::Frame(_) | Target::Painting(_) | Target::Knot(_) | Target::DragonPart(_) => {
+                return Err(MoveWriteError::Unavailable);
+            }
+            Target::Dragon(id) => {
+                self.common
+                    .entities
+                    .dragon
+                    .as_mut()
+                    .filter(|d| d.id == id)
+                    .ok_or(MoveWriteError::Stale)?
+                    .position = v;
+                self.common.place_dragon_parts();
+            }
+            Target::Hook(id) => {
+                let (_, caster) = self.fishing_hook_by_id(id).ok_or(MoveWriteError::Stale)?;
+                self.caster_hook_mut(caster)
+                    .ok_or(MoveWriteError::Unavailable)?
+                    .position = v;
+            }
+            Target::Crystal(id) => {
+                self.common
+                    .entities
+                    .crystals
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or(MoveWriteError::Stale)?
+                    .position = v;
+            }
+            Target::Cushion(id) => {
+                let c = self
+                    .common
+                    .entities
+                    .cushions
+                    .iter_mut()
+                    .find(|c| c.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                c.position = v;
+                c.pos = [v.x.floor() as i32, v.y.floor() as i32, v.z.floor() as i32];
+            }
+            Target::Fangs(id) => {
+                let i = self
+                    .common
+                    .entities
+                    .fangs
+                    .list
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                self.common.entities.fangs.list.update(i, |f| f.pos = pos);
+            }
+            Target::Cloud(id) => {
+                let i = self
+                    .common
+                    .entities
+                    .breath_clouds
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                self.common.entities.breath_clouds.update(i, |c| c.at = pos);
+            }
+            Target::Spawner(id) => {
+                let i = self
+                    .common
+                    .entities
+                    .ominous_spawners
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                self.common
+                    .entities
+                    .ominous_spawners
+                    .update(i, |s| s.position = pos);
+            }
+            Target::Bolt(id) => {
+                let i = self
+                    .common
+                    .entities
+                    .bolts
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                self.common.entities.bolts.update(i, |b| b.at = pos);
+            }
+            Target::Other(id) => {
+                let i = self
+                    .server
+                    .others
+                    .0
+                    .iter()
+                    .position(|e| e.id == id)
+                    .ok_or(MoveWriteError::Stale)?;
+                self.server.others.0.update(i, |o| o.position = v);
+            }
+            _ => {
+                let h = self
+                    .common
+                    .native_walk_entity(entity.id())
+                    .ok_or(MoveWriteError::Unavailable)?;
+                with_entity_mut!(self, h, e => *e.position_mut() = v);
+            }
+        }
+        self.entity_section_moved_id(entity.id());
+        self.tell_entity_sections();
+        Ok(())
+    }
+
     /// Moves the entity by `delta` as `Entity.move(cause, delta)` does: collided, stepping,
-    /// through the `entity_move` hook. How far it moved; None for a stale handle, on a client,
-    /// for an entity outside the entity walk, and for an unknown cause and for a delta that is
-    /// not finite or beyond 64 blocks on an axis. A player is moved by `move_player_by`.
+    /// through the `entity_move` hook. On a server player, moves the server copy in place
+    /// without sending a packet.
     pub fn entity_move_by(
         &mut self,
         entity: EntityRef,
         delta: [f64; 3],
         cause: MoveCause,
-    ) -> Option<[f64; 3]> {
-        if !self.common.is_logical_server() || !sunrise_sim::move_gate::valid_mod_move_delta(delta)
-        {
-            return None;
+    ) -> Result<[f64; 3], MoveWriteError> {
+        if !delta.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
         }
-        let mover = sunrise_sim::move_gate::mover_of(cause)?;
-        let t = self.native_entity_target(entity)?;
+        let t = self.server_entity_target_for_move_write(entity)?;
+        let mover = sunrise_sim::move_gate::mover_of(cause).ok_or(MoveWriteError::Unavailable)?;
+        if cause == MoveCause::SelfMovement && !self.server_can_simulate_movement(t, entity) {
+            return Err(MoveWriteError::NotSimulatedHere);
+        }
         if matches!(t, Target::Player | Target::Guest(_)) {
             let conn = match t {
-                Target::Player => self.server.lan_acting?,
+                Target::Player => self.server.lan_acting.ok_or(MoveWriteError::Unavailable)?,
                 Target::Guest(conn) => conn,
-                _ => return None,
+                _ => return Err(MoveWriteError::Unavailable),
             };
-            // A teleport is made in the player's level, with that level's moving colliders.
-            return self.in_target_level(t, |game| {
-                game.in_this_levels_colliders(|game| game.move_player_by(t, conn, mover, delta))
-            })?;
+            return self
+                .in_target_level(t, |game| {
+                    game.in_this_levels_colliders(|game| {
+                        game.move_player_by(t, conn, entity.id(), mover, delta)
+                    })
+                })
+                .ok_or(MoveWriteError::Unavailable)?;
         }
-        let handle = self.common.native_walk_entity(entity.id())?;
+        let handle = self
+            .common
+            .native_walk_entity(entity.id())
+            .ok_or(MoveWriteError::Unavailable)?;
         let [x, y, z] = delta;
         let moved = self.move_listed_entity(handle, mover, Vec3::new(x, y, z));
-        Some(moved.components())
+        Ok(moved.components())
     }
     /// Turns the entity to `yaw` and `pitch` in degrees (`Entity.setYRot`,
     /// `setXRot`): the pitch wraps and is clamped to -90..90. False for kinds
@@ -184,7 +383,13 @@ impl crate::game::ServerGame<'_> {
                 }) == Some(true)
             }
             Target::Mob(id) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return false;
                 };
                 m.yaw = yaw;
@@ -225,14 +430,14 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .head_yaw,
             ),
             Target::Stand(id) => Some(
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .head_yaw,
             ),
             _ => Some(0.0),
@@ -246,14 +451,14 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id)?
+                    .find(|m| m.core.id == id)?
                     .body_yaw,
             ),
             Target::Stand(id) => Some(
                 self.entities
                     .armor_stands
                     .iter()
-                    .find(|a| a.id == id)?
+                    .find(|a| a.core.id == id)?
                     .body_yaw,
             ),
             Target::Dragon(_) => Some(self.common.entities.dragon.as_ref()?.body_yaw),
@@ -270,7 +475,13 @@ impl crate::game::ServerGame<'_> {
     ) -> Result<bool, mod_api::LevelWriteError> {
         Ok(match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                let Some(m) = self.common.entities.mobs.iter_mut().find(|m| m.id == id) else {
+                let Some(m) = self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                else {
                     return Ok(false);
                 };
                 use sunrise_sim::mobs::Species;
@@ -285,7 +496,12 @@ impl crate::game::ServerGame<'_> {
                 true
             }
             Some(Target::Stand(id)) => {
-                let Some(a) = self.entities.armor_stands.iter_mut().find(|a| a.id == id) else {
+                let Some(a) = self
+                    .entities
+                    .armor_stands
+                    .iter_mut()
+                    .find(|a| a.core.id == id)
+                else {
                     return Ok(false);
                 };
                 a.previous_yaw = yaw;
@@ -316,7 +532,13 @@ impl crate::game::ServerGame<'_> {
         }
         match self.native_entity_target(entity) {
             Some(Target::Mob(id)) => {
-                match self.common.entities.mobs.iter_mut().find(|m| m.id == id) {
+                match self
+                    .common
+                    .entities
+                    .mobs
+                    .iter_mut()
+                    .find(|m| m.core.id == id)
+                {
                     Some(m) => {
                         m.head_yaw = yaw;
                         m.needs_sync = true;
@@ -355,35 +577,80 @@ impl crate::game::ServerGame<'_> {
         let [min, max] = self.entity_bounding_box(entity)?;
         Some([max[0] - min[0], max[1] - min[1]])
     }
-    /// Adds `delta` to the entity's velocity (`Entity.push`,
-    /// `addDeltaMovement`). False for an unavailable player, an entity
-    /// Sunrise doesn't simulate, or a value that isn't finite.
-    pub(in crate::game) fn entity_push(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool {
+    /// Adds `delta` to the entity's velocity (`Entity.push(double, double, double)`) and marks
+    /// `needsSync` so tracking players receive `ClientboundSetEntityMotionPacket`. For a server
+    /// player, trackers are told and the pushed player's own client is not.
+    pub fn entity_push(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
         if !delta.iter().all(|v| v.is_finite()) {
-            return false;
+            return Err(MoveWriteError::NotFinite);
         }
-        let Some(target) = self.native_entity_target(entity) else {
-            return false;
-        };
-        if matches!(target, Target::Player | Target::Guest(_)) {
-            let [x, y, z] = delta;
-            return self.write_player_velocity(target, |before| {
-                let velocity = before.add_vector(Vec3::new(x, y, z));
-                velocity.is_finite().then_some(velocity)
-            });
-        }
-        let Some(h) = self.common.native_walk_entity(entity.id()) else {
-            return false;
-        };
+        let target = self.server_entity_target_for_move_write(entity)?;
         let [x, y, z] = delta;
-        with_entity_mut!(self, h, e => {
-            let v = e.velocity_mut();
-            *v = Vec3::new(v.x + x, v.y + y, v.z + z);
-        });
-        if let EntityHandle::Mob(i) = h {
-            self.common.entities.mobs[i].needs_sync = true;
+        let add = Vec3::new(x, y, z);
+        if matches!(target, Target::Player | Target::Guest(_)) {
+            let (conn, motion) = self
+                .player_motion_mut(target)
+                .ok_or(MoveWriteError::Unavailable)?;
+            let next = motion.velocity.add_vector(add);
+            if !next.is_finite() {
+                return Err(MoveWriteError::NotFinite);
+            }
+            motion.velocity = next;
+            self.server
+                .lan
+                .as_mut()
+                .ok_or(MoveWriteError::Unavailable)?
+                .hub
+                .update_guest(conn, |g| g.needs_sync = true)
+                .ok_or(MoveWriteError::Unavailable)?;
+            return Ok(());
         }
-        true
+        let h = self
+            .common
+            .native_walk_entity(entity.id())
+            .ok_or(MoveWriteError::Unavailable)?;
+        let next = with_entity!(self, h, e => e.velocity().add_vector(add));
+        if !next.is_finite() {
+            return Err(MoveWriteError::NotFinite);
+        }
+        with_entity_mut!(self, h, e => *e.velocity_mut() = next);
+        match h {
+            EntityHandle::Mob(i) => self.common.entities.mobs[i].needs_sync = true,
+            EntityHandle::Item(i) => self.common.entities.dropped[i].needs_sync = true,
+            _ => {
+                self.common.persist.needs_sync_entities.insert(entity.id());
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks `Entity.syncVelocity` so the next tracking tick sends
+    /// `ClientboundSetEntityMotionPacket` to every player tracking this entity and (for a
+    /// server player) to the player's own client.
+    pub fn entity_sync_velocity(&mut self, entity: EntityRef) -> Result<(), MoveWriteError> {
+        let target = self.server_entity_target_for_move_write(entity)?;
+        if matches!(target, Target::Player | Target::Guest(_)) {
+            let (conn, _) = self
+                .player_motion_mut(target)
+                .ok_or(MoveWriteError::Unavailable)?;
+            self.server
+                .lan
+                .as_mut()
+                .ok_or(MoveWriteError::Unavailable)?
+                .hub
+                .update_guest(conn, |g| g.sync_velocity = true)
+                .ok_or(MoveWriteError::Unavailable)?;
+            return Ok(());
+        }
+        self.common
+            .persist
+            .sync_velocity_entities
+            .insert(entity.id());
+        Ok(())
     }
     /// Update the resolved player's body, in place for its own turn or in its guest record.
     /// The resolver already excludes displaced outer players. Send to the owning client only.
@@ -415,7 +682,7 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// The body of the acting player or a guest, with its connection, during or outside a turn.
-    fn player_motion_mut(
+    pub(in crate::game::server_side) fn player_motion_mut(
         &mut self,
         target: Target,
     ) -> Option<(u32, &mut sunrise_sim::motion::PlayerMotion)> {
@@ -433,23 +700,17 @@ impl crate::game::ServerGame<'_> {
         Some((conn, motion))
     }
 
-    /// Moves a player by `delta` through the level (`Entity.move`) after the `entity_move` hook
-    /// has heard it, and tells its client with a relative teleport (`Hub::displace`). The
-    /// displacement made, or `None` (see the host trait for what is refused).
+    /// Moves a server player's copy in place by `delta` through the level (`Entity.move`) after
+    /// the `entity_move` hook has heard it, without sending a packet.
     fn move_player_by(
         &mut self,
         t: Target,
         conn: u32,
+        entity_id: u32,
         mover: MoverType,
         delta: [f64; 3],
-    ) -> Option<[f64; 3]> {
+    ) -> Result<[f64; 3], MoveWriteError> {
         let acting = t == Target::Player;
-        {
-            let guest = self.server.lan.as_ref()?.hub.guest(conn)?;
-            if guest.vehicle.is_some() || guest.sleeping {
-                return None;
-            }
-        }
         // The hook hears the move once, as `Entity.move` begins; a cancel is a move of nothing.
         let who = if acting {
             MoveWho::Player
@@ -458,52 +719,110 @@ impl crate::game::ServerGame<'_> {
         };
         let gate = self.entity_move(who, mover, Vec3::new(delta[0], delta[1], delta[2]));
         if gate.skipped() {
-            return Some([0.0; 3]);
+            return Ok([0.0; 3]);
         }
         let delta = gate.delta().components();
-        let host = self.server.lan.as_ref()?;
-        let guest = host.hub.guest(conn)?;
-        let body = if acting {
-            self.common.player.as_ref()
+        if !delta.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
+        }
+        let (from, spectator) = {
+            let host = self
+                .server
+                .lan
+                .as_ref()
+                .ok_or(MoveWriteError::Unavailable)?;
+            let guest = host.hub.guest(conn).ok_or(MoveWriteError::Stale)?;
+            let from = if acting {
+                self.common
+                    .player
+                    .as_ref()
+                    .ok_or(MoveWriteError::Unavailable)?
+                    .position
+                    .components()
+            } else {
+                guest.position
+            };
+            (from, guest.spectator())
+        };
+        let delta = if !spectator && mover == MoverType::Piston {
+            let time = self.common.world.game_time;
+            let (_, motion) = self
+                .player_motion_mut(t)
+                .ok_or(MoveWriteError::Unavailable)?;
+            let limited = motion
+                .piston
+                .limit(Vec3::new(delta[0], delta[1], delta[2]), || {
+                    Ok::<i64, ()>(time)
+                })
+                .unwrap_or(Vec3::ZERO);
+            if limited == Vec3::ZERO {
+                return Ok([0.0; 3]);
+            }
+            limited.components()
         } else {
-            guest.motion.as_deref()
-        }?;
-        let from = [body.position.x, body.position.y, body.position.z];
+            delta
+        };
         let to = [from[0] + delta[0], from[1] + delta[1], from[2] + delta[2]];
-        if !in_bounds(to) {
-            return None;
+        if !to.iter().all(|v| v.is_finite()) {
+            return Err(MoveWriteError::NotFinite);
         }
         // A spectator goes through everything, as its moves are not checked.
-        let reached = if guest.spectator() {
+        let reached = if spectator {
             to
         } else {
             // The solid entities (boats, shulkers, a still happy ghast) the player may meet.
             let entities = self.entity_collisions(Mover::PlayerAt { feet_y: from[1] });
-            self.server.lan.as_ref()?.hub.settle_conn(
-                conn,
-                from,
-                to,
-                &self.common.world,
-                self.common.collision,
-                &entities,
-            )?
+            self.server
+                .lan
+                .as_ref()
+                .ok_or(MoveWriteError::Unavailable)?
+                .hub
+                .settle_conn(
+                    conn,
+                    from,
+                    to,
+                    &self.common.world,
+                    self.common.collision,
+                    self.common.border.geometry(),
+                    &entities,
+                )
+                .ok_or(MoveWriteError::Unavailable)?
         };
         let target = Vec3::new(reached[0], reached[1], reached[2]);
         if acting {
-            self.common.player.as_mut()?.position = target;
+            self.common
+                .player
+                .as_mut()
+                .ok_or(MoveWriteError::Unavailable)?
+                .position = target;
+            self.server
+                .lan
+                .as_mut()
+                .ok_or(MoveWriteError::Unavailable)?
+                .hub
+                .update_guest(conn, |g| g.position = reached)
+                .ok_or(MoveWriteError::Unavailable)?;
         } else {
-            let host = self.server.lan.as_mut()?;
-            host.hub.update_guest(conn, |g| {
-                g.motion.as_deref_mut().map(|m| m.position = target)
-            })??;
+            self.server
+                .lan
+                .as_mut()
+                .ok_or(MoveWriteError::Unavailable)?
+                .hub
+                .update_guest(conn, |g| {
+                    g.position = reached;
+                    if let Some(m) = g.motion.as_deref_mut() {
+                        m.position = target;
+                    }
+                })
+                .ok_or(MoveWriteError::Unavailable)?;
         }
-        let by = [
+        self.entity_section_moved_id(entity_id);
+        self.tell_entity_sections();
+        Ok([
             reached[0] - from[0],
             reached[1] - from[1],
             reached[2] - from[2],
-        ];
-        self.server.lan.as_mut()?.hub.displace(conn, reached, by);
-        Some(by)
+        ])
     }
 }
 
@@ -548,7 +867,7 @@ pub(in crate::game) mod tests {
             mob.extra.mount = Some(42);
             mob.extra.passenger = true;
             mob.fall_distance = 5.0;
-            mob.velocity.y = -2.0;
+            mob.core.velocity.y = -2.0;
             fixture_resident_column(&mut game.world, (0, 0));
             game.entities.mobs.push(mob);
             let entity = game.entity(12).unwrap();
@@ -559,25 +878,28 @@ pub(in crate::game) mod tests {
             assert!(mob.extra.mount.is_none());
             assert!(!mob.extra.passenger);
             assert_eq!(mob.fall_distance, 5.0);
-            assert_eq!(mob.velocity.y, 0.0);
+            assert_eq!(mob.core.velocity.y, 0.0);
             assert_eq!(entity.position(game), Some([5.0, 70.0, -3.0]));
             assert_eq!(entity.rotation(game), Some([90.0, 90.0]));
             assert_eq!(entity.head_yaw(game), Some(90.0));
-            let before = entity.velocity(game).unwrap();
+            let before = entity.delta_movement(game).unwrap();
             assert!(entity.set_rotation(game, 15.0, 360.0));
             assert_eq!(entity.rotation(game), Some([15.0, 0.0]));
             assert_eq!(entity.head_yaw(game), Some(90.0));
             assert_eq!(entity.position(game), Some([5.0, 70.0, -3.0]));
-            assert_eq!(entity.velocity(game), Some(before));
+            assert_eq!(entity.delta_movement(game), Some(before));
             assert!(entity.teleport_to(game, [5.0, 70.0, -3.0], Some([0.0, 450.0])));
             assert_eq!(entity.rotation(game), Some([0.0, 90.0]));
-            assert!(entity.push(game, [1.0, 2.0, -1.0]));
+            assert_eq!(entity.push(game, [1.0, 2.0, -1.0]), Ok(()));
             assert_eq!(
-                entity.velocity(game),
+                entity.delta_movement(game),
                 Some([before[0] + 1.0, before[1] + 2.0, before[2] - 1.0])
             );
             assert!(!entity.teleport_to(game, [f64::NAN, 0.0, 0.0], None));
-            assert!(!entity.push(game, [0.0, f64::INFINITY, 0.0]));
+            assert_eq!(
+                entity.push(game, [0.0, f64::INFINITY, 0.0]),
+                Err(mod_api::MoveWriteError::NotFinite)
+            );
             game.entities
                 .armor_stands
                 .push(sunrise_sim::entities::ArmorStand::new(13, Vec3::ZERO, 0.0));
@@ -611,7 +933,7 @@ pub(in crate::game) mod tests {
                     id: 15,
                     pos: [0, 64, 0],
                     facing: 0,
-                    variant: "minecraft:kebab".into(),
+                    variant: Some("minecraft:kebab".into()),
                     asset: None,
                     width: 1,
                     height: 1,

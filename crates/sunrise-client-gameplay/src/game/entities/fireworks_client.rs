@@ -18,13 +18,13 @@ impl crate::game::ClientGame<'_> {
         // shouldRender: not while attached to an entity (`isAttachedToEntity`).
         for r in self.common.entities.rockets[run]
             .iter()
-            .filter(|r| !r.attached && r.attached_to.is_none() && !self.hides_as_camera(r.id))
+            .filter(|r| !r.attached && r.attached_to.is_none() && !self.hides_as_camera(r.core.id))
         {
             // FireworkRocketEntity.shouldRenderAtSqrDistance: 0.25 box within 64 blocks.
             if !self.standing_entity_in_view(
                 camera,
                 super::entity_culling::at(r.previous),
-                super::entity_culling::at(r.position),
+                super::entity_culling::at(r.core.position),
                 alpha,
                 0.25,
                 0.25,
@@ -34,12 +34,27 @@ impl crate::game::ClientGame<'_> {
                 continue;
             }
             let p = glam::DVec3::new(
-                r.previous.x + (r.position.x - r.previous.x) * alpha,
-                r.previous.y + (r.position.y - r.previous.y) * alpha,
-                r.previous.z + (r.position.z - r.previous.z) * alpha,
+                r.previous.x + (r.core.position.x - r.previous.x) * alpha,
+                r.previous.y + (r.core.position.y - r.previous.y) * alpha,
+                r.previous.z + (r.core.position.z - r.previous.z) * alpha,
             );
+            self.run_stock_render_state_modifiers("minecraft:firework_rocket", r.core.id, || {
+                let partial = alpha as f32;
+                super::native_render_state_modifiers::basic_entity_render_state(
+                    r.core.id,
+                    partial,
+                    r.life as f32 + partial,
+                    0.0,
+                    0.0,
+                    p.to_array(),
+                    [0.25, 0.25],
+                    0.25 * 0.85,
+                    camera,
+                )
+            });
             // `updateForNonLiving`: GROUND, owned by the rocket.
-            let owner = owner_at(p.to_array(), 0.0, "minecraft:firework_rocket");
+            let mut owner = owner_at(p.to_array(), 0.0, "minecraft:firework_rocket");
+            owner.entity_id = Some(r.core.id);
             let state = self.resolve_item(&r.item, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
                 continue;
@@ -59,7 +74,7 @@ impl crate::game::ClientGame<'_> {
             // Frame generation and temporal upscaling follow its own flight.
             self.mark_motion(
                 out.len(),
-                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(r.id),
+                sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(r.core.id),
             );
             self.submit_item_world(&state, pose, vertex_light(light), out);
         }
@@ -73,10 +88,10 @@ impl crate::game::ClientGame<'_> {
             .entities
             .rockets
             .iter()
-            .find(|r| r.id == id as u32)
+            .find(|r| r.core.id == id as u32)
         {
-            let at = [r.position.x, r.position.y, r.position.z];
-            let v = [r.velocity.x, r.velocity.y, r.velocity.z];
+            let at = [r.core.position.x, r.core.position.y, r.core.position.z];
+            let v = [r.core.velocity.x, r.core.velocity.y, r.core.velocity.z];
             self.client.particles.0.fireworks(
                 at,
                 v,
@@ -92,10 +107,10 @@ impl crate::game::ClientGame<'_> {
         let g = |g: &mut sunrise_core::random::LegacyRandom| g.next_gaussian() * 0.05;
         let v = [
             g(&mut self.common.world.random),
-            -r.velocity.y * 0.5,
+            -r.core.velocity.y * 0.5,
             g(&mut self.common.world.random),
         ];
-        let at = [r.position.x, r.position.y, r.position.z];
+        let at = [r.core.position.x, r.core.position.y, r.core.position.z];
         self.client
             .particles
             .0

@@ -115,7 +115,7 @@ fn rockets_skip_misses_deflections_and_a_closed_gate_but_keep_lifetime_expiry() 
             match case {
                 1 => {
                     assert_eq!(game.entities.rockets.len(), 1);
-                    assert_eq!(game.entities.rockets[0].velocity.x, -2.0);
+                    assert_eq!(game.entities.rockets[0].core.velocity.x, -2.0);
                 }
                 2 | 3 => assert!(game.entities.rockets.is_empty()),
                 _ => assert_eq!(game.entities.rockets.len(), 1),
@@ -233,7 +233,7 @@ fn a_crowd_of_rockets_ticks_in_place_keeping_order_and_identity() {
             .entities
             .rockets
             .iter()
-            .map(|r| (r.id, r.join))
+            .map(|r| (r.core.id, r.core.join))
             .collect();
         for tick in 1..=3 {
             game.tick_rockets();
@@ -242,7 +242,7 @@ fn a_crowd_of_rockets_ticks_in_place_keeping_order_and_identity() {
                 game.entities
                     .rockets
                     .iter()
-                    .map(|r| (r.id, r.join))
+                    .map(|r| (r.core.id, r.core.join))
                     .collect::<Vec<_>>(),
                 joins
             );
@@ -253,12 +253,12 @@ fn a_crowd_of_rockets_ticks_in_place_keeping_order_and_identity() {
         game.entities.rockets[2].lifetime = 0;
         game.tick_rockets();
         assert_eq!(game.entities.rockets.len(), 5);
-        assert!(game.entities.rockets.iter().all(|r| r.id != 102));
+        assert!(game.entities.rockets.iter().all(|r| r.core.id != 102));
         assert_eq!(
             game.entities
                 .rockets
                 .iter()
-                .map(|r| r.id)
+                .map(|r| r.core.id)
                 .collect::<Vec<_>>(),
             [100, 101, 103, 104, 105]
         );
@@ -270,11 +270,11 @@ fn a_crowd_of_rockets_ticks_in_place_keeping_order_and_identity() {
 fn rocket_section_listener_reads_the_advanced_position() {
     with_probe(Action::ReadSectionPosition, false, |game, observed| {
         launch(game, 100);
-        game.entities.rockets[0].position = Vec3::new(0.5, 79.5, 0.5);
-        game.entities.rockets[0].velocity = Vec3::new(0.0, 1.0, 0.0);
+        game.entities.rockets[0].core.position = Vec3::new(0.5, 79.5, 0.5);
+        game.entities.rockets[0].core.velocity = Vec3::new(0.0, 1.0, 0.0);
         game.tick_rockets();
 
-        let pos = game.entities.rockets[0].position;
+        let pos = game.entities.rockets[0].core.position;
         assert!(pos.y >= 80.0);
         assert_eq!(
             *observed.section_positions.lock().unwrap(),

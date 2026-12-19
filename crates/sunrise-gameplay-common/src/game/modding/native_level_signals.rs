@@ -322,6 +322,24 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
         Some(mod_api::__private::item_capability_present(self, site))
     }
     #[inline]
+    fn has_energy_capability(&self, pos: [i32; 3], side: Option<Direction>) -> Option<bool> {
+        let site = self.capability_site(mod_api::BlockSide {
+            level: self.level,
+            pos,
+            side,
+        })?;
+        let world = self.world();
+        let [x, y, z] = pos;
+        let game = crate::game::machine_containers::builtin_energy(
+            world,
+            pos,
+            world.block(x, y, z),
+            false,
+            side,
+        );
+        mod_api::__private::energy_capability_present(self, site, game)
+    }
+    #[inline]
     fn container_size(&self, at: mod_api::BlockSide) -> Option<usize> {
         if at.level != self.level || !self.world().is_loaded_at(at.pos[0], at.pos[1], at.pos[2]) {
             return None;
@@ -358,6 +376,9 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
             self.game.is_logical_server(),
             self.game.attachment_indexes.get(&self.dim),
             &self.game.transactions.attachment_query_scopes,
+            crate::game::side_ops::modapi::ModapiSideGameExt::side_attachment_codec_context(
+                self.game,
+            ),
             entity,
             (namespace, name),
         )
@@ -475,6 +496,10 @@ impl<'g, G: crate::game::SideGame<'g>> LevelHost for ReadLevel<'_, 'g, G> {
     #[inline]
     fn sky_darken(&self) -> Option<i32> {
         self.game.level_get_sky_darken(self.level)
+    }
+    #[inline]
+    fn dimension(&self) -> Option<mod_api::DimensionKey> {
+        Some(self.level.dimension())
     }
     #[inline]
     fn enabled_features(&self) -> mod_api::FeatureFlags {

@@ -1356,15 +1356,18 @@ impl Renderer {
             alpha_blend,
             false,
         );
-        let cloud_pipeline = entity_pipeline(
-            "Clouds",
-            Some(wgpu::Face::Back),
-            true,
-            wgpu::CompareFunction::GreaterEqual,
-            Default::default(),
-            alpha_blend,
-            true,
-        );
+        let cloud_pipeline = entity_pipeline_with(EntityPipelineOptions {
+            label: "Clouds",
+            cull_mode: Some(wgpu::Face::Back),
+            depth_write: true,
+            compare: wgpu::CompareFunction::GreaterEqual,
+            bias: Default::default(),
+            blend: alpha_blend,
+            clouds: true,
+            vertex: "vs_cloud_plain",
+            fragment: "fs_cloud_plain",
+            write_mask: wgpu::ColorWrites::ALL,
+        });
         let hdr_cloud_mark_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "HDR cloud mark",
             cull_mode: Some(wgpu::Face::Back),
@@ -1373,8 +1376,8 @@ impl Renderer {
             bias: Default::default(),
             blend: wgpu::BlendState::REPLACE,
             clouds: true,
-            vertex: "vs_entity",
-            fragment: "fs_hdr_cloud_mark",
+            vertex: "vs_cloud_plain",
+            fragment: "fs_hdr_cloud_mark_plain",
             write_mask: wgpu::ColorWrites::ALPHA,
         });
         // RenderPipelines.TEXT_SEE_THROUGH: translucent, no depth test or
@@ -2389,6 +2392,7 @@ impl Renderer {
             cloud_pipeline,
             hdr_cloud_mark_pipeline,
             cloud_mesh: Default::default(),
+            cloud_ranges: Vec::new(),
             cloud_buffer,
             cloud_capacity: 4,
             cloud_uniform,

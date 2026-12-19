@@ -36,6 +36,73 @@ pub(crate) fn guest(entity_id: i32) -> Guest {
     )
 }
 
+/// #6705: a guest whose saved `XpSeed` is 0 draws it as its saved data loads, before its first
+/// body exists; that body then continues the same stream instead of seeding a fresh one, so the
+/// draw is the player's own. A saved seed is kept and the body starts its stream fresh, and a new
+/// player (nothing loaded) keeps 0. Neither a later body nor its first one draws a seed.
+#[test]
+#[ignore = "daily"]
+fn the_enchanting_seed_is_drawn_at_load_from_the_players_own_random() {
+    use sunrise_core::nbt::Tag;
+    use sunrise_sim::{lan::playerdata, save::Level};
+    let root = crate::prepared_test_root::prepared_root(&[]);
+    let assets = Assets::load(&root).unwrap();
+    let resources = MotionResources::load(&root, &assets).unwrap();
+    let world = tempfile::tempdir().unwrap();
+    let loaded = |entity_id: i32, saved: Tag| {
+        let mut level = Level::default();
+        level.read_player(&saved);
+        level.player_extra = Some(saved);
+        level.singleplayer_file = true;
+        let mut g = guest(entity_id);
+        playerdata::load_owner(&mut g, world.path(), Some(&level));
+        let seed_at_load = g.xp_seed;
+        initialize(&resources, &mut g);
+        assert_eq!(g.xp_seed, seed_at_load, "the first body draws no seed");
+        g
+    };
+    let stream = |entity_id: i32| {
+        sunrise_sim::mobs::entity_random(entity_id as u32, Vec3::new(0.5, 64.0, 0.5))
+    };
+    let at = || {
+        Tag::List(vec![
+            Tag::Double(0.5f64.to_bits()),
+            Tag::Double(64.0f64.to_bits()),
+            Tag::Double(0.5f64.to_bits()),
+        ])
+    };
+
+    let mut zero = loaded(2, Tag::compound([("Pos", at()), ("XpSeed", Tag::Int(0))]));
+    let mut own = stream(2);
+    assert_eq!(
+        zero.xp_seed,
+        own.next_int(),
+        "drawn from the player's own stream"
+    );
+    let body = &mut zero.motion.as_mut().unwrap().random;
+    assert_eq!(
+        body.next_int(),
+        own.next_int(),
+        "the body continues that stream"
+    );
+
+    let mut kept = loaded(
+        3,
+        Tag::compound([("Pos", at()), ("XpSeed", Tag::Int(-123_456_789))]),
+    );
+    assert_eq!(kept.xp_seed, -123_456_789);
+    let body = &mut kept.motion.as_mut().unwrap().random;
+    assert_eq!(
+        body.next_int(),
+        stream(3).next_int(),
+        "nothing drew from it"
+    );
+
+    let mut fresh = guest(5);
+    initialize(&resources, &mut fresh);
+    assert_eq!(fresh.xp_seed, 0);
+}
+
 #[test]
 #[ignore = "daily"]
 fn co_located_guests_own_distinct_streams_and_restore_the_saved_body() {

@@ -140,16 +140,11 @@ impl OitPart {
             let (_, mut entries) =
                 expression_blocks::bindings(&stage.blocks, &stage.extra, &self.uniform);
             entries.extend(stage_textures(&textures, &stage.textures));
-            for &(binding, i) in &stage.samplers {
-                entries.push(wgpu::BindGroupEntry {
-                    binding,
-                    resource: wgpu::BindingResource::TextureView(samples.views[i]),
-                });
-                entries.push(wgpu::BindGroupEntry {
-                    binding: binding + 1,
-                    resource: wgpu::BindingResource::Sampler(&self.stage_sampler),
-                });
-            }
+            entries.extend(crate::gfx::oit::sample_entries(
+                &stage.samplers,
+                &samples.views,
+                &self.stage_sampler,
+            ));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Resource pack Improved Transparency text"),
                 layout: &stage.layout,
@@ -224,22 +219,7 @@ impl OitStage {
             .collect();
         for &(binding, _) in &samplers {
             let visibility = program.stages_reading(binding) | program.stages_reading(binding + 1);
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            });
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding: binding + 1,
-                visibility,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                count: None,
-            });
+            entries.extend(crate::gfx::oit::sample_layout(binding, visibility));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),

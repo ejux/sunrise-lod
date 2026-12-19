@@ -359,6 +359,16 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         self.game
             .native_world_text(&mut *self.surface, origin, pose, text, options)
     }
+    fn draw_text_mesh(
+        &mut self,
+        mesh: TextMeshRef,
+        origin: [f64; 3],
+        pose: [f32; 12],
+        argb: u32,
+    ) -> Result<f32, DrawError> {
+        self.game
+            .native_draw_text_mesh(&mut *self.surface, mesh, origin, pose, argb)
+    }
     fn text_width(&self, text: &Text) -> f32 {
         let text = sunrise_sim::api_text::to_engine_inprocess(text);
         self.game.native_styled_text_width(&text)

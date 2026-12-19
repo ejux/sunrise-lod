@@ -201,7 +201,7 @@ impl crate::game::ServerGame<'_> {
                     .entities
                     .carts
                     .iter()
-                    .find(|c| c.id == *id)
+                    .find(|c| c.core.id == *id)
                     .map_or(0, |c| c.kind.slots());
                 for i in 0..size {
                     if matches_name(name, &format!("container.{i}")) {
@@ -447,34 +447,49 @@ impl crate::game::ServerGame<'_> {
     }
     /// `LivingEntity.createEquipmentSlotAccess`'s predicate for the slots of a
     /// living entity that are not the head or a hand: an empty stack, or
-    /// one whose `getEquipmentSlotForItem` is this very slot. A stand's
-    /// `canUseSlot` refuses body, saddle and the slots its `DisabledSlots`
-    /// lock, so such an item is MAINHAND's. Every other slot takes anything.
+    /// one whose `getEquipmentSlotForItem` is this very slot. That is the
+    /// item's `equippable` slot when the entity's `canUseSlot` allows it, else
+    /// MAINHAND; its `allowed_entities` are not asked. A stand refuses body,
+    /// saddle and the slots its `DisabledSlots` lock; a mob asks
+    /// `mob_can_use_slot`; a player and the dragon allow every slot. A sulfur
+    /// cube puts every swallowable item in its body, whatever the item's
+    /// `equippable` says. Every other slot takes anything.
     pub(in crate::game::server_side) fn equipment_slot_accepts(
         &self,
         slot: &Slot,
         stack: &Option<ItemStack>,
     ) -> bool {
-        use sunrise_items::equipment::{BODY, CHEST, FEET, LEGS, MAINHAND, SADDLE};
-        let (index, stand) = match slot {
+        use sunrise_gameplay::dispense_rules::{Slot as Equip, mob_can_use_slot};
+        use sunrise_items::equipment::{BODY, CHEST, FEET, LEGS, MAINHAND, SADDLE, SLOT_NAMES};
+        use sunrise_sim::entities::ArmorStand;
+        use sunrise_sim::mobs::{Mob, Species, sulfur_cube};
+        // Whose `canUseSlot` decides; a stale id has no slot to use.
+        #[derive(Clone, Copy)]
+        enum Holder<'a> {
+            Stand(Option<&'a ArmorStand>),
+            Mob(Option<&'a Mob>),
+            Every,
+        }
+        let (index, holder) = match slot {
             Slot::Stand(id, i) => (
                 *i,
-                self.common
-                    .entities
-                    .armor_stands
-                    .iter()
-                    .find(|a| a.id == *id),
+                Holder::Stand(
+                    self.common
+                        .entities
+                        .armor_stands
+                        .iter()
+                        .find(|a| a.core.id == *id),
+                ),
             ),
-            Slot::Dragon(_, i) => (*i, None),
+            Slot::Dragon(_, i) | Slot::Equipment(i) => (*i, Holder::Every),
             Slot::Guest(_, inner) => return self.equipment_slot_accepts(inner, stack),
-            Slot::Armor(i @ 1..=3) => ([CHEST, LEGS, FEET][*i - 1], None),
-            Slot::Mob(_, key) => match *key {
-                "chest" => (CHEST, None),
-                "body" => (BODY, None),
-                "saddle" => (SADDLE, None),
-                "legs" => (LEGS, None),
-                "feet" => (FEET, None),
-                _ => return true,
+            Slot::Armor(i @ 1..=3) => ([CHEST, LEGS, FEET][*i - 1], Holder::Every),
+            Slot::Mob(id, key) => match SLOT_NAMES.iter().position(|n| n == key) {
+                Some(index) => (
+                    index,
+                    Holder::Mob(self.common.entities.mobs.iter().find(|m| m.core.id == *id)),
+                ),
+                None => return true,
             },
             _ => return true,
         };
@@ -482,28 +497,26 @@ impl crate::game::ServerGame<'_> {
         if ![FEET, LEGS, CHEST, BODY, SADDLE].contains(&index) {
             return true;
         }
-        let worn = self.equippable_slot_sound(stack).map(|(s, _)| s as usize);
-        let usable = |s: usize| match (&stand, slot) {
-            (Some(a), _) => s != BODY && s != SADDLE && !a.is_disabled(s),
-            (None, Slot::Stand(..)) => false,
-            _ => true,
-        };
-        // SulfurCube.getEquipmentSlotForItem: swallowable items occupy the body slot.
-        if let Slot::Mob(id, "body") = slot
-            && self
-                .common
-                .entities
-                .mobs
-                .iter()
-                .find(|m| m.id == *id)
-                .is_some_and(|m| {
-                    m.species() == sunrise_sim::mobs::Species::SulfurCube
-                        && sunrise_sim::mobs::sulfur_cube::swallowable(m, &stack.item)
-                })
+        // SulfurCube.getEquipmentSlotForItem: a swallowable item is a body item.
+        if let Holder::Mob(Some(m)) = holder
+            && m.species() == Species::SulfurCube
+            && sulfur_cube::swallowable(m, &stack.item)
         {
-            return true;
+            return index == BODY;
         }
-        worn.filter(|s| usable(*s)).unwrap_or(MAINHAND) == index
+        let usable = |s: Equip| match holder {
+            Holder::Stand(Some(a)) => {
+                !matches!(s, Equip::Body | Equip::Saddle) && !a.is_disabled(s as usize)
+            }
+            Holder::Mob(Some(m)) => mob_can_use_slot(m, s),
+            Holder::Stand(None) | Holder::Mob(None) => false,
+            Holder::Every => true,
+        };
+        let worn = self
+            .equippable_slot_sound(stack)
+            .map(|(s, _)| s)
+            .filter(|s| usable(*s));
+        worn.map_or(MAINHAND, |s| s as usize) == index
     }
     /// `SlotAccess.set` of a command: `slot_set` when the slot's predicate
     /// takes the stack. A mod's `set_equipment` calls `slot_set` itself and is
@@ -942,6 +955,9 @@ pub(in crate::game) mod transient_modifier_tests {
 
 #[cfg(test)]
 pub(in crate::game) mod item_entity_contents_tests;
+
+#[cfg(test)]
+mod equipment_slot_access_tests;
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
 

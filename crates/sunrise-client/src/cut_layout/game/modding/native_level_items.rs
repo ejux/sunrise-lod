@@ -32,7 +32,7 @@ mod tests {
             assert_eq!(game.entity_position(popped), Some(at));
             let item = game.entities.dropped.last().unwrap();
             assert_eq!((item.pickup_delay, item.stack.count), (10, 3));
-            assert_eq!(item.velocity.y, 0.2);
+            assert_eq!(item.core.velocity.y, 0.2);
             // The offsets are drawn even when nothing drops.
             assert!(
                 game.level_pop_resource(level, [0; 3], ItemStack::new("minecraft:air", 1))
@@ -54,7 +54,7 @@ mod tests {
                 .unwrap();
             assert_eq!(game.entity_position(spawned), Some([1.5, 70.0, 2.5]));
             let item = game.entities.dropped.last().unwrap();
-            assert_eq!((item.pickup_delay, item.velocity.y), (40, 0.3));
+            assert_eq!((item.pickup_delay, item.core.velocity.y), (40, 0.3));
             assert!(
                 game.level_spawn_item(level, 1.5, 70.0, 2.5, stone(), 32767)
                     .is_some()
@@ -101,7 +101,7 @@ mod tests {
                 game.entities
                     .dropped
                     .iter()
-                    .map(|d| (d.id, d.join_seq().get()))
+                    .map(|d| (d.core.id, d.join_seq().get()))
                     .collect()
             };
             let before = joins(game);
@@ -168,11 +168,8 @@ mod tests {
                         attachment_lifetime: Default::default(),
                         fall_distance: 0.0,
                         rotation: [0.0, 0.0],
-                        join: Default::default(),
-                        id,
-                        position: p,
+                        core: sunrise_sim::entity_core::EntityCore::new(id, p, Vec3::ZERO),
                         previous: p,
-                        velocity: Vec3::ZERO,
                         value,
                         age: 0,
                         ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -192,14 +189,18 @@ mod tests {
                 game.entities.orbs.push(orb(120, 100.5, 3, 0));
                 game.server.next_entity = 159;
                 // Only initial residents take turns; each scan sees hook-awarded residents.
-                let ticking: Vec<_> = game.entities.orbs.iter().map(|orb| orb.join).collect();
+                let ticking: Vec<_> = game.entities.orbs.iter().map(|orb| orb.core.join).collect();
                 for join in ticking {
                     if let Some(index) = game.entities.orbs.locate(join) {
                         game.merge_orb(index);
                     }
                 }
-                let left: Vec<(u32, u32)> =
-                    game.entities.orbs.iter().map(|o| (o.id, o.count)).collect();
+                let left: Vec<(u32, u32)> = game
+                    .entities
+                    .orbs
+                    .iter()
+                    .map(|o| (o.core.id, o.count))
+                    .collect();
                 assert_eq!(left, [(40, 2), (120, 2)]);
             });
         });

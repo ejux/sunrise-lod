@@ -1,12 +1,14 @@
 //! Load-owned typed attachment descriptors, issued keys, and registration traits.
 use super::*;
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStoreKey, Compound, Holder,
-    Identifier, JavaString, LevelRandomHost,
+    AttachmentCodec, AttachmentError, AttachmentPolicy, AttachmentStoreKey, AttachmentSyncCodec,
+    Compound, Holder, Identifier, JavaString, LevelRandomHost,
 };
 use std::{fmt, sync::atomic::AtomicBool};
 use sunrise_mod_runtime::attachments::{
-    AttachmentSyncInput, AttachmentType, CheckedAttachmentType, CloneAttachmentPolicy,
+    AttachmentSyncInput, CheckedAttachmentType, CloneAttachmentPolicy,
+    CodecContext as RawCodecContext, PersistenceEncoder, SavedDecoder, SharedCodecContext,
+    SyncDecoder, SyncEncoder,
 };
 
 /// Builder for a typed attachment registered during [`Hooks::register`](crate::Hooks::register).
@@ -23,7 +25,7 @@ pub struct AttachmentDescriptor<T: 'static> {
     default: fn() -> T,
     codec: Option<AttachmentCodec<T>>,
     copy_on_death: bool,
-    sync_codec: Option<AttachmentCodec<T>>,
+    sync_codec: Option<AttachmentSyncCodec<T>>,
     refusal: Option<AttachmentError>,
 }
 
@@ -59,7 +61,7 @@ impl<T: 'static> AttachmentDescriptor<T> {
     }
 
     /// Synchronize this attachment to clients using `codec`, independently of disk persistence.
-    pub fn sync(mut self, codec: AttachmentCodec<T>) -> Self {
+    pub fn sync(mut self, codec: AttachmentSyncCodec<T>) -> Self {
         self.sync_codec = Some(codec);
         self
     }
@@ -151,6 +153,8 @@ impl fmt::Display for AttachmentSyncProjectionError {
 type ProjectAttachmentSync = fn(
     &(dyn Any + Send + Sync),
     AttachmentSyncInput<'_>,
+    RawCodecContext<'_>,
+    bool,
     &AtomicBool,
 ) -> Result<Option<Compound>, AttachmentSyncProjectionError>;
 
@@ -175,6 +179,8 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
         fn project_sync<T: Send + Sync + 'static>(
             record: &(dyn Any + Send + Sync),
             input: AttachmentSyncInput<'_>,
+            codec_ctx: RawCodecContext<'_>,
+            initial: bool,
             poisoned: &AtomicBool,
         ) -> Result<Option<Compound>, AttachmentSyncProjectionError> {
             let registration = record
@@ -188,10 +194,12 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
             let mut decoded_owner = None;
             let result =
                 crate::runtime::invoke_registered_codec(owner, "attachment_sync", poisoned, || {
-                    Ok(registration
-                        .checked
-                        .as_type()
-                        .project_sync(input, &mut decoded_owner))
+                    Ok(registration.checked.project_sync(
+                        input,
+                        codec_ctx,
+                        initial,
+                        &mut decoded_owner,
+                    ))
                 });
             // A saved value is owned outside the encoder's unwind. Release it even when
             // encoding already disabled the codec, without a second unwind crossing that fence.
@@ -216,9 +224,7 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
         ) -> bool {
             record
                 .downcast_ref::<AttachmentRegistration<T>>()
-                .is_some_and(|registration| {
-                    write.matches_descriptor(registration.checked.as_type())
-                })
+                .is_some_and(|registration| write.matches_checked(&registration.checked))
         }
 
         let id = descriptor.id;
@@ -231,25 +237,64 @@ impl<T: Send + Sync + 'static> From<AttachmentDescriptor<T>> for ErasedAttachmen
             if let Some(error) = descriptor.refusal {
                 return Err(error);
             }
-            let poisoned = AtomicBool::new(false);
-            let checked = CheckedAttachmentType::with_persistence_boundary(
-                AttachmentType {
-                    namespace,
-                    name,
-                    default: descriptor.default,
-                    codec: descriptor.codec,
-                    copy_on_death: descriptor.copy_on_death,
-                    sync_codec: descriptor.sync_codec,
-                },
-                move |encode| {
-                    crate::runtime::invoke_registered_codec(
-                        owner,
-                        "attachment_save",
-                        &poisoned,
-                        || encode().map_err(|error| format!("{id}: {error:?}")),
-                    )
-                    .map_err(|_| AttachmentError::Encode)
-                },
+            let poisoned = Arc::new(AtomicBool::new(false));
+            let persistence = descriptor.codec.map(|codec| {
+                let poisoned = Arc::clone(&poisoned);
+                let encode = codec.encode;
+                Arc::new(
+                    move |value: &(dyn Any + Send + Sync), ctx: RawCodecContext<'_>| {
+                        let Some(value) = value.downcast_ref::<T>() else {
+                            return Err(AttachmentError::TypeMismatch);
+                        };
+                        let ctx = codec_context_from_raw(ctx);
+                        let mut codec_err: Option<AttachmentError> = None;
+                        let outcome = crate::runtime::invoke_registered_codec(
+                            owner,
+                            "attachment_save",
+                            &poisoned,
+                            || match (encode)(value, ctx) {
+                                Ok(saved) => Ok(saved),
+                                Err(error) => {
+                                    codec_err = Some(error.clone());
+                                    Err(format!("{id}: {error:?}"))
+                                }
+                            },
+                        );
+                        match outcome {
+                            Ok(saved) => Ok(saved),
+                            Err(_) => Err(codec_err.unwrap_or(AttachmentError::Encode)),
+                        }
+                    },
+                ) as PersistenceEncoder
+            });
+            let decode_saved = descriptor.codec.map(|codec| {
+                let decode = codec.decode;
+                Arc::new(move |saved: &Compound, ctx: RawCodecContext<'_>| {
+                    (decode)(saved, codec_context_from_raw(ctx))
+                }) as SavedDecoder<T>
+            });
+            let encode_sync = descriptor.sync_codec.map(|codec| {
+                let encode = codec.encode;
+                Arc::new(move |value: &T, ctx: RawCodecContext<'_>, initial: bool| {
+                    (encode)(value, codec_context_from_raw(ctx), initial)
+                }) as SyncEncoder<T>
+            });
+            let decode_sync = descriptor.sync_codec.map(|codec| {
+                let decode = codec.decode;
+                Arc::new(move |saved: &Compound, ctx: RawCodecContext<'_>| {
+                    (decode)(saved, codec_context_from_raw(ctx))
+                }) as SyncDecoder<T>
+            });
+            let checked = CheckedAttachmentType::from_codecs(
+                namespace,
+                name,
+                owner,
+                descriptor.default,
+                descriptor.copy_on_death,
+                persistence,
+                decode_saved,
+                encode_sync,
+                decode_sync,
             )?
             .with_sync_release(move |entry| {
                 let operation = "attachment_sync_drop";
@@ -412,8 +457,16 @@ impl RegisteredAttachment {
     pub(crate) fn project_sync(
         &self,
         input: AttachmentSyncInput<'_>,
+        codec_ctx: RawCodecContext<'_>,
+        initial: bool,
     ) -> Result<Option<Compound>, AttachmentSyncProjectionError> {
-        (self.project_sync)(self.record.as_ref(), input, &self.sync_panicked)
+        (self.project_sync)(
+            self.record.as_ref(),
+            input,
+            codec_ctx,
+            initial,
+            &self.sync_panicked,
+        )
     }
 }
 
@@ -785,12 +838,14 @@ impl dyn Registrar + '_ {
 /// codecs on the owning server thread before workers assemble pairing packets.
 // hidden: engine-owned client attachment sync projection; not an authoring method.
 #[doc(hidden)]
-pub fn attachment_sync_projection() -> impl Fn(
+pub fn attachment_sync_projection(
+    codec_ctx: SharedCodecContext,
+    initial: bool,
+) -> impl Fn(
     &JavaString,
     &JavaString,
     AttachmentSyncInput<'_>,
-)
-    -> Result<Option<Compound>, AttachmentSyncProjectionError>
+) -> Result<Option<Compound>, AttachmentSyncProjectionError>
 + Sync {
     let installed = installed();
     move |namespace, name, input| {
@@ -819,7 +874,7 @@ pub fn attachment_sync_projection() -> impl Fn(
         }) else {
             return Ok(None);
         };
-        record.project_sync(input)
+        record.project_sync(input, codec_ctx.as_ref(), initial)
     }
 }
 
@@ -945,8 +1000,18 @@ mod tests {
 
     fn i32_codec() -> AttachmentCodec<i32> {
         AttachmentCodec {
-            encode: |n| Ok([("v".into(), Tag::Int(*n))].into()),
-            decode: |tag| match tag.get(&"v".into()) {
+            encode: |n, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"v".into()) {
+                Some(Tag::Int(n)) => Ok(*n),
+                _ => Err(AttachmentError::Decode),
+            },
+        }
+    }
+
+    fn i32_sync_codec() -> AttachmentSyncCodec<i32> {
+        AttachmentSyncCodec {
+            encode: |n, _, _| Ok(Some([("v".into(), Tag::Int(*n))].into())),
+            decode: |tag, _| match tag.get(&"v".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
@@ -1004,7 +1069,7 @@ mod tests {
 
     #[test]
     fn descriptor_accepts_sync_without_persistence_codec_and_rejects_copy_on_death_without_codec() {
-        let sync_only = AttachmentDescriptor::new("shared:mana", || 5i32).sync(i32_codec());
+        let sync_only = AttachmentDescriptor::new("shared:mana", || 5i32).sync(i32_sync_codec());
         assert!(!sync_only.has_codec());
         assert!(sync_only.is_synced());
         assert!(!sync_only.copy_on_death_enabled());
@@ -1101,22 +1166,30 @@ mod tests {
     #[test]
     fn active_descriptor_projects_unread_saved_dual_codec_for_tracking_and_resync() {
         let disk_codec = AttachmentCodec {
-            encode: |n: &i32| Ok([("disk".into(), Tag::Int(*n))].into()),
-            decode: |tag: &Compound| match tag.get(&"disk".into()) {
+            encode: |n: &i32, _| Ok(Some([("disk".into(), Tag::Int(*n))].into())),
+            decode: |tag: &Compound, _| match tag.get(&"disk".into()) {
                 Some(Tag::Int(n)) => Ok(*n),
                 _ => Err(AttachmentError::Decode),
             },
         };
-        let sync_v1 = AttachmentCodec {
-            encode: |n: &i32| Ok([("net".into(), Tag::Int(*n + 100))].into()),
-            decode: |tag: &Compound| match tag.get(&"net".into()) {
+        let sync_v1 = AttachmentSyncCodec {
+            encode: |n: &i32, _, initial| {
+                Ok(Some(
+                    [
+                        ("net".into(), Tag::Int(*n + 100)),
+                        ("init".into(), Tag::Byte(i8::from(initial))),
+                    ]
+                    .into(),
+                ))
+            },
+            decode: |tag: &Compound, _| match tag.get(&"net".into()) {
                 Some(Tag::Int(n)) => Ok(*n - 100),
                 _ => Err(AttachmentError::Decode),
             },
         };
-        let sync_v2 = AttachmentCodec {
-            encode: |n: &i32| Ok([("net_v2".into(), Tag::Int(*n * 10))].into()),
-            decode: |_: &Compound| Err(AttachmentError::Decode),
+        let sync_v2 = AttachmentSyncCodec {
+            encode: |n: &i32, _, _| Ok(Some([("net_v2".into(), Tag::Int(*n * 10))].into())),
+            decode: |_: &Compound, _| Err(AttachmentError::Decode),
         };
 
         let key_v1 = install_attachment_fixture(
@@ -1128,7 +1201,7 @@ mod tests {
         let mut level = FakeLevel(Attachments::default());
         key_v1.set_in(&mut level, Holder::Level, 7).unwrap();
 
-        let mut saved = level.0.try_to_nbt().unwrap();
+        let mut saved = level.0.try_to_nbt(RawCodecContext::empty()).unwrap();
         let Some(Tag::Compound(names)) = saved.get(&"mod_a".into()) else {
             panic!("saved namespace missing");
         };
@@ -1151,18 +1224,30 @@ mod tests {
         );
 
         let mut reloaded = FakeLevel(Attachments::from_nbt(saved.clone()));
-        let expected_v1 = vec![sunrise_mod_runtime::attachments::AttachmentSync {
+        let expected_v1_initial = vec![sunrise_mod_runtime::attachments::AttachmentSync {
             namespace: "mod_a".into(),
             name: "dual".into(),
-            value: Some([("net".into(), Tag::Int(107))].into()),
+            value: Some([("net".into(), Tag::Int(107)), ("init".into(), Tag::Byte(1))].into()),
         }];
-        let project =
-            |namespace: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-                attachment_sync_projection()(namespace, name, input).unwrap()
-            };
-        assert_eq!(reloaded.0.synced(project), expected_v1);
+        let expected_v1_update = vec![sunrise_mod_runtime::attachments::AttachmentSync {
+            namespace: "mod_a".into(),
+            name: "dual".into(),
+            value: Some([("net".into(), Tag::Int(107)), ("init".into(), Tag::Byte(0))].into()),
+        }];
+        let project = |initial: bool| {
+            move |namespace: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
+                attachment_sync_projection(SharedCodecContext::empty(), initial)(
+                    namespace, name, input,
+                )
+                .unwrap()
+            }
+        };
+        assert_eq!(reloaded.0.synced(project(true)), expected_v1_initial);
         key_v1.sync_data_in(&mut reloaded, Holder::Level).unwrap();
-        assert_eq!(reloaded.0.take_sync_changes(project), expected_v1);
+        assert_eq!(
+            reloaded.0.take_sync_changes(project(false)),
+            expected_v1_update
+        );
 
         // Migrating the active descriptor's sync codec re-projects the unread saved entry.
         let key_v2 = install_attachment_fixture(
@@ -1176,17 +1261,20 @@ mod tests {
             name: "dual".into(),
             value: Some([("net_v2".into(), Tag::Int(70))].into()),
         }];
-        assert_eq!(reloaded.0.synced(project), expected_v2);
+        assert_eq!(reloaded.0.synced(project(true)), expected_v2);
         key_v2.sync_data_in(&mut reloaded, Holder::Level).unwrap();
-        assert_eq!(reloaded.0.take_sync_changes(project), expected_v2);
+        assert_eq!(reloaded.0.take_sync_changes(project(false)), expected_v2);
 
         // Unsyncing the active descriptor stops sending while keeping saved NBT intact.
         let _unsynced = install_attachment_fixture(
             "mod_a",
             AttachmentDescriptor::new("mod_a:dual", || 0i32).serialize(disk_codec),
         );
-        assert!(reloaded.0.synced(project).is_empty());
-        assert_eq!(reloaded.0.try_to_nbt().unwrap(), saved);
+        assert!(reloaded.0.synced(project(true)).is_empty());
+        assert_eq!(
+            reloaded.0.try_to_nbt(RawCodecContext::empty()).unwrap(),
+            saved
+        );
     }
 
     #[test]
@@ -1197,16 +1285,16 @@ mod tests {
             "disk_owner",
             descriptor("shared:bad")
                 .serialize(AttachmentCodec {
-                    decode: |_| Err(AttachmentError::Decode),
+                    decode: |_, _| Err(AttachmentError::Decode),
                     ..i32_codec()
                 })
-                .sync(i32_codec()),
+                .sync(i32_sync_codec()),
         );
         let (good, good_key) = registered_attachment_fixture(
             "other",
             descriptor("shared:good")
                 .serialize(i32_codec())
-                .sync(i32_codec()),
+                .sync(i32_sync_codec()),
         );
         crate::parts::install_input(crate::parts::installation::InstalledInput {
             attachment_types: HashMap::from([(
@@ -1218,10 +1306,10 @@ mod tests {
         let mut level = FakeLevel(Attachments::default());
         bad_key.set_in(&mut level, Holder::Level, 19).unwrap();
         good_key.set_in(&mut level, Holder::Level, 42).unwrap();
-        level.0 = Attachments::from_nbt(level.0.try_to_nbt().unwrap());
+        level.0 = Attachments::from_nbt(level.0.try_to_nbt(RawCodecContext::empty()).unwrap());
         let mut failures = Vec::new();
         let mut project = |ns: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-            match attachment_sync_projection()(ns, name, input) {
+            match attachment_sync_projection(SharedCodecContext::empty(), true)(ns, name, input) {
                 Ok(value) => value,
                 Err(error) => {
                     failures.push((ns.clone(), name.clone(), error));
@@ -1262,14 +1350,14 @@ mod tests {
         }
         let (broken, broken_key) = registered_attachment_fixture(
             "demo",
-            AttachmentDescriptor::new("demo:broken", || 0i32).sync(AttachmentCodec {
-                encode: |_| std::panic::panic_any(PanicsOnDrop),
-                ..i32_codec()
+            AttachmentDescriptor::new("demo:broken", || 0i32).sync(AttachmentSyncCodec {
+                encode: |_, _, _| std::panic::panic_any(PanicsOnDrop),
+                ..i32_sync_codec()
             }),
         );
         let (healthy, healthy_key) = registered_attachment_fixture(
             "demo",
-            AttachmentDescriptor::new("demo:healthy", || 0i32).sync(i32_codec()),
+            AttachmentDescriptor::new("demo:healthy", || 0i32).sync(i32_sync_codec()),
         );
         crate::parts::install_input(crate::parts::installation::InstalledInput {
             attachment_types: HashMap::from([(
@@ -1283,10 +1371,11 @@ mod tests {
         healthy_key.set_in(&mut level, Holder::Level, 2).unwrap();
         let mut failures = Vec::new();
         let mut project = |ns: &JavaString, name: &JavaString, input: AttachmentSyncInput<'_>| {
-            attachment_sync_projection()(ns, name, input).unwrap_or_else(|error| {
-                failures.push(error);
-                None
-            })
+            attachment_sync_projection(SharedCodecContext::empty(), true)(ns, name, input)
+                .unwrap_or_else(|error| {
+                    failures.push(error);
+                    None
+                })
         };
         let expected = [sunrise_mod_runtime::attachments::AttachmentSync {
             namespace: "demo".into(),
@@ -1314,17 +1403,19 @@ mod tests {
         }
         let key = install_attachment_fixture(
             "demo",
-            AttachmentDescriptor::new("demo:retired", || RetiredValue(0)).sync(AttachmentCodec {
-                encode: |value| Ok([("v".into(), Tag::Int(value.0))].into()),
-                decode: |_| Err(AttachmentError::Decode),
-            }),
+            AttachmentDescriptor::new("demo:retired", || RetiredValue(0)).sync(
+                AttachmentSyncCodec {
+                    encode: |value, _, _| Ok(Some([("v".into(), Tag::Int(value.0))].into())),
+                    decode: |_, _| Err(AttachmentError::Decode),
+                },
+            ),
         );
         let mut level = FakeLevel(Attachments::default());
         key.set_in(&mut level, Holder::Level, RetiredValue(17))
             .unwrap();
         key.set_in(&mut level, Holder::Level, RetiredValue(37))
             .unwrap();
-        let project = attachment_sync_projection();
+        let project = attachment_sync_projection(SharedCodecContext::empty(), false);
         let changes = level
             .0
             .take_sync_changes(|ns, name, input| project(ns, name, input).unwrap());
@@ -1353,7 +1444,9 @@ mod tests {
             let old = install_attachment_fixture("owner", saved);
             let mut level = FakeLevel(Attachments::default());
             old.set_in(&mut level, Holder::Level, 17).unwrap();
-            let mut level = FakeLevel(Attachments::from_nbt(level.0.try_to_nbt().unwrap()));
+            let mut level = FakeLevel(Attachments::from_nbt(
+                level.0.try_to_nbt(RawCodecContext::empty()).unwrap(),
+            ));
 
             let current = if saved_copy {
                 descriptor()
@@ -1363,7 +1456,11 @@ mod tests {
             let fresh = install_attachment_fixture("owner", current);
             let expected = (!saved_copy).then_some(17);
             let read_copy = |level: &FakeLevel| {
-                let mut copy = FakeLevel(level.0.copy_on_death(registered_clone_attachment_policy));
+                let mut copy = FakeLevel(level.0.copy_on_death(
+                    RawCodecContext::empty(),
+                    registered_clone_attachment_policy,
+                    |_, _, _, _| {},
+                ));
                 fresh.get_existing_in(&mut copy, Holder::Level, |value| value.cloned())
             };
             assert_eq!(read_copy(&level), Ok(expected));

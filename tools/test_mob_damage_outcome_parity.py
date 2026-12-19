@@ -240,7 +240,7 @@ def main():
     binary = args.binary
     if binary is None:
         oracle_harness.run_logged(['cargo', 'build', '--locked', '--profile', 'fast',
-                                   '-p', 'sunrise-game', '--bin', 'sunrise-client'], work, 'build')
+                                   '-p', 'sunrise-game', '--bin', 'sunrise-client', *lab.VANILLA_GAME], work, 'build')
         binary = lab.binary(lab.cargo_target() / 'fast', 'sunrise-client')
     scratch = work / 'native'
     install_pack(scratch / 'saves/harness', jars['server'])

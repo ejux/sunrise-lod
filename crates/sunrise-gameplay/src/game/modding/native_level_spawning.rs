@@ -202,7 +202,7 @@ impl crate::game::ServerGame<'_> {
             self.native_projectile_owner_fields(owner.map(|(owner, _)| owner))?;
         let mut shot = Projectile::new(kind, Vec3::new(pos[0], pos[1], pos[2]), who);
         (shot.owner_uuid, shot.guest, shot.owner_vehicle) = (uuid, guest, vehicle);
-        shot.velocity = velocity;
+        shot.core.velocity = velocity;
         match rotation {
             Some([yaw, pitch]) => {
                 (shot.yaw, shot.pitch) = (yaw, pitch);

@@ -8,6 +8,21 @@ impl StagedEntityTree {
     pub(in crate::game) fn tag(&self) -> &Tag {
         &self.0
     }
+    /// The staged tag, for what a caller sets after staging (a spawner's yaw).
+    pub(in crate::game) fn tag_mut(&mut self) -> &mut Tag {
+        &mut self.0
+    }
+}
+
+/// What adds a fresh tree, for the notifications that only it sends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum FreshTree {
+    /// A command or a structure placement: `entities_load` with its one record, and a
+    /// lightning bolt's `lightning_strike` with cause `command`.
+    Command,
+    /// A spawner's `tryAddFreshEntityWithPassengers`: neither, as no record was read from a save
+    /// and no command struck.
+    Spawner,
 }
 
 impl crate::game::ServerGame<'_> {
@@ -16,23 +31,29 @@ impl crate::game::ServerGame<'_> {
             .then_some(StagedEntityTree(tag))
     }
 
-    /// Publish just this command or structure placement, not any completed chunk loads
-    /// still waiting for `PersistentEntitySectionManager.processPendingLoads`.
-    pub(in crate::game) fn spawn_staged_entity_tree(
+    /// Publish just this command, structure placement or spawner spawn (`origin`, which picks
+    /// the notifications), not any completed chunk loads still waiting for
+    /// `PersistentEntitySectionManager.processPendingLoads`.
+    pub(in crate::game) fn spawn_fresh_entity_tree(
         &mut self,
         key: ChunkKey,
         mut tree: StagedEntityTree,
+        origin: FreshTree,
     ) {
         let _save_lease = sunrise_sim::join_seq::visibility::PassLease::enter();
         let mut waiting = std::mem::take(&mut self.common.world.loaded_entities);
         mark_fresh(&mut tree.0);
+        let command = origin == FreshTree::Command;
         self.publish_entity_tree(
             key,
             tree,
             None,
             sunrise_level::world::EntityLoadReason::Ordinary,
+            command,
         );
-        self.native_entities_load(self.common.dim.id(), [key.0, key.1], 1);
+        if command {
+            self.native_entities_load(self.common.dim.id(), [key.0, key.1], 1);
+        }
         waiting.append(&mut self.common.world.loaded_entities);
         self.common.world.loaded_entities = waiting;
     }
@@ -88,7 +109,7 @@ impl crate::game::ServerGame<'_> {
         reason: sunrise_level::world::EntityLoadReason,
     ) {
         if let Some(tree) = self.stage_entity_tree(tag) {
-            self.publish_entity_tree(key, tree, transferred, reason);
+            self.publish_entity_tree(key, tree, transferred, reason, true);
         }
     }
 
@@ -98,6 +119,8 @@ impl crate::game::ServerGame<'_> {
         StagedEntityTree(mut tag): StagedEntityTree,
         transferred: Option<crate::game::entity_initialization::TransferredEntityState>,
         reason: sunrise_level::world::EntityLoadReason,
+        // A fresh bolt is a command's: `lightning_strike` with cause `command`.
+        command: bool,
     ) {
         let player_uuid = self.common.level.player_uuid;
         // A world older builds named by the offline profile names the player that
@@ -182,7 +205,7 @@ impl crate::game::ServerGame<'_> {
         // (`Entity::load_nbt`), then whatever else is a compound.
         let transferring = transferred.is_some();
         let unloaded = if kind == "minecraft:lightning_bolt" && !is_mob && !transferring {
-            let _ = self.load_bolt(tag, None, !from_disk);
+            let _ = self.load_bolt(tag, None, !from_disk && command);
             Ok(())
         } else if kind == "minecraft:ender_dragon" && !is_mob && !transferring {
             self.load_dragon_transferred(tag, uuid, None, from_disk);

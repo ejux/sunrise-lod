@@ -144,6 +144,7 @@ pub mod tests {
                     );
                     let host = game.server.lan.as_mut().unwrap();
                     host.hub.open_container(
+                        &game.common.world,
                         12,
                         "minecraft:generic_9x3",
                         sunrise_core::nbt::Tag::String("test".into()),
@@ -1230,11 +1231,8 @@ pub(in crate::game) mod pickup_xp_tests {
             size_answer: None,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
-            join: Default::default(),
-            id: 40,
-            position: p,
+            core: sunrise_sim::entity_core::EntityCore::new(40, p, Vec3::ZERO),
             previous: p,
-            velocity: Vec3::ZERO,
             value,
             age: 0,
             ground: sunrise_world::ground_support::GroundState::from_ground_flag(true),
@@ -1261,7 +1259,7 @@ pub(in crate::game) mod pickup_xp_tests {
             game.server.lan.as_mut().unwrap().hub.guests.push(g);
             game.entities.orbs.push(make_orb(7, 1));
             game.guest_orbs(0);
-            let left = game.entities.orbs.iter().any(|o| o.id == 40);
+            let left = game.entities.orbs.iter().any(|o| o.core.id == 40);
             out = (
                 left,
                 game.server.lan.as_ref().unwrap().hub.guests[0].xp_total,
@@ -1289,7 +1287,7 @@ pub(in crate::game) mod pickup_xp_tests {
                     .orbs
                     .push(make_orb(initial_value, initial_count));
                 game.guest_orbs(0);
-                let surviving = game.entities.orbs.iter().find(|o| o.id == 40);
+                let surviving = game.entities.orbs.iter().find(|o| o.core.id == 40);
                 let saved = surviving.map(|o| orb_to_nbt(o, [0; 4]));
                 let state = surviving.map(|o| (o.value, o.count));
                 let host = game.server.lan.as_ref().unwrap();
@@ -1585,7 +1583,7 @@ pub(in crate::game) mod pickup_xp_tests {
                     .orbs
                     .push(make_orb(initial_value, initial_count));
                 game.tick_experience();
-                let surviving = game.entities.orbs.iter().find(|o| o.id == 40);
+                let surviving = game.entities.orbs.iter().find(|o| o.core.id == 40);
                 out = (
                     surviving.map(|o| (o.value, o.count)),
                     game.experience.total,

@@ -269,6 +269,7 @@ fn assemble(
         full_faces: vec![0; states],
         visibility: FaceVisibility::empty(),
         water_still: 0,
+        connect_masks: Default::default(),
         water_flow: 0,
         water_overlay: 0,
         lava_still: 0,

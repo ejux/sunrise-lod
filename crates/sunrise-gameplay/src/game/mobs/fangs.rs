@@ -1,13 +1,14 @@
 //! Evoker fangs (`EvokerFangs`): rising out of the floor after a delay,
 //! biting what stands on them for 6 damage, sinking back after 22 ticks.
 use crate::game::ServerGame;
+use crate::game::server_side::lan_entities::advance_entity_id_counter;
 use sunrise_core::geometry::Vec3;
 use sunrise_gameplay_common::game::fangs_common::{Fangs, fang_attack_pitch};
 use sunrise_sim::mobs::Species;
 
 impl ServerGame<'_> {
     pub fn add_fangs(&mut self, at: [f64; 3], yaw: f32, delay: i32, owner: u32) {
-        self.server.next_entity += 1;
+        advance_entity_id_counter(&mut self.server.next_entity);
         self.common
             .insert_fangs(self.server.next_entity, at, yaw, delay, owner);
     }
@@ -36,57 +37,69 @@ impl ServerGame<'_> {
         .unwrap_or(0)
     }
 
+    #[inline(always)]
+    fn with_lifted_fangs<R>(
+        &mut self,
+        order: sunrise_sim::join_seq::RestoreOrder,
+        work: impl FnOnce(&mut Self, &mut sunrise_sim::join_seq::ResidentList<Fangs>) -> R,
+    ) -> R {
+        let mut list = self.common.entities.fangs.list.lift();
+        let result = work(self, &mut list);
+        self.common.entities.fangs.list.restore(list, order);
+        result
+    }
+
     /// `EvokerFangs.tick`.
     pub fn tick_fangs(&mut self) {
         sunrise_threads::work::clear_work();
         // ServerLevel.tick: only entities in entity-ticking chunks that joined before the pass tick.
         let ticking = self.entity_ticking_area();
         let through = self.server.ticked_entities_through;
-        let mut list = self.common.entities.fangs.list.lift();
-        #[cfg(any(test, feature = "test-support"))]
-        crate::game::server_side::entity_server::taken_pass_tests::after_take(self);
-        #[cfg(feature = "state-digest")]
-        let dim = self.common.dim;
-        list.retain_mut(|f| {
-            if f.id > through || !ticking(f.pos[0].floor() as i32, f.pos[2].floor() as i32) {
-                return true;
-            }
-            crate::game::record_turn!(dim, f.id, "minecraft:evoker_fangs", None);
-            self.fangs_fluid_step(f);
-            // Entity.baseTick: the fangs burn down; their hurt does nothing.
-            if f.fire_ticks > 0 {
-                f.fire_ticks -= 1;
-            }
-            f.synced_fire = f.fire_ticks > 0 || f.has_visual_fire;
-            f.warmup = f.warmup.wrapping_sub(1);
-            if f.warmup >= 0 {
-                return true;
-            }
-            if f.warmup == -8 {
-                self.fangs_bite(f);
-            }
-            if !f.started {
-                f.started = true;
-                self.lan_entity_event(f.id as i32, 4, f.pos);
-                let _pitch = fang_attack_pitch(&mut f.random);
-            }
-            f.life -= 1;
-            let keep = f.life >= 0;
-            if !keep {
-                crate::game::record_departure!(
-                    dim,
-                    f.id,
-                    "minecraft:evoker_fangs",
-                    Some("discarded")
-                );
-            }
-            keep
-        });
-        self.common
-            .entities
-            .fangs
-            .list
-            .restore(list, sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst);
+        self.with_lifted_fangs(
+            sunrise_sim::join_seq::RestoreOrder::SurvivorsFirst,
+            |game, list| {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::game::server_side::entity_server::taken_pass_tests::after_take(game);
+                #[cfg(feature = "state-digest")]
+                let dim = game.common.dim;
+                list.retain_mut(|f| {
+                    if f.id > through || !ticking(f.pos[0].floor() as i32, f.pos[2].floor() as i32)
+                    {
+                        return true;
+                    }
+                    crate::game::record_turn!(dim, f.id, "minecraft:evoker_fangs", None);
+                    game.fangs_fluid_step(f);
+                    // Entity.baseTick: the fangs burn down; their hurt does nothing.
+                    if f.fire_ticks > 0 {
+                        f.fire_ticks -= 1;
+                    }
+                    f.synced_fire = f.fire_ticks > 0 || f.has_visual_fire;
+                    f.warmup = f.warmup.wrapping_sub(1);
+                    if f.warmup >= 0 {
+                        return true;
+                    }
+                    if f.warmup == -8 {
+                        game.fangs_bite(f);
+                    }
+                    if !f.started {
+                        f.started = true;
+                        game.lan_entity_event(f.id as i32, 4, f.pos);
+                        let _pitch = fang_attack_pitch(&mut f.random);
+                    }
+                    f.life -= 1;
+                    let keep = f.life >= 0;
+                    if !keep {
+                        crate::game::record_departure!(
+                            dim,
+                            f.id,
+                            "minecraft:evoker_fangs",
+                            Some("discarded")
+                        );
+                    }
+                    keep
+                });
+            },
+        );
     }
     /// `Entity.baseTick`'s `updateFluidInteraction` for fangs (0.5F x 0.8F): the
     /// currents of the water and lava the box touches add to the motion.
@@ -124,7 +137,7 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .any(|m| m.id == f.owner && m.alive())
+            .any(|m| m.core.id == f.owner && m.alive())
             .then_some(f.owner);
         let bite = move |g: &mut Self| {
             if let Some(p) = g.player_view()
@@ -149,7 +162,7 @@ impl ServerGame<'_> {
             .mobs
             .iter()
             .filter(|m| is_illager(m.species()))
-            .map(|m| m.id)
+            .map(|m| m.core.id)
             .collect();
         // A missing owner hurts everyone (`currentOwner == null`).
         let owner_known = illagers.contains(&f.owner);
@@ -162,7 +175,7 @@ impl ServerGame<'_> {
                 .filter(|m| {
                     let other = Party {
                         illager: is_illager(m.species()),
-                        team: team_of(m.id),
+                        team: team_of(m.core.id),
                     };
                     let root = (m.species() == Species::Vex)
                         .then_some(m.extra.counter2 as u32)
@@ -182,7 +195,7 @@ impl ServerGame<'_> {
                     };
                     fangs_allied(owner, other, root)
                 })
-                .map(|m| m.id)
+                .map(|m| m.core.id)
                 .collect()
         } else {
             Vec::new()
@@ -195,8 +208,10 @@ impl ServerGame<'_> {
             .entities
             .mobs
             .iter()
-            .filter(|m| m.id != f.owner && !allies.contains(&m.id) && m.bounds().intersects(b))
-            .map(|m| m.id)
+            .filter(|m| {
+                m.core.id != f.owner && !allies.contains(&m.core.id) && m.bounds().intersects(b)
+            })
+            .map(|m| m.core.id)
             .collect();
         for id in victims {
             let Some(index) = self.common.mob_index.find(&self.common.entities.mobs, id) else {
@@ -227,6 +242,7 @@ impl ServerGame<'_> {
                     from: Some(f.pos),
                     // `indirectMagic(this, owner)`; `magic()` names no entity.
                     direct: owner.is_some().then_some("minecraft:evoker_fangs"),
+                    direct_on_fire: false,
                     attacker_species: None,
                 },
             );

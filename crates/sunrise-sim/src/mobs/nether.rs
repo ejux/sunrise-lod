@@ -93,10 +93,10 @@ impl Goal for BlazeAttack {
             m.ai.mov.set_wanted(wanted[0], wanted[1], wanted[2], 1.0);
         } else if d2 < follow * follow && sees {
             let half = f64::from(m.height()) * 0.5;
-            let xd = t.position.x - m.position.x;
+            let xd = t.position.x - m.core.position.x;
             let yd = (t.bounds.min_position().y + t.bounds.max_position().y) * 0.5
-                - (m.position.y + half);
-            let zd = t.position.z - m.position.z;
+                - (m.core.position.y + half);
+            let zd = t.position.z - m.core.position.z;
             if self.time <= 0 {
                 self.step += 1;
                 if self.step == 1 {
@@ -114,7 +114,7 @@ impl Goal for BlazeAttack {
                     // LevelEvent 1018 at the blaze's block: the client plays the
                     // shot (volume 2, its own pitch); nothing is drawn here.
                     if !m.silent {
-                        let p = m.position;
+                        let p = m.core.position;
                         cx.events.push(MobEvent::LevelEventSound {
                             sound: "entity.blaze.shoot",
                             at: [p.x.floor() + 0.5, p.y.floor() + 0.5, p.z.floor() + 0.5],
@@ -127,12 +127,16 @@ impl Goal for BlazeAttack {
                         yd,
                         triangle(m, zd, 2.297 * sqd),
                     ];
-                    let start = Vec3::new(m.position.x, m.position.y + half + 0.5, m.position.z);
+                    let start = Vec3::new(
+                        m.core.position.x,
+                        m.core.position.y + half + 0.5,
+                        m.core.position.z,
+                    );
                     cx.events.push(MobEvent::Projectile(
                         Projectile::fireball(
                             ProjectileKind::SmallFireball,
                             start,
-                            Some(Who::Mob(m.id)),
+                            Some(Who::Mob(m.core.id)),
                             dir,
                         )
                         .facing_shooter(m.yaw, m.head_pitch),
@@ -149,8 +153,8 @@ impl Goal for BlazeAttack {
 /// `isClientSide()` branch, which the window's game makes for itself
 /// (`sunrise_client_gameplay::mob_ambient::client_ai_step`): a server neither plays them nor draws for them.
 pub fn blaze_ai_step(m: &mut Mob) {
-    if !m.ground.on_ground && m.velocity.y < 0.0 {
-        m.velocity.y *= 0.6;
+    if !m.ground.on_ground && m.core.velocity.y < 0.0 {
+        m.core.velocity.y *= 0.6;
     }
 }
 /// `Blaze.customServerAiStep`: rise toward a target above the allowed offset.
@@ -167,7 +171,7 @@ pub fn blaze_server_ai_step(m: &mut Mob, cx: &mut Cx) {
     {
         // (0.3F - y) * 0.3F: the floats widened.
         let k = f64::from(0.3_f32);
-        m.velocity.y += (k - m.velocity.y) * k;
+        m.core.velocity.y += (k - m.core.velocity.y) * k;
     }
 }
 /// `BlazeModel.setupAnim`: three rings of rods circling and bobbing.
@@ -216,7 +220,7 @@ pub fn register_ghast(m: &mut Mob) {
         1,
         NearestTarget::player(true).when(|m, w| {
             w.selected_player()
-                .is_some_and(|p| (p.position.y - m.position.y).abs() <= 4.0)
+                .is_some_and(|p| (p.position.y - m.core.position.y).abs() <= 4.0)
         }),
     );
 }
@@ -247,7 +251,11 @@ pub fn ghast_move_control(m: &mut Mob, w: &MobWorld) {
     }
     m.extra.counter2 += m.random.next_int_bound(5).unwrap_or(0) + 2;
     let [wx, wy, wz] = m.ai.mov.wanted;
-    let travel = Vec3::new(wx - m.position.x, wy - m.position.y, wz - m.position.z);
+    let travel = Vec3::new(
+        wx - m.core.position.x,
+        wy - m.core.position.y,
+        wz - m.core.position.z,
+    );
     let len = travel.length();
     if len < 1.0e-6 {
         return;
@@ -266,7 +274,7 @@ pub fn ghast_move_control(m: &mut Mob, w: &MobWorld) {
     if clear {
         // FLYING_SPEED 0.06 * 5 / 3.
         let speed = 0.06 * 5.0 / 3.0;
-        m.velocity = m.velocity.add_vector(Vec3::new(
+        m.core.velocity = m.core.velocity.add_vector(Vec3::new(
             travel.x / len * speed,
             travel.y / len * speed,
             travel.z / len * speed,
@@ -294,8 +302,9 @@ impl Goal for RandomFloatAround {
             return true;
         }
         let [x, y, z] = m.ai.mov.wanted;
-        let d =
-            (x - m.position.x).powi(2) + (y - m.position.y).powi(2) + (z - m.position.z).powi(2);
+        let d = (x - m.core.position.x).powi(2)
+            + (y - m.core.position.y).powi(2)
+            + (z - m.core.position.z).powi(2);
         !(1.0..=3600.0).contains(&d)
     }
     #[inline]
@@ -304,7 +313,7 @@ impl Goal for RandomFloatAround {
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, _: &mut Cx) {
-        let c = m.position;
+        let c = m.core.position;
         let mut r = || f64::from(m.random.next_float() * 2.0 - 1.0) * 16.0;
         // `getSuitableFlyToPosition` with distanceToBlocks 0: the first random
         // position is the target (the mirror under the heightmap only follows
@@ -334,13 +343,16 @@ impl Goal for GhastLook {
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         match m.ai.target.and_then(|t| cx.w.target_info(t)) {
             None => {
-                let v = m.velocity;
+                let v = m.core.velocity;
                 m.yaw = -(sunrise_core::geometry::trig::atan2(v.x, v.z) as f32) * ghast_deg();
                 m.body_yaw = m.yaw;
             }
             Some(t) => {
                 if m.distance_sqr(t.position) < 4096.0 {
-                    let (dx, dz) = (t.position.x - m.position.x, t.position.z - m.position.z);
+                    let (dx, dz) = (
+                        t.position.x - m.core.position.x,
+                        t.position.z - m.core.position.z,
+                    );
                     m.yaw = -(sunrise_core::geometry::trig::atan2(dx, dz) as f32) * ghast_deg();
                     m.body_yaw = m.yaw;
                 }
@@ -402,9 +414,9 @@ impl Goal for GhastShoot {
                 let half = f64::from(m.height()) * 0.5;
                 let ty = (t.bounds.min_position().y + t.bounds.max_position().y) * 0.5;
                 let dir = [
-                    t.position.x - (m.position.x + view[0] * 4.0),
-                    ty - (0.5 + m.position.y + half),
-                    t.position.z - (m.position.z + view[1] * 4.0),
+                    t.position.x - (m.core.position.x + view[0] * 4.0),
+                    ty - (0.5 + m.core.position.y + half),
+                    t.position.z - (m.core.position.z + view[1] * 4.0),
                 ];
                 // LevelEvent 1016: the shot, its pitch the client's.
                 if !m.silent {
@@ -416,9 +428,9 @@ impl Goal for GhastShoot {
                     });
                 }
                 let start = Vec3::new(
-                    m.position.x + view[0] * 4.0,
-                    m.position.y + half + 0.5,
-                    m.position.z + view[1] * 4.0,
+                    m.core.position.x + view[0] * 4.0,
+                    m.core.position.y + half + 0.5,
+                    m.core.position.z + view[1] * 4.0,
                 );
                 cx.events.push(MobEvent::Projectile(
                     Projectile::fireball(
@@ -426,7 +438,7 @@ impl Goal for GhastShoot {
                             power: m.extra.ints[EXPLOSION_POWER],
                         },
                         start,
-                        Some(Who::Mob(m.id)),
+                        Some(Who::Mob(m.core.id)),
                         dir,
                     )
                     .facing_shooter(m.yaw, m.head_pitch),

@@ -110,7 +110,7 @@ impl super::GameLevel<'_> {
     ) {
         debug_assert!(player.is_none());
         if let LootTarget::Cart(id) = target {
-            let Some(i) = self.carts.iter().position(|c| c.id == id) else {
+            let Some(i) = self.carts.iter().position(|c| c.core.id == id) else {
                 return;
             };
             let Some(pending) = self.carts.update(i, |c| c.loot.take()) else {
@@ -119,7 +119,7 @@ impl super::GameLevel<'_> {
             let Some(loot) = self.loot.as_ref() else {
                 return;
             };
-            let p = self.carts[i].position;
+            let p = self.carts[i].core.position;
             let pos = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
             let biome = self.world.chunks.get(&(pos.0 >> 4, pos.2 >> 4)).map(|c| {
                 self.biomes
@@ -290,12 +290,12 @@ impl super::GameLevel<'_> {
             }
         }
         let Some(i) = container else { return 0 };
-        self.unpack_loot(LootTarget::Cart(self.carts[i].id), None);
+        self.unpack_loot(LootTarget::Cart(self.carts[i].core.id), None);
         let cart = &self.carts[i];
         let key = (
             i32::MAX - 15,
             sunrise_sim::lan::menu::VEHICLE_KEY_Y,
-            cart.id as i32,
+            cart.core.id as i32,
         );
         let slots = match self.world.block_entities.get(&key) {
             Some(BlockEntity::Chest(open)) => open,

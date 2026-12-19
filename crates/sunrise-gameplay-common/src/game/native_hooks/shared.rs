@@ -424,58 +424,31 @@ pub fn knockback(level: DamageLevel<'_>, pushed: Hurting<'_>, knock: &mut Knock)
     let (entity, kind, source) = hurt_server_args(pushed, attack);
     let mut canceled = false;
     let [main, off] = &attack.held;
-    let read_metadata = |slot: &str, stack: Option<&sunrise_items::items::ItemStack>| {
-        let stack = stack?;
-        if stack.count == 0 || &*stack.item == "minecraft:air" {
-            return None;
-        }
-        match crate::game::api_values::stack_read_metadata(stack) {
-            Ok(metadata) => Some(metadata),
-            Err(error) => {
-                log::warn!(
-                    "living_knockback on entity {entity} ({kind}): omitting unrepresentable {slot} '{}' (count {}): {error:?}",
-                    stack.item,
-                    stack.count,
-                );
-                None
-            }
-        }
-    };
-    let main_metadata = read_metadata("attacker_main", main.as_ref());
-    let off_metadata = read_metadata("attacker_off", off.as_ref());
-    let credit_metadata = read_metadata("kill_credit_main", credit_main);
-    let project_main = |metadata| {
-        main.as_ref()
-            .and_then(|stack| crate::game::api_values::project_stack(stack, metadata).ok())
-    };
-    let project_off = |metadata| {
-        off.as_ref()
-            .and_then(|stack| crate::game::api_values::project_stack(stack, metadata).ok())
-    };
-    let project_credit = |metadata| {
-        credit_main.and_then(|stack| crate::game::api_values::project_stack(stack, metadata).ok())
-    };
-    let attacker_main =
-        main_metadata.map(|metadata| mod_api::ItemStackView::resident(metadata, &project_main));
-    let attacker_off =
-        off_metadata.map(|metadata| mod_api::ItemStackView::resident(metadata, &project_off));
-    let kill_credit_main =
-        credit_metadata.map(|metadata| mod_api::ItemStackView::resident(metadata, &project_credit));
+    fn lent(stack: Option<&ItemStack>) -> Option<&ItemStack> {
+        stack.filter(|s| s.count != 0 && &*s.item != "minecraft:air")
+    }
     // NeoForge `LivingEntity.knockback` posts `(float) strength` and widens the result back.
     let mut strength = knock.strength as f32;
-    HitLevel(level).native_living_knockback(mod_api::__private::LivingKnockbackCall {
-        entity,
-        kind,
-        source: &source,
-        attacker,
-        attacker_main,
-        attacker_off,
-        kill_credit,
-        kill_credit_main,
-        strength: &mut strength,
-        x: &mut knock.x,
-        z: &mut knock.z,
-        canceled: &mut canceled,
+    use crate::game::api_values::with_stack_view;
+    with_stack_view(lent(main.as_ref()), |attacker_main| {
+        with_stack_view(lent(off.as_ref()), |attacker_off| {
+            with_stack_view(lent(credit_main), |kill_credit_main| {
+                HitLevel(level).native_living_knockback(mod_api::__private::LivingKnockbackCall {
+                    entity,
+                    kind,
+                    source: &source,
+                    attacker,
+                    attacker_main,
+                    attacker_off,
+                    kill_credit,
+                    kill_credit_main,
+                    strength: &mut strength,
+                    x: &mut knock.x,
+                    z: &mut knock.z,
+                    canceled: &mut canceled,
+                });
+            })
+        })
     });
     knock.strength = f64::from(strength);
     canceled

@@ -182,7 +182,7 @@ impl ClientGame<'_> {
             .entities
             .armor_stands
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.core.id == id)
         {
             return Some(a.default_dimensions());
         }

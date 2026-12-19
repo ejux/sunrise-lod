@@ -458,6 +458,7 @@ pub struct EntityRenderState {
     pub painting: Option<PaintingRenderState>,
     pub item_frame: Option<ItemFrameRenderState>,
     pub attachments: Option<super::EntityRenderAttachments>,
+    pub equipment: Option<Box<[Option<crate::ItemStack>; 4]>>,
 }
 impl From<EntityRenderState> for super::EntityRenderState {
     fn from(v: EntityRenderState) -> Self {
@@ -477,6 +478,7 @@ impl From<EntityRenderState> for super::EntityRenderState {
             painting,
             item_frame,
             attachments,
+            equipment,
         } = v;
         Self {
             id,
@@ -495,6 +497,7 @@ impl From<EntityRenderState> for super::EntityRenderState {
             item_frame: item_frame.map(Into::into),
             attachments,
             render_data: crate::RenderStateData::default(),
+            equipment,
         }
     }
 }

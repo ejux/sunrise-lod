@@ -9,14 +9,9 @@ use sunrise_items::items::ItemStack;
 pub struct ThrownTrident {
     /// Entity-owned registration metadata; content clones are detached.
     pub attachment_lifetime: sunrise_mod_runtime::attachments::AttachmentLifetime,
-    /// When it joined its list ([`JoinSeq`](crate::join_seq::JoinSeq)); set by the list.
-    pub join: crate::join_seq::JoinSeq,
-    /// The entity id a server tracks it by (0 until it is tracked).
-    pub id: u32,
+    pub core: crate::entity_core::EntityCore,
     pub stack: ItemStack,
-    pub position: Vec3,
     pub previous: Vec3,
-    pub velocity: Vec3,
     pub needs_sync: bool,
     pub yaw: f32,
     pub pitch: f32,
@@ -44,7 +39,7 @@ pub struct ThrownTrident {
     pub no_gravity: bool,
     /// `Entity.onGround`: moved by `setPos`, it keeps the one it was loaded with.
     pub ground: sunrise_world::ground_support::GroundState,
-    /// `Entity.remainingFireTicks`; on clients, the synchronized on-fire flag.
+    /// `Entity.remainingFireTicks`, not the synchronized on-fire flag.
     pub fire_ticks: i32,
     pub random: sunrise_core::random::LegacyRandom,
     /// `Entity.fallDistance`: kept as loaded; water resets it.
@@ -92,7 +87,7 @@ impl ThrownTrident {
         self.last_state = tag
             .get("inBlockState")
             .and_then(|s| crate::entity_nbt::state_from_nbt(registry, s));
-        self.position = n.position;
+        self.core.position = n.position;
         self.previous = n.position;
         self.yaw = n.yaw;
         self.pitch = n.pitch;
@@ -102,7 +97,7 @@ impl ThrownTrident {
         // The server resolves Loyalty against its current enchantment table after this read.
         self.loyalty = 0;
         self.stack = n.item;
-        self.velocity = n.motion;
+        self.core.velocity = n.motion;
         self.in_ground = n.in_ground;
         self.life = n.life;
         self.in_ground_time = 0;
@@ -129,8 +124,8 @@ impl ThrownTrident {
     ) -> sunrise_core::nbt::Tag {
         let mut tag = crate::entity_nbt::trident_to_nbt(
             &crate::entity_nbt::TridentSave {
-                position: self.position,
-                motion: self.velocity,
+                position: self.core.position,
+                motion: self.core.velocity,
                 yaw: self.yaw,
                 pitch: self.pitch,
                 in_ground: self.in_ground,
@@ -170,12 +165,9 @@ impl ThrownTrident {
         Self {
             size_answer: None,
             attachment_lifetime: Default::default(),
-            join: Default::default(),
-            id,
+            core: crate::entity_core::EntityCore::new(id, position, Vec3::ZERO),
             stack: ItemStack::new("minecraft:trident", 1),
-            position,
             previous: position,
-            velocity: Vec3::ZERO,
             needs_sync: false,
             yaw,
             pitch,
@@ -217,14 +209,14 @@ impl ThrownTrident {
     /// `Entity.move(PISTON)`: the position only; `release_after_piston` follows
     /// (`AbstractArrow.move`).
     pub fn move_by_piston(&mut self, movement: Vec3) {
-        self.position = self.position.add_vector(movement);
+        self.core.position = self.core.position.add_vector(movement);
         self.needs_sync = true;
     }
     pub fn piston_release_bounds(&self) -> Option<Aabb> {
         if !self.in_ground || self.no_physics {
             return None;
         }
-        Some(Aabb::new(self.position, self.position).inflate(Vec3::new(0.06, 0.06, 0.06)))
+        Some(Aabb::new(self.core.position, self.core.position).inflate(Vec3::new(0.06, 0.06, 0.06)))
     }
     pub fn release_after_piston(&mut self, no_block_collision: bool) {
         if self.in_ground && !self.no_physics && no_block_collision {
@@ -234,7 +226,8 @@ impl ThrownTrident {
     /// A slime block's bounce: the velocity only; the piston's move after it
     /// releases a stuck trident (`AbstractArrow.move`).
     pub fn piston_slime_bounce(&mut self, movement: sunrise_core::geometry::Direction) {
-        self.velocity = sunrise_world::piston_push::bounce_velocity(movement, self.velocity);
+        self.core.velocity =
+            sunrise_world::piston_push::bounce_velocity(movement, self.core.velocity);
         self.needs_sync = true;
     }
     /// `AbstractArrow.onHitBlock`: plays `getHitGroundSoundEvent()`, then
@@ -250,7 +243,7 @@ impl ThrownTrident {
     /// tick starts with, which faces back while it flies without physics.
     pub fn turn_towards_movement(&mut self) {
         use sunrise_core::geometry::trig::atan2_degrees;
-        let m = self.velocity;
+        let m = self.core.velocity;
         let y_rot = if self.no_physics {
             atan2_degrees(-m.x, -m.z)
         } else {
@@ -262,7 +255,7 @@ impl ThrownTrident {
     }
     /// `AbstractArrow.shouldFall`: stuck, and nothing solid within 0.06 of it.
     pub fn should_fall(&self, scene: &crate::entities::arrows::ArrowScene<'_, '_>) -> bool {
-        let at = self.position;
+        let at = self.core.position;
         self.in_ground
             && scene.no_block_collision(Aabb::new(at, at).inflate(Vec3::new(0.06, 0.06, 0.06)))
     }
@@ -280,11 +273,11 @@ impl ThrownTrident {
     /// draws of `nextFloat() * 0.2F` in x, y, z order.
     pub fn start_falling(&mut self) {
         self.in_ground = false;
-        let v = self.velocity;
+        let v = self.core.velocity;
         let x = f64::from(self.random.next_float() * 0.2);
         let y = f64::from(self.random.next_float() * 0.2);
         let z = f64::from(self.random.next_float() * 0.2);
-        self.velocity = Vec3::new(v.x * x, v.y * y, v.z * z);
+        self.core.velocity = Vec3::new(v.x * x, v.y * y, v.z * z);
         // `this.life = 0`; and a LAN client hears of it.
         self.life = 0;
         self.in_ground_time = 0;
@@ -294,22 +287,22 @@ impl ThrownTrident {
     /// owner's eye.
     pub fn loyalty_pull(&mut self, owner_eye: Vec3) {
         let v = Vec3::new(
-            owner_eye.x - self.position.x,
-            owner_eye.y - self.position.y,
-            owner_eye.z - self.position.z,
+            owner_eye.x - self.core.position.x,
+            owner_eye.y - self.core.position.y,
+            owner_eye.z - self.core.position.z,
         );
-        self.position.y += v.y * 0.015 * f64::from(self.loyalty);
+        self.core.position.y += v.y * 0.015 * f64::from(self.loyalty);
         let len = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt().max(1e-9);
         let accel = 0.05 * f64::from(self.loyalty);
-        self.velocity = Vec3::new(
-            self.velocity.x * 0.95 + v.x / len * accel,
-            self.velocity.y * 0.95 + v.y / len * accel,
-            self.velocity.z * 0.95 + v.z / len * accel,
+        self.core.velocity = Vec3::new(
+            self.core.velocity.x * 0.95 + v.x / len * accel,
+            self.core.velocity.y * 0.95 + v.y / len * accel,
+            self.core.velocity.z * 0.95 + v.z / len * accel,
         );
     }
 }
 pub const HALF: f64 = 0.25;
 
 impl crate::entity_rules::EntityRules for ThrownTrident {}
-crate::impl_joined!(ThrownTrident);
+crate::impl_joined_core!(ThrownTrident);
 sunrise_mod_runtime::impl_attachment_lifetime!(ThrownTrident);

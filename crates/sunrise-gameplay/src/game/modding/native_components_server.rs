@@ -24,7 +24,7 @@ impl ServerGame<'_> {
                     .entities
                     .mobs
                     .iter()
-                    .find(|m| m.id == id && !m.removed)?;
+                    .find(|m| m.core.id == id && !m.removed)?;
                 (false, false, mob.fall_distance, mob.extra.fall_flying)
             }
             Target::Stand(_) | Target::Dragon(_) => (false, false, 0.0, false),
